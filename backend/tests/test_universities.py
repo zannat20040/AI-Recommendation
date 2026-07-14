@@ -16,7 +16,12 @@ from app.services.universities import (
     UniversityNotFoundError,
     UniversityRead,
 )
-from app.services.whitelist import WhitelistEntry, WhitelistResult
+from app.services.whitelist import (
+    WhitelistEntry,
+    WhitelistRemovedEntry,
+    WhitelistResult,
+    WhitelistUrlNotFoundError,
+)
 
 
 def _read(payload: UniversityCreate, university_id: str) -> UniversityRead:
@@ -107,6 +112,36 @@ def test_whitelist_rejects_empty_url_list() -> None:
         response = client.post("/universities/uni-x/whitelist", json={"urls": []})
 
     assert response.status_code == 422
+
+
+def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
+    flagged: dict[str, object] = {}
+
+    async def fake_flag(engine: object, university_id: str, url_id: int) -> WhitelistRemovedEntry:
+        flagged["university_id"] = university_id
+        flagged["url_id"] = url_id
+        return WhitelistRemovedEntry(id=url_id, url="https://x.com/dead", status="removed")
+
+    monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/whitelist/15/remove")
+
+    assert response.status_code == 200
+    assert response.json() == {"id": 15, "url": "https://x.com/dead", "status": "removed"}
+    assert flagged == {"university_id": "uni-x", "url_id": 15}
+
+
+def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_flag(engine: object, university_id: str, url_id: int) -> WhitelistRemovedEntry:
+        raise WhitelistUrlNotFoundError(url_id)
+
+    monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/whitelist/999/remove")
+
+    assert response.status_code == 404
 
 
 def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:

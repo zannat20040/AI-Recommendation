@@ -15,7 +15,11 @@ from app.services.universities import (
     UniversityNotFoundError,
     UniversityRead,
 )
-from app.services.whitelist import WhitelistResult
+from app.services.whitelist import (
+    WhitelistRemovedEntry,
+    WhitelistResult,
+    WhitelistUrlNotFoundError,
+)
 from app.worker import scrape_university
 
 router = APIRouter(prefix="/universities", tags=["universities"])
@@ -86,6 +90,22 @@ async def add_whitelist_urls(
             request.app.state.clients.engine, university_id, payload.urls
         )
     except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post(
+    "/{university_id}/whitelist/{url_id}/remove",
+    response_model=WhitelistRemovedEntry,
+)
+async def remove_whitelist_url(
+    request: Request, university_id: str, url_id: int
+) -> WhitelistRemovedEntry:
+    """Flag a whitelist URL as removed — never a hard delete; only Purge hard-deletes."""
+    try:
+        return await whitelist_service.flag_url_removed(
+            request.app.state.clients.engine, university_id, url_id
+        )
+    except WhitelistUrlNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 

@@ -27,6 +27,18 @@ class WhitelistResult(BaseModel):
     skipped_existing: list[str]
 
 
+class WhitelistUrlNotFoundError(Exception):
+    def __init__(self, url_id: int) -> None:
+        super().__init__(f"whitelist url {url_id} does not exist for this university")
+        self.url_id = url_id
+
+
+class WhitelistRemovedEntry(BaseModel):
+    id: int
+    url: str
+    status: str
+
+
 def plan_additions(urls: list[str], existing_normalized: set[str]) -> WhitelistPlan:
     """Decide which URLs are genuinely new.
 
@@ -57,6 +69,13 @@ _INSERT_WHITELIST_URL = text("""
     RETURNING id
     """)
 
+# flag, never delete: removed rows stay for audit and can be re-activated (CLAUDE.md)
+_FLAG_URL_REMOVED = text("""
+    UPDATE university_whitelist_urls SET status = 'removed'
+    WHERE id = :url_id AND master_university_id = :master_university_id
+    RETURNING id, url, status
+    """)
+
 
 async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: str) -> set[str]:
     async with engine.connect() as conn:
@@ -64,6 +83,21 @@ async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: st
             _SELECT_NORMALIZED, {"master_university_id": master_university_id}
         )
         return set(result.scalars())
+
+
+async def flag_url_removed(
+    engine: AsyncEngine, master_university_id: str, url_id: int
+) -> WhitelistRemovedEntry:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _FLAG_URL_REMOVED,
+                {"master_university_id": master_university_id, "url_id": url_id},
+            )
+        ).first()
+    if row is None:
+        raise WhitelistUrlNotFoundError(url_id)
+    return WhitelistRemovedEntry(id=row.id, url=row.url, status=row.status)
 
 
 async def add_urls(
