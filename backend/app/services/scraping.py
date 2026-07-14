@@ -52,7 +52,9 @@ class StagedChunk(BaseModel):
 
 class ScrapeReport(BaseModel):
     master_university_id: str
-    pages_scraped: int
+    pages_scraped: int  # pages fetched successfully
+    pages_failed: int = 0  # pages that failed after retries; marked last_scrape_error
+    failed_urls: list[str] = []
     chunks_created: int
     chunk_ids: list[int]
     pinecone_upserted: bool
@@ -89,6 +91,16 @@ _INSERT_STAGING_CHUNK = text("""
 _MARK_CHUNKS_ORPHANED = text("""
     UPDATE university_chunks SET pinecone_status = 'orphaned'
     WHERE chunk_id = ANY(:chunk_ids) AND status = 'staging'
+    """)
+
+_SET_URL_SCRAPE_ERROR = text("""
+    UPDATE university_whitelist_urls SET last_scrape_error = :error
+    WHERE master_university_id = :master_university_id AND url = :url
+    """)
+
+_CLEAR_URL_SCRAPE_ERROR = text("""
+    UPDATE university_whitelist_urls SET last_scrape_error = NULL
+    WHERE master_university_id = :master_university_id AND url = ANY(:urls)
     """)
 
 
@@ -194,6 +206,26 @@ async def mark_chunks_orphaned(engine: AsyncEngine, chunk_ids: list[int]) -> Non
         await conn.execute(_MARK_CHUNKS_ORPHANED, {"chunk_ids": chunk_ids})
 
 
+async def record_page_outcomes(
+    engine: AsyncEngine,
+    master_university_id: str,
+    succeeded_urls: list[str],
+    failed_pages: dict[str, str],
+) -> None:
+    """Mark failed URLs retry-needed (last_scrape_error) and clear recovered ones."""
+    async with engine.begin() as conn:
+        if succeeded_urls:
+            await conn.execute(
+                _CLEAR_URL_SCRAPE_ERROR,
+                {"master_university_id": master_university_id, "urls": succeeded_urls},
+            )
+        for url, error in failed_pages.items():
+            await conn.execute(
+                _SET_URL_SCRAPE_ERROR,
+                {"master_university_id": master_university_id, "url": url, "error": error},
+            )
+
+
 async def get_active_whitelist_urls(engine: AsyncEngine, master_university_id: str) -> list[str]:
     async with engine.connect() as conn:
         result = await conn.execute(
@@ -235,8 +267,37 @@ async def run_scrape(
             staged_delta_id=None,
         )
 
-    markdowns = await asyncio.gather(*(fetch_page_markdown(settings, url) for url in urls))
-    pages = list(zip(urls, markdowns, strict=True))
+    # each page fetches independently: a page that fails after retries is
+    # marked retry-needed on its whitelist row and never blocks the others
+    fetch_results = await asyncio.gather(
+        *(fetch_page_markdown(settings, url) for url in urls), return_exceptions=True
+    )
+    pages: list[tuple[str, str]] = []
+    failed_pages: dict[str, str] = {}
+    for url, result in zip(urls, fetch_results, strict=True):
+        if isinstance(result, ScrapeNotConfiguredError):
+            raise result  # missing API key is a task-level problem, not a page failure
+        if isinstance(result, BaseException):
+            failed_pages[url] = str(result)
+        else:
+            pages.append((url, result))
+
+    await record_page_outcomes(
+        engine, master_university_id, [url for url, _ in pages], failed_pages
+    )
+
+    if not pages:
+        return ScrapeReport(
+            master_university_id=master_university_id,
+            pages_scraped=0,
+            pages_failed=len(failed_pages),
+            failed_urls=sorted(failed_pages),
+            chunks_created=0,
+            chunk_ids=[],
+            pinecone_upserted=False,
+            delta_fields=[],
+            staged_delta_id=None,
+        )
 
     chunks = await insert_staging_chunks(engine, master_university_id, pages)
 
@@ -247,7 +308,7 @@ async def run_scrape(
         pinecone_upserted = False
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
 
-    combined_content = "\n\n".join(markdowns)
+    combined_content = "\n\n".join(markdown for _, markdown in pages)
     llm = get_structured_llm(settings)
     delta: dict[str, dict[str, Any]] = {}
     delta_check_error: str | None = None
@@ -271,6 +332,8 @@ async def run_scrape(
     return ScrapeReport(
         master_university_id=master_university_id,
         pages_scraped=len(pages),
+        pages_failed=len(failed_pages),
+        failed_urls=sorted(failed_pages),
         chunks_created=len(chunks),
         chunk_ids=[chunk.chunk_id for chunk in chunks],
         pinecone_upserted=pinecone_upserted,

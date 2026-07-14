@@ -1,4 +1,5 @@
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -106,6 +107,45 @@ def test_whitelist_rejects_empty_url_list() -> None:
         response = client.post("/universities/uni-x/whitelist", json={"urls": []})
 
     assert response.status_code == 422
+
+
+def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    delayed: dict[str, str] = {}
+
+    def fake_delay(university_id: str) -> SimpleNamespace:
+        delayed["university_id"] = university_id
+        return SimpleNamespace(id="celery-task-123")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.api.routes.universities.scrape_university.delay", fake_delay)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/scrape")
+
+    assert response.status_code == 202
+    assert response.json() == {"task_id": "celery-task-123", "master_university_id": "uni-x"}
+    assert delayed["university_id"] == "uni-x"
+
+
+def test_scrape_unknown_university_returns_404_without_enqueuing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return False
+
+    def fake_delay(university_id: str) -> SimpleNamespace:
+        raise AssertionError("must not enqueue for an unknown university")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.api.routes.universities.scrape_university.delay", fake_delay)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-missing/scrape")
+
+    assert response.status_code == 404
 
 
 def test_discover_links_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatch) -> None:

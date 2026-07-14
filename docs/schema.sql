@@ -32,6 +32,9 @@ CREATE TABLE university_whitelist_urls (
     url                   TEXT NOT NULL,
     normalized_url        TEXT NOT NULL,   -- lowercase, no trailing slash
     status                VARCHAR(20) DEFAULT 'active',  -- active | removed
+    last_scrape_error     TEXT,            -- non-NULL = this URL failed its last scrape (after retries)
+                                           -- and needs a retry; cleared on the next successful scrape.
+                                           -- The rest of the run proceeds without it.
     added_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

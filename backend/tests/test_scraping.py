@@ -13,6 +13,7 @@ from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import (
     FIRECRAWL_RETRY_WAITS_SECONDS,
     ScrapeError,
+    ScrapeNotConfiguredError,
     ScrapeReport,
     StagedChunk,
     fetch_page_markdown,
@@ -43,6 +44,7 @@ def _patch_pipeline(
     upsert_fails: bool = False,
     extracted: ExtractedUniversityMetadata | None = None,
     extract_raises: Exception | None = None,
+    page_failures: dict[str, Exception] | None = None,
 ) -> dict[str, Any]:
     calls: dict[str, Any] = {"orphaned": [], "staged_delta": None, "upserted": []}
 
@@ -53,7 +55,15 @@ def _patch_pipeline(
         return urls
 
     async def fake_fetch(settings: Settings, url: str) -> str:
+        if page_failures and url in page_failures:
+            raise page_failures[url]
         return PAGES[url]
+
+    async def fake_record_outcomes(
+        engine: object, university_id: str, succeeded_urls: list[str], failed: dict[str, str]
+    ) -> None:
+        calls["outcomes_cleared"] = succeeded_urls
+        calls["outcomes_failed"] = failed
 
     async def fake_insert(
         engine: object, university_id: str, pages: list[tuple[str, str]]
@@ -100,6 +110,7 @@ def _patch_pipeline(
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
     monkeypatch.setattr("app.services.scraping.get_active_whitelist_urls", fake_whitelist)
     monkeypatch.setattr("app.services.scraping.fetch_page_markdown", fake_fetch)
+    monkeypatch.setattr("app.services.scraping.record_page_outcomes", fake_record_outcomes)
     monkeypatch.setattr("app.services.scraping.insert_staging_chunks", fake_insert)
     monkeypatch.setattr("app.services.scraping.upsert_chunk_embeddings", fake_upsert)
     monkeypatch.setattr("app.services.scraping.mark_chunks_orphaned", fake_orphan)
@@ -171,6 +182,65 @@ def test_run_scrape_with_empty_whitelist_is_a_noop(monkeypatch: pytest.MonkeyPat
     assert report.pages_scraped == 0
     assert report.chunks_created == 0
     assert report.staged_delta_id is None
+
+
+def test_run_scrape_isolates_a_failing_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    bad_url = "https://x.ac.uk/accommodation"
+    calls = _patch_pipeline(
+        monkeypatch,
+        urls=list(PAGES),
+        page_failures={bad_url: ScrapeError(f"Firecrawl scrape failed for {bad_url}: 404")},
+        extracted=ExtractedUniversityMetadata(average_tuition_fee_annual_gbp=15000),
+    )
+
+    report = _run()  # must NOT raise — the good page proceeds normally
+
+    assert report.pages_scraped == 1
+    assert report.pages_failed == 1
+    assert report.failed_urls == [bad_url]
+    # the failure is recorded as retry-needed, the success clears its marker
+    assert calls["outcomes_cleared"] == ["https://x.ac.uk/fees"]
+    assert list(calls["outcomes_failed"]) == [bad_url]
+    assert "404" in calls["outcomes_failed"][bad_url]
+    # chunks and delta come from the good page only
+    assert report.chunks_created == 1
+    assert "15,000 GBP" in calls["extract_content"]
+    assert "6,000 GBP" not in calls["extract_content"]
+    assert report.delta_fields == ["average_tuition_fee_annual_gbp"]
+
+
+def test_run_scrape_with_all_pages_failing_skips_chunks_and_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_pipeline(
+        monkeypatch,
+        urls=list(PAGES),
+        page_failures={url: ScrapeError("boom") for url in PAGES},
+    )
+
+    report = _run()
+
+    assert report.pages_scraped == 0
+    assert report.pages_failed == 2
+    assert report.failed_urls == sorted(PAGES)
+    assert report.chunks_created == 0
+    assert report.staged_delta_id is None
+    assert "extract_content" not in calls  # no content -> the LLM is never called
+    assert calls["outcomes_cleared"] == []
+
+
+def test_run_scrape_still_raises_when_firecrawl_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # a missing API key is a task-level failure, not a page-level one
+    _patch_pipeline(
+        monkeypatch,
+        urls=list(PAGES),
+        page_failures={url: ScrapeNotConfiguredError("FIRECRAWL_API_KEY") for url in PAGES},
+    )
+
+    with pytest.raises(ScrapeNotConfiguredError):
+        _run()
 
 
 def test_run_scrape_survives_llm_rate_limit_and_marks_failure(

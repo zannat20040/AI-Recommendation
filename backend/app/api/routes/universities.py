@@ -16,6 +16,7 @@ from app.services.universities import (
     UniversityRead,
 )
 from app.services.whitelist import WhitelistResult
+from app.worker import scrape_university
 
 router = APIRouter(prefix="/universities", tags=["universities"])
 
@@ -57,6 +58,11 @@ class DiscoverLinksResponse(BaseModel):
     links: list[DiscoveredLink]
 
 
+class ScrapeEnqueueResponse(BaseModel):
+    task_id: str
+    master_university_id: str
+
+
 @router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)
 async def create_university(request: Request, payload: UniversityCreate) -> UniversityRead:
     try:
@@ -81,6 +87,23 @@ async def add_whitelist_urls(
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post(
+    "/{university_id}/scrape",
+    response_model=ScrapeEnqueueResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueResponse:
+    """Enqueue the scrape_university Celery task; the task id is returned immediately."""
+    if not await universities_service.university_exists(
+        request.app.state.clients.engine, university_id
+    ):
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
+        )
+    result = scrape_university.delay(university_id)
+    return ScrapeEnqueueResponse(task_id=result.id, master_university_id=university_id)
 
 
 @router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)
