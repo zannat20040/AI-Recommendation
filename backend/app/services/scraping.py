@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import metadata_delta, universities
-from app.services.chunking import chunk_markdown
+from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
 from app.services.llm import LLMRateLimitError, get_structured_llm
 
@@ -308,7 +308,8 @@ async def run_scrape(
         pinecone_upserted = False
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
 
-    combined_content = "\n\n".join(markdown for _, markdown in pages)
+    # same URL-noise strip as chunking: more real content fits under the LLM char cap
+    combined_content = "\n\n".join(strip_link_targets(markdown) for _, markdown in pages)
     llm = get_structured_llm(settings)
     delta: dict[str, dict[str, Any]] = {}
     delta_check_error: str | None = None

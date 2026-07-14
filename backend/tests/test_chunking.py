@@ -1,4 +1,59 @@
-from app.services.chunking import chunk_markdown
+from app.services.chunking import chunk_markdown, strip_link_targets
+
+
+def test_strip_keeps_link_text_drops_target() -> None:
+    # the real offender: course-module lists with giant base64 AJAX targets
+    markdown = (
+        "- [Mandarin 1](https://www.gre.ac.uk/ug/content/ajax/courses-ajax-call/"
+        "?sq_content_src=%2BdXJsPWh0dHBzJTNBJTJGJTJGbmVsc29u%3D) (30 credits)\n"
+        "- [Forensic Linguistics](https://x.ac.uk/mod/1046) (15 credits)"
+    )
+
+    assert strip_link_targets(markdown) == (
+        "- Mandarin 1 (30 credits)\n- Forensic Linguistics (15 credits)"
+    )
+
+
+def test_strip_handles_images_autolinks_and_reference_defs() -> None:
+    markdown = (
+        "![Campus photo](https://x.ac.uk/img/campus.jpg)\n"
+        "Visit <https://x.ac.uk/fees> for details.\n"
+        "[1]: https://x.ac.uk/ref-target\n"
+        "See [our fees page][1] too."
+    )
+
+    stripped = strip_link_targets(markdown)
+
+    assert "Campus photo" in stripped
+    assert "img/campus.jpg" not in stripped
+    assert "Visit https://x.ac.uk/fees for details." in stripped  # autolink text IS the url
+    assert "ref-target" not in stripped
+    assert "See our fees page" not in stripped  # reference-style *usage* left as-is
+    assert "[our fees page][1]" in stripped
+
+
+def test_strip_handles_parentheses_inside_targets_and_text_around() -> None:
+    markdown = "Fees are [here](https://x.ac.uk/fees_(international)) and unchanged (per year)."
+
+    assert strip_link_targets(markdown) == "Fees are here and unchanged (per year)."
+
+
+def test_strip_leaves_plain_text_untouched() -> None:
+    text = "Tuition is 15,000 GBP per year (2026 intake). Costs [may vary]."
+    assert strip_link_targets(text) == text
+
+
+def test_chunk_markdown_strips_link_targets_before_chunking() -> None:
+    # 40 list items whose URLs dominate the raw text: stripped, they fit one chunk
+    items = "\n".join(
+        f"- [Module {i}](https://x.ac.uk/{'z' * 200}/{i}) (15 credits)" for i in range(40)
+    )
+
+    chunks = chunk_markdown(items, max_chars=2000)
+
+    assert len(chunks) == 1
+    assert "Module 39 (15 credits)" in chunks[0]
+    assert "https://" not in chunks[0]
 
 
 def test_short_text_is_one_chunk() -> None:
