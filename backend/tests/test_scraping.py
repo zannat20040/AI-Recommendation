@@ -1,14 +1,24 @@
 """Orchestration tests for the scrape pipeline — all boundaries monkeypatched."""
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from app.core.config import Settings
-from app.services.llm import StructuredLLM
+from app.services.llm import LLMRateLimitError, StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
-from app.services.scraping import ScrapeReport, StagedChunk, run_scrape
+from app.services.scraping import (
+    FIRECRAWL_RETRY_WAITS_SECONDS,
+    ScrapeError,
+    ScrapeReport,
+    StagedChunk,
+    fetch_page_markdown,
+    run_scrape,
+    upsert_chunk_embeddings,
+)
 
 
 class _FakeLLM:
@@ -32,6 +42,7 @@ def _patch_pipeline(
     urls: list[str],
     upsert_fails: bool = False,
     extracted: ExtractedUniversityMetadata | None = None,
+    extract_raises: Exception | None = None,
 ) -> dict[str, Any]:
     calls: dict[str, Any] = {"orphaned": [], "staged_delta": None, "upserted": []}
 
@@ -70,13 +81,20 @@ def _patch_pipeline(
     ) -> ExtractedUniversityMetadata:
         calls["extract_content"] = content
         calls["extract_llm"] = llm
+        if extract_raises is not None:
+            raise extract_raises
         return extracted or ExtractedUniversityMetadata()
 
     async def fake_store(
-        engine: object, university_id: str, delta: dict[str, Any], model_used: str
+        engine: object,
+        university_id: str,
+        delta: dict[str, Any],
+        model_used: str,
+        error: str | None = None,
     ) -> int:
         calls["staged_delta"] = delta
         calls["model_used"] = model_used
+        calls["store_error"] = error
         return 42
 
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
@@ -153,3 +171,124 @@ def test_run_scrape_with_empty_whitelist_is_a_noop(monkeypatch: pytest.MonkeyPat
     assert report.pages_scraped == 0
     assert report.chunks_created == 0
     assert report.staged_delta_id is None
+
+
+def test_run_scrape_survives_llm_rate_limit_and_marks_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_pipeline(
+        monkeypatch,
+        urls=list(PAGES),
+        extract_raises=LLMRateLimitError("gemini rate limited (429): quota exceeded"),
+    )
+
+    report = _run()  # must NOT raise — the task finishes with the failure recorded
+
+    assert report.delta_check_error is not None
+    assert "429" in report.delta_check_error
+    assert report.delta_fields == []
+    # the failure is stored durably, not silently dropped
+    assert report.staged_delta_id == 42
+    assert calls["staged_delta"] == {}
+    assert calls["store_error"] == report.delta_check_error
+    # the staged chunks from the scrape survive for the retry
+    assert report.chunks_created == 2
+    assert report.pinecone_upserted is True
+
+
+def _patch_firecrawl(
+    monkeypatch: pytest.MonkeyPatch, handler: Any
+) -> tuple[dict[str, int], list[float]]:
+    attempts = {"n": 0}
+    waits: list[float] = []
+
+    def counting_handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        return handler(attempts["n"])
+
+    real_client = httpx.AsyncClient
+
+    def client_factory(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=httpx.MockTransport(counting_handler), **kwargs)
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.services.scraping.httpx.AsyncClient", client_factory)
+    monkeypatch.setattr("app.services.scraping.asyncio.sleep", fake_sleep)
+    return attempts, waits
+
+
+def _firecrawl_settings() -> Settings:
+    return Settings(firecrawl_api_key="fc-test")
+
+
+def test_fetch_page_markdown_retries_transient_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(attempt: int) -> httpx.Response:
+        if attempt < 3:
+            return httpx.Response(408)
+        return httpx.Response(200, json={"data": {"markdown": "# Fees"}})
+
+    attempts, waits = _patch_firecrawl(monkeypatch, handler)
+
+    markdown = asyncio.run(fetch_page_markdown(_firecrawl_settings(), "https://x.ac.uk/fees"))
+
+    assert markdown == "# Fees"
+    assert attempts["n"] == 3
+    assert waits == list(FIRECRAWL_RETRY_WAITS_SECONDS)
+
+
+def test_fetch_page_markdown_fails_fast_on_permanent_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts, waits = _patch_firecrawl(monkeypatch, lambda attempt: httpx.Response(403))
+
+    with pytest.raises(ScrapeError, match="403"):
+        asyncio.run(fetch_page_markdown(_firecrawl_settings(), "https://x.ac.uk/fees"))
+
+    assert attempts["n"] == 1
+    assert waits == []
+
+
+def test_fetch_page_markdown_gives_up_after_transient_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts, _ = _patch_firecrawl(monkeypatch, lambda attempt: httpx.Response(503))
+
+    with pytest.raises(ScrapeError, match="503"):
+        asyncio.run(fetch_page_markdown(_firecrawl_settings(), "https://x.ac.uk/fees"))
+
+    assert attempts["n"] == len(FIRECRAWL_RETRY_WAITS_SECONDS) + 1
+
+
+def test_upsert_embeddings_batches_at_pinecone_input_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, list[int]] = {"embed": [], "upsert": []}
+
+    class _FakeInference:
+        def embed(self, model: str, inputs: list[str], parameters: dict) -> list[Any]:
+            calls["embed"].append(len(inputs))
+            return [SimpleNamespace(values=[0.0]) for _ in inputs]
+
+    class _FakeIndex:
+        def upsert(self, vectors: list[dict]) -> None:
+            calls["upsert"].append(len(vectors))
+
+    class _FakePinecone:
+        def __init__(self, api_key: str) -> None:
+            self.inference = _FakeInference()
+
+        def Index(self, name: str) -> _FakeIndex:  # noqa: N802 - Pinecone SDK method name
+            return _FakeIndex()
+
+    monkeypatch.setattr("app.services.scraping.Pinecone", _FakePinecone)
+    chunks = [
+        StagedChunk(chunk_id=i, source_url="https://x.ac.uk", data_type=None, raw_chunked_data="x")
+        for i in range(132)  # the live Greenwich run's chunk count, above the 96 limit
+    ]
+
+    asyncio.run(upsert_chunk_embeddings(Settings(pinecone_api_key="pc-test"), "uni-x", chunks))
+
+    assert calls["embed"] == [96, 36]
+    assert calls["upsert"] == [96, 36]

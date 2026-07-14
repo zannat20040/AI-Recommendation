@@ -9,16 +9,28 @@ schema via the provider's native structured-output feature — never raw text
 parsing.
 """
 
+import asyncio
+import re
 from typing import Protocol, TypeVar
 
+import anthropic
 from anthropic import AsyncAnthropic
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel
 
 from app.core.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
+
+# 429 = rate limit / quota, 503/529 = provider overloaded. Both are transient
+# capacity errors worth the same backoff treatment (free Gemini keys hit both).
+RATE_LIMIT_STATUS_CODES = {429, 503, 529}
+RATE_LIMIT_BACKOFF_SECONDS = (8.0, 25.0, 60.0)  # waits between the 4 total attempts
+RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
+
+_RETRY_AFTER_PATTERN = re.compile(r"retry in ([\d.]+)\s*s", re.IGNORECASE)
 
 
 class LLMNotConfiguredError(Exception):
@@ -28,6 +40,19 @@ class LLMNotConfiguredError(Exception):
 
 class LLMOutputError(Exception):
     """The provider returned no output conforming to the requested schema."""
+
+
+class LLMRateLimitError(Exception):
+    """The provider rejected the call as rate-limited or overloaded (429/503/529)."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _parse_retry_after(message: str) -> float | None:
+    match = _RETRY_AFTER_PATTERN.search(message)
+    return float(match.group(1)) if match else None
 
 
 class StructuredLLM(Protocol):
@@ -42,15 +67,23 @@ class GeminiStructuredLLM:
         self._client = genai.Client(api_key=api_key)
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
-        response = await self._client.aio.models.generate_content(
-            model=self.model,
-            contents=user,
-            config=genai_types.GenerateContentConfig(
-                system_instruction=system,
-                response_mime_type="application/json",
-                response_schema=schema,
-            ),
-        )
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self.model,
+                contents=user,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system,
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                ),
+            )
+        except genai_errors.APIError as exc:
+            if exc.code in RATE_LIMIT_STATUS_CODES:
+                raise LLMRateLimitError(
+                    f"gemini rate limited ({exc.code} {exc.status}): {exc.message}",
+                    retry_after=_parse_retry_after(str(exc.message)),
+                ) from exc
+            raise
         parsed = response.parsed
         if not isinstance(parsed, schema):
             raise LLMOutputError(f"gemini returned no parsed {schema.__name__} output")
@@ -63,26 +96,63 @@ class AnthropicStructuredLLM:
         self._client = AsyncAnthropic(api_key=api_key)
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
-        response = await self._client.messages.parse(
-            model=self.model,
-            max_tokens=16000,
-            thinking={"type": "adaptive"},
-            system=system,
-            messages=[{"role": "user", "content": user}],
-            output_format=schema,
-        )
+        try:
+            response = await self._client.messages.parse(
+                model=self.model,
+                max_tokens=16000,
+                thinking={"type": "adaptive"},
+                system=system,
+                messages=[{"role": "user", "content": user}],
+                output_format=schema,
+            )
+        except anthropic.APIStatusError as exc:
+            if exc.status_code in RATE_LIMIT_STATUS_CODES:
+                raise LLMRateLimitError(
+                    f"anthropic rate limited ({exc.status_code}): {exc.message}"
+                ) from exc
+            raise
         if response.stop_reason == "refusal" or response.parsed_output is None:
             raise LLMOutputError(f"anthropic produced no parsed output ({response.stop_reason})")
         return response.parsed_output
+
+
+class RetryingStructuredLLM:
+    """Backoff-and-retry decorator for any StructuredLLM adapter.
+
+    Only LLMRateLimitError is retried — schema/output failures are not
+    transient and must surface immediately. Waits honour a server-provided
+    retry hint when it exceeds the scheduled backoff step.
+    """
+
+    def __init__(self, inner: StructuredLLM) -> None:
+        self.inner = inner
+
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
+        for backoff in RATE_LIMIT_BACKOFF_SECONDS:
+            try:
+                return await self.inner.generate_structured(system=system, user=user, schema=schema)
+            except LLMRateLimitError as exc:
+                wait = min(max(backoff, exc.retry_after or 0.0), RATE_LIMIT_MAX_WAIT_SECONDS)
+                await asyncio.sleep(wait)
+        # final attempt: a rate limit here has exhausted every retry — propagate
+        return await self.inner.generate_structured(system=system, user=user, schema=schema)
 
 
 def get_structured_llm(settings: Settings) -> StructuredLLM:
     if settings.llm_provider == "gemini":
         if not settings.gemini_api_key:
             raise LLMNotConfiguredError("GEMINI_API_KEY")
-        return GeminiStructuredLLM(settings.gemini_api_key, settings.gemini_model)
+        return RetryingStructuredLLM(
+            GeminiStructuredLLM(settings.gemini_api_key, settings.gemini_model)
+        )
     if settings.llm_provider == "anthropic":
         if not settings.anthropic_api_key:
             raise LLMNotConfiguredError("ANTHROPIC_API_KEY")
-        return AnthropicStructuredLLM(settings.anthropic_api_key, settings.anthropic_model)
+        return RetryingStructuredLLM(
+            AnthropicStructuredLLM(settings.anthropic_api_key, settings.anthropic_model)
+        )
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")

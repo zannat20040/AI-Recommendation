@@ -4,14 +4,19 @@ import asyncio
 from typing import Any
 
 import pytest
+from google.genai import errors as genai_errors
 from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.services.llm import (
+    RATE_LIMIT_BACKOFF_SECONDS,
+    RATE_LIMIT_MAX_WAIT_SECONDS,
     AnthropicStructuredLLM,
     GeminiStructuredLLM,
     LLMNotConfiguredError,
     LLMOutputError,
+    LLMRateLimitError,
+    RetryingStructuredLLM,
     get_structured_llm,
 )
 
@@ -33,15 +38,17 @@ def _settings(**overrides: Any) -> Settings:
     return Settings(**values)
 
 
-def test_factory_selects_gemini() -> None:
+def test_factory_selects_gemini_with_retries() -> None:
     llm = get_structured_llm(_settings(gemini_api_key="g-key"))
-    assert isinstance(llm, GeminiStructuredLLM)
+    assert isinstance(llm, RetryingStructuredLLM)
+    assert isinstance(llm.inner, GeminiStructuredLLM)
     assert llm.model == "gemini-2.5-flash"
 
 
-def test_factory_selects_anthropic() -> None:
+def test_factory_selects_anthropic_with_retries() -> None:
     llm = get_structured_llm(_settings(llm_provider="anthropic", anthropic_api_key="a-key"))
-    assert isinstance(llm, AnthropicStructuredLLM)
+    assert isinstance(llm, RetryingStructuredLLM)
+    assert isinstance(llm.inner, AnthropicStructuredLLM)
     assert llm.model == "claude-opus-4-8"
 
 
@@ -69,6 +76,8 @@ class _FakeGeminiModels:
 
     async def generate_content(self, **kwargs: Any) -> _FakeGeminiResponse:
         self._captured.update(kwargs)
+        if isinstance(self._response.parsed, Exception):
+            raise self._response.parsed
         return self._response
 
 
@@ -114,6 +123,124 @@ def test_gemini_adapter_raises_when_nothing_parsed(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(LLMOutputError, match="_Extraction"):
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_gemini_adapter_normalizes_rate_limit_errors(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    error = genai_errors.APIError(
+        status_code,
+        {"error": {"message": "Quota exceeded. Please retry in 52.65s.", "status": "EXHAUSTED"}},
+    )
+    _patch_gemini(monkeypatch, error)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
+
+    with pytest.raises(LLMRateLimitError) as excinfo:
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    assert excinfo.value.retry_after == pytest.approx(52.65)
+
+
+def test_gemini_adapter_does_not_mask_other_api_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = genai_errors.APIError(404, {"error": {"message": "no such model", "status": "N"}})
+    _patch_gemini(monkeypatch, error)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
+
+    with pytest.raises(genai_errors.APIError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
+class _FlakyLLM:
+    """Rate-limits a fixed number of times, then succeeds."""
+
+    model = "flaky-model"
+
+    def __init__(self, failures: int, retry_after: float | None = None) -> None:
+        self._failures = failures
+        self._retry_after = retry_after
+        self.calls = 0
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        self.calls += 1
+        if self.calls <= self._failures:
+            raise LLMRateLimitError("rate limited", retry_after=self._retry_after)
+        return _Extraction(min_ielts_required=7.0)
+
+
+def _patch_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.services.llm.asyncio.sleep", fake_sleep)
+    return waits
+
+
+def test_retry_wrapper_backs_off_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyLLM(failures=2)
+    llm = RetryingStructuredLLM(inner)
+
+    result = asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert result.min_ielts_required == 7.0
+    assert inner.calls == 3
+    assert waits == list(RATE_LIMIT_BACKOFF_SECONDS[:2])
+
+
+def test_retry_wrapper_honors_server_retry_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyLLM(failures=1, retry_after=52.65)
+    llm = RetryingStructuredLLM(inner)
+
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert waits == [52.65]  # hint exceeds the 8s backoff step, so the hint wins
+
+
+def test_retry_wrapper_caps_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyLLM(failures=1, retry_after=600.0)
+    llm = RetryingStructuredLLM(inner)
+
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert waits == [RATE_LIMIT_MAX_WAIT_SECONDS]
+
+
+def test_retry_wrapper_gives_up_after_all_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyLLM(failures=99)
+    llm = RetryingStructuredLLM(inner)
+
+    with pytest.raises(LLMRateLimitError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert inner.calls == len(RATE_LIMIT_BACKOFF_SECONDS) + 1
+    assert len(waits) == len(RATE_LIMIT_BACKOFF_SECONDS)
+
+
+def test_retry_wrapper_does_not_retry_output_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _patch_sleep(monkeypatch)
+
+    class _BrokenLLM:
+        model = "broken-model"
+        calls = 0
+
+        async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+            self.calls += 1
+            raise LLMOutputError("bad output")
+
+    inner = _BrokenLLM()
+    with pytest.raises(LLMOutputError):
+        asyncio.run(
+            RetryingStructuredLLM(inner).generate_structured(
+                system="s", user="u", schema=_Extraction
+            )
+        )
+    assert inner.calls == 1
+    assert waits == []
 
 
 class _FakeAnthropicResponse:

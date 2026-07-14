@@ -94,8 +94,9 @@ def compute_metadata_delta(
 
 
 _INSERT_STAGED_DELTA = text("""
-    INSERT INTO university_metadata_staging (master_university_id, proposed_changes, model_used)
-    VALUES (:master_university_id, CAST(:proposed_changes AS JSONB), :model_used)
+    INSERT INTO university_metadata_staging
+        (master_university_id, proposed_changes, model_used, error)
+    VALUES (:master_university_id, CAST(:proposed_changes AS JSONB), :model_used, :error)
     RETURNING id
     """)
 
@@ -105,7 +106,9 @@ async def store_staged_delta(
     master_university_id: str,
     delta: dict[str, dict[str, Any]],
     model_used: str,
+    error: str | None = None,
 ) -> int:
+    """Persist a delta-check outcome. error != None records a failed run (delta is {})."""
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -114,6 +117,7 @@ async def store_staged_delta(
                     "master_university_id": master_university_id,
                     "proposed_changes": json.dumps(delta),
                     "model_used": model_used,
+                    "error": error,
                 },
             )
         ).one()

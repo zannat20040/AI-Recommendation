@@ -26,9 +26,12 @@ from app.core.config import Settings
 from app.services import metadata_delta, universities
 from app.services.chunking import chunk_markdown
 from app.services.data_tagging import suggest_data_type
-from app.services.llm import get_structured_llm
+from app.services.llm import LLMRateLimitError, get_structured_llm
 
 FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
+FIRECRAWL_TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504}
+FIRECRAWL_RETRY_WAITS_SECONDS = (2.0, 5.0)  # waits between the 3 total attempts
+PINECONE_EMBED_BATCH_SIZE = 96  # hard inputs-per-request limit of multilingual-e5-large
 
 
 class ScrapeError(Exception):
@@ -55,6 +58,9 @@ class ScrapeReport(BaseModel):
     pinecone_upserted: bool
     delta_fields: list[str]
     staged_delta_id: int | None
+    # non-None = delta check failed after retries; staged_delta_id then points
+    # to the university_metadata_staging row recording the failure
+    delta_check_error: str | None = None
 
 
 _SELECT_ACTIVE_WHITELIST = text("""
@@ -86,19 +92,29 @@ _MARK_CHUNKS_ORPHANED = text("""
     """)
 
 
+def _is_transient_firecrawl_error(exc: httpx.HTTPError) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in FIRECRAWL_TRANSIENT_STATUSES
+    return isinstance(exc, httpx.TransportError)  # timeouts, resets, DNS blips
+
+
 async def fetch_page_markdown(settings: Settings, url: str) -> str:
     if not settings.firecrawl_api_key:
         raise ScrapeNotConfiguredError("FIRECRAWL_API_KEY")
-    try:
-        async with httpx.AsyncClient(timeout=FIRECRAWL_SCRAPE_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                f"{settings.firecrawl_base_url}/v1/scrape",
-                json={"url": url, "formats": ["markdown"]},
-                headers={"Authorization": f"Bearer {settings.firecrawl_api_key}"},
-            )
-            response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise ScrapeError(f"Firecrawl scrape failed for {url}: {exc}") from exc
+    async with httpx.AsyncClient(timeout=FIRECRAWL_SCRAPE_TIMEOUT_SECONDS) as client:
+        for wait in (*FIRECRAWL_RETRY_WAITS_SECONDS, None):
+            try:
+                response = await client.post(
+                    f"{settings.firecrawl_base_url}/v1/scrape",
+                    json={"url": url, "formats": ["markdown"]},
+                    headers={"Authorization": f"Bearer {settings.firecrawl_api_key}"},
+                )
+                response.raise_for_status()
+                break
+            except httpx.HTTPError as exc:
+                if wait is None or not _is_transient_firecrawl_error(exc):
+                    raise ScrapeError(f"Firecrawl scrape failed for {url}: {exc}") from exc
+                await asyncio.sleep(wait)
     markdown = response.json().get("data", {}).get("markdown")
     if not isinstance(markdown, str):
         raise ScrapeError(f"Firecrawl scrape returned no markdown for {url}")
@@ -140,27 +156,29 @@ def _upsert_vectors_sync(
     settings: Settings, master_university_id: str, chunks: list[StagedChunk]
 ) -> None:
     pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    embeddings = pinecone.inference.embed(
-        model=settings.pinecone_embed_model,
-        inputs=[chunk.raw_chunked_data for chunk in chunks],
-        parameters={"input_type": "passage", "truncate": "END"},
-    )
     index = pinecone.Index(settings.pinecone_university_index)
-    index.upsert(
-        vectors=[
-            {
-                "id": str(chunk.chunk_id),  # chunk_id is reused as the vector id (schema.sql)
-                "values": embedding.values,
-                "metadata": {
-                    "master_university_id": master_university_id,
-                    "status": "staging",
-                    "data_type": chunk.data_type or "",
-                    "source_url": chunk.source_url,
-                },
-            }
-            for chunk, embedding in zip(chunks, embeddings, strict=True)
-        ]
-    )
+    for start in range(0, len(chunks), PINECONE_EMBED_BATCH_SIZE):
+        batch = chunks[start : start + PINECONE_EMBED_BATCH_SIZE]
+        embeddings = pinecone.inference.embed(
+            model=settings.pinecone_embed_model,
+            inputs=[chunk.raw_chunked_data for chunk in batch],
+            parameters={"input_type": "passage", "truncate": "END"},
+        )
+        index.upsert(
+            vectors=[
+                {
+                    "id": str(chunk.chunk_id),  # chunk_id is reused as the vector id (schema.sql)
+                    "values": embedding.values,
+                    "metadata": {
+                        "master_university_id": master_university_id,
+                        "status": "staging",
+                        "data_type": chunk.data_type or "",
+                        "source_url": chunk.source_url,
+                    },
+                }
+                for chunk, embedding in zip(batch, embeddings, strict=True)
+            ]
+        )
 
 
 async def upsert_chunk_embeddings(
@@ -231,13 +249,24 @@ async def run_scrape(
 
     combined_content = "\n\n".join(markdowns)
     llm = get_structured_llm(settings)
-    extracted = await metadata_delta.extract_metadata(llm, current, combined_content)
-    delta = metadata_delta.compute_metadata_delta(current, extracted)
-    staged_delta_id = (
-        await metadata_delta.store_staged_delta(engine, master_university_id, delta, llm.model)
-        if delta
-        else None
-    )
+    delta: dict[str, dict[str, Any]] = {}
+    delta_check_error: str | None = None
+    try:
+        extracted = await metadata_delta.extract_metadata(llm, current, combined_content)
+    except LLMRateLimitError as exc:
+        # retries are exhausted — keep the staged chunks, record the failure
+        # where an admin can see it, and let the task finish
+        delta_check_error = str(exc)
+        staged_delta_id = await metadata_delta.store_staged_delta(
+            engine, master_university_id, {}, llm.model, error=delta_check_error
+        )
+    else:
+        delta = metadata_delta.compute_metadata_delta(current, extracted)
+        staged_delta_id = (
+            await metadata_delta.store_staged_delta(engine, master_university_id, delta, llm.model)
+            if delta
+            else None
+        )
 
     return ScrapeReport(
         master_university_id=master_university_id,
@@ -247,4 +276,5 @@ async def run_scrape(
         pinecone_upserted=pinecone_upserted,
         delta_fields=sorted(delta),
         staged_delta_id=staged_delta_id,
+        delta_check_error=delta_check_error,
     )

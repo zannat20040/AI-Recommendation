@@ -82,6 +82,9 @@ CREATE TABLE university_metadata_staging (
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
     proposed_changes      JSONB NOT NULL,   -- {field: {"current": ..., "proposed": ...}} from the delta-check LLM
     model_used            VARCHAR(100),     -- LLM model id that produced the delta
+    error                 TEXT,             -- non-NULL = the delta-check failed after retries (e.g. LLM rate
+                                            -- limit); proposed_changes is {} and the run needs a re-scrape.
+                                            -- Query WHERE error IS NOT NULL for retry-needed runs.
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
