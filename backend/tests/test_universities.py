@@ -145,25 +145,99 @@ def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyP
     assert response.status_code == 404
 
 
+def _patch_scrape_lock(
+    monkeypatch: pytest.MonkeyPatch, *, acquired: bool, in_flight: str | None = None
+) -> dict[str, object]:
+    lock_calls: dict[str, object] = {"released": None}
+
+    async def fake_acquire(redis: object, university_id: str, task_id: str) -> bool:
+        lock_calls["acquired_with"] = (university_id, task_id)
+        return acquired
+
+    async def fake_holder(redis: object, university_id: str) -> str | None:
+        return in_flight
+
+    async def fake_release(redis: object, university_id: str, task_id: str) -> None:
+        lock_calls["released"] = (university_id, task_id)
+
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+    monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
+    monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
+    return lock_calls
+
+
 def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_exists(engine: object, university_id: str) -> bool:
         return True
 
-    delayed: dict[str, str] = {}
+    enqueued: dict[str, object] = {}
 
-    def fake_delay(university_id: str) -> SimpleNamespace:
-        delayed["university_id"] = university_id
-        return SimpleNamespace(id="celery-task-123")
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        enqueued["args"] = args
+        enqueued["task_id"] = task_id
+        return SimpleNamespace(id=task_id)
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
-    monkeypatch.setattr("app.api.routes.universities.scrape_university.delay", fake_delay)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    lock_calls = _patch_scrape_lock(monkeypatch, acquired=True)
 
     with TestClient(app) as client:
         response = client.post("/universities/uni-x/scrape")
 
     assert response.status_code == 202
-    assert response.json() == {"task_id": "celery-task-123", "master_university_id": "uni-x"}
-    assert delayed["university_id"] == "uni-x"
+    body = response.json()
+    assert body["master_university_id"] == "uni-x"
+    assert body["task_id"] == enqueued["task_id"]  # the lock's task id is the enqueued one
+    assert enqueued["args"] == ["uni-x"]
+    assert lock_calls["acquired_with"] == ("uni-x", body["task_id"])
+    assert lock_calls["released"] is None  # the worker releases, not the endpoint
+
+
+def test_scrape_while_in_flight_returns_409_without_enqueuing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise AssertionError("must not enqueue while a scrape is in flight")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    _patch_scrape_lock(monkeypatch, acquired=False, in_flight="task-already-running")
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/scrape")
+
+    assert response.status_code == 409
+    assert "already running" in response.json()["detail"]
+    assert "task-already-running" in response.json()["detail"]
+
+
+def test_scrape_releases_lock_when_enqueue_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    lock_calls = _patch_scrape_lock(monkeypatch, acquired=True)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/universities/uni-x/scrape")
+
+    assert response.status_code == 500
+    university_id, task_id = lock_calls["released"]  # type: ignore[misc]
+    assert university_id == "uni-x"
+    assert task_id == lock_calls["acquired_with"][1]  # type: ignore[index]
 
 
 def test_scrape_unknown_university_returns_404_without_enqueuing(
@@ -172,11 +246,17 @@ def test_scrape_unknown_university_returns_404_without_enqueuing(
     async def fake_exists(engine: object, university_id: str) -> bool:
         return False
 
-    def fake_delay(university_id: str) -> SimpleNamespace:
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
         raise AssertionError("must not enqueue for an unknown university")
 
+    async def fake_acquire(redis: object, university_id: str, task_id: str) -> bool:
+        raise AssertionError("must not touch the lock for an unknown university")
+
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
-    monkeypatch.setattr("app.api.routes.universities.scrape_university.delay", fake_delay)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
 
     with TestClient(app) as client:
         response = client.post("/universities/uni-missing/scrape")

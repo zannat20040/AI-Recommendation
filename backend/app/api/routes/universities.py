@@ -1,7 +1,10 @@
+from uuid import uuid4
+
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.services import link_discovery as link_discovery_service
+from app.services import scrape_lock
 from app.services import universities as universities_service
 from app.services import whitelist as whitelist_service
 from app.services.link_discovery import (
@@ -116,15 +119,31 @@ async def remove_whitelist_url(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueResponse:
-    """Enqueue the scrape_university Celery task; the task id is returned immediately."""
-    if not await universities_service.university_exists(
-        request.app.state.clients.engine, university_id
-    ):
+    """Enqueue the scrape_university Celery task; the task id is returned immediately.
+
+    At most one scrape per university runs at a time: the Redis lock is taken
+    before enqueueing (so there is no race window) and the worker releases it
+    when the task finishes or fails.
+    """
+    clients = request.app.state.clients
+    if not await universities_service.university_exists(clients.engine, university_id):
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
         )
-    result = scrape_university.delay(university_id)
-    return ScrapeEnqueueResponse(task_id=result.id, master_university_id=university_id)
+
+    task_id = uuid4().hex
+    if not await scrape_lock.acquire(clients.redis, university_id, task_id):
+        in_flight = await scrape_lock.holder(clients.redis, university_id)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"a scrape for {university_id!r} is already running (task {in_flight})",
+        )
+    try:
+        scrape_university.apply_async(args=[university_id], task_id=task_id)
+    except Exception:
+        await scrape_lock.release(clients.redis, university_id, task_id)
+        raise
+    return ScrapeEnqueueResponse(task_id=task_id, master_university_id=university_id)
 
 
 @router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)
