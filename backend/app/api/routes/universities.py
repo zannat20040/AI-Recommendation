@@ -26,7 +26,15 @@ class WhitelistRequest(BaseModel):
 
 class DiscoverLinksRequest(BaseModel):
     url: str = Field(min_length=1, description="Site (or section) URL to map for links")
-    limit: int = Field(default=100, ge=1, le=5000)
+    limit: int = Field(
+        default=100,
+        ge=1,
+        le=5000,
+        description=(
+            "Maximum links in the response, applied after merging and deduplicating "
+            "all map results (each map request oversamples to compensate for dedup)"
+        ),
+    )
     search: str | None = Field(
         default=None,
         description=(

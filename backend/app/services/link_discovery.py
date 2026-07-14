@@ -19,6 +19,10 @@ from app.services.urls import normalize_url
 
 FIRECRAWL_TIMEOUT_SECONDS = 30.0
 MAX_SEARCH_KEYWORDS = 5
+# limit caps the final merged list, not the per-request fetch: each map
+# request oversamples so dedup losses don't leave the response under-filled
+FETCH_OVERSAMPLE_FACTOR = 2
+FIRECRAWL_MAX_LIMIT = 5000
 
 
 class LinkDiscoveryNotConfiguredError(Exception):
@@ -96,21 +100,27 @@ async def discover_links(
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
 
+    fetch_limit = min(limit * FETCH_OVERSAMPLE_FACTOR, FIRECRAWL_MAX_LIMIT)
     keywords = parse_search_keywords(search)
     if keywords:
         # one map request per keyword, concurrently; merged in keyword order
         # and deduplicated on normalized form by the loop below
         per_keyword = await asyncio.gather(
-            *(fetch_site_links(settings, site_url, limit, search=keyword) for keyword in keywords)
+            *(
+                fetch_site_links(settings, site_url, fetch_limit, search=keyword)
+                for keyword in keywords
+            )
         )
         links = [link for batch in per_keyword for link in batch]
     else:
-        links = await fetch_site_links(settings, site_url, limit)
+        links = await fetch_site_links(settings, site_url, fetch_limit)
     whitelisted = await whitelist.get_normalized_whitelist(engine, master_university_id)
 
     discovered: list[DiscoveredLink] = []
     seen: set[str] = set()
     for link in links:
+        if len(discovered) == limit:
+            break
         normalized = normalize_url(link)
         if normalized in seen:
             continue

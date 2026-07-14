@@ -131,11 +131,12 @@ def test_discover_links_returns_non_empty_link_tree(
     assert by_normalized["www.ox.ac.uk/news-and-events"]["suggested_data_type"] is None
     assert sum(link["already_whitelisted"] for link in links) == 1
 
-    # what actually went over the wire to Firecrawl
+    # what actually went over the wire to Firecrawl — the fetch oversamples
+    # (2x the requested limit) so dedup can't under-fill the response
     (request,) = firecrawl_recorder["requests"]
     assert request["url"] == "https://api.firecrawl.dev/v1/map"
     assert request["authorization"] == "Bearer test-key"
-    assert request["body"] == {"url": "https://www.ox.ac.uk", "limit": 100}
+    assert request["body"] == {"url": "https://www.ox.ac.uk", "limit": 200}
 
 
 def test_discover_links_multi_keyword_search_merges_and_dedupes(
@@ -150,10 +151,11 @@ def test_discover_links_multi_keyword_search_merges_and_dedupes(
     assert response.status_code == 200, response.text
     links = response.json()["links"]
 
-    # one Firecrawl map request per keyword, each carrying its search term
+    # one oversampled Firecrawl map request per keyword, each carrying its
+    # search term
     assert [request["body"] for request in firecrawl_recorder["requests"]] == [
-        {"url": "https://www.ox.ac.uk", "limit": 50, "search": "fees"},
-        {"url": "https://www.ox.ac.uk", "limit": 50, "search": "accommodation"},
+        {"url": "https://www.ox.ac.uk", "limit": 100, "search": "fees"},
+        {"url": "https://www.ox.ac.uk", "limit": 100, "search": "accommodation"},
     ]
 
     # 4 recorded links across the two keywords; /admissions appears in both
@@ -167,3 +169,25 @@ def test_discover_links_multi_keyword_search_merges_and_dedupes(
     fees = by_normalized["www.ox.ac.uk/admissions/undergraduate/fees-and-funding"]
     assert fees["suggested_data_type"] == "tuition_fees"
     assert by_normalized["www.ox.ac.uk/students/accommodation"]["already_whitelisted"] is True
+
+
+def test_discover_links_limit_caps_the_merged_deduped_list(
+    firecrawl_recorder: dict[str, Any], fake_postgres: None
+) -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-oxford/discover-links",
+            json={"url": "https://www.ox.ac.uk", "limit": 2, "search": "fees, accommodation"},
+        )
+
+    assert response.status_code == 200, response.text
+    links = response.json()["links"]
+
+    # each keyword was fetched with an oversampled limit (2 * 2 = 4) ...
+    assert [request["body"]["limit"] for request in firecrawl_recorder["requests"]] == [4, 4]
+    # ... 3 unique links survive the merge, but the response is capped at 2,
+    # keeping merge order (keyword order, then Firecrawl order)
+    assert [link["normalized_url"] for link in links] == [
+        "www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
+        "www.ox.ac.uk/admissions",
+    ]
