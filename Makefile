@@ -1,4 +1,4 @@
-.PHONY: dev test migrate lint
+.PHONY: dev test migrate lint worker
 
 dev:
 	docker compose up -d
@@ -15,3 +15,6 @@ migrate:
 
 lint:
 	cd backend && black --check . && ruff check .
+
+worker:
+	cd backend && celery -A app.worker.celery_app worker --loglevel=info

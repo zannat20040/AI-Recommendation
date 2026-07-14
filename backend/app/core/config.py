@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     pinecone_alumni_index: str = "alumni"
     firecrawl_api_key: str = ""
     firecrawl_base_url: str = "https://api.firecrawl.dev"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-opus-4-8"
+    pinecone_embed_model: str = "multilingual-e5-large"
 
 
 @lru_cache

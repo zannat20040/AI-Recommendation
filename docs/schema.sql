@@ -73,6 +73,19 @@ CREATE TABLE university_chunks (
 );
 
 -- ─────────────────────────────────────────────
+-- Staged metadata deltas from scrape runs
+-- The scrape task NEVER updates university_metadata directly; it writes a
+-- delta here and the Sprint 3 cutover action applies it to the live row.
+-- ─────────────────────────────────────────────
+CREATE TABLE university_metadata_staging (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    proposed_changes      JSONB NOT NULL,   -- {field: {"current": ..., "proposed": ...}} from the delta-check LLM
+    model_used            VARCHAR(100),     -- LLM model id that produced the delta
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
 -- Alumni success records
 -- ─────────────────────────────────────────────
 CREATE TABLE alumni_profiles (

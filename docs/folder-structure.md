@@ -14,6 +14,7 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   ├── .env.example          # copy to backend/.env
 │   ├── app/
 │   │   ├── main.py           # FastAPI app factory + lifespan
+│   │   ├── worker.py         # Celery app + task entrypoints (thin wrappers over services)
 │   │   ├── core/             # config (pydantic-settings), shared clients (PG/Redis/Pinecone)
 │   │   ├── services/         # business logic (no FastAPI imports except models)
 │   │   └── api/routes/       # routers, one module per resource
