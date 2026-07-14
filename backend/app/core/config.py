@@ -1,0 +1,20 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    database_url: str = "postgresql+asyncpg://ai_recom:ai_recom@localhost:5432/ai_recom"
+    redis_url: str = "redis://localhost:6379/0"
+    mongo_url: str = "mongodb://localhost:27017"
+    mongo_db: str = "ai_recom_logs"
+    pinecone_api_key: str = ""
+    pinecone_university_index: str = "university"
+    pinecone_alumni_index: str = "alumni"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
