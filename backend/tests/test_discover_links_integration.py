@@ -159,11 +159,13 @@ def test_discover_links_multi_keyword_search_merges_and_dedupes(
     ]
 
     # 4 recorded links across the two keywords; /admissions appears in both
-    # (once with a trailing slash) and must come back exactly once
+    # (once with a trailing slash) and must come back exactly once. Order is
+    # round-robin across keywords: fees[0], accommodation[0], fees[1] —
+    # accommodation's second link is the duplicate, so it drops out
     assert [link["normalized_url"] for link in links] == [
         "www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
-        "www.ox.ac.uk/admissions",
         "www.ox.ac.uk/students/accommodation",
+        "www.ox.ac.uk/admissions",
     ]
     by_normalized = {link["normalized_url"]: link for link in links}
     fees = by_normalized["www.ox.ac.uk/admissions/undergraduate/fees-and-funding"]
@@ -185,9 +187,10 @@ def test_discover_links_limit_caps_the_merged_deduped_list(
 
     # each keyword was fetched with an oversampled limit (2 * 2 = 4) ...
     assert [request["body"]["limit"] for request in firecrawl_recorder["requests"]] == [4, 4]
-    # ... 3 unique links survive the merge, but the response is capped at 2,
-    # keeping merge order (keyword order, then Firecrawl order)
+    # ... 3 unique links survive the merge, but the response is capped at 2 —
+    # and round-robin interleaving means each keyword lands one link instead
+    # of the first keyword taking both slots
     assert [link["normalized_url"] for link in links] == [
         "www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
-        "www.ox.ac.uk/admissions",
+        "www.ox.ac.uk/students/accommodation",
     ]

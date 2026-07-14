@@ -7,6 +7,7 @@ its normalized form is already whitelisted for the university.
 """
 
 import asyncio
+from collections import deque
 
 import httpx
 from pydantic import BaseModel
@@ -64,6 +65,30 @@ def parse_search_keywords(search: str | None) -> list[str]:
     return keywords
 
 
+def merge_round_robin(batches: list[list[str]]) -> list[str]:
+    """Interleave per-keyword link batches fairly, deduplicating as it goes.
+
+    Each cycle takes one not-yet-seen link (by normalized form) from every
+    batch, so no keyword can crowd out the others before the limit cap.
+    A batch that runs out of fresh links drops out of the rotation and its
+    remaining share of the final list is redistributed to the batches that
+    still have results.
+    """
+    seen: set[str] = set()
+    merged: list[str] = []
+    rotation = deque(iter(batch) for batch in batches)
+    while rotation:
+        links = rotation.popleft()
+        for link in links:
+            normalized = normalize_url(link)
+            if normalized not in seen:
+                seen.add(normalized)
+                merged.append(link)
+                rotation.append(links)  # still has fresh links: stay in rotation
+                break
+    return merged
+
+
 async def fetch_site_links(
     settings: Settings, site_url: str, limit: int, search: str | None = None
 ) -> list[str]:
@@ -103,15 +128,15 @@ async def discover_links(
     fetch_limit = min(limit * FETCH_OVERSAMPLE_FACTOR, FIRECRAWL_MAX_LIMIT)
     keywords = parse_search_keywords(search)
     if keywords:
-        # one map request per keyword, concurrently; merged in keyword order
-        # and deduplicated on normalized form by the loop below
+        # one map request per keyword, concurrently; interleaved round-robin
+        # so every keyword gets a fair share of the capped response
         per_keyword = await asyncio.gather(
             *(
                 fetch_site_links(settings, site_url, fetch_limit, search=keyword)
                 for keyword in keywords
             )
         )
-        links = [link for batch in per_keyword for link in batch]
+        links = merge_round_robin(per_keyword)
     else:
         links = await fetch_site_links(settings, site_url, fetch_limit)
     whitelisted = await whitelist.get_normalized_whitelist(engine, master_university_id)

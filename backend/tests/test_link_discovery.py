@@ -3,7 +3,53 @@ import asyncio
 import pytest
 
 from app.core.config import Settings
-from app.services.link_discovery import discover_links, parse_search_keywords
+from app.services.link_discovery import (
+    discover_links,
+    merge_round_robin,
+    parse_search_keywords,
+)
+
+
+def test_merge_round_robin_interleaves_batches_evenly() -> None:
+    batches = [
+        ["https://x.com/a1", "https://x.com/a2"],
+        ["https://x.com/b1", "https://x.com/b2"],
+        ["https://x.com/c1", "https://x.com/c2"],
+    ]
+    assert merge_round_robin(batches) == [
+        "https://x.com/a1",
+        "https://x.com/b1",
+        "https://x.com/c1",
+        "https://x.com/a2",
+        "https://x.com/b2",
+        "https://x.com/c2",
+    ]
+
+
+def test_merge_round_robin_redistributes_after_early_exhaustion() -> None:
+    batches = [
+        ["https://x.com/a1"],
+        ["https://x.com/b1", "https://x.com/b2", "https://x.com/b3"],
+    ]
+    assert merge_round_robin(batches) == [
+        "https://x.com/a1",
+        "https://x.com/b1",
+        "https://x.com/b2",
+        "https://x.com/b3",
+    ]
+
+
+def test_merge_round_robin_skips_cross_batch_duplicates_without_losing_turns() -> None:
+    batches = [
+        ["https://x.com/shared", "https://x.com/a2"],
+        ["http://x.com/shared/", "https://x.com/b2"],  # variant of an already-taken link
+    ]
+    # batch 2's duplicate is skipped and its turn goes to its next fresh link
+    assert merge_round_robin(batches) == [
+        "https://x.com/shared",
+        "https://x.com/b2",
+        "https://x.com/a2",
+    ]
 
 
 def test_parse_search_keywords_splits_and_trims() -> None:
@@ -108,4 +154,54 @@ def test_discover_links_oversamples_fetch_and_caps_final_list(
     assert [link.normalized_url for link in links] == [
         "x.ac.uk/tuition-fees",
         "x.ac.uk/accommodation",
+    ]
+
+
+def test_discover_links_redistributes_slots_when_a_keyword_runs_dry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    per_keyword = {
+        "fees": ["https://x.ac.uk/fees"],
+        "housing": [
+            "https://x.ac.uk/housing/halls",
+            "https://x.ac.uk/housing/private",
+            "https://x.ac.uk/housing/costs",
+            "https://x.ac.uk/housing/faq",
+        ],
+    }
+
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_fetch(
+        settings: Settings, site_url: str, limit: int, search: str | None = None
+    ) -> list[str]:
+        assert search is not None
+        return per_keyword[search]
+
+    async def fake_whitelisted(engine: object, university_id: str) -> set[str]:
+        return set()
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
+    monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+
+    links = asyncio.run(
+        discover_links(
+            None,  # type: ignore[arg-type]
+            Settings(),
+            "uni-x",
+            "https://x.ac.uk",
+            limit=4,
+            search="fees, housing",
+        )
+    )
+
+    # "fees" has one result; its unused slots go to "housing" and the
+    # response still fills the requested limit of 4
+    assert [link.normalized_url for link in links] == [
+        "x.ac.uk/fees",
+        "x.ac.uk/housing/halls",
+        "x.ac.uk/housing/private",
+        "x.ac.uk/housing/costs",
     ]
