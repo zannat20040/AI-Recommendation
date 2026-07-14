@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.services import link_discovery as link_discovery_service
 from app.services import universities as universities_service
@@ -27,6 +27,22 @@ class WhitelistRequest(BaseModel):
 class DiscoverLinksRequest(BaseModel):
     url: str = Field(min_length=1, description="Site (or section) URL to map for links")
     limit: int = Field(default=100, ge=1, le=5000)
+    search: str | None = Field(
+        default=None,
+        description=(
+            "Comma-separated keywords (max "
+            f"{link_discovery_service.MAX_SEARCH_KEYWORDS}); one Firecrawl map search "
+            "runs per keyword and the results are merged and deduplicated"
+        ),
+    )
+
+    @field_validator("search")
+    @classmethod
+    def _validate_search(cls, value: str | None) -> str | None:
+        link_discovery_service.parse_search_keywords(
+            value
+        )  # raises ValueError with a clear message
+        return value
 
 
 class DiscoverLinksResponse(BaseModel):
@@ -70,6 +86,7 @@ async def discover_links(
             university_id,
             payload.url,
             payload.limit,
+            payload.search,
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

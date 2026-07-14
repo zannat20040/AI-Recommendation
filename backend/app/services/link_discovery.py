@@ -6,6 +6,8 @@ carries a suggested data_type (regex rules, see data_tagging.py) and whether
 its normalized form is already whitelisted for the university.
 """
 
+import asyncio
+
 import httpx
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -16,6 +18,7 @@ from app.services.data_tagging import suggest_data_type
 from app.services.urls import normalize_url
 
 FIRECRAWL_TIMEOUT_SECONDS = 30.0
+MAX_SEARCH_KEYWORDS = 5
 
 
 class LinkDiscoveryNotConfiguredError(Exception):
@@ -34,14 +37,42 @@ class DiscoveredLink(BaseModel):
     already_whitelisted: bool
 
 
-async def fetch_site_links(settings: Settings, site_url: str, limit: int) -> list[str]:
+def parse_search_keywords(search: str | None) -> list[str]:
+    """Split a comma-separated search string into clean, unique keywords.
+
+    Raises ValueError if more than MAX_SEARCH_KEYWORDS remain after trimming
+    whitespace, dropping empty segments, and deduplicating case-insensitively.
+    """
+    if not search:
+        return []
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for raw in search.split(","):
+        keyword = raw.strip()
+        if keyword and keyword.lower() not in seen:
+            seen.add(keyword.lower())
+            keywords.append(keyword)
+    if len(keywords) > MAX_SEARCH_KEYWORDS:
+        raise ValueError(
+            f"search accepts at most {MAX_SEARCH_KEYWORDS} comma-separated keywords, "
+            f"got {len(keywords)}"
+        )
+    return keywords
+
+
+async def fetch_site_links(
+    settings: Settings, site_url: str, limit: int, search: str | None = None
+) -> list[str]:
     if not settings.firecrawl_api_key:
         raise LinkDiscoveryNotConfiguredError()
+    payload: dict[str, str | int] = {"url": site_url, "limit": limit}
+    if search is not None:
+        payload["search"] = search
     try:
         async with httpx.AsyncClient(timeout=FIRECRAWL_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 f"{settings.firecrawl_base_url}/v1/map",
-                json={"url": site_url, "limit": limit},
+                json=payload,
                 headers={"Authorization": f"Bearer {settings.firecrawl_api_key}"},
             )
             response.raise_for_status()
@@ -60,11 +91,21 @@ async def discover_links(
     master_university_id: str,
     site_url: str,
     limit: int,
+    search: str | None = None,
 ) -> list[DiscoveredLink]:
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
 
-    links = await fetch_site_links(settings, site_url, limit)
+    keywords = parse_search_keywords(search)
+    if keywords:
+        # one map request per keyword, concurrently; merged in keyword order
+        # and deduplicated on normalized form by the loop below
+        per_keyword = await asyncio.gather(
+            *(fetch_site_links(settings, site_url, limit, search=keyword) for keyword in keywords)
+        )
+        links = [link for batch in per_keyword for link in batch]
+    else:
+        links = await fetch_site_links(settings, site_url, limit)
     whitelisted = await whitelist.get_normalized_whitelist(engine, master_university_id)
 
     discovered: list[DiscoveredLink] = []

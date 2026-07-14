@@ -3,7 +3,39 @@ import asyncio
 import pytest
 
 from app.core.config import Settings
-from app.services.link_discovery import discover_links
+from app.services.link_discovery import discover_links, parse_search_keywords
+
+
+def test_parse_search_keywords_splits_and_trims() -> None:
+    assert parse_search_keywords("fees, accommodation , admissions") == [
+        "fees",
+        "accommodation",
+        "admissions",
+    ]
+
+
+def test_parse_search_keywords_handles_empty_input() -> None:
+    assert parse_search_keywords(None) == []
+    assert parse_search_keywords("") == []
+    assert parse_search_keywords(" , ,, ") == []
+
+
+def test_parse_search_keywords_dedupes_case_insensitively() -> None:
+    assert parse_search_keywords("Fees, fees, FEES, housing") == ["Fees", "housing"]
+
+
+def test_parse_search_keywords_allows_exactly_five() -> None:
+    assert len(parse_search_keywords("a, b, c, d, e")) == 5
+
+
+def test_parse_search_keywords_rejects_more_than_five() -> None:
+    with pytest.raises(ValueError, match="at most 5 comma-separated keywords, got 6"):
+        parse_search_keywords("a, b, c, d, e, f")
+
+
+def test_parse_search_keywords_counts_after_cleanup_not_raw_segments() -> None:
+    # 7 raw segments, but blanks and duplicates collapse to 5 -> allowed
+    assert parse_search_keywords("a,, b, B, c, d, e") == ["a", "b", "c", "d", "e"]
 
 
 def test_discover_links_tags_dedupes_and_flags_whitelisted(

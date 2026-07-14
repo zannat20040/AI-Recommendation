@@ -139,6 +139,20 @@ def test_discover_links_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatc
     assert links[1]["already_whitelisted"] is True
 
 
+def test_discover_links_rejects_more_than_five_keywords() -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/discover-links",
+            json={
+                "url": "https://x.ac.uk",
+                "search": "fees, apply, housing, visa, intake, ranking",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "at most 5 comma-separated keywords, got 6" in response.text
+
+
 def test_discover_links_unconfigured_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
         raise LinkDiscoveryNotConfiguredError()

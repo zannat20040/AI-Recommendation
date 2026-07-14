@@ -41,15 +41,40 @@ RECORDED_MAP_RESPONSE: dict[str, Any] = {
 }
 
 
+# Recorded per-keyword /v1/map responses for search-guided maps. The
+# admissions page appears in both (once with a trailing slash) to prove
+# cross-keyword dedup.
+RECORDED_SEARCH_RESPONSES: dict[str, list[str]] = {
+    "fees": [
+        "https://www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
+        "https://www.ox.ac.uk/admissions",
+    ],
+    "accommodation": [
+        "https://www.ox.ac.uk/students/accommodation",
+        "https://www.ox.ac.uk/admissions/",
+    ],
+}
+
+
 @pytest.fixture()
 def firecrawl_recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    """Serve the recorded Firecrawl response and capture the outgoing request."""
-    captured: dict[str, Any] = {}
+    """Serve recorded Firecrawl responses and capture every outgoing request."""
+    captured: dict[str, Any] = {"requests": []}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["url"] = str(request.url)
-        captured["authorization"] = request.headers.get("authorization")
-        captured["body"] = json.loads(request.content)
+        body = json.loads(request.content)
+        captured["requests"].append(
+            {
+                "url": str(request.url),
+                "authorization": request.headers.get("authorization"),
+                "body": body,
+            }
+        )
+        search = body.get("search")
+        if search is not None:
+            return httpx.Response(
+                200, json={"success": True, "links": RECORDED_SEARCH_RESPONSES[search]}
+            )
         return httpx.Response(200, json=RECORDED_MAP_RESPONSE)
 
     transport = httpx.MockTransport(handler)
@@ -107,6 +132,38 @@ def test_discover_links_returns_non_empty_link_tree(
     assert sum(link["already_whitelisted"] for link in links) == 1
 
     # what actually went over the wire to Firecrawl
-    assert firecrawl_recorder["url"] == "https://api.firecrawl.dev/v1/map"
-    assert firecrawl_recorder["authorization"] == "Bearer test-key"
-    assert firecrawl_recorder["body"] == {"url": "https://www.ox.ac.uk", "limit": 100}
+    (request,) = firecrawl_recorder["requests"]
+    assert request["url"] == "https://api.firecrawl.dev/v1/map"
+    assert request["authorization"] == "Bearer test-key"
+    assert request["body"] == {"url": "https://www.ox.ac.uk", "limit": 100}
+
+
+def test_discover_links_multi_keyword_search_merges_and_dedupes(
+    firecrawl_recorder: dict[str, Any], fake_postgres: None
+) -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-oxford/discover-links",
+            json={"url": "https://www.ox.ac.uk", "limit": 50, "search": "fees, accommodation"},
+        )
+
+    assert response.status_code == 200, response.text
+    links = response.json()["links"]
+
+    # one Firecrawl map request per keyword, each carrying its search term
+    assert [request["body"] for request in firecrawl_recorder["requests"]] == [
+        {"url": "https://www.ox.ac.uk", "limit": 50, "search": "fees"},
+        {"url": "https://www.ox.ac.uk", "limit": 50, "search": "accommodation"},
+    ]
+
+    # 4 recorded links across the two keywords; /admissions appears in both
+    # (once with a trailing slash) and must come back exactly once
+    assert [link["normalized_url"] for link in links] == [
+        "www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
+        "www.ox.ac.uk/admissions",
+        "www.ox.ac.uk/students/accommodation",
+    ]
+    by_normalized = {link["normalized_url"]: link for link in links}
+    fees = by_normalized["www.ox.ac.uk/admissions/undergraduate/fees-and-funding"]
+    assert fees["suggested_data_type"] == "tuition_fees"
+    assert by_normalized["www.ox.ac.uk/students/accommodation"]["already_whitelisted"] is True
