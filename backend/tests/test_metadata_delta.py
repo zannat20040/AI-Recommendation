@@ -1,12 +1,9 @@
 import asyncio
 from typing import Any
 
-import pytest
+from pydantic import BaseModel
 
-from app.core.config import Settings
 from app.services.metadata_delta import (
-    DeltaCheckError,
-    DeltaCheckNotConfiguredError,
     ExtractedUniversityMetadata,
     compute_metadata_delta,
     extract_metadata,
@@ -49,61 +46,27 @@ def test_delta_never_proposes_nulling_a_live_value() -> None:
     assert "min_ielts_required" not in delta
 
 
-class _FakeParsedResponse:
-    def __init__(self, parsed_output: Any, stop_reason: str = "end_turn") -> None:
-        self.parsed_output = parsed_output
-        self.stop_reason = stop_reason
+class _FakeLLM:
+    model = "fake-model"
+
+    def __init__(self, result: ExtractedUniversityMetadata) -> None:
+        self._result = result
+        self.captured: dict[str, Any] = {}
+
+    async def generate_structured(
+        self, *, system: str, user: str, schema: type[BaseModel]
+    ) -> BaseModel:
+        self.captured = {"system": system, "user": user, "schema": schema}
+        return self._result
 
 
-class _FakeMessages:
-    def __init__(self, response: _FakeParsedResponse, captured: dict[str, Any]) -> None:
-        self._response = response
-        self._captured = captured
+def test_extract_metadata_requests_schema_validated_output() -> None:
+    llm = _FakeLLM(ExtractedUniversityMetadata(min_ielts_required=6.5))
 
-    async def parse(self, **kwargs: Any) -> _FakeParsedResponse:
-        self._captured.update(kwargs)
-        return self._response
-
-
-class _FakeAnthropic:
-    response: _FakeParsedResponse
-    captured: dict[str, Any] = {}
-
-    def __init__(self, api_key: str) -> None:
-        self.messages = _FakeMessages(type(self).response, type(self).captured)
-
-
-def _settings() -> Settings:
-    return Settings(anthropic_api_key="test-key", anthropic_model="claude-opus-4-8")
-
-
-def test_extract_metadata_parses_structured_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    _FakeAnthropic.response = _FakeParsedResponse(
-        ExtractedUniversityMetadata(min_ielts_required=6.5)
-    )
-    _FakeAnthropic.captured = {}
-    monkeypatch.setattr("app.services.metadata_delta.AsyncAnthropic", _FakeAnthropic)
-
-    extracted = asyncio.run(extract_metadata(_settings(), CURRENT, "IELTS 6.5 required."))
+    extracted = asyncio.run(extract_metadata(llm, CURRENT, "IELTS 6.5 required."))
 
     assert extracted.min_ielts_required == 6.5
-    captured = _FakeAnthropic.captured
-    assert captured["model"] == "claude-opus-4-8"
-    assert captured["thinking"] == {"type": "adaptive"}
-    assert captured["output_format"] is ExtractedUniversityMetadata
-    assert "IELTS 6.5 required." in captured["messages"][0]["content"]
-    assert "Current stored metadata" in captured["messages"][0]["content"]
-
-
-def test_extract_metadata_requires_api_key() -> None:
-    with pytest.raises(DeltaCheckNotConfiguredError):
-        asyncio.run(extract_metadata(Settings(anthropic_api_key=""), CURRENT, "content"))
-
-
-def test_extract_metadata_raises_on_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    _FakeAnthropic.response = _FakeParsedResponse(None, stop_reason="refusal")
-    _FakeAnthropic.captured = {}
-    monkeypatch.setattr("app.services.metadata_delta.AsyncAnthropic", _FakeAnthropic)
-
-    with pytest.raises(DeltaCheckError, match="refusal"):
-        asyncio.run(extract_metadata(_settings(), CURRENT, "content"))
+    assert llm.captured["schema"] is ExtractedUniversityMetadata
+    assert "IELTS 6.5 required." in llm.captured["user"]
+    assert "Current stored metadata" in llm.captured["user"]
+    assert "Never guess" in llm.captured["system"]

@@ -26,6 +26,7 @@ from app.core.config import Settings
 from app.services import metadata_delta, universities
 from app.services.chunking import chunk_markdown
 from app.services.data_tagging import suggest_data_type
+from app.services.llm import get_structured_llm
 
 FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
 
@@ -229,12 +230,11 @@ async def run_scrape(
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
 
     combined_content = "\n\n".join(markdowns)
-    extracted = await metadata_delta.extract_metadata(settings, current, combined_content)
+    llm = get_structured_llm(settings)
+    extracted = await metadata_delta.extract_metadata(llm, current, combined_content)
     delta = metadata_delta.compute_metadata_delta(current, extracted)
     staged_delta_id = (
-        await metadata_delta.store_staged_delta(
-            engine, master_university_id, delta, settings.anthropic_model
-        )
+        await metadata_delta.store_staged_delta(engine, master_university_id, delta, llm.model)
         if delta
         else None
     )

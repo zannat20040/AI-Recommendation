@@ -6,8 +6,17 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
+from app.services.llm import StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import ScrapeReport, StagedChunk, run_scrape
+
+
+class _FakeLLM:
+    model = "fake-model"
+
+    async def generate_structured(self, **kwargs: Any) -> Any:
+        raise AssertionError("run_scrape must go through metadata_delta.extract_metadata")
+
 
 CURRENT = {"min_ielts_required": 6.0, "average_tuition_fee_annual_gbp": 14000}
 
@@ -53,16 +62,21 @@ def _patch_pipeline(
     async def fake_orphan(engine: object, chunk_ids: list[int]) -> None:
         calls["orphaned"] = chunk_ids
 
+    def fake_get_llm(settings: Settings) -> StructuredLLM:
+        return _FakeLLM()
+
     async def fake_extract(
-        settings: Settings, current: dict[str, Any], content: str
+        llm: StructuredLLM, current: dict[str, Any], content: str
     ) -> ExtractedUniversityMetadata:
         calls["extract_content"] = content
+        calls["extract_llm"] = llm
         return extracted or ExtractedUniversityMetadata()
 
     async def fake_store(
         engine: object, university_id: str, delta: dict[str, Any], model_used: str
     ) -> int:
         calls["staged_delta"] = delta
+        calls["model_used"] = model_used
         return 42
 
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
@@ -71,6 +85,7 @@ def _patch_pipeline(
     monkeypatch.setattr("app.services.scraping.insert_staging_chunks", fake_insert)
     monkeypatch.setattr("app.services.scraping.upsert_chunk_embeddings", fake_upsert)
     monkeypatch.setattr("app.services.scraping.mark_chunks_orphaned", fake_orphan)
+    monkeypatch.setattr("app.services.scraping.get_structured_llm", fake_get_llm)
     monkeypatch.setattr("app.services.metadata_delta.extract_metadata", fake_extract)
     monkeypatch.setattr("app.services.metadata_delta.store_staged_delta", fake_store)
     return calls
@@ -99,6 +114,9 @@ def test_run_scrape_stages_chunks_and_delta(monkeypatch: pytest.MonkeyPatch) -> 
     assert calls["staged_delta"] == {
         "average_tuition_fee_annual_gbp": {"current": 14000, "proposed": 15000}
     }
+    # model_used records the provider-selected model, not a hardcoded setting
+    assert calls["model_used"] == "fake-model"
+    assert isinstance(calls["extract_llm"], _FakeLLM)
     # both scraped pages feed the delta-check call
     assert "15,000 GBP" in calls["extract_content"]
     assert "6,000 GBP" in calls["extract_content"]

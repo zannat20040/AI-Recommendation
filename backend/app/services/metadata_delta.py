@@ -9,23 +9,13 @@ applying the delta is the Sprint 3 cutover action.
 import json
 from typing import Any
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.core.config import Settings
+from app.services.llm import StructuredLLM
 
 MAX_DELTA_CHECK_CHARS = 150_000
-
-
-class DeltaCheckNotConfiguredError(Exception):
-    def __init__(self) -> None:
-        super().__init__("ANTHROPIC_API_KEY is not configured")
-
-
-class DeltaCheckError(Exception):
-    pass
 
 
 class ExtractedUniversityMetadata(BaseModel):
@@ -78,32 +68,18 @@ Rules:
 
 
 async def extract_metadata(
-    settings: Settings, current_metadata: dict[str, Any], content: str
+    llm: StructuredLLM, current_metadata: dict[str, Any], content: str
 ) -> ExtractedUniversityMetadata:
-    if not settings.anthropic_api_key:
-        raise DeltaCheckNotConfiguredError()
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
-    response = await client.messages.parse(
-        model=settings.anthropic_model,
-        max_tokens=16000,
-        thinking={"type": "adaptive"},
+    return await llm.generate_structured(
         system=EXTRACTION_SYSTEM_PROMPT,
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    "Current stored metadata (context only):\n"
-                    f"{json.dumps(current_metadata, default=str)}\n\n"
-                    "Scraped website content:\n"
-                    f"{content[:MAX_DELTA_CHECK_CHARS]}"
-                ),
-            }
-        ],
-        output_format=ExtractedUniversityMetadata,
+        user=(
+            "Current stored metadata (context only):\n"
+            f"{json.dumps(current_metadata, default=str)}\n\n"
+            "Scraped website content:\n"
+            f"{content[:MAX_DELTA_CHECK_CHARS]}"
+        ),
+        schema=ExtractedUniversityMetadata,
     )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
-        raise DeltaCheckError(f"delta-check produced no parsed output ({response.stop_reason})")
-    return response.parsed_output
 
 
 def compute_metadata_delta(

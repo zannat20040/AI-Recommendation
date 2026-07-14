@@ -1,6 +1,6 @@
 """Smoke test: scrape pipeline SQL against real Postgres.
 
-Firecrawl, Pinecone, and Anthropic are mocked; every database write is real.
+Firecrawl, Pinecone, and the delta-check LLM are mocked; every database write is real.
 Proves the non-negotiables: new chunks land with status='staging', a
 pre-existing live 'scraped' chunk is byte-for-byte untouched, and the metadata
 delta goes to university_metadata_staging while the live university_metadata
@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings, get_settings
+from app.services.llm import StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import run_scrape
 
@@ -73,14 +74,24 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         async def fake_upsert(settings: Settings, university_id: str, chunks: list) -> None:
             return None
 
+        class _FakeLLM:
+            model = "fake-model"
+
+            async def generate_structured(self, **kwargs: Any) -> Any:
+                raise AssertionError("extract_metadata is patched; the LLM is never called")
+
+        def fake_get_llm(settings: Settings) -> StructuredLLM:
+            return _FakeLLM()
+
         async def fake_extract(
-            settings: Settings, current: dict[str, Any], content: str
+            llm: StructuredLLM, current: dict[str, Any], content: str
         ) -> ExtractedUniversityMetadata:
             assert FEES_PAGE in content
             return ExtractedUniversityMetadata(average_tuition_fee_annual_gbp=15000)
 
         monkeypatch.setattr("app.services.scraping.fetch_page_markdown", fake_fetch)
         monkeypatch.setattr("app.services.scraping.upsert_chunk_embeddings", fake_upsert)
+        monkeypatch.setattr("app.services.scraping.get_structured_llm", fake_get_llm)
         monkeypatch.setattr("app.services.metadata_delta.extract_metadata", fake_extract)
 
         report = await run_scrape(engine, settings, university_id)
