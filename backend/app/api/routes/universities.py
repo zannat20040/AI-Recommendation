@@ -8,6 +8,7 @@ from app.services.link_discovery import (
     DiscoveredLink,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
+    SiteUnreachableOrEmptyError,
 )
 from app.services.universities import (
     UniversityAlreadyExistsError,
@@ -143,6 +144,8 @@ async def discover_links(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except LinkDiscoveryNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except SiteUnreachableOrEmptyError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except LinkDiscoveryError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     return DiscoverLinksResponse(links=links)

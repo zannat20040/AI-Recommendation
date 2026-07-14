@@ -9,6 +9,7 @@ from app.services.link_discovery import (
     DiscoveredLink,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
+    SiteUnreachableOrEmptyError,
 )
 from app.services.universities import (
     UniversityAlreadyExistsError,
@@ -241,6 +242,22 @@ def test_discover_links_unconfigured_returns_503(monkeypatch: pytest.MonkeyPatch
 
     assert response.status_code == 503
     assert "FIRECRAWL_API_KEY" in response.json()["detail"]
+
+
+def test_discover_links_seed_only_site_returns_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
+        raise SiteUnreachableOrEmptyError("https://not-a-real-site-xyz123.com")
+
+    monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/discover-links",
+            json={"url": "https://not-a-real-site-xyz123.com"},
+        )
+
+    assert response.status_code == 422
+    assert "unreachable, empty, or the URL is misspelled" in response.json()["detail"]
 
 
 def test_discover_links_upstream_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:

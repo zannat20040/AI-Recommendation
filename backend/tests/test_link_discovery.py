@@ -4,6 +4,7 @@ import pytest
 
 from app.core.config import Settings
 from app.services.link_discovery import (
+    SiteUnreachableOrEmptyError,
     discover_links,
     merge_round_robin,
     parse_search_keywords,
@@ -119,6 +120,32 @@ def test_discover_links_tags_dedupes_and_flags_whitelisted(
     assert links[1].already_whitelisted is True
     assert links[2].suggested_data_type is None
     assert links[2].already_whitelisted is False
+
+
+@pytest.mark.parametrize(
+    "firecrawl_links",
+    [
+        ["https://not-a-real-site.com"],  # Firecrawl echoes the seed even for dead domains
+        ["http://not-a-real-site.com/"],  # normalized-equal variant of the seed
+        [],  # nothing at all
+    ],
+)
+def test_discover_links_seed_only_result_means_site_unreachable_or_empty(
+    monkeypatch: pytest.MonkeyPatch, firecrawl_links: list[str]
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_fetch(settings: Settings, site_url: str, limit: int) -> list[str]:
+        return firecrawl_links
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
+
+    with pytest.raises(SiteUnreachableOrEmptyError, match="unreachable, empty, or the URL"):
+        asyncio.run(
+            discover_links(None, Settings(), "uni-x", "https://not-a-real-site.com", limit=100)  # type: ignore[arg-type]
+        )
 
 
 def test_discover_links_oversamples_fetch_and_caps_final_list(

@@ -35,6 +35,21 @@ class LinkDiscoveryError(Exception):
     pass
 
 
+class SiteUnreachableOrEmptyError(Exception):
+    """Firecrawl's map found nothing beyond the seed URL itself.
+
+    Firecrawl echoes the submitted URL back even for a domain that does not
+    resolve, so a seed-only (or empty) result means the site is unreachable,
+    has no discoverable links, or the URL is misspelled.
+    """
+
+    def __init__(self, site_url: str) -> None:
+        super().__init__(
+            f"no links found on {site_url!r} beyond the URL itself — the site is "
+            "unreachable, empty, or the URL is misspelled"
+        )
+
+
 class DiscoveredLink(BaseModel):
     url: str
     normalized_url: str
@@ -139,6 +154,11 @@ async def discover_links(
         links = merge_round_robin(per_keyword)
     else:
         links = await fetch_site_links(settings, site_url, fetch_limit)
+
+    normalized_seed = normalize_url(site_url)
+    if all(normalize_url(link) == normalized_seed for link in links):  # true for [] too
+        raise SiteUnreachableOrEmptyError(site_url)
+
     whitelisted = await whitelist.get_normalized_whitelist(engine, master_university_id)
 
     discovered: list[DiscoveredLink] = []
