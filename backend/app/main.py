@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api.routes import health
+from app.api.routes import health, universities
 from app.core.clients import lifespan_clients
 from app.core.config import get_settings
 
@@ -19,3 +19,4 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="ShabujGlobal AI University Recommendation API", lifespan=lifespan)
 app.include_router(health.router)
+app.include_router(universities.router)

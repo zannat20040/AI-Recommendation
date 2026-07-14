@@ -1,0 +1,168 @@
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.link_discovery import (
+    DiscoveredLink,
+    LinkDiscoveryError,
+    LinkDiscoveryNotConfiguredError,
+)
+from app.services.universities import (
+    UniversityAlreadyExistsError,
+    UniversityCreate,
+    UniversityNotFoundError,
+    UniversityRead,
+)
+from app.services.whitelist import WhitelistEntry, WhitelistResult
+
+
+def _read(payload: UniversityCreate, university_id: str) -> UniversityRead:
+    return UniversityRead(
+        **payload.model_dump()
+        | {"master_university_id": university_id, "last_updated": datetime(2026, 7, 14)}
+    )
+
+
+def test_create_university_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_create(engine: object, payload: UniversityCreate) -> UniversityRead:
+        return _read(payload, payload.master_university_id or "uni-generated")
+
+    monkeypatch.setattr("app.services.universities.create_university", fake_create)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities",
+            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["master_university_id"] == "uni-oxford"
+    assert body["university_name"] == "University of Oxford"
+    assert body["min_ielts_required"] == 99.0  # schema default
+
+
+def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_create(engine: object, payload: UniversityCreate) -> UniversityRead:
+        raise UniversityAlreadyExistsError("uni-oxford")
+
+    monkeypatch.setattr("app.services.universities.create_university", fake_create)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities",
+            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+        )
+
+    assert response.status_code == 409
+
+
+def test_create_university_requires_name() -> None:
+    with TestClient(app) as client:
+        response = client.post("/universities", json={"master_university_id": "uni-x"})
+
+    assert response.status_code == 422
+
+
+def test_whitelist_returns_added_and_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_add(engine: object, university_id: str, urls: list[str]) -> WhitelistResult:
+        return WhitelistResult(
+            added=[WhitelistEntry(id=1, url=urls[0], normalized_url="x.com/fees")],
+            skipped_existing=urls[1:],
+        )
+
+    monkeypatch.setattr("app.services.whitelist.add_urls", fake_add)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/whitelist",
+            json={"urls": ["http://x.com/fees/", "https://x.com/fees?ref=nav"]},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["added"] == [{"id": 1, "url": "http://x.com/fees/", "normalized_url": "x.com/fees"}]
+    assert body["skipped_existing"] == ["https://x.com/fees?ref=nav"]
+
+
+def test_whitelist_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_add(engine: object, university_id: str, urls: list[str]) -> WhitelistResult:
+        raise UniversityNotFoundError(university_id)
+
+    monkeypatch.setattr("app.services.whitelist.add_urls", fake_add)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-missing/whitelist", json={"urls": ["https://x.com/fees"]}
+        )
+
+    assert response.status_code == 404
+
+
+def test_whitelist_rejects_empty_url_list() -> None:
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/whitelist", json={"urls": []})
+
+    assert response.status_code == 422
+
+
+def test_discover_links_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
+        return [
+            DiscoveredLink(
+                url="https://x.ac.uk/tuition-fees",
+                normalized_url="x.ac.uk/tuition-fees",
+                suggested_data_type="tuition_fees",
+                already_whitelisted=False,
+            ),
+            DiscoveredLink(
+                url="https://x.ac.uk/accommodation",
+                normalized_url="x.ac.uk/accommodation",
+                suggested_data_type="accommodation",
+                already_whitelisted=True,
+            ),
+        ]
+
+    monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
+        )
+
+    assert response.status_code == 200
+    links = response.json()["links"]
+    assert len(links) == 2
+    assert links[0]["suggested_data_type"] == "tuition_fees"
+    assert links[1]["already_whitelisted"] is True
+
+
+def test_discover_links_unconfigured_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
+        raise LinkDiscoveryNotConfiguredError()
+
+    monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
+        )
+
+    assert response.status_code == 503
+    assert "FIRECRAWL_API_KEY" in response.json()["detail"]
+
+
+def test_discover_links_upstream_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
+        raise LinkDiscoveryError("Firecrawl map request failed: boom")
+
+    monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
+        )
+
+    assert response.status_code == 502

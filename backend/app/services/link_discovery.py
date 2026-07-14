@@ -1,0 +1,85 @@
+"""Link discovery via the Firecrawl map API.
+
+POST /universities/{id}/discover-links returns *candidates* for an admin to
+review — nothing is written to the whitelist here. Each discovered link
+carries a suggested data_type (regex rules, see data_tagging.py) and whether
+its normalized form is already whitelisted for the university.
+"""
+
+import httpx
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services import universities, whitelist
+from app.services.data_tagging import suggest_data_type
+from app.services.urls import normalize_url
+
+FIRECRAWL_TIMEOUT_SECONDS = 30.0
+
+
+class LinkDiscoveryNotConfiguredError(Exception):
+    def __init__(self) -> None:
+        super().__init__("FIRECRAWL_API_KEY is not configured")
+
+
+class LinkDiscoveryError(Exception):
+    pass
+
+
+class DiscoveredLink(BaseModel):
+    url: str
+    normalized_url: str
+    suggested_data_type: str | None
+    already_whitelisted: bool
+
+
+async def fetch_site_links(settings: Settings, site_url: str, limit: int) -> list[str]:
+    if not settings.firecrawl_api_key:
+        raise LinkDiscoveryNotConfiguredError()
+    try:
+        async with httpx.AsyncClient(timeout=FIRECRAWL_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                f"{settings.firecrawl_base_url}/v1/map",
+                json={"url": site_url, "limit": limit},
+                headers={"Authorization": f"Bearer {settings.firecrawl_api_key}"},
+            )
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise LinkDiscoveryError(f"Firecrawl map request failed: {exc}") from exc
+    body = response.json()
+    links = body.get("links")
+    if not isinstance(links, list):
+        raise LinkDiscoveryError("Firecrawl map response has no 'links' array")
+    return [link for link in links if isinstance(link, str)]
+
+
+async def discover_links(
+    engine: AsyncEngine,
+    settings: Settings,
+    master_university_id: str,
+    site_url: str,
+    limit: int,
+) -> list[DiscoveredLink]:
+    if not await universities.university_exists(engine, master_university_id):
+        raise universities.UniversityNotFoundError(master_university_id)
+
+    links = await fetch_site_links(settings, site_url, limit)
+    whitelisted = await whitelist.get_normalized_whitelist(engine, master_university_id)
+
+    discovered: list[DiscoveredLink] = []
+    seen: set[str] = set()
+    for link in links:
+        normalized = normalize_url(link)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        discovered.append(
+            DiscoveredLink(
+                url=link,
+                normalized_url=normalized,
+                suggested_data_type=suggest_data_type(link),
+                already_whitelisted=normalized in whitelisted,
+            )
+        )
+    return discovered

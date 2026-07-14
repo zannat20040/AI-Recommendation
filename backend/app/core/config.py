@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     pinecone_api_key: str = ""
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"
+    firecrawl_api_key: str = ""
+    firecrawl_base_url: str = "https://api.firecrawl.dev"
 
 
 @lru_cache
