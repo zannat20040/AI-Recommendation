@@ -59,10 +59,12 @@ CREATE TABLE university_chunks (
     data_type             VARCHAR(100),           -- tuition_fees | admission_criteria | accommodation | ...
                                                   -- Auto-tagging: regexes below run against the normalized
                                                   -- URL (lowercase host+path, no query params); first match
-                                                  -- wins, no match = NULL (manual tagging later).
+                                                  -- wins, no match = NULL (manual tagging later). Order is
+                                                  -- precedence: specific categories before the generic
+                                                  -- admission_criteria.
                                                   --   tuition_fees        \b(tuition|fees?|costs?)\b
-                                                  --   admission_criteria  \b(admissions?|apply|applications?|requirements?)\b
                                                   --   accommodation       \b(accommodation|housing|residences?|halls?)\b
+                                                  --   admission_criteria  \b(admissions?|criteria|ielts|entry[-_]requirements?)\b
                                                   -- Keep in sync with backend/app/services/data_tagging.py.
     raw_chunked_data      TEXT NOT NULL,
     status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged
