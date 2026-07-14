@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import Settings
 from app.main import app
 
 pytestmark = pytest.mark.smoke
@@ -62,3 +63,31 @@ def test_create_university_and_whitelist_roundtrip() -> None:
             json={"urls": ["https://x.com/fees"]},
         )
         assert missing.status_code == 404, missing.text
+
+
+@pytest.mark.skipif(not Settings().firecrawl_api_key, reason="FIRECRAWL_API_KEY is not configured")
+def test_discover_links_real_domain_returns_non_empty_link_tree() -> None:
+    """Maps a real domain through the live Firecrawl API."""
+    university_id = f"uni-smoke-{uuid4().hex[:8]}"
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/universities",
+            json={
+                "master_university_id": university_id,
+                "university_name": "Smoke Test University",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+        response = client.post(
+            f"/universities/{university_id}/discover-links",
+            json={"url": "https://www.ox.ac.uk", "limit": 25},
+        )
+
+    assert response.status_code == 200, response.text
+    links = response.json()["links"]
+    assert len(links) > 0
+    for link in links:
+        assert link["url"]
+        assert link["normalized_url"]

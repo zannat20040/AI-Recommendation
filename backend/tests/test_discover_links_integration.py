@@ -1,0 +1,112 @@
+"""Integration test for POST /universities/{id}/discover-links.
+
+The Firecrawl boundary is served from a recorded /v1/map response through
+httpx.MockTransport, so everything on our side of the wire runs for real:
+route wiring, the httpx request (URL, auth header, JSON body), response
+parsing, URL normalization, dedup, and data_type tagging. Only the two
+external boundaries are faked — Firecrawl (recorded payload) and Postgres
+(university exists, one URL already whitelisted).
+
+For the same flow against the live Firecrawl API and real Postgres, see
+tests/test_universities_smoke.py (runs with -m smoke when
+FIRECRAWL_API_KEY is configured).
+"""
+
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import get_settings
+from app.main import app
+
+# Recorded from a real Firecrawl POST /v1/map response shape for a
+# www.ox.ac.uk crawl (link list trimmed). Includes a trailing-slash
+# duplicate of the fees page to prove dedup happens on the live path.
+RECORDED_MAP_RESPONSE: dict[str, Any] = {
+    "success": True,
+    "links": [
+        "https://www.ox.ac.uk",
+        "https://www.ox.ac.uk/admissions",
+        "https://www.ox.ac.uk/admissions/undergraduate/fees-and-funding",
+        "https://www.ox.ac.uk/admissions/undergraduate/fees-and-funding/",
+        "https://www.ox.ac.uk/students/accommodation",
+        "https://www.ox.ac.uk/about/organisation",
+        "https://www.ox.ac.uk/news-and-events",
+        "https://www.ox.ac.uk/admissions/graduate/applying-to-oxford",
+    ],
+}
+
+
+@pytest.fixture()
+def firecrawl_recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Serve the recorded Firecrawl response and capture the outgoing request."""
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json=RECORDED_MAP_RESPONSE)
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def client_with_recorded_transport(**kwargs: Any) -> httpx.AsyncClient:
+        return real_async_client(**kwargs | {"transport": transport})
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_with_recorded_transport)
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key")
+    get_settings.cache_clear()
+    yield captured
+    get_settings.cache_clear()
+
+
+@pytest.fixture()
+def fake_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def university_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def normalized_whitelist(engine: object, university_id: str) -> set[str]:
+        return {"www.ox.ac.uk/students/accommodation"}
+
+    monkeypatch.setattr("app.services.universities.university_exists", university_exists)
+    monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", normalized_whitelist)
+
+
+def test_discover_links_returns_non_empty_link_tree(
+    firecrawl_recorder: dict[str, Any], fake_postgres: None
+) -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-oxford/discover-links",
+            json={"url": "https://www.ox.ac.uk", "limit": 100},
+        )
+
+    assert response.status_code == 200, response.text
+    links = response.json()["links"]
+
+    # the core assertion: a mapped domain yields a non-empty link tree
+    assert len(links) > 0
+    # 8 recorded links, one is a trailing-slash duplicate -> 7 unique
+    assert len(links) == 7
+    for link in links:
+        assert set(link) == {"url", "normalized_url", "suggested_data_type", "already_whitelisted"}
+
+    by_normalized = {link["normalized_url"]: link for link in links}
+    fees = by_normalized["www.ox.ac.uk/admissions/undergraduate/fees-and-funding"]
+    assert fees["suggested_data_type"] == "tuition_fees"
+    assert by_normalized["www.ox.ac.uk/admissions"]["suggested_data_type"] == "admission_criteria"
+    accommodation = by_normalized["www.ox.ac.uk/students/accommodation"]
+    assert accommodation["suggested_data_type"] == "accommodation"
+    assert accommodation["already_whitelisted"] is True
+    assert by_normalized["www.ox.ac.uk/news-and-events"]["suggested_data_type"] is None
+    assert sum(link["already_whitelisted"] for link in links) == 1
+
+    # what actually went over the wire to Firecrawl
+    assert firecrawl_recorder["url"] == "https://api.firecrawl.dev/v1/map"
+    assert firecrawl_recorder["authorization"] == "Bearer test-key"
+    assert firecrawl_recorder["body"] == {"url": "https://www.ox.ac.uk", "limit": 100}
