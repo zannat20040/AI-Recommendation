@@ -623,6 +623,7 @@ def _patch_run(
     flip_failures: list[Exception] | None = None,
     revert_error: Exception | None = None,
     consistency: cutover.ConsistencyReport | None = None,
+    consistency_raises: Exception | None = None,
 ) -> dict[str, Any]:
     calls: dict[str, Any] = {"flips": 0, "reverts": [], "waits": [], "consistency_checks": 0}
     failures = list(flip_failures or [])
@@ -634,6 +635,8 @@ def _patch_run(
         engine: object, settings: Settings, university_id: str
     ) -> cutover.ConsistencyReport:
         calls["consistency_checks"] += 1
+        if consistency_raises is not None:
+            raise consistency_raises
         return consistency or cutover.ConsistencyReport(checked_vectors=5)
 
     async def fake_flip(engine: object, settings: Settings, university_id: str) -> FlipOutcome:
@@ -817,6 +820,20 @@ def test_cutover_after_stale_takeover_heals_then_flips(monkeypatch: pytest.Monke
     assert report.success is True
     assert report.consistency is not None
     assert report.consistency.drifted_healed == 17  # the heal is reported, never silent
+
+
+def test_cutover_reports_a_failed_consistency_scan_instead_of_crashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_run(monkeypatch, consistency_raises=TimeoutError("The read operation timed out"))
+
+    report = _run(verify_consistency=True)  # must NOT raise — the observed raw-crash path
+
+    assert report.success is False
+    assert calls["flips"] == 0  # scan failed before anything could flip
+    assert "consistency check failed before any flip" in (report.error or "")
+    assert "timed out" in (report.error or "")
+    assert "re-trigger" in (report.error or "")
 
 
 def test_cutover_blocks_on_unhealable_missing_live_vectors(

@@ -568,7 +568,21 @@ async def run_cutover(
 
     consistency: ConsistencyReport | None = None
     if verify_consistency:
-        consistency = await check_and_heal_consistency(engine, settings, master_university_id)
+        try:
+            consistency = await check_and_heal_consistency(engine, settings, master_university_id)
+        except Exception as exc:
+            # e.g. a Pinecone timeout mid-scan. Nothing has flipped and a partial
+            # heal is harmless (it writes PG-truth statuses, idempotently), so a
+            # structured failure report is enough — re-triggering retries the scan.
+            return CutoverReport(
+                master_university_id=master_university_id,
+                completeness_passed=False,
+                success=False,
+                error=(
+                    f"crash-recovery consistency check failed before any flip: {exc} "
+                    "— nothing was flipped; re-trigger the cutover to retry"
+                ),
+            )
         if consistency.missing_live_chunk_ids:
             return CutoverReport(
                 master_university_id=master_university_id,
