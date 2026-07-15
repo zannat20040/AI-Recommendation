@@ -79,5 +79,11 @@ async def acquire_with_stale_takeover(
         return await acquire(redis, master_university_id, task_id, kind), False
     if await task_is_alive(owner):
         return False, False
+    # the aliveness check takes seconds — the owner may have finished and
+    # released in the meantime. Only a lock STILL held by the dead owner is a
+    # genuine takeover; a freed lock is a plain acquire (no takeover, so the
+    # worker skips the crash-recovery consistency scan).
+    if await holder(redis, master_university_id, kind) != owner:
+        return await acquire(redis, master_university_id, task_id, kind), False
     await release(redis, master_university_id, owner, kind)
     return await acquire(redis, master_university_id, task_id, kind), True

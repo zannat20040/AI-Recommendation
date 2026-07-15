@@ -122,3 +122,42 @@ def test_takeover_steals_a_dead_owners_lock() -> None:
 
     assert (acquired, takeover) == (True, True)
     assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-2"
+
+
+def test_no_takeover_when_owner_releases_during_the_aliveness_check() -> None:
+    # observed race: the short-lived owner finishes (terminal state -> "dead")
+    # and releases its lock while task_is_alive is still running
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1", kind="cutover"))
+
+    async def finishes_and_releases(task_id: str) -> bool:
+        await scrape_lock.release(redis, "uni-x", task_id, kind="cutover")
+        return False
+
+    acquired, takeover = asyncio.run(
+        scrape_lock.acquire_with_stale_takeover(
+            redis, "uni-x", "task-2", "cutover", finishes_and_releases
+        )
+    )
+
+    assert (acquired, takeover) == (True, False)  # plain acquire, no takeover reported
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-2"
+
+
+def test_no_steal_when_a_third_task_grabs_the_freed_lock_mid_check() -> None:
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1", kind="cutover"))
+
+    async def released_then_regrabbed(task_id: str) -> bool:
+        await scrape_lock.release(redis, "uni-x", task_id, kind="cutover")
+        await scrape_lock.acquire(redis, "uni-x", "task-3", kind="cutover")
+        return False
+
+    acquired, takeover = asyncio.run(
+        scrape_lock.acquire_with_stale_takeover(
+            redis, "uni-x", "task-2", "cutover", released_then_regrabbed
+        )
+    )
+
+    assert (acquired, takeover) == (False, False)  # the new owner's lock is untouchable
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-3"
