@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
+    pdf_storage_dir: str = "storage/pdfs"
 
 
 @lru_cache

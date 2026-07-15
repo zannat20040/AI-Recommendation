@@ -18,6 +18,8 @@ dependencies = [
     "celery[redis]>=5.4",
     "anthropic>=0.92",
     "google-genai>=1.0",
+    "pypdf>=5.0",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

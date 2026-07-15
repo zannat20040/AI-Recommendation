@@ -51,6 +51,26 @@ CREATE TABLE university_pdf_sources (
 );
 
 -- ─────────────────────────────────────────────
+-- Selected PDF sections (review flow mirrors the whitelist UX for links:
+-- the section list endpoint returns *candidates* from a deterministic
+-- heading-based split of the stored file — nothing persisted; only the
+-- sections an admin selects are inserted here. "Remove" flags, never deletes.
+-- ─────────────────────────────────────────────
+CREATE TABLE university_pdf_sections (
+    id                    SERIAL PRIMARY KEY,
+    pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id) ON DELETE CASCADE,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    section_index         INT NOT NULL,    -- position in the heading split; stable because the
+                                           -- split is deterministic over the stored file
+    heading               TEXT,            -- NULL = preamble before the first detected heading
+    content               TEXT NOT NULL,   -- section body (heading excluded)
+    data_type             VARCHAR(100),    -- same vocabulary + rules as university_chunks.data_type
+    status                VARCHAR(20) DEFAULT 'active',  -- active | removed
+    added_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (pdf_id, section_index)
+);
+
+-- ─────────────────────────────────────────────
 -- Chunks — source-agnostic (URL or PDF)
 -- ─────────────────────────────────────────────
 CREATE TABLE university_chunks (
@@ -59,6 +79,9 @@ CREATE TABLE university_chunks (
     source_type           VARCHAR(10) NOT NULL DEFAULT 'url',  -- url | pdf
     source_url            TEXT,                  -- null if source_type = pdf
     pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id),  -- null if source_type = url
+    pdf_section_id        INT REFERENCES university_pdf_sections(id),  -- null if source_type = url;
+                                                  -- links a pdf chunk to the selected section it came
+                                                  -- from (cutover completeness checks per section)
     data_type             VARCHAR(100),           -- tuition_fees | admission_criteria | accommodation | ...
                                                   -- Auto-tagging: regexes below run against the normalized
                                                   -- URL (lowercase host+path, no query params); first match
