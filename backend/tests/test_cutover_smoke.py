@@ -223,10 +223,14 @@ async def _removed_url_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             university_id,
             [
                 ChunkSource(
-                    source_type="url", content="Annual tuition for international students is 15,000 GBP.", source_url="https://x.ac.uk/fees"
+                    source_type="url",
+                    content="Annual tuition for international students is 15,000 GBP.",
+                    source_url="https://x.ac.uk/fees",
                 ),
                 ChunkSource(
-                    source_type="url", content="Halls of residence cost 6,000 GBP per year, bills included.", source_url="https://x.ac.uk/housing"
+                    source_type="url",
+                    content="Halls of residence cost 6,000 GBP per year, bills included.",
+                    source_url="https://x.ac.uk/housing",
                 ),
             ],
         )
@@ -275,7 +279,9 @@ async def _removed_section_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             engine,
             university_id,
             [
-                _pdf_source(pdf_id, section_a, "Tuition fees are 15,000 GBP per year for this course."),
+                _pdf_source(
+                    pdf_id, section_a, "Tuition fees are 15,000 GBP per year for this course."
+                ),
                 _pdf_source(pdf_id, section_b, "Accommodation in halls costs 6,000 GBP per year."),
             ],
         )
@@ -315,8 +321,12 @@ async def _removed_pdf_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             engine,
             university_id,
             [
-                _pdf_source(pdf_a, section_a, "This fee schedule lists per-course tuition figures."),
-                _pdf_source(pdf_b, section_b, "This prospectus describes scholarships up to 5,000 GBP."),
+                _pdf_source(
+                    pdf_a, section_a, "This fee schedule lists per-course tuition figures."
+                ),
+                _pdf_source(
+                    pdf_b, section_b, "This prospectus describes scholarships up to 5,000 GBP."
+                ),
             ],
         )
         pdf_a_chunks = [c.chunk_id for c in staged if c.pdf_id == pdf_a]
