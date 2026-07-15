@@ -95,6 +95,7 @@ class SectionRemovedEntry(BaseModel):
     section_index: int
     heading: str | None
     status: str
+    chunks_superseded: int = 0  # still-staging chunks retired with the section
 
 
 def extract_pdf_text(data: bytes) -> str:
@@ -184,6 +185,13 @@ _FLAG_SECTION_REMOVED = text("""
     WHERE id = :section_id AND pdf_id = :pdf_id
       AND master_university_id = :master_university_id AND status = 'active'
     RETURNING id, section_index, heading, status
+    """)
+
+# removal retires the section's staged-but-not-live chunks in the SAME
+# transaction — superseded chunks are excluded from cutover (no delete)
+_SUPERSEDE_SECTION_STAGING_CHUNKS = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE pdf_section_id = :section_id AND status = 'staging' AND superseded_at IS NULL
     """)
 
 
@@ -285,8 +293,15 @@ async def flag_section_removed(
                 },
             )
         ).first()
-    if row is None:
-        raise SectionNotFoundError(section_id)
+        if row is None:
+            raise SectionNotFoundError(section_id)
+        superseded = (
+            await conn.execute(_SUPERSEDE_SECTION_STAGING_CHUNKS, {"section_id": section_id})
+        ).rowcount
     return SectionRemovedEntry(
-        id=row.id, section_index=row.section_index, heading=row.heading, status=row.status
+        id=row.id,
+        section_index=row.section_index,
+        heading=row.heading,
+        status=row.status,
+        chunks_superseded=superseded,
     )

@@ -37,6 +37,7 @@ class WhitelistRemovedEntry(BaseModel):
     id: int
     url: str
     status: str
+    chunks_superseded: int = 0  # still-staging chunks retired with the URL (never go live)
 
 
 def plan_additions(urls: list[str], existing_normalized: set[str]) -> WhitelistPlan:
@@ -76,6 +77,16 @@ _FLAG_URL_REMOVED = text("""
     RETURNING id, url, status
     """)
 
+# removing a source retires its staged-but-not-live content in the SAME
+# transaction: superseded chunks are excluded from cutover, so content from a
+# removed URL can never be promoted (still no delete — Purge is separate)
+_SUPERSEDE_URL_STAGING_CHUNKS = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'url' AND source_url = :url
+      AND status = 'staging' AND superseded_at IS NULL
+    """)
+
 
 async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: str) -> set[str]:
     async with engine.connect() as conn:
@@ -95,9 +106,17 @@ async def flag_url_removed(
                 {"master_university_id": master_university_id, "url_id": url_id},
             )
         ).first()
-    if row is None:
-        raise WhitelistUrlNotFoundError(url_id)
-    return WhitelistRemovedEntry(id=row.id, url=row.url, status=row.status)
+        if row is None:
+            raise WhitelistUrlNotFoundError(url_id)
+        superseded = (
+            await conn.execute(
+                _SUPERSEDE_URL_STAGING_CHUNKS,
+                {"master_university_id": master_university_id, "url": row.url},
+            )
+        ).rowcount
+    return WhitelistRemovedEntry(
+        id=row.id, url=row.url, status=row.status, chunks_superseded=superseded
+    )
 
 
 async def add_urls(

@@ -52,6 +52,7 @@ class PdfRemovedEntry(BaseModel):
     pdf_id: str
     original_filename: str
     status: str
+    chunks_superseded: int = 0  # still-staging chunks retired with the PDF
 
 
 _INSERT_PDF = text("""
@@ -72,6 +73,13 @@ _FLAG_PDF_REMOVED = text("""
     UPDATE university_pdf_sources SET status = 'removed'
     WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
     RETURNING pdf_id, original_filename, status
+    """)
+
+# removal retires the PDF's staged-but-not-live chunks (all sections) in the
+# SAME transaction — superseded chunks are excluded from cutover (no delete)
+_SUPERSEDE_PDF_STAGING_CHUNKS = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE pdf_id = :pdf_id AND status = 'staging' AND superseded_at IS NULL
     """)
 
 
@@ -160,8 +168,14 @@ async def flag_pdf_removed(
                 {"pdf_id": pdf_id, "master_university_id": master_university_id},
             )
         ).first()
-    if row is None:
-        raise PdfNotFoundError(pdf_id)
+        if row is None:
+            raise PdfNotFoundError(pdf_id)
+        superseded = (
+            await conn.execute(_SUPERSEDE_PDF_STAGING_CHUNKS, {"pdf_id": pdf_id})
+        ).rowcount
     return PdfRemovedEntry(
-        pdf_id=row.pdf_id, original_filename=row.original_filename, status=row.status
+        pdf_id=row.pdf_id,
+        original_filename=row.original_filename,
+        status=row.status,
+        chunks_superseded=superseded,
     )

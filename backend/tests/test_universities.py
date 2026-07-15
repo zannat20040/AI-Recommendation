@@ -129,7 +129,12 @@ def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch)
         response = client.post("/universities/uni-x/whitelist/15/remove")
 
     assert response.status_code == 200
-    assert response.json() == {"id": 15, "url": "https://x.com/dead", "status": "removed"}
+    assert response.json() == {
+        "id": 15,
+        "url": "https://x.com/dead",
+        "status": "removed",
+        "chunks_superseded": 0,
+    }
     assert flagged == {"university_id": "uni-x", "url_id": 15}
 
 

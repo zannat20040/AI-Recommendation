@@ -95,12 +95,13 @@ CREATE TABLE university_chunks (
     raw_chunked_data      TEXT NOT NULL,
     status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged
     pinecone_status       VARCHAR(20) DEFAULT 'synced',   -- synced | orphaned
-    superseded_at         TIMESTAMP,      -- non-NULL = a newer scrape replaced this still-staging
-                                          -- chunk before it ever went live; set in the same
-                                          -- transaction that inserts the replacement batch.
+    superseded_at         TIMESTAMP,      -- non-NULL = this still-staging chunk will never go live:
+                                          -- either a newer scrape replaced it (set in the same
+                                          -- transaction that inserts the replacement batch) or its
+                                          -- source (whitelist URL / PDF / PDF section) was flagged
+                                          -- removed (set in the same transaction as the removal).
                                           -- Cutover promotes only staging chunks with
-                                          -- superseded_at IS NULL (newest batch per source);
-                                          -- superseded rows await the Purge action.
+                                          -- superseded_at IS NULL; superseded rows await Purge.
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
