@@ -1,7 +1,8 @@
 """Scrape pipeline for the Celery task.
 
-Pulls a university's active whitelisted URLs, scrapes each via Firecrawl,
-chunks the content, and runs the delta-check LLM against the current
+Pulls a university's active whitelisted URLs and selected PDF sections,
+scrapes each URL via Firecrawl, chunks all content (branching on source_type:
+url | pdf), and runs the delta-check LLM against the current
 university_metadata row.
 
 Write rules (see CLAUDE.md):
@@ -14,7 +15,7 @@ Write rules (see CLAUDE.md):
 """
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pinecone import Pinecone
@@ -43,9 +44,23 @@ class ScrapeNotConfiguredError(Exception):
         super().__init__(f"{missing} is not configured")
 
 
+class ChunkSource(BaseModel):
+    """One piece of content to chunk — a scraped page or a selected PDF section."""
+
+    source_type: Literal["url", "pdf"]
+    content: str
+    data_type: str | None = None
+    source_url: str | None = None  # set when source_type = url
+    pdf_id: str | None = None  # set when source_type = pdf
+    pdf_section_id: int | None = None  # set when source_type = pdf
+
+
 class StagedChunk(BaseModel):
     chunk_id: int
-    source_url: str
+    source_type: Literal["url", "pdf"] = "url"
+    source_url: str | None = None
+    pdf_id: str | None = None
+    pdf_section_id: int | None = None
     data_type: str | None
     raw_chunked_data: str
 
@@ -55,6 +70,7 @@ class ScrapeReport(BaseModel):
     pages_scraped: int  # pages fetched successfully
     pages_failed: int = 0  # pages that failed after retries; marked last_scrape_error
     failed_urls: list[str] = []
+    pdf_sections_chunked: int = 0  # selected PDF sections that went through chunking
     chunks_created: int
     chunk_ids: list[int]
     pinecone_upserted: bool
@@ -82,10 +98,21 @@ _SELECT_CURRENT_METADATA = text("""
 
 _INSERT_STAGING_CHUNK = text("""
     INSERT INTO university_chunks
-        (master_university_id, source_type, source_url, data_type, raw_chunked_data, status)
+        (master_university_id, source_type, source_url, pdf_id, pdf_section_id,
+         data_type, raw_chunked_data, status)
     VALUES
-        (:master_university_id, 'url', :source_url, :data_type, :raw_chunked_data, 'staging')
+        (:master_university_id, :source_type, :source_url, :pdf_id, :pdf_section_id,
+         :data_type, :raw_chunked_data, 'staging')
     RETURNING chunk_id
+    """)
+
+_SELECT_SELECTED_PDF_SECTIONS = text("""
+    SELECT s.id AS section_id, s.pdf_id, s.heading, s.content, s.data_type
+    FROM university_pdf_sections s
+    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
+    WHERE s.master_university_id = :master_university_id
+      AND s.status = 'active' AND p.status = 'active'
+    ORDER BY s.pdf_id, s.section_index
     """)
 
 _MARK_CHUNKS_ORPHANED = text("""
@@ -134,21 +161,23 @@ async def fetch_page_markdown(settings: Settings, url: str) -> str:
 
 
 async def insert_staging_chunks(
-    engine: AsyncEngine, master_university_id: str, pages: list[tuple[str, str]]
+    engine: AsyncEngine, master_university_id: str, sources: list[ChunkSource]
 ) -> list[StagedChunk]:
-    """Insert chunks for (url, markdown) pages — INSERT only, status='staging'."""
+    """Chunk each source's content and INSERT the chunks — status='staging' only."""
     staged: list[StagedChunk] = []
     async with engine.begin() as conn:
-        for source_url, markdown in pages:
-            data_type = suggest_data_type(source_url)
-            for chunk_text in chunk_markdown(markdown):
+        for source in sources:
+            for chunk_text in chunk_markdown(source.content):
                 row = (
                     await conn.execute(
                         _INSERT_STAGING_CHUNK,
                         {
                             "master_university_id": master_university_id,
-                            "source_url": source_url,
-                            "data_type": data_type,
+                            "source_type": source.source_type,
+                            "source_url": source.source_url,
+                            "pdf_id": source.pdf_id,
+                            "pdf_section_id": source.pdf_section_id,
+                            "data_type": source.data_type,
                             "raw_chunked_data": chunk_text,
                         },
                     )
@@ -156,12 +185,61 @@ async def insert_staging_chunks(
                 staged.append(
                     StagedChunk(
                         chunk_id=row.chunk_id,
-                        source_url=source_url,
-                        data_type=data_type,
+                        source_type=source.source_type,
+                        source_url=source.source_url,
+                        pdf_id=source.pdf_id,
+                        pdf_section_id=source.pdf_section_id,
+                        data_type=source.data_type,
                         raw_chunked_data=chunk_text,
                     )
                 )
     return staged
+
+
+async def get_selected_pdf_sections(
+    engine: AsyncEngine, master_university_id: str
+) -> list[ChunkSource]:
+    """Selected (active) sections of active PDFs, ready for the chunking pipeline.
+
+    The heading is prepended to the body so every chunk of the section carries
+    its context into the embedding.
+    """
+    async with engine.connect() as conn:
+        rows = (
+            (
+                await conn.execute(
+                    _SELECT_SELECTED_PDF_SECTIONS,
+                    {"master_university_id": master_university_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [
+        ChunkSource(
+            source_type="pdf",
+            content=f"{row['heading']}\n\n{row['content']}" if row["heading"] else row["content"],
+            data_type=row["data_type"],
+            pdf_id=row["pdf_id"],
+            pdf_section_id=row["section_id"],
+        )
+        for row in rows
+    ]
+
+
+def _vector_metadata(master_university_id: str, chunk: StagedChunk) -> dict[str, str]:
+    metadata = {
+        "master_university_id": master_university_id,
+        "status": "staging",
+        "data_type": chunk.data_type or "",
+        "source_type": chunk.source_type,
+    }
+    # Pinecone metadata values can't be null — set only the branch that applies
+    if chunk.source_type == "url":
+        metadata["source_url"] = chunk.source_url or ""
+    else:
+        metadata["pdf_id"] = chunk.pdf_id or ""
+    return metadata
 
 
 def _upsert_vectors_sync(
@@ -181,12 +259,7 @@ def _upsert_vectors_sync(
                 {
                     "id": str(chunk.chunk_id),  # chunk_id is reused as the vector id (schema.sql)
                     "values": embedding.values,
-                    "metadata": {
-                        "master_university_id": master_university_id,
-                        "status": "staging",
-                        "data_type": chunk.data_type or "",
-                        "source_url": chunk.source_url,
-                    },
+                    "metadata": _vector_metadata(master_university_id, chunk),
                 }
                 for chunk, embedding in zip(batch, embeddings, strict=True)
             ]
@@ -256,7 +329,8 @@ async def run_scrape(
     current = await get_current_metadata(engine, master_university_id)
 
     urls = await get_active_whitelist_urls(engine, master_university_id)
-    if not urls:
+    pdf_sources = await get_selected_pdf_sections(engine, master_university_id)
+    if not urls and not pdf_sources:
         return ScrapeReport(
             master_university_id=master_university_id,
             pages_scraped=0,
@@ -286,7 +360,17 @@ async def run_scrape(
         engine, master_university_id, [url for url, _ in pages], failed_pages
     )
 
-    if not pages:
+    page_sources = [
+        ChunkSource(
+            source_type="url",
+            content=markdown,
+            data_type=suggest_data_type(url),
+            source_url=url,
+        )
+        for url, markdown in pages
+    ]
+    sources = page_sources + pdf_sources
+    if not sources:
         return ScrapeReport(
             master_university_id=master_university_id,
             pages_scraped=0,
@@ -299,7 +383,7 @@ async def run_scrape(
             staged_delta_id=None,
         )
 
-    chunks = await insert_staging_chunks(engine, master_university_id, pages)
+    chunks = await insert_staging_chunks(engine, master_university_id, sources)
 
     pinecone_upserted = True
     try:
@@ -308,8 +392,9 @@ async def run_scrape(
         pinecone_upserted = False
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
 
-    # same URL-noise strip as chunking: more real content fits under the LLM char cap
-    combined_content = "\n\n".join(strip_link_targets(markdown) for _, markdown in pages)
+    # same URL-noise strip as chunking: more real content fits under the LLM char cap;
+    # selected PDF sections feed the delta check alongside the scraped pages
+    combined_content = "\n\n".join(strip_link_targets(source.content) for source in sources)
     llm = get_structured_llm(settings)
     delta: dict[str, dict[str, Any]] = {}
     delta_check_error: str | None = None
@@ -335,6 +420,7 @@ async def run_scrape(
         pages_scraped=len(pages),
         pages_failed=len(failed_pages),
         failed_urls=sorted(failed_pages),
+        pdf_sections_chunked=len(pdf_sources),
         chunks_created=len(chunks),
         chunk_ids=[chunk.chunk_id for chunk in chunks],
         pinecone_upserted=pinecone_upserted,

@@ -12,6 +12,7 @@ from app.services.llm import LLMRateLimitError, StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import (
     FIRECRAWL_RETRY_WAITS_SECONDS,
+    ChunkSource,
     ScrapeError,
     ScrapeNotConfiguredError,
     ScrapeReport,
@@ -41,6 +42,7 @@ def _patch_pipeline(
     monkeypatch: pytest.MonkeyPatch,
     *,
     urls: list[str],
+    pdf_sections: list[ChunkSource] | None = None,
     upsert_fails: bool = False,
     extracted: ExtractedUniversityMetadata | None = None,
     extract_raises: Exception | None = None,
@@ -54,6 +56,9 @@ def _patch_pipeline(
     async def fake_whitelist(engine: object, university_id: str) -> list[str]:
         return urls
 
+    async def fake_pdf_sections(engine: object, university_id: str) -> list[ChunkSource]:
+        return list(pdf_sections or [])
+
     async def fake_fetch(settings: Settings, url: str) -> str:
         if page_failures and url in page_failures:
             raise page_failures[url]
@@ -66,11 +71,20 @@ def _patch_pipeline(
         calls["outcomes_failed"] = failed
 
     async def fake_insert(
-        engine: object, university_id: str, pages: list[tuple[str, str]]
+        engine: object, university_id: str, sources: list[ChunkSource]
     ) -> list[StagedChunk]:
+        calls["insert_sources"] = sources
         return [
-            StagedChunk(chunk_id=i + 1, source_url=url, data_type=None, raw_chunked_data=markdown)
-            for i, (url, markdown) in enumerate(pages)
+            StagedChunk(
+                chunk_id=i + 1,
+                source_type=source.source_type,
+                source_url=source.source_url,
+                pdf_id=source.pdf_id,
+                pdf_section_id=source.pdf_section_id,
+                data_type=source.data_type,
+                raw_chunked_data=source.content,
+            )
+            for i, source in enumerate(sources)
         ]
 
     async def fake_upsert(
@@ -109,6 +123,7 @@ def _patch_pipeline(
 
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
     monkeypatch.setattr("app.services.scraping.get_active_whitelist_urls", fake_whitelist)
+    monkeypatch.setattr("app.services.scraping.get_selected_pdf_sections", fake_pdf_sections)
     monkeypatch.setattr("app.services.scraping.fetch_page_markdown", fake_fetch)
     monkeypatch.setattr("app.services.scraping.record_page_outcomes", fake_record_outcomes)
     monkeypatch.setattr("app.services.scraping.insert_staging_chunks", fake_insert)
@@ -174,14 +189,54 @@ def test_run_scrape_marks_chunks_orphaned_when_pinecone_fails(
     assert calls["orphaned"] == [1, 2]
 
 
-def test_run_scrape_with_empty_whitelist_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_pipeline(monkeypatch, urls=[])
+def test_run_scrape_with_no_sources_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_pipeline(monkeypatch, urls=[], pdf_sections=[])
 
     report = _run()
 
     assert report.pages_scraped == 0
     assert report.chunks_created == 0
     assert report.staged_delta_id is None
+
+
+_PDF_SECTION = ChunkSource(
+    source_type="pdf",
+    content="TUITION FEES\n\nPostgraduate courses cost 17,500 GBP per year.",
+    data_type="tuition_fees",
+    pdf_id="pdf-abc123",
+    pdf_section_id=7,
+)
+
+
+def test_run_scrape_chunks_pdf_sections_alongside_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=list(PAGES), pdf_sections=[_PDF_SECTION])
+
+    report = _run()
+
+    assert report.pages_scraped == 2
+    assert report.pdf_sections_chunked == 1
+    assert report.chunks_created == 3
+    assert [s.source_type for s in calls["insert_sources"]] == ["url", "url", "pdf"]
+    pdf_source = calls["insert_sources"][2]
+    assert pdf_source.pdf_id == "pdf-abc123"
+    assert pdf_source.pdf_section_id == 7
+    assert pdf_source.source_url is None
+    # pdf section content feeds the delta check alongside the pages
+    assert "17,500 GBP" in calls["extract_content"]
+    assert "15,000 GBP" in calls["extract_content"]
+
+
+def test_run_scrape_with_only_pdf_sections_needs_no_firecrawl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=[], pdf_sections=[_PDF_SECTION])
+
+    report = _run()
+
+    assert report.pages_scraped == 0
+    assert report.pdf_sections_chunked == 1
+    assert report.chunks_created == 1
+    assert [s.source_type for s in calls["insert_sources"]] == ["pdf"]
 
 
 def test_run_scrape_isolates_a_failing_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -331,10 +386,8 @@ def test_fetch_page_markdown_gives_up_after_transient_retries(
     assert attempts["n"] == len(FIRECRAWL_RETRY_WAITS_SECONDS) + 1
 
 
-def test_upsert_embeddings_batches_at_pinecone_input_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: dict[str, list[int]] = {"embed": [], "upsert": []}
+def _patch_fake_pinecone(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    calls: dict[str, Any] = {"embed": [], "upsert": [], "vectors": []}
 
     class _FakeInference:
         def embed(self, model: str, inputs: list[str], parameters: dict) -> list[Any]:
@@ -344,6 +397,7 @@ def test_upsert_embeddings_batches_at_pinecone_input_limit(
     class _FakeIndex:
         def upsert(self, vectors: list[dict]) -> None:
             calls["upsert"].append(len(vectors))
+            calls["vectors"].extend(vectors)
 
     class _FakePinecone:
         def __init__(self, api_key: str) -> None:
@@ -353,6 +407,13 @@ def test_upsert_embeddings_batches_at_pinecone_input_limit(
             return _FakeIndex()
 
     monkeypatch.setattr("app.services.scraping.Pinecone", _FakePinecone)
+    return calls
+
+
+def test_upsert_embeddings_batches_at_pinecone_input_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_fake_pinecone(monkeypatch)
     chunks = [
         StagedChunk(chunk_id=i, source_url="https://x.ac.uk", data_type=None, raw_chunked_data="x")
         for i in range(132)  # the live Greenwich run's chunk count, above the 96 limit
@@ -362,3 +423,40 @@ def test_upsert_embeddings_batches_at_pinecone_input_limit(
 
     assert calls["embed"] == [96, 36]
     assert calls["upsert"] == [96, 36]
+
+
+def test_upsert_embeddings_metadata_branches_on_source_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_fake_pinecone(monkeypatch)
+    chunks = [
+        StagedChunk(
+            chunk_id=1,
+            source_type="url",
+            source_url="https://x.ac.uk/fees",
+            data_type="tuition_fees",
+            raw_chunked_data="15,000 GBP",
+        ),
+        StagedChunk(
+            chunk_id=2,
+            source_type="pdf",
+            pdf_id="pdf-abc123",
+            pdf_section_id=7,
+            data_type=None,
+            raw_chunked_data="17,500 GBP",
+        ),
+    ]
+
+    asyncio.run(upsert_chunk_embeddings(Settings(pinecone_api_key="pc-test"), "uni-x", chunks))
+
+    url_metadata = calls["vectors"][0]["metadata"]
+    assert url_metadata["source_type"] == "url"
+    assert url_metadata["source_url"] == "https://x.ac.uk/fees"
+    assert "pdf_id" not in url_metadata
+    pdf_metadata = calls["vectors"][1]["metadata"]
+    assert pdf_metadata["source_type"] == "pdf"
+    assert pdf_metadata["pdf_id"] == "pdf-abc123"
+    assert "source_url" not in pdf_metadata
+    # metadata values must never be null — untagged chunks carry ""
+    assert pdf_metadata["data_type"] == ""
+    assert calls["vectors"][0]["id"] == "1"  # chunk_id reused as the vector id
