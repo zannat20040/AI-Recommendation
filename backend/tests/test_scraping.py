@@ -1,6 +1,7 @@
 """Orchestration tests for the scrape pipeline — all boundaries monkeypatched."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,6 +9,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
+from app.services import scraping
 from app.services.llm import LLMRateLimitError, StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import (
@@ -72,9 +74,9 @@ def _patch_pipeline(
 
     async def fake_insert(
         engine: object, university_id: str, sources: list[ChunkSource]
-    ) -> list[StagedChunk]:
+    ) -> tuple[list[StagedChunk], int]:
         calls["insert_sources"] = sources
-        return [
+        staged = [
             StagedChunk(
                 chunk_id=i + 1,
                 source_type=source.source_type,
@@ -86,6 +88,7 @@ def _patch_pipeline(
             )
             for i, source in enumerate(sources)
         ]
+        return staged, 7  # pretend a previous 7-chunk batch was superseded
 
     async def fake_upsert(
         settings: Settings, university_id: str, chunks: list[StagedChunk]
@@ -150,6 +153,7 @@ def test_run_scrape_stages_chunks_and_delta(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert report.pages_scraped == 2
     assert report.chunks_created == 2
+    assert report.chunks_superseded == 7  # the previous batch's replacement is reported
     assert report.pinecone_upserted is True
     assert calls["upserted"] == [1, 2]
     # delta stored separately, never applied to the live row
@@ -319,6 +323,50 @@ def test_run_scrape_survives_llm_rate_limit_and_marks_failure(
     # the staged chunks from the scrape survive for the retry
     assert report.chunks_created == 2
     assert report.pinecone_upserted is True
+
+
+def test_insert_staging_chunks_supersedes_previous_batch_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old batch is retired and the new one inserted in ONE transaction."""
+    log: list[str] = []
+
+    class _Result:
+        def __init__(self, rowcount: int = 0, chunk_id: int = 0) -> None:
+            self.rowcount = rowcount
+            self._chunk_id = chunk_id
+
+        def one(self) -> SimpleNamespace:
+            return SimpleNamespace(chunk_id=self._chunk_id)
+
+    class _Conn:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> _Result:
+            if stmt is scraping._SUPERSEDE_PREVIOUS_STAGING:
+                log.append("supersede")
+                assert params == {"master_university_id": "uni-x"}
+                return _Result(rowcount=3)
+            log.append("insert")
+            return _Result(chunk_id=len(log))
+
+    class _Engine:
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield _Conn()
+
+    source = ChunkSource(
+        source_type="url",
+        content="Tuition is 15,000 GBP per year for international students.",
+        source_url="https://x.ac.uk/fees",
+    )
+
+    staged, superseded = asyncio.run(
+        scraping.insert_staging_chunks(_Engine(), "uni-x", [source])  # type: ignore[arg-type]
+    )
+
+    assert superseded == 3
+    assert log[0] == "supersede"  # previous batch retired before the new one lands
+    assert log[1:] == ["insert"]
+    assert len(staged) == 1
 
 
 def _patch_firecrawl(

@@ -86,6 +86,33 @@ def test_every_chunk_respects_the_limit() -> None:
     assert all(len(chunk) <= 2000 for chunk in chunk_markdown(text, max_chars=2000))
 
 
+def test_short_trailing_fragment_merges_into_previous_chunk() -> None:
+    # the real offender: a heading-only "Apply" fragment flushed as its own chunk
+    text = "x" * 1998 + "\n\nApply"
+
+    chunks = chunk_markdown(text, max_chars=2000)
+
+    assert len(chunks) == 1
+    assert chunks[0].endswith("\n\nApply")
+
+
+def test_short_leading_fragment_merges_into_next_chunk() -> None:
+    text = "Apply\n\n" + "x" * 1998
+
+    chunks = chunk_markdown(text, max_chars=2000)
+
+    assert len(chunks) == 1
+    assert chunks[0].startswith("Apply\n\n")
+
+
+def test_document_below_minimum_is_dropped_entirely() -> None:
+    assert chunk_markdown("Apply") == []  # 5 chars, no neighbor to merge into
+
+
+def test_minimum_length_is_configurable() -> None:
+    assert chunk_markdown("Apply", min_chars=3) == ["Apply"]
+
+
 def test_no_content_is_lost() -> None:
     paragraphs = [f"p{i} " + "a" * 300 for i in range(10)]
     chunks = chunk_markdown("\n\n".join(paragraphs), max_chars=1000)

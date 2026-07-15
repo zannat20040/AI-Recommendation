@@ -12,6 +12,9 @@ embedding quality. Only the visible link text is kept.
 import re
 
 DEFAULT_CHUNK_CHARS = 2000
+# a chunk below this merges into its neighbor (or is dropped when it has none):
+# a 5-character "Apply" fragment is pure noise as a standalone embedding
+MIN_CHUNK_CHARS = 20
 
 # inline links/images: [text](target "title") / ![alt](target) -> text / alt.
 # The target may contain one level of balanced parentheses (common in URLs).
@@ -29,7 +32,24 @@ def strip_link_targets(markdown: str) -> str:
     return _REFERENCE_DEF.sub("", stripped)
 
 
-def chunk_markdown(text: str, max_chars: int = DEFAULT_CHUNK_CHARS) -> list[str]:
+def _merge_short_chunks(chunks: list[str], min_chars: int) -> list[str]:
+    """Fold any chunk under min_chars into its neighbor; drop it when it has none.
+
+    Merging may push a chunk slightly over max_chars — acceptable, the
+    embedding model truncates at token level anyway.
+    """
+    merged: list[str] = []
+    for chunk in chunks:
+        if merged and (len(chunk) < min_chars or len(merged[-1]) < min_chars):
+            merged[-1] = f"{merged[-1]}\n\n{chunk}"
+        else:
+            merged.append(chunk)
+    return [chunk for chunk in merged if len(chunk) >= min_chars]
+
+
+def chunk_markdown(
+    text: str, max_chars: int = DEFAULT_CHUNK_CHARS, min_chars: int = MIN_CHUNK_CHARS
+) -> list[str]:
     text = strip_link_targets(text)
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     chunks: list[str] = []
@@ -48,4 +68,4 @@ def chunk_markdown(text: str, max_chars: int = DEFAULT_CHUNK_CHARS) -> list[str]
                 current = f"{current}\n\n{piece}" if current else piece
     if current:
         chunks.append(current)
-    return chunks
+    return _merge_short_chunks(chunks, min_chars)

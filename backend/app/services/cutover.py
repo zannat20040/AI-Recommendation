@@ -133,7 +133,8 @@ _SELECT_URLS_MISSING_CHUNKS = text("""
       AND NOT EXISTS (
           SELECT 1 FROM university_chunks c
           WHERE c.master_university_id = w.master_university_id
-            AND c.status = 'staging' AND c.source_type = 'url' AND c.source_url = w.url
+            AND c.status = 'staging' AND c.superseded_at IS NULL
+            AND c.source_type = 'url' AND c.source_url = w.url
       )
     ORDER BY w.id
     """)
@@ -152,7 +153,8 @@ _SELECT_SECTIONS_MISSING_CHUNKS = text("""
       AND s.status = 'active' AND p.status = 'active'
       AND NOT EXISTS (
           SELECT 1 FROM university_chunks c
-          WHERE c.status = 'staging' AND c.pdf_section_id = s.id
+          WHERE c.status = 'staging' AND c.superseded_at IS NULL
+            AND c.pdf_section_id = s.id
       )
     ORDER BY s.pdf_id, s.section_index
     """)
@@ -160,12 +162,13 @@ _SELECT_SECTIONS_MISSING_CHUNKS = text("""
 _COUNT_ORPHANED_STAGING = text("""
     SELECT COUNT(*) FROM university_chunks
     WHERE master_university_id = :master_university_id
-      AND status = 'staging' AND pinecone_status = 'orphaned'
+      AND status = 'staging' AND superseded_at IS NULL AND pinecone_status = 'orphaned'
     """)
 
 _COUNT_STAGING = text("""
     SELECT COUNT(*) FROM university_chunks
-    WHERE master_university_id = :master_university_id AND status = 'staging'
+    WHERE master_university_id = :master_university_id
+      AND status = 'staging' AND superseded_at IS NULL
     """)
 
 # only the NEWEST delta is ever a cutover candidate: applying an older delta
@@ -211,10 +214,13 @@ _STAMP_DELTA_APPLIED = text("""
     """)
 
 # FOR UPDATE: hold the row locks for the whole flip so nothing can change the
-# chunk sets between the UPDATEs and the commit
+# chunk sets between the UPDATEs and the commit. Superseded staging chunks are
+# excluded — cutover promotes only the newest batch; superseded rows await Purge.
 _SELECT_FLIP_SETS_FOR_UPDATE = text("""
     SELECT chunk_id, status FROM university_chunks
-    WHERE master_university_id = :master_university_id AND status IN ('scraped', 'staging')
+    WHERE master_university_id = :master_university_id
+      AND status IN ('scraped', 'staging')
+      AND (status = 'scraped' OR superseded_at IS NULL)
     ORDER BY chunk_id
     FOR UPDATE
     """)

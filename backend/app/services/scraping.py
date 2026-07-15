@@ -71,6 +71,7 @@ class ScrapeReport(BaseModel):
     pages_failed: int = 0  # pages that failed after retries; marked last_scrape_error
     failed_urls: list[str] = []
     pdf_sections_chunked: int = 0  # selected PDF sections that went through chunking
+    chunks_superseded: int = 0  # previous batch's staging chunks replaced by this run
     chunks_created: int
     chunk_ids: list[int]
     pinecone_upserted: bool
@@ -94,6 +95,14 @@ _SELECT_CURRENT_METADATA = text("""
            scholarship_available, max_study_gap_years
     FROM university_metadata
     WHERE master_university_id = :master_university_id
+    """)
+
+# a new scrape replaces the previous still-staging batch: superseded chunks
+# keep status='staging' (vocabulary unchanged) but are excluded from cutover
+_SUPERSEDE_PREVIOUS_STAGING = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+      AND status = 'staging' AND superseded_at IS NULL
     """)
 
 _INSERT_STAGING_CHUNK = text("""
@@ -162,10 +171,21 @@ async def fetch_page_markdown(settings: Settings, url: str) -> str:
 
 async def insert_staging_chunks(
     engine: AsyncEngine, master_university_id: str, sources: list[ChunkSource]
-) -> list[StagedChunk]:
-    """Chunk each source's content and INSERT the chunks — status='staging' only."""
+) -> tuple[list[StagedChunk], int]:
+    """Chunk each source's content and INSERT the chunks — status='staging' only.
+
+    The previous scrape's still-staging chunks are marked superseded in the
+    SAME transaction, so at any commit point exactly one non-superseded
+    staging batch exists per university. Returns (staged chunks, number of
+    chunks superseded).
+    """
     staged: list[StagedChunk] = []
     async with engine.begin() as conn:
+        superseded = (
+            await conn.execute(
+                _SUPERSEDE_PREVIOUS_STAGING, {"master_university_id": master_university_id}
+            )
+        ).rowcount
         for source in sources:
             for chunk_text in chunk_markdown(source.content):
                 row = (
@@ -193,7 +213,7 @@ async def insert_staging_chunks(
                         raw_chunked_data=chunk_text,
                     )
                 )
-    return staged
+    return staged, superseded
 
 
 async def get_selected_pdf_sections(
@@ -383,7 +403,7 @@ async def run_scrape(
             staged_delta_id=None,
         )
 
-    chunks = await insert_staging_chunks(engine, master_university_id, sources)
+    chunks, chunks_superseded = await insert_staging_chunks(engine, master_university_id, sources)
 
     pinecone_upserted = True
     try:
@@ -421,6 +441,7 @@ async def run_scrape(
         pages_failed=len(failed_pages),
         failed_urls=sorted(failed_pages),
         pdf_sections_chunked=len(pdf_sources),
+        chunks_superseded=chunks_superseded,
         chunks_created=len(chunks),
         chunk_ids=[chunk.chunk_id for chunk in chunks],
         pinecone_upserted=pinecone_upserted,
