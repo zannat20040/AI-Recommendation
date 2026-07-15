@@ -65,5 +65,6 @@ async def _run_cutover_with_fresh_engine(master_university_id: str, task_id: str
 
 @celery_app.task(name="cutover_university", bind=True)
 def cutover_university(self: Any, master_university_id: str) -> dict[str, Any]:
-    """Atomically promote staging chunks to live (staging→scraped, scraped→flagged)."""
+    """Atomically promote staging chunks (staging→scraped, scraped→flagged) and
+    the newest staged metadata delta to the live row — one transaction."""
     return asyncio.run(_run_cutover_with_fresh_engine(master_university_id, self.request.id))

@@ -1,6 +1,7 @@
 """Cutover: completeness gating, flip ordering, bounded retry with revert, locks."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,8 @@ from app.services.cutover import (
     CompletenessIssue,
     CutoverNotConfiguredError,
     CutoverReport,
+    DeltaConsistencyError,
+    FlipOutcome,
     PineconeFlipError,
     _flip_once,
     _FlipFailed,
@@ -26,7 +29,7 @@ from app.services.cutover import (
 _SETTINGS = Settings(pinecone_api_key="pc-test")
 
 
-# ── _flip_once ordering: Pinecone confirmed before the Postgres commit ──
+# ── _flip_once: chunks + metadata in one transaction, Pinecone confirmed before commit ──
 
 
 class _FakeResult:
@@ -36,32 +39,64 @@ class _FakeResult:
     def all(self) -> list[Any]:
         return self._rows
 
+    def mappings(self) -> "_FakeResult":
+        return self
+
+    def first(self) -> Any:
+        return self._rows[0] if self._rows else None
+
 
 class _FakeConn:
-    def __init__(self, rows: list[Any], log: list[tuple[str, Any]]) -> None:
+    def __init__(
+        self,
+        rows: list[Any],
+        log: list[tuple[str, Any]],
+        delta_row: dict[str, Any] | None,
+        live: dict[str, Any] | None,
+    ) -> None:
         self._rows = rows
         self._log = log
+        self._delta_row = delta_row
+        self._live = live
 
     async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
         if stmt is cutover._SELECT_FLIP_SETS_FOR_UPDATE:
             self._log.append(("select_for_update", params))
             return _FakeResult(self._rows)
+        if stmt is cutover._SELECT_NEWEST_DELTA_FOR_UPDATE:
+            self._log.append(("select_delta", params))
+            return _FakeResult([self._delta_row] if self._delta_row else [])
+        if stmt is cutover._SELECT_LIVE_METADATA_FOR_UPDATE:
+            self._log.append(("select_live", params))
+            return _FakeResult([self._live] if self._live else [])
         if stmt is cutover._FLIP_SCRAPED_TO_FLAGGED:
             self._log.append(("flip_to_flagged", params["chunk_ids"]))
         elif stmt is cutover._FLIP_STAGING_TO_SCRAPED:
             self._log.append(("flip_to_scraped", params["chunk_ids"]))
+        elif stmt is cutover._STAMP_DELTA_APPLIED:
+            self._log.append(("stamp_applied", params["delta_id"]))
+        elif "UPDATE university_metadata SET" in str(stmt):
+            self._log.append(("update_metadata", params))
         return _FakeResult([])
 
 
 class _FakeEngine:
-    def __init__(self, rows: list[Any], log: list[tuple[str, Any]]) -> None:
+    def __init__(
+        self,
+        rows: list[Any],
+        log: list[tuple[str, Any]],
+        delta_row: dict[str, Any] | None = None,
+        live: dict[str, Any] | None = None,
+    ) -> None:
         self._rows = rows
         self._log = log
+        self._delta_row = delta_row
+        self._live = live
 
     @asynccontextmanager
     async def begin(self) -> Any:
         try:
-            yield _FakeConn(self._rows, self._log)
+            yield _FakeConn(self._rows, self._log, self._delta_row, self._live)
         except BaseException:
             self._log.append(("rollback", None))
             raise
@@ -77,31 +112,134 @@ _CHUNK_ROWS = [
 ]
 
 
-def test_flip_commits_postgres_only_after_pinecone_is_confirmed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    log: list[tuple[str, Any]] = []
+_DELTA_ROW = {
+    "id": 42,
+    "proposed_changes": {
+        "average_tuition_fee_annual_gbp": {"current": 14000, "proposed": 15000},
+        "min_ielts_required": {"current": 6.0, "proposed": 6.5},
+    },
+    "error": None,
+    "applied_at": None,
+}
 
+_LIVE_ROW = {"average_tuition_fee_annual_gbp": 14000, "min_ielts_required": 6.0}
+
+
+def _patch_pinecone_flip(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> None:
     def fake_pinecone_flip(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
         log.append(("pinecone", statuses, confirm))
 
     monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", fake_pinecone_flip)
 
-    flagged, promoted = asyncio.run(_flip_once(_FakeEngine(_CHUNK_ROWS, log), _SETTINGS, "uni-x"))
 
-    assert (flagged, promoted) == (2, 3)
+def test_flip_commits_postgres_only_after_pinecone_is_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+
+    outcome = asyncio.run(_flip_once(_FakeEngine(_CHUNK_ROWS, log), _SETTINGS, "uni-x"))
+
+    assert (outcome.flagged, outcome.promoted) == (2, 3)
+    assert outcome.metadata_fields == []  # no staged delta -> no metadata change
     assert [entry[0] for entry in log] == [
         "select_for_update",
+        "select_delta",
         "flip_to_flagged",
         "flip_to_scraped",
         "pinecone",  # inside the open transaction...
         "commit",  # ...which commits only after Pinecone confirmed
     ]
-    assert log[1][1] == [1, 2]
-    assert log[2][1] == [3, 4, 5]
-    _, statuses, confirm = log[3]
+    assert log[2][1] == [1, 2]
+    assert log[3][1] == [3, 4, 5]
+    _, statuses, confirm = log[4]
     assert statuses == {1: "flagged", 2: "flagged", 3: "scraped", 4: "scraped", 5: "scraped"}
     assert confirm is True
+
+
+def test_flip_applies_metadata_delta_in_the_same_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=dict(_DELTA_ROW), live=dict(_LIVE_ROW))
+
+    outcome = asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
+
+    assert outcome.metadata_fields == ["average_tuition_fee_annual_gbp", "min_ielts_required"]
+    assert outcome.applied_delta_id == 42
+    assert [entry[0] for entry in log] == [
+        "select_for_update",
+        "select_delta",
+        "select_live",
+        "update_metadata",  # metadata flips inside the SAME transaction as the chunks
+        "stamp_applied",
+        "flip_to_flagged",
+        "flip_to_scraped",
+        "pinecone",
+        "commit",
+    ]
+    update_params = dict(log[3][1])
+    assert update_params["average_tuition_fee_annual_gbp"] == 15000
+    assert update_params["min_ielts_required"] == 6.5
+    assert update_params["master_university_id"] == "uni-x"
+    assert log[4][1] == 42  # the applied delta is stamped in the same transaction
+
+
+def test_flip_parses_json_string_proposed_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # drivers without a jsonb codec hand proposed_changes back as a string
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+    delta_row = dict(_DELTA_ROW) | {"proposed_changes": json.dumps(_DELTA_ROW["proposed_changes"])}
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=delta_row, live=dict(_LIVE_ROW))
+
+    outcome = asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
+
+    assert outcome.applied_delta_id == 42
+
+
+def test_flip_skips_an_already_applied_delta(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+    delta_row = dict(_DELTA_ROW) | {"applied_at": "2026-07-14T00:00:00"}
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=delta_row, live=dict(_LIVE_ROW))
+
+    outcome = asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
+
+    assert outcome.metadata_fields == []
+    assert outcome.applied_delta_id is None
+    assert "update_metadata" not in [entry[0] for entry in log]
+    assert log[-1][0] == "commit"  # the chunk flip still happens
+
+
+def test_flip_rejects_a_stale_delta_and_rolls_everything_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+    live = dict(_LIVE_ROW) | {"min_ielts_required": 7.0}  # changed since the delta was computed
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=dict(_DELTA_ROW), live=live)
+
+    with pytest.raises(DeltaConsistencyError, match="stale"):
+        asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
+
+    kinds = [entry[0] for entry in log]
+    assert kinds[-1] == "rollback"
+    assert "commit" not in kinds
+    assert "update_metadata" not in kinds  # nothing applied
+    assert "pinecone" not in kinds  # Pinecone never touched -> nothing to revert
+
+
+def test_flip_rejects_a_failed_delta_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[tuple[str, Any]] = []
+    _patch_pinecone_flip(monkeypatch, log)
+    delta_row = dict(_DELTA_ROW) | {"error": "gemini rate limited (429)", "proposed_changes": {}}
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=delta_row, live=dict(_LIVE_ROW))
+
+    with pytest.raises(DeltaConsistencyError, match="failed delta check"):
+        asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
+
+    assert [entry[0] for entry in log][-1] == "rollback"
 
 
 def test_flip_rolls_back_postgres_when_pinecone_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,12 +249,16 @@ def test_flip_rolls_back_postgres_when_pinecone_fails(monkeypatch: pytest.Monkey
         raise PineconeFlipError("vector 3 status is 'staging' after the flip")
 
     monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", failing_pinecone_flip)
+    # a staged delta is present: its apply must roll back together with the chunks
+    engine = _FakeEngine(_CHUNK_ROWS, log, delta_row=dict(_DELTA_ROW), live=dict(_LIVE_ROW))
 
     with pytest.raises(_FlipFailed) as failed:
-        asyncio.run(_flip_once(_FakeEngine(_CHUNK_ROWS, log), _SETTINGS, "uni-x"))
+        asyncio.run(_flip_once(engine, _SETTINGS, "uni-x"))
 
-    assert log[-1][0] == "rollback"  # never a commit after a failed Pinecone flip
-    assert ("commit", None) not in log
+    kinds = [entry[0] for entry in log]
+    assert "update_metadata" in kinds  # the metadata apply was in flight...
+    assert kinds[-1] == "rollback"  # ...and rolled back with the chunk flip
+    assert "commit" not in kinds
     # the exception carries every touched id so the caller can revert Pinecone
     assert failed.value.statuses == {
         1: "flagged",
@@ -207,6 +349,12 @@ class _QueryResult:
     def all(self) -> list[Any]:
         return self._rows
 
+    def mappings(self) -> "_QueryResult":
+        return self
+
+    def first(self) -> Any:
+        return self._rows[0] if self._rows else None
+
     def scalar_one(self) -> int:
         assert self._scalar is not None
         return self._scalar
@@ -215,7 +363,8 @@ class _QueryResult:
 def _completeness_engine(results: dict[Any, _QueryResult]) -> Any:
     class _Conn:
         async def execute(self, stmt: Any, params: dict[str, Any]) -> _QueryResult:
-            return results[stmt]
+            # unlisted queries (e.g. no staged delta) resolve to an empty result
+            return results.get(stmt, _QueryResult())
 
     class _Engine:
         @asynccontextmanager
@@ -223,6 +372,12 @@ def _completeness_engine(results: dict[Any, _QueryResult]) -> Any:
             yield _Conn()
 
     return _Engine()
+
+
+_CLEAN_STAGING = {
+    cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
+    cutover._COUNT_STAGING: _QueryResult(scalar=12),
+}
 
 
 def test_completeness_reports_every_kind_of_gap() -> None:
@@ -267,14 +422,72 @@ def test_completeness_requires_something_staged() -> None:
     assert [issue.kind for issue in issues] == ["nothing_staged"]
 
 
-def test_completeness_passes_with_fully_staged_sources() -> None:
+def test_completeness_passes_with_fully_staged_sources_and_no_delta() -> None:
+    engine = _completeness_engine(dict(_CLEAN_STAGING))
+
+    assert asyncio.run(cutover.check_completeness(engine, "uni-x")) == []
+
+
+def test_completeness_flags_a_failed_delta_check() -> None:
     engine = _completeness_engine(
-        {
-            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=[]),
-            cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=[]),
-            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(rows=[]),
-            cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
-            cutover._COUNT_STAGING: _QueryResult(scalar=12),
+        dict(_CLEAN_STAGING)
+        | {
+            cutover._SELECT_NEWEST_DELTA: _QueryResult(
+                rows=[
+                    {
+                        "id": 42,
+                        "proposed_changes": {},
+                        "error": "gemini rate limited (429)",
+                        "applied_at": None,
+                    }
+                ]
+            ),
+        }
+    )
+
+    issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
+
+    assert [issue.kind for issue in issues] == ["delta_check_failed"]
+    assert "re-scrape" in issues[0].detail
+
+
+def test_completeness_flags_a_stale_delta() -> None:
+    engine = _completeness_engine(
+        dict(_CLEAN_STAGING)
+        | {
+            cutover._SELECT_NEWEST_DELTA: _QueryResult(rows=[dict(_DELTA_ROW)]),
+            cutover._SELECT_LIVE_METADATA: _QueryResult(
+                # min_ielts_required changed since the delta was computed
+                rows=[dict(_LIVE_ROW) | {"min_ielts_required": 7.0}]
+            ),
+        }
+    )
+
+    issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
+
+    assert [issue.kind for issue in issues] == ["stale_delta"]
+    assert "min_ielts_required" in issues[0].detail
+
+
+def test_completeness_accepts_an_applicable_delta() -> None:
+    engine = _completeness_engine(
+        dict(_CLEAN_STAGING)
+        | {
+            cutover._SELECT_NEWEST_DELTA: _QueryResult(rows=[dict(_DELTA_ROW)]),
+            cutover._SELECT_LIVE_METADATA: _QueryResult(rows=[dict(_LIVE_ROW)]),
+        }
+    )
+
+    assert asyncio.run(cutover.check_completeness(engine, "uni-x")) == []
+
+
+def test_completeness_ignores_an_already_applied_delta() -> None:
+    engine = _completeness_engine(
+        dict(_CLEAN_STAGING)
+        | {
+            cutover._SELECT_NEWEST_DELTA: _QueryResult(
+                rows=[dict(_DELTA_ROW) | {"applied_at": "2026-07-14T00:00:00"}]
+            ),
         }
     )
 
@@ -297,11 +510,16 @@ def _patch_run(
     async def fake_completeness(engine: object, university_id: str) -> list[CompletenessIssue]:
         return list(issues or [])
 
-    async def fake_flip(engine: object, settings: Settings, university_id: str) -> tuple[int, int]:
+    async def fake_flip(engine: object, settings: Settings, university_id: str) -> FlipOutcome:
         calls["flips"] += 1
         if failures:
             raise failures.pop(0)
-        return (2, 3)
+        return FlipOutcome(
+            flagged=2,
+            promoted=3,
+            metadata_fields=["average_tuition_fee_annual_gbp"],
+            applied_delta_id=42,
+        )
 
     async def fake_revert(settings: Settings, statuses: dict[int, str]) -> Exception | None:
         calls["reverts"].append(statuses)
@@ -354,7 +572,28 @@ def test_cutover_succeeds_first_attempt(monkeypatch: pytest.MonkeyPatch) -> None
     assert report.success is True
     assert report.attempts == 1
     assert (report.flagged_chunks, report.promoted_chunks) == (2, 3)
+    # the report says which metadata went live together with the chunks
+    assert report.metadata_fields_applied == ["average_tuition_fee_annual_gbp"]
+    assert report.applied_delta_id == 42
     assert calls["reverts"] == []
+
+
+def test_cutover_delta_inconsistency_fails_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_run(
+        monkeypatch,
+        flip_failures=[DeltaConsistencyError("staged delta is stale for ['min_ielts_required']")],
+    )
+
+    report = _run()
+
+    assert report.success is False
+    assert report.attempts == 1
+    assert calls["flips"] == 1  # a stale delta needs review, not retries
+    assert calls["reverts"] == []  # Pinecone was never touched
+    assert "nothing was flipped" in (report.error or "")
+    assert report.metadata_fields_applied == []
 
 
 def test_cutover_reverts_and_retries_up_to_three_attempts(

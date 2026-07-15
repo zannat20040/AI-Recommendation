@@ -101,7 +101,9 @@ CREATE TABLE university_chunks (
 -- ─────────────────────────────────────────────
 -- Staged metadata deltas from scrape runs
 -- The scrape task NEVER updates university_metadata directly; it writes a
--- delta here and the Sprint 3 cutover action applies it to the live row.
+-- delta here and the cutover applies the newest unapplied delta to the live
+-- row IN THE SAME TRANSACTION as the chunk status flip (all-or-nothing).
+-- Human review of a delta happens BEFORE triggering cutover.
 -- ─────────────────────────────────────────────
 CREATE TABLE university_metadata_staging (
     id                    SERIAL PRIMARY KEY,
@@ -111,6 +113,9 @@ CREATE TABLE university_metadata_staging (
     error                 TEXT,             -- non-NULL = the delta-check failed after retries (e.g. LLM rate
                                             -- limit); proposed_changes is {} and the run needs a re-scrape.
                                             -- Query WHERE error IS NOT NULL for retry-needed runs.
+    applied_at            TIMESTAMP,        -- non-NULL = this delta went live via cutover, stamped in the
+                                            -- same transaction as the chunk status flip. Only the newest
+                                            -- delta is ever a cutover candidate; older rows stay for audit.
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
