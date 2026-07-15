@@ -31,16 +31,24 @@ def task_is_alive(task_id: str) -> bool:
     """Whether a task could still be running (used to spot stale locks).
 
     Dead means provably so: the task finished (terminal state), or it STARTED
-    but no online worker has it active/reserved — the worker died mid-task
-    (task_track_started is on, so STARTED is recorded durably). A PENDING
-    task counts as alive: it may still be queued waiting for a worker, and a
-    lock must never be stolen from a task that could still run.
+    but a worker that REPLIED to inspect doesn't have it active/reserved —
+    the worker died mid-task (task_track_started is on, so STARTED is
+    recorded durably).
+
+    Silence is never death: a busy solo-pool worker cannot answer inspect
+    broadcasts while it runs a task, so "no worker replied" is inconclusive
+    and the task is assumed alive — a lock must never be stolen from a task
+    that could still be running. Likewise a PENDING task counts as alive: it
+    may still be queued waiting for a worker.
     """
     state = AsyncResult(task_id, app=celery_app).state
     if state in _TERMINAL_STATES:
         return False
     inspect = celery_app.control.inspect(timeout=_INSPECT_TIMEOUT_SECONDS)
-    for snapshot in (inspect.active(), inspect.reserved()):
+    snapshots = [inspect.active(), inspect.reserved()]
+    if all(snapshot is None for snapshot in snapshots):
+        return True  # nobody replied — inconclusive, assume alive
+    for snapshot in snapshots:
         for tasks in (snapshot or {}).values():
             if any(task.get("id") == task_id for task in tasks):
                 return True
