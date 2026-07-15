@@ -23,6 +23,13 @@ in Pinecone, and the newest staged delta must be applicable — its delta
 check succeeded and its recorded "current" values still match the live row.
 Human review of a staged delta happens BEFORE triggering cutover; a stale or
 failed delta blocks the cutover, it is never silently skipped.
+
+Crash recovery: when the enqueue endpoint takes over a stale lock left by a
+dead task (a previous run died mid-flip), the new run first reconciles
+Pinecone with Postgres — check_and_heal_consistency heals drifted vector
+statuses in place, downgrades vanished staging vectors to orphaned, and
+blocks (with a report) on vanished live vectors. No manual diagnostic
+scripts required.
 """
 
 import asyncio
@@ -77,6 +84,7 @@ class _FlipFailed(Exception):
 class CompletenessIssue(BaseModel):
     # url_missing_chunks | url_scrape_error | section_missing_chunks
     # | orphaned_chunks | nothing_staged | delta_check_failed | stale_delta
+    # | missing_vectors
     kind: str
     detail: str
 
@@ -89,6 +97,7 @@ class CutoverReport(BaseModel):
     flagged_chunks: int = 0  # scraped -> flagged
     metadata_fields_applied: list[str] = []  # live university_metadata fields updated
     applied_delta_id: int | None = None  # university_metadata_staging row that went live
+    consistency: "ConsistencyReport | None" = None  # set when a stale-lock takeover ran the check
     attempts: int = 0
     success: bool
     error: str | None = None
@@ -100,6 +109,22 @@ class FlipOutcome:
     promoted: int
     metadata_fields: list[str]
     applied_delta_id: int | None
+
+
+class ConsistencyReport(BaseModel):
+    """PG-vs-Pinecone reconciliation run before a cutover that took over a stale lock.
+
+    Postgres is the source of truth. Drifted vectors (status metadata differs
+    from the chunk row) are healed in place; staging chunks whose vectors are
+    gone are marked pinecone_status='orphaned' so the normal completeness
+    check blocks with its standard re-scrape guidance; live/flagged chunks
+    whose vectors are gone cannot be healed here and are reported.
+    """
+
+    checked_vectors: int = 0
+    drifted_healed: int = 0
+    missing_staging_marked_orphaned: int = 0
+    missing_live_chunk_ids: list[int] = []
 
 
 _SELECT_URLS_MISSING_CHUNKS = text("""
@@ -221,6 +246,17 @@ def _delta_problems(
     return unknown, stale
 
 
+_SELECT_CHUNK_SYNC_STATE = text("""
+    SELECT chunk_id, status, pinecone_status FROM university_chunks
+    WHERE master_university_id = :master_university_id
+    ORDER BY chunk_id
+    """)
+
+_MARK_CHUNKS_ORPHANED = text("""
+    UPDATE university_chunks SET pinecone_status = 'orphaned'
+    WHERE chunk_id = ANY(:chunk_ids)
+    """)
+
 _FLIP_SCRAPED_TO_FLAGGED = text("""
     UPDATE university_chunks SET status = 'flagged'
     WHERE chunk_id = ANY(:chunk_ids)
@@ -330,6 +366,68 @@ async def _check_delta_applicable(
             )
         )
     return issues
+
+
+def _fetch_vector_statuses_sync(settings: Settings, chunk_ids: list[int]) -> dict[int, str | None]:
+    """chunk_id -> status metadata of its Pinecone vector; None = vector is missing."""
+    index = Pinecone(api_key=settings.pinecone_api_key).Index(settings.pinecone_university_index)
+    statuses: dict[int, str | None] = {}
+    vector_ids = [str(chunk_id) for chunk_id in chunk_ids]
+    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
+        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
+        fetched = index.fetch(ids=batch).vectors
+        for vector_id in batch:
+            vector = fetched.get(vector_id)
+            statuses[int(vector_id)] = (
+                None if vector is None else (vector.metadata or {}).get("status")
+            )
+    return statuses
+
+
+async def check_and_heal_consistency(
+    engine: AsyncEngine, settings: Settings, master_university_id: str
+) -> ConsistencyReport:
+    """Reconcile Pinecone vector status metadata with Postgres (the source of truth).
+
+    Run before a cutover that took over a stale lock: the previous run died
+    mid-flip, so some vectors may carry a status the rolled-back transaction
+    never committed. Drift is healed in place (write PG's status, confirmed
+    by fetch-back); missing vectors are downgraded per the report docstring.
+    """
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                _SELECT_CHUNK_SYNC_STATE, {"master_university_id": master_university_id}
+            )
+        ).all()
+    synced = [row for row in rows if row.pinecone_status == "synced"]
+    if not synced:
+        return ConsistencyReport()
+
+    actual = await asyncio.to_thread(
+        _fetch_vector_statuses_sync, settings, [row.chunk_id for row in synced]
+    )
+    drifted = {
+        row.chunk_id: row.status
+        for row in synced
+        if actual[row.chunk_id] is not None and actual[row.chunk_id] != row.status
+    }
+    missing = [row for row in synced if actual[row.chunk_id] is None]
+
+    if drifted:
+        await asyncio.to_thread(_set_pinecone_status_sync, settings, drifted, True)
+
+    missing_staging = [row.chunk_id for row in missing if row.status == "staging"]
+    if missing_staging:
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_CHUNKS_ORPHANED, {"chunk_ids": missing_staging})
+
+    return ConsistencyReport(
+        checked_vectors=len(synced),
+        drifted_healed=len(drifted),
+        missing_staging_marked_orphaned=len(missing_staging),
+        missing_live_chunk_ids=[row.chunk_id for row in missing if row.status != "staging"],
+    )
 
 
 def _set_pinecone_status_sync(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
@@ -454,10 +552,35 @@ async def _revert_pinecone(settings: Settings, statuses: dict[int, str]) -> Exce
 
 
 async def run_cutover(
-    engine: AsyncEngine, settings: Settings, master_university_id: str
+    engine: AsyncEngine,
+    settings: Settings,
+    master_university_id: str,
+    verify_consistency: bool = False,
 ) -> CutoverReport:
     if not settings.pinecone_api_key:
         raise CutoverNotConfiguredError("PINECONE_API_KEY")
+
+    consistency: ConsistencyReport | None = None
+    if verify_consistency:
+        consistency = await check_and_heal_consistency(engine, settings, master_university_id)
+        if consistency.missing_live_chunk_ids:
+            return CutoverReport(
+                master_university_id=master_university_id,
+                completeness_passed=False,
+                issues=[
+                    CompletenessIssue(
+                        kind="missing_vectors",
+                        detail=(
+                            f"{len(consistency.missing_live_chunk_ids)} live/flagged chunks "
+                            "have no Pinecone vector and cannot be healed by a metadata "
+                            "write — re-embed or purge them before cutover"
+                        ),
+                    )
+                ],
+                consistency=consistency,
+                success=False,
+                error="consistency check found unhealable missing vectors — nothing was flipped",
+            )
 
     issues = await check_completeness(engine, master_university_id)
     if issues:
@@ -465,6 +588,7 @@ async def run_cutover(
             master_university_id=master_university_id,
             completeness_passed=False,
             issues=issues,
+            consistency=consistency,
             success=False,
             error="completeness check failed — nothing was flipped",
         )
@@ -482,11 +606,13 @@ async def run_cutover(
                 return CutoverReport(
                     master_university_id=master_university_id,
                     completeness_passed=True,
+                    consistency=consistency,
                     attempts=attempt,
                     success=False,
                     error=(
                         f"flip failed ({last_error}) AND the Pinecone revert failed "
-                        f"({revert_error}) — Pinecone metadata needs manual reconciliation"
+                        f"({revert_error}) — the next cutover will take over the "
+                        "stale state and reconcile Pinecone automatically"
                     ),
                 )
         except DeltaConsistencyError as exc:
@@ -495,6 +621,7 @@ async def run_cutover(
             return CutoverReport(
                 master_university_id=master_university_id,
                 completeness_passed=True,
+                consistency=consistency,
                 attempts=attempt,
                 success=False,
                 error=f"metadata delta cannot be applied: {exc} — nothing was flipped",
@@ -509,6 +636,7 @@ async def run_cutover(
                 flagged_chunks=outcome.flagged,
                 metadata_fields_applied=outcome.metadata_fields,
                 applied_delta_id=outcome.applied_delta_id,
+                consistency=consistency,
                 attempts=attempt,
                 success=True,
             )
@@ -518,6 +646,7 @@ async def run_cutover(
     return CutoverReport(
         master_university_id=master_university_id,
         completeness_passed=True,
+        consistency=consistency,
         attempts=CUTOVER_MAX_ATTEMPTS,
         success=False,
         error=f"cutover failed after {CUTOVER_MAX_ATTEMPTS} attempts: {last_error}",

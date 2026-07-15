@@ -9,6 +9,7 @@ import asyncio
 from typing import Any
 
 from celery import Celery
+from celery.result import AsyncResult
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -21,6 +22,29 @@ celery_app = Celery(
     backend=get_settings().redis_url,
 )
 celery_app.conf.task_track_started = True
+
+_TERMINAL_STATES = {"SUCCESS", "FAILURE", "REVOKED"}
+_INSPECT_TIMEOUT_SECONDS = 2.0
+
+
+def task_is_alive(task_id: str) -> bool:
+    """Whether a task could still be running (used to spot stale locks).
+
+    Dead means provably so: the task finished (terminal state), or it STARTED
+    but no online worker has it active/reserved — the worker died mid-task
+    (task_track_started is on, so STARTED is recorded durably). A PENDING
+    task counts as alive: it may still be queued waiting for a worker, and a
+    lock must never be stolen from a task that could still run.
+    """
+    state = AsyncResult(task_id, app=celery_app).state
+    if state in _TERMINAL_STATES:
+        return False
+    inspect = celery_app.control.inspect(timeout=_INSPECT_TIMEOUT_SECONDS)
+    for snapshot in (inspect.active(), inspect.reserved()):
+        for tasks in (snapshot or {}).values():
+            if any(task.get("id") == task_id for task in tasks):
+                return True
+    return state != "STARTED"
 
 
 async def _run_scrape_with_fresh_engine(master_university_id: str, task_id: str) -> dict[str, Any]:
@@ -45,12 +69,16 @@ def scrape_university(self: Any, master_university_id: str) -> dict[str, Any]:
     return asyncio.run(_run_scrape_with_fresh_engine(master_university_id, self.request.id))
 
 
-async def _run_cutover_with_fresh_engine(master_university_id: str, task_id: str) -> dict[str, Any]:
+async def _run_cutover_with_fresh_engine(
+    master_university_id: str, task_id: str, verify_consistency: bool
+) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
     try:
-        report = await cutover.run_cutover(engine, settings, master_university_id)
+        report = await cutover.run_cutover(
+            engine, settings, master_university_id, verify_consistency=verify_consistency
+        )
         return report.model_dump()
     finally:
         # success or failure, neither lock may outlive the task; the endpoint
@@ -64,7 +92,16 @@ async def _run_cutover_with_fresh_engine(master_university_id: str, task_id: str
 
 
 @celery_app.task(name="cutover_university", bind=True)
-def cutover_university(self: Any, master_university_id: str) -> dict[str, Any]:
+def cutover_university(
+    self: Any, master_university_id: str, verify_consistency: bool = False
+) -> dict[str, Any]:
     """Atomically promote staging chunks (staging→scraped, scraped→flagged) and
-    the newest staged metadata delta to the live row — one transaction."""
-    return asyncio.run(_run_cutover_with_fresh_engine(master_university_id, self.request.id))
+    the newest staged metadata delta to the live row — one transaction.
+
+    verify_consistency is set by the enqueue endpoint when it took over a
+    stale lock from a dead task: a run died mid-flip, so PG-vs-Pinecone drift
+    is possible and must be healed (or reported) before flipping again.
+    """
+    return asyncio.run(
+        _run_cutover_with_fresh_engine(master_university_id, self.request.id, verify_consistency)
+    )

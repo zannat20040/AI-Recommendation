@@ -80,3 +80,45 @@ def test_holder_decodes_bytes_values() -> None:
     redis.store["scrape_lock:uni-x"] = b"task-1"
 
     assert asyncio.run(scrape_lock.holder(redis, "uni-x")) == "task-1"
+
+
+async def _always_alive(task_id: str) -> bool:
+    return True
+
+
+async def _always_dead(task_id: str) -> bool:
+    return False
+
+
+def test_takeover_acquires_a_free_lock_without_takeover() -> None:
+    redis = FakeRedis()
+
+    acquired, takeover = asyncio.run(
+        scrape_lock.acquire_with_stale_takeover(redis, "uni-x", "task-2", "cutover", _always_dead)
+    )
+
+    assert (acquired, takeover) == (True, False)
+
+
+def test_takeover_respects_a_live_owner() -> None:
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1", kind="cutover"))
+
+    acquired, takeover = asyncio.run(
+        scrape_lock.acquire_with_stale_takeover(redis, "uni-x", "task-2", "cutover", _always_alive)
+    )
+
+    assert (acquired, takeover) == (False, False)
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-1"
+
+
+def test_takeover_steals_a_dead_owners_lock() -> None:
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-dead", kind="cutover"))
+
+    acquired, takeover = asyncio.run(
+        scrape_lock.acquire_with_stale_takeover(redis, "uni-x", "task-2", "cutover", _always_dead)
+    )
+
+    assert (acquired, takeover) == (True, True)
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-2"

@@ -494,6 +494,125 @@ def test_completeness_ignores_an_already_applied_delta() -> None:
     assert asyncio.run(cutover.check_completeness(engine, "uni-x")) == []
 
 
+# ── check_and_heal_consistency: PG is the source of truth ──
+
+
+class _SyncStateEngine:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+        self.orphaned: list[int] | None = None
+
+    def _conn(self) -> Any:
+        engine = self
+
+        class _Conn:
+            async def execute(self, stmt: Any, params: dict[str, Any]) -> _QueryResult:
+                if stmt is cutover._SELECT_CHUNK_SYNC_STATE:
+                    return _QueryResult(rows=engine.rows)
+                if stmt is cutover._MARK_CHUNKS_ORPHANED:
+                    engine.orphaned = params["chunk_ids"]
+                    return _QueryResult()
+                raise AssertionError(f"unexpected statement: {stmt}")
+
+        return _Conn()
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield self._conn()
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self._conn()
+
+
+def _chunk_row(chunk_id: int, status: str, pinecone_status: str = "synced") -> SimpleNamespace:
+    return SimpleNamespace(chunk_id=chunk_id, status=status, pinecone_status=pinecone_status)
+
+
+def _patch_consistency_pinecone(
+    monkeypatch: pytest.MonkeyPatch, vector_statuses: dict[int, str | None]
+) -> dict[str, Any]:
+    calls: dict[str, Any] = {"fetched_ids": None, "healed": None}
+
+    def fake_fetch(settings: Settings, chunk_ids: list[int]) -> dict[int, str | None]:
+        calls["fetched_ids"] = list(chunk_ids)
+        return {chunk_id: vector_statuses[chunk_id] for chunk_id in chunk_ids}
+
+    def fake_set(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        calls["healed"] = (statuses, confirm)
+
+    monkeypatch.setattr("app.services.cutover._fetch_vector_statuses_sync", fake_fetch)
+    monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", fake_set)
+    return calls
+
+
+def test_consistency_reports_clean_when_all_statuses_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _SyncStateEngine([_chunk_row(1, "scraped"), _chunk_row(2, "staging")])
+    calls = _patch_consistency_pinecone(monkeypatch, {1: "scraped", 2: "staging"})
+
+    report = asyncio.run(cutover.check_and_heal_consistency(engine, _SETTINGS, "uni-x"))
+
+    assert report.checked_vectors == 2
+    assert report.drifted_healed == 0
+    assert report.missing_live_chunk_ids == []
+    assert calls["healed"] is None  # nothing rewritten when nothing drifted
+
+
+def test_consistency_heals_drifted_vectors_to_pg_truth(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the killed-mid-flip scenario: PG rolled back to 'scraped', Pinecone kept 'flagged'
+    engine = _SyncStateEngine(
+        [_chunk_row(1, "scraped"), _chunk_row(2, "scraped"), _chunk_row(3, "staging")]
+    )
+    calls = _patch_consistency_pinecone(monkeypatch, {1: "flagged", 2: "scraped", 3: "staging"})
+
+    report = asyncio.run(cutover.check_and_heal_consistency(engine, _SETTINGS, "uni-x"))
+
+    assert report.drifted_healed == 1
+    healed_statuses, confirmed = calls["healed"]
+    assert healed_statuses == {1: "scraped"}  # rewritten to what Postgres says
+    assert confirmed is True  # heal is fetch-back confirmed like the flip itself
+
+
+def test_consistency_marks_missing_staging_vectors_orphaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _SyncStateEngine([_chunk_row(1, "scraped"), _chunk_row(2, "staging")])
+    _patch_consistency_pinecone(monkeypatch, {1: "scraped", 2: None})
+
+    report = asyncio.run(cutover.check_and_heal_consistency(engine, _SETTINGS, "uni-x"))
+
+    assert report.missing_staging_marked_orphaned == 1
+    assert engine.orphaned == [2]  # downgraded so completeness blocks with re-scrape guidance
+    assert report.missing_live_chunk_ids == []
+
+
+def test_consistency_reports_missing_live_vectors_as_unhealable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _SyncStateEngine([_chunk_row(1, "scraped"), _chunk_row(2, "flagged")])
+    calls = _patch_consistency_pinecone(monkeypatch, {1: None, 2: None})
+
+    report = asyncio.run(cutover.check_and_heal_consistency(engine, _SETTINGS, "uni-x"))
+
+    assert sorted(report.missing_live_chunk_ids) == [1, 2]
+    assert engine.orphaned is None
+    assert calls["healed"] is None
+
+
+def test_consistency_skips_known_orphaned_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _SyncStateEngine(
+        [_chunk_row(1, "staging", pinecone_status="orphaned"), _chunk_row(2, "staging")]
+    )
+    calls = _patch_consistency_pinecone(monkeypatch, {2: "staging"})
+
+    report = asyncio.run(cutover.check_and_heal_consistency(engine, _SETTINGS, "uni-x"))
+
+    assert calls["fetched_ids"] == [2]  # already-orphaned chunks are not re-checked
+    assert report.checked_vectors == 1
+
+
 # ── run_cutover orchestration: gating, retries, revert ──
 
 
@@ -503,12 +622,19 @@ def _patch_run(
     issues: list[CompletenessIssue] | None = None,
     flip_failures: list[Exception] | None = None,
     revert_error: Exception | None = None,
+    consistency: cutover.ConsistencyReport | None = None,
 ) -> dict[str, Any]:
-    calls: dict[str, Any] = {"flips": 0, "reverts": [], "waits": []}
+    calls: dict[str, Any] = {"flips": 0, "reverts": [], "waits": [], "consistency_checks": 0}
     failures = list(flip_failures or [])
 
     async def fake_completeness(engine: object, university_id: str) -> list[CompletenessIssue]:
         return list(issues or [])
+
+    async def fake_consistency(
+        engine: object, settings: Settings, university_id: str
+    ) -> cutover.ConsistencyReport:
+        calls["consistency_checks"] += 1
+        return consistency or cutover.ConsistencyReport(checked_vectors=5)
 
     async def fake_flip(engine: object, settings: Settings, university_id: str) -> FlipOutcome:
         calls["flips"] += 1
@@ -529,14 +655,17 @@ def _patch_run(
         calls["waits"].append(seconds)
 
     monkeypatch.setattr("app.services.cutover.check_completeness", fake_completeness)
+    monkeypatch.setattr("app.services.cutover.check_and_heal_consistency", fake_consistency)
     monkeypatch.setattr("app.services.cutover._flip_once", fake_flip)
     monkeypatch.setattr("app.services.cutover._revert_pinecone", fake_revert)
     monkeypatch.setattr("app.services.cutover.asyncio.sleep", fake_sleep)
     return calls
 
 
-def _run() -> CutoverReport:
-    return asyncio.run(run_cutover(None, _SETTINGS, "uni-x"))  # type: ignore[arg-type]
+def _run(verify_consistency: bool = False) -> CutoverReport:
+    return asyncio.run(
+        run_cutover(None, _SETTINGS, "uni-x", verify_consistency=verify_consistency)  # type: ignore[arg-type]
+    )
 
 
 def test_cutover_requires_pinecone_configuration() -> None:
@@ -652,7 +781,7 @@ def test_cutover_stops_immediately_when_revert_also_fails(
     assert report.success is False
     assert report.attempts == 1
     assert calls["flips"] == 1  # no retry on top of an unreconciled Pinecone state
-    assert "manual reconciliation" in (report.error or "")
+    assert "reconcile Pinecone automatically" in (report.error or "")
 
 
 def test_cutover_retries_postgres_failures_without_pinecone_revert(
@@ -667,16 +796,60 @@ def test_cutover_retries_postgres_failures_without_pinecone_revert(
     assert calls["reverts"] == []  # Pinecone was never touched, nothing to revert
 
 
+def test_cutover_skips_consistency_check_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_run(monkeypatch)
+
+    report = _run()
+
+    assert calls["consistency_checks"] == 0
+    assert report.consistency is None
+
+
+def test_cutover_after_stale_takeover_heals_then_flips(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_run(
+        monkeypatch,
+        consistency=cutover.ConsistencyReport(checked_vectors=1148, drifted_healed=17),
+    )
+
+    report = _run(verify_consistency=True)
+
+    assert calls["consistency_checks"] == 1
+    assert report.success is True
+    assert report.consistency is not None
+    assert report.consistency.drifted_healed == 17  # the heal is reported, never silent
+
+
+def test_cutover_blocks_on_unhealable_missing_live_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_run(
+        monkeypatch,
+        consistency=cutover.ConsistencyReport(checked_vectors=100, missing_live_chunk_ids=[7, 9]),
+    )
+
+    report = _run(verify_consistency=True)
+
+    assert report.success is False
+    assert calls["flips"] == 0  # nothing may flip over unhealable drift
+    assert [issue.kind for issue in report.issues] == ["missing_vectors"]
+    assert "re-embed or purge" in report.issues[0].detail
+    assert report.consistency is not None
+    assert report.consistency.missing_live_chunk_ids == [7, 9]
+
+
 # ── enqueue endpoint: dual per-university lock ──
 
 
 def _patch_cutover_locks(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    cutover_acquired: bool = True,
-    scrape_acquired: bool = True,
+    cutover_held_by: str | None = None,
+    scrape_held_by: str | None = None,
+    holder_alive: bool = True,
 ) -> dict[str, Any]:
-    calls: dict[str, Any] = {"acquired": [], "released": []}
+    """Redis-faithful lock fake: acquire fails while held, release frees for the owner."""
+    held = {"cutover": cutover_held_by, "scrape": scrape_held_by}
+    calls: dict[str, Any] = {"acquired": [], "released": [], "held": held}
 
     async def fake_exists(engine: object, university_id: str) -> bool:
         return True
@@ -685,20 +858,27 @@ def _patch_cutover_locks(
         redis: object, university_id: str, task_id: str, kind: str = "scrape"
     ) -> bool:
         calls["acquired"].append((university_id, task_id, kind))
-        return cutover_acquired if kind == "cutover" else scrape_acquired
+        if held[kind] is None:
+            held[kind] = task_id
+            return True
+        return False
 
-    async def fake_holder(redis: object, university_id: str, kind: str = "scrape") -> str:
-        return f"task-inflight-{kind}"
+    async def fake_holder(redis: object, university_id: str, kind: str = "scrape") -> str | None:
+        return held[kind]
 
     async def fake_release(
         redis: object, university_id: str, task_id: str, kind: str = "scrape"
     ) -> None:
         calls["released"].append((university_id, task_id, kind))
+        if held[kind] == task_id:
+            held[kind] = None
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
     monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
     monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
+    # never let route tests hit the real Celery inspect (it needs a live broker)
+    monkeypatch.setattr("app.api.routes.universities.task_is_alive", lambda task_id: holder_alive)
     return calls
 
 
@@ -708,8 +888,11 @@ def test_enqueue_cutover_takes_both_locks_and_returns_202(
     calls = _patch_cutover_locks(monkeypatch)
     enqueued: dict[str, Any] = {}
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, Any] | None = None
+    ) -> SimpleNamespace:
         enqueued["args"] = args
+        enqueued["kwargs"] = kwargs
         enqueued["task_id"] = task_id
         return SimpleNamespace(id=task_id)
 
@@ -721,8 +904,11 @@ def test_enqueue_cutover_takes_both_locks_and_returns_202(
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 202
-    task_id = response.json()["task_id"]
+    body = response.json()
+    task_id = body["task_id"]
+    assert body["stale_lock_takeover"] is False
     assert enqueued["args"] == ["uni-x"]
+    assert enqueued["kwargs"] == {"verify_consistency": False}
     assert calls["acquired"] == [("uni-x", task_id, "cutover"), ("uni-x", task_id, "scrape")]
     assert calls["released"] == []  # the worker releases, not the endpoint
 
@@ -730,9 +916,9 @@ def test_enqueue_cutover_takes_both_locks_and_returns_202(
 def test_enqueue_cutover_409_when_cutover_already_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch_cutover_locks(monkeypatch, cutover_acquired=False)
+    _patch_cutover_locks(monkeypatch, cutover_held_by="task-inflight-cutover", holder_alive=True)
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(*args: object, **kwargs: object) -> SimpleNamespace:
         raise AssertionError("must not enqueue while a cutover is in flight")
 
     monkeypatch.setattr(
@@ -746,12 +932,51 @@ def test_enqueue_cutover_409_when_cutover_already_running(
     assert "task-inflight-cutover" in response.json()["detail"]
 
 
+def test_enqueue_cutover_takes_over_stale_locks_of_a_dead_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the crash scenario: a previous cutover died mid-flip holding both locks
+    calls = _patch_cutover_locks(
+        monkeypatch,
+        cutover_held_by="task-dead",
+        scrape_held_by="task-dead",
+        holder_alive=False,
+    )
+    enqueued: dict[str, Any] = {}
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, Any] | None = None
+    ) -> SimpleNamespace:
+        enqueued["kwargs"] = kwargs
+        return SimpleNamespace(id=task_id)
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["stale_lock_takeover"] is True
+    # the worker is told to reconcile PG-vs-Pinecone before flipping
+    assert enqueued["kwargs"] == {"verify_consistency": True}
+    # the dead task's locks were released via compare-and-delete, then re-acquired
+    assert ("uni-x", "task-dead", "cutover") in calls["released"]
+    assert ("uni-x", "task-dead", "scrape") in calls["released"]
+    assert calls["held"]["cutover"] == body["task_id"]
+    assert calls["held"]["scrape"] == body["task_id"]
+
+
 def test_enqueue_cutover_409_when_scrape_running_releases_cutover_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _patch_cutover_locks(monkeypatch, scrape_acquired=False)
+    calls = _patch_cutover_locks(
+        monkeypatch, scrape_held_by="task-inflight-scrape", holder_alive=True
+    )
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(*args: object, **kwargs: object) -> SimpleNamespace:
         raise AssertionError("must not enqueue while a scrape is in flight")
 
     monkeypatch.setattr(
@@ -765,6 +990,7 @@ def test_enqueue_cutover_409_when_scrape_running_releases_cutover_lock(
     assert "task-inflight-scrape" in response.json()["detail"]
     # the half-taken lock pair must not deadlock future cutovers
     assert [kind for _, _, kind in calls["released"]] == ["cutover"]
+    assert calls["held"]["cutover"] is None
 
 
 def test_enqueue_cutover_releases_both_locks_when_enqueue_fails(
@@ -772,7 +998,7 @@ def test_enqueue_cutover_releases_both_locks_when_enqueue_fails(
 ) -> None:
     calls = _patch_cutover_locks(monkeypatch)
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(*args: object, **kwargs: object) -> SimpleNamespace:
         raise RuntimeError("broker down")
 
     monkeypatch.setattr(

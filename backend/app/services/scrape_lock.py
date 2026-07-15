@@ -11,6 +11,8 @@ keys. A cutover additionally takes the scrape lock for its duration so a
 scrape can never insert staging chunks mid-flip (and vice versa).
 """
 
+from collections.abc import Awaitable, Callable
+
 from redis.asyncio import Redis
 
 SCRAPE_LOCK_TTL_SECONDS = 30 * 60  # far above a normal ~30s run, well below "stuck forever"
@@ -53,3 +55,29 @@ async def release(
 ) -> None:
     """Release the lock, but only if this task still owns it."""
     await redis.eval(_RELEASE_IF_OWNER, 1, _key(master_university_id, kind), task_id)
+
+
+async def acquire_with_stale_takeover(
+    redis: Redis,
+    master_university_id: str,
+    task_id: str,
+    kind: str,
+    task_is_alive: Callable[[str], Awaitable[bool]],
+) -> tuple[bool, bool]:
+    """Acquire the lock, taking over a stale one whose owning task is dead.
+
+    Returns (acquired, stale_takeover). A held lock is stolen only when
+    `task_is_alive` says its owner is provably dead (started but on no
+    worker, or already finished); the steal itself is the compare-and-delete
+    release keyed to the dead owner's task id, so a live task's lock can
+    never be taken by mistake.
+    """
+    if await acquire(redis, master_university_id, task_id, kind):
+        return True, False
+    owner = await holder(redis, master_university_id, kind)
+    if owner is None:  # released between our two calls — plain retry
+        return await acquire(redis, master_university_id, task_id, kind), False
+    if await task_is_alive(owner):
+        return False, False
+    await release(redis, master_university_id, owner, kind)
+    return await acquire(redis, master_university_id, task_id, kind), True
