@@ -24,7 +24,7 @@ from app.services.whitelist import (
     WhitelistResult,
     WhitelistUrlNotFoundError,
 )
-from app.worker import scrape_university
+from app.worker import cutover_university, scrape_university
 
 router = APIRouter(prefix="/universities", tags=["universities"])
 
@@ -67,6 +67,11 @@ class DiscoverLinksResponse(BaseModel):
 
 
 class ScrapeEnqueueResponse(BaseModel):
+    task_id: str
+    master_university_id: str
+
+
+class CutoverEnqueueResponse(BaseModel):
     task_id: str
     master_university_id: str
 
@@ -144,6 +149,49 @@ async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueR
         await scrape_lock.release(clients.redis, university_id, task_id)
         raise
     return ScrapeEnqueueResponse(task_id=task_id, master_university_id=university_id)
+
+
+@router.post(
+    "/{university_id}/cutover",
+    response_model=CutoverEnqueueResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueueResponse:
+    """Enqueue the cutover_university Celery task; the task id is returned immediately.
+
+    Two locks are taken before enqueueing: the cutover lock blocks concurrent
+    cutovers, and the scrape lock keeps a scrape from inserting staging chunks
+    mid-flip (a running scrape likewise blocks the cutover). The worker
+    releases both when the task finishes or fails.
+    """
+    clients = request.app.state.clients
+    if not await universities_service.university_exists(clients.engine, university_id):
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
+        )
+
+    task_id = uuid4().hex
+    if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="cutover"):
+        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"a cutover for {university_id!r} is already running (task {in_flight})",
+        )
+    if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="scrape"):
+        in_flight = await scrape_lock.holder(clients.redis, university_id)
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"a scrape for {university_id!r} is running (task {in_flight}) — "
+            "cutover cannot start until it finishes",
+        )
+    try:
+        cutover_university.apply_async(args=[university_id], task_id=task_id)
+    except Exception:
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
+        raise
+    return CutoverEnqueueResponse(task_id=task_id, master_university_id=university_id)
 
 
 @router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)

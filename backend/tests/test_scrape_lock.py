@@ -61,6 +61,19 @@ def test_release_by_non_owner_keeps_the_lock() -> None:
     assert asyncio.run(scrape_lock.holder(redis, "uni-x")) == "task-1"
 
 
+def test_lock_kinds_are_independent_namespaces() -> None:
+    redis = FakeRedis()
+
+    assert asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1")) is True
+    assert asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-2", kind="cutover")) is True
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) == "task-2"
+
+    asyncio.run(scrape_lock.release(redis, "uni-x", "task-2", kind="cutover"))
+
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x", kind="cutover")) is None
+    assert asyncio.run(scrape_lock.holder(redis, "uni-x")) == "task-1"  # scrape lock untouched
+
+
 def test_holder_decodes_bytes_values() -> None:
     # the real client returns bytes when decode_responses is off
     redis = FakeRedis()

@@ -1,0 +1,565 @@
+"""Cutover: completeness gating, flip ordering, bounded retry with revert, locks."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import app
+from app.services import cutover
+from app.services.cutover import (
+    CUTOVER_MAX_ATTEMPTS,
+    CompletenessIssue,
+    CutoverNotConfiguredError,
+    CutoverReport,
+    PineconeFlipError,
+    _flip_once,
+    _FlipFailed,
+    _set_pinecone_status_sync,
+    run_cutover,
+)
+
+_SETTINGS = Settings(pinecone_api_key="pc-test")
+
+
+# ── _flip_once ordering: Pinecone confirmed before the Postgres commit ──
+
+
+class _FakeResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class _FakeConn:
+    def __init__(self, rows: list[Any], log: list[tuple[str, Any]]) -> None:
+        self._rows = rows
+        self._log = log
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
+        if stmt is cutover._SELECT_FLIP_SETS_FOR_UPDATE:
+            self._log.append(("select_for_update", params))
+            return _FakeResult(self._rows)
+        if stmt is cutover._FLIP_SCRAPED_TO_FLAGGED:
+            self._log.append(("flip_to_flagged", params["chunk_ids"]))
+        elif stmt is cutover._FLIP_STAGING_TO_SCRAPED:
+            self._log.append(("flip_to_scraped", params["chunk_ids"]))
+        return _FakeResult([])
+
+
+class _FakeEngine:
+    def __init__(self, rows: list[Any], log: list[tuple[str, Any]]) -> None:
+        self._rows = rows
+        self._log = log
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        try:
+            yield _FakeConn(self._rows, self._log)
+        except BaseException:
+            self._log.append(("rollback", None))
+            raise
+        self._log.append(("commit", None))
+
+
+_CHUNK_ROWS = [
+    SimpleNamespace(chunk_id=1, status="scraped"),
+    SimpleNamespace(chunk_id=2, status="scraped"),
+    SimpleNamespace(chunk_id=3, status="staging"),
+    SimpleNamespace(chunk_id=4, status="staging"),
+    SimpleNamespace(chunk_id=5, status="staging"),
+]
+
+
+def test_flip_commits_postgres_only_after_pinecone_is_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log: list[tuple[str, Any]] = []
+
+    def fake_pinecone_flip(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        log.append(("pinecone", statuses, confirm))
+
+    monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", fake_pinecone_flip)
+
+    flagged, promoted = asyncio.run(_flip_once(_FakeEngine(_CHUNK_ROWS, log), _SETTINGS, "uni-x"))
+
+    assert (flagged, promoted) == (2, 3)
+    assert [entry[0] for entry in log] == [
+        "select_for_update",
+        "flip_to_flagged",
+        "flip_to_scraped",
+        "pinecone",  # inside the open transaction...
+        "commit",  # ...which commits only after Pinecone confirmed
+    ]
+    assert log[1][1] == [1, 2]
+    assert log[2][1] == [3, 4, 5]
+    _, statuses, confirm = log[3]
+    assert statuses == {1: "flagged", 2: "flagged", 3: "scraped", 4: "scraped", 5: "scraped"}
+    assert confirm is True
+
+
+def test_flip_rolls_back_postgres_when_pinecone_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[tuple[str, Any]] = []
+
+    def failing_pinecone_flip(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        raise PineconeFlipError("vector 3 status is 'staging' after the flip")
+
+    monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", failing_pinecone_flip)
+
+    with pytest.raises(_FlipFailed) as failed:
+        asyncio.run(_flip_once(_FakeEngine(_CHUNK_ROWS, log), _SETTINGS, "uni-x"))
+
+    assert log[-1][0] == "rollback"  # never a commit after a failed Pinecone flip
+    assert ("commit", None) not in log
+    # the exception carries every touched id so the caller can revert Pinecone
+    assert failed.value.statuses == {
+        1: "flagged",
+        2: "flagged",
+        3: "scraped",
+        4: "scraped",
+        5: "scraped",
+    }
+
+
+# ── _set_pinecone_status_sync: update + fetch-back confirmation ──
+
+
+class _FakePineconeIndex:
+    def __init__(self, stored_status: dict[str, str], drop_ids: set[str] | None = None) -> None:
+        self.stored = stored_status  # vector id -> status metadata after update
+        self.drop_ids = drop_ids or set()
+        self.updates: list[tuple[str, str]] = []
+        self.fetched: list[list[str]] = []
+
+    def update(self, id: str, set_metadata: dict[str, str]) -> None:  # noqa: A002 - SDK name
+        self.updates.append((id, set_metadata["status"]))
+        if id not in self.drop_ids:
+            self.stored[id] = set_metadata["status"]
+
+    def fetch(self, ids: list[str]) -> SimpleNamespace:
+        self.fetched.append(ids)
+        return SimpleNamespace(
+            vectors={
+                vid: SimpleNamespace(metadata={"status": self.stored[vid]})
+                for vid in ids
+                if vid in self.stored
+            }
+        )
+
+
+def _patch_pinecone(monkeypatch: pytest.MonkeyPatch, index: _FakePineconeIndex) -> None:
+    class _FakePinecone:
+        def __init__(self, api_key: str) -> None:
+            pass
+
+        def Index(self, name: str) -> _FakePineconeIndex:  # noqa: N802 - SDK method name
+            return index
+
+    monkeypatch.setattr("app.services.cutover.Pinecone", _FakePinecone)
+
+
+def test_pinecone_flip_updates_and_confirms(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = _FakePineconeIndex({"1": "scraped", "2": "staging"})
+    _patch_pinecone(monkeypatch, index)
+
+    _set_pinecone_status_sync(_SETTINGS, {1: "flagged", 2: "scraped"}, confirm=True)
+
+    assert index.updates == [("1", "flagged"), ("2", "scraped")]
+    assert index.fetched == [["1", "2"]]
+
+
+def test_pinecone_flip_raises_when_a_vector_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the update "succeeds" but the vector never shows up on fetch-back
+    index = _FakePineconeIndex({"1": "scraped"}, drop_ids={"2"})
+    _patch_pinecone(monkeypatch, index)
+
+    with pytest.raises(PineconeFlipError, match="missing"):
+        _set_pinecone_status_sync(_SETTINGS, {1: "flagged", 2: "scraped"}, confirm=True)
+
+
+def test_pinecone_flip_raises_when_status_does_not_stick(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = _FakePineconeIndex({"1": "scraped"})
+    original_update = index.update
+    index.update = lambda id, set_metadata: original_update(id, {"status": "staging"})
+    _patch_pinecone(monkeypatch, index)
+
+    with pytest.raises(PineconeFlipError, match="expected 'flagged'"):
+        _set_pinecone_status_sync(_SETTINGS, {1: "flagged"}, confirm=True)
+
+
+# ── check_completeness: one issue per unstaged source ──
+
+
+class _QueryResult:
+    def __init__(self, rows: list[Any] | None = None, scalar: int | None = None) -> None:
+        self._rows = rows or []
+        self._scalar = scalar
+
+    def scalars(self) -> list[Any]:
+        return self._rows
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+    def scalar_one(self) -> int:
+        assert self._scalar is not None
+        return self._scalar
+
+
+def _completeness_engine(results: dict[Any, _QueryResult]) -> Any:
+    class _Conn:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> _QueryResult:
+            return results[stmt]
+
+    class _Engine:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield _Conn()
+
+    return _Engine()
+
+
+def test_completeness_reports_every_kind_of_gap() -> None:
+    engine = _completeness_engine(
+        {
+            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=["https://x.ac.uk/fees"]),
+            cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=["https://x.ac.uk/apply"]),
+            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(
+                rows=[SimpleNamespace(pdf_id="pdf-abc123", section_index=2)]
+            ),
+            cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=4),
+            cutover._COUNT_STAGING: _QueryResult(scalar=9),
+        }
+    )
+
+    issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
+
+    assert [issue.kind for issue in issues] == [
+        "url_missing_chunks",
+        "url_scrape_error",
+        "section_missing_chunks",
+        "orphaned_chunks",
+    ]
+    assert "https://x.ac.uk/fees" in issues[0].detail
+    assert "section 2 of pdf 'pdf-abc123'" in issues[2].detail
+    assert "4 staging chunks" in issues[3].detail
+
+
+def test_completeness_requires_something_staged() -> None:
+    engine = _completeness_engine(
+        {
+            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=[]),
+            cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=[]),
+            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(rows=[]),
+            cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
+            cutover._COUNT_STAGING: _QueryResult(scalar=0),
+        }
+    )
+
+    issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
+
+    assert [issue.kind for issue in issues] == ["nothing_staged"]
+
+
+def test_completeness_passes_with_fully_staged_sources() -> None:
+    engine = _completeness_engine(
+        {
+            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=[]),
+            cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=[]),
+            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(rows=[]),
+            cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
+            cutover._COUNT_STAGING: _QueryResult(scalar=12),
+        }
+    )
+
+    assert asyncio.run(cutover.check_completeness(engine, "uni-x")) == []
+
+
+# ── run_cutover orchestration: gating, retries, revert ──
+
+
+def _patch_run(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    issues: list[CompletenessIssue] | None = None,
+    flip_failures: list[Exception] | None = None,
+    revert_error: Exception | None = None,
+) -> dict[str, Any]:
+    calls: dict[str, Any] = {"flips": 0, "reverts": [], "waits": []}
+    failures = list(flip_failures or [])
+
+    async def fake_completeness(engine: object, university_id: str) -> list[CompletenessIssue]:
+        return list(issues or [])
+
+    async def fake_flip(engine: object, settings: Settings, university_id: str) -> tuple[int, int]:
+        calls["flips"] += 1
+        if failures:
+            raise failures.pop(0)
+        return (2, 3)
+
+    async def fake_revert(settings: Settings, statuses: dict[int, str]) -> Exception | None:
+        calls["reverts"].append(statuses)
+        return revert_error
+
+    async def fake_sleep(seconds: float) -> None:
+        calls["waits"].append(seconds)
+
+    monkeypatch.setattr("app.services.cutover.check_completeness", fake_completeness)
+    monkeypatch.setattr("app.services.cutover._flip_once", fake_flip)
+    monkeypatch.setattr("app.services.cutover._revert_pinecone", fake_revert)
+    monkeypatch.setattr("app.services.cutover.asyncio.sleep", fake_sleep)
+    return calls
+
+
+def _run() -> CutoverReport:
+    return asyncio.run(run_cutover(None, _SETTINGS, "uni-x"))  # type: ignore[arg-type]
+
+
+def test_cutover_requires_pinecone_configuration() -> None:
+    with pytest.raises(CutoverNotConfiguredError):
+        # explicit "" so the developer's real .env can't leak a key into the test
+        asyncio.run(run_cutover(None, Settings(pinecone_api_key=""), "uni-x"))  # type: ignore[arg-type]
+
+
+def test_cutover_blocks_on_completeness_issues(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_run(
+        monkeypatch,
+        issues=[
+            CompletenessIssue(
+                kind="url_missing_chunks",
+                detail="whitelisted url 'https://x.ac.uk/fees' has no staging chunks",
+            )
+        ],
+    )
+
+    report = _run()
+
+    assert report.success is False
+    assert report.completeness_passed is False
+    assert report.issues[0].kind == "url_missing_chunks"
+    assert calls["flips"] == 0  # nothing may be flipped on an incomplete staging set
+
+
+def test_cutover_succeeds_first_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_run(monkeypatch)
+
+    report = _run()
+
+    assert report.success is True
+    assert report.attempts == 1
+    assert (report.flagged_chunks, report.promoted_chunks) == (2, 3)
+    assert calls["reverts"] == []
+
+
+def test_cutover_reverts_and_retries_up_to_three_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statuses = {1: "flagged", 3: "scraped"}
+    calls = _patch_run(
+        monkeypatch,
+        flip_failures=[
+            _FlipFailed(PineconeFlipError("blip 1"), dict(statuses)),
+            _FlipFailed(PineconeFlipError("blip 2"), dict(statuses)),
+        ],
+    )
+
+    report = _run()
+
+    assert report.success is True
+    assert report.attempts == 3
+    assert calls["flips"] == 3
+    assert calls["reverts"] == [statuses, statuses]  # every failed flip was reverted
+    assert calls["waits"] == list(cutover.CUTOVER_RETRY_WAITS_SECONDS)
+
+
+def test_cutover_gives_up_after_three_failed_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    statuses = {1: "flagged"}
+    calls = _patch_run(
+        monkeypatch,
+        flip_failures=[
+            _FlipFailed(PineconeFlipError(f"down {i}"), dict(statuses))
+            for i in range(CUTOVER_MAX_ATTEMPTS)
+        ],
+    )
+
+    report = _run()
+
+    assert report.success is False
+    assert report.attempts == CUTOVER_MAX_ATTEMPTS
+    assert calls["flips"] == CUTOVER_MAX_ATTEMPTS
+    assert len(calls["reverts"]) == CUTOVER_MAX_ATTEMPTS  # fully reverted every time
+    assert "after 3 attempts" in (report.error or "")
+
+
+def test_cutover_stops_immediately_when_revert_also_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_run(
+        monkeypatch,
+        flip_failures=[
+            _FlipFailed(PineconeFlipError("down"), {1: "flagged"}),
+        ],
+        revert_error=RuntimeError("still down"),
+    )
+
+    report = _run()
+
+    assert report.success is False
+    assert report.attempts == 1
+    assert calls["flips"] == 1  # no retry on top of an unreconciled Pinecone state
+    assert "manual reconciliation" in (report.error or "")
+
+
+def test_cutover_retries_postgres_failures_without_pinecone_revert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_run(monkeypatch, flip_failures=[RuntimeError("deadlock detected")])
+
+    report = _run()
+
+    assert report.success is True
+    assert report.attempts == 2
+    assert calls["reverts"] == []  # Pinecone was never touched, nothing to revert
+
+
+# ── enqueue endpoint: dual per-university lock ──
+
+
+def _patch_cutover_locks(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cutover_acquired: bool = True,
+    scrape_acquired: bool = True,
+) -> dict[str, Any]:
+    calls: dict[str, Any] = {"acquired": [], "released": []}
+
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_acquire(
+        redis: object, university_id: str, task_id: str, kind: str = "scrape"
+    ) -> bool:
+        calls["acquired"].append((university_id, task_id, kind))
+        return cutover_acquired if kind == "cutover" else scrape_acquired
+
+    async def fake_holder(redis: object, university_id: str, kind: str = "scrape") -> str:
+        return f"task-inflight-{kind}"
+
+    async def fake_release(
+        redis: object, university_id: str, task_id: str, kind: str = "scrape"
+    ) -> None:
+        calls["released"].append((university_id, task_id, kind))
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+    monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
+    monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
+    return calls
+
+
+def test_enqueue_cutover_takes_both_locks_and_returns_202(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_cutover_locks(monkeypatch)
+    enqueued: dict[str, Any] = {}
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        enqueued["args"] = args
+        enqueued["task_id"] = task_id
+        return SimpleNamespace(id=task_id)
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 202
+    task_id = response.json()["task_id"]
+    assert enqueued["args"] == ["uni-x"]
+    assert calls["acquired"] == [("uni-x", task_id, "cutover"), ("uni-x", task_id, "scrape")]
+    assert calls["released"] == []  # the worker releases, not the endpoint
+
+
+def test_enqueue_cutover_409_when_cutover_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_cutover_locks(monkeypatch, cutover_acquired=False)
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise AssertionError("must not enqueue while a cutover is in flight")
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 409
+    assert "task-inflight-cutover" in response.json()["detail"]
+
+
+def test_enqueue_cutover_409_when_scrape_running_releases_cutover_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_cutover_locks(monkeypatch, scrape_acquired=False)
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise AssertionError("must not enqueue while a scrape is in flight")
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 409
+    assert "task-inflight-scrape" in response.json()["detail"]
+    # the half-taken lock pair must not deadlock future cutovers
+    assert [kind for _, _, kind in calls["released"]] == ["cutover"]
+
+
+def test_enqueue_cutover_releases_both_locks_when_enqueue_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_cutover_locks(monkeypatch)
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 500
+    assert [kind for _, _, kind in calls["released"]] == ["cutover", "scrape"]
+
+
+def test_enqueue_cutover_unknown_university_returns_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return False
+
+    async def fake_acquire(*args: object, **kwargs: object) -> bool:
+        raise AssertionError("must not touch the lock for an unknown university")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-missing/cutover")
+
+    assert response.status_code == 404

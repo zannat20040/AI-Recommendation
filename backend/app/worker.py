@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services import scrape_lock, scraping
+from app.services import cutover, scrape_lock, scraping
 
 celery_app = Celery(
     "ai_recom",
@@ -43,3 +43,27 @@ async def _run_scrape_with_fresh_engine(master_university_id: str, task_id: str)
 def scrape_university(self: Any, master_university_id: str) -> dict[str, Any]:
     """Scrape whitelisted URLs, stage chunks + embeddings, stage the metadata delta."""
     return asyncio.run(_run_scrape_with_fresh_engine(master_university_id, self.request.id))
+
+
+async def _run_cutover_with_fresh_engine(master_university_id: str, task_id: str) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        report = await cutover.run_cutover(engine, settings, master_university_id)
+        return report.model_dump()
+    finally:
+        # success or failure, neither lock may outlive the task; the endpoint
+        # took both (cutover + scrape) under this task id before enqueueing
+        try:
+            await scrape_lock.release(redis, master_university_id, task_id, kind="cutover")
+            await scrape_lock.release(redis, master_university_id, task_id, kind="scrape")
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+
+
+@celery_app.task(name="cutover_university", bind=True)
+def cutover_university(self: Any, master_university_id: str) -> dict[str, Any]:
+    """Atomically promote staging chunks to live (staging→scraped, scraped→flagged)."""
+    return asyncio.run(_run_cutover_with_fresh_engine(master_university_id, self.request.id))
