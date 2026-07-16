@@ -107,6 +107,16 @@ export type ScrapeSelection = {
   section_ids?: number[];
 };
 
+export const SectionCandidateSchema = z.object({
+  section_index: z.number(),
+  heading: z.string().nullable(),
+  content: z.string(),
+  char_count: z.number(),
+  suggested_data_type: z.string().nullable(),
+  already_selected: z.boolean(),
+});
+export type SectionCandidate = z.infer<typeof SectionCandidateSchema>;
+
 async function request<T>(
   schema: z.ZodType<T>,
   path: string,
@@ -204,6 +214,18 @@ export const api = {
       body: form,
     });
   },
+
+  // PDF section review (mirrors discover-links: candidates, then selection)
+  listSections: (id: string, pdfId: string) =>
+    request(
+      z.object({ sections: z.array(SectionCandidateSchema) }),
+      `/universities/${id}/pdfs/${pdfId}/sections`,
+    ),
+  selectSections: (id: string, pdfId: string, sectionIndexes: number[]) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/sections`, {
+      method: "POST",
+      body: JSON.stringify({ section_indexes: sectionIndexes }),
+    }),
 
   // Remove (flag cascade) / Restore (un-flag)
   removeUrl: (id: string, urlId: number) =>

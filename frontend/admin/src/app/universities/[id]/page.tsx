@@ -7,6 +7,7 @@ import {
   api,
   type DiscoveredLink,
   type PdfRow,
+  type SectionCandidate,
   type StagedDelta,
   type StaleWhitelistedLink,
   type UniversityDetail,
@@ -674,6 +675,117 @@ function DiscoverPanel({
   );
 }
 
+function SectionReviewPanel({
+  id,
+  pdfId,
+  busy,
+  run,
+}: {
+  id: string;
+  pdfId: string;
+  busy: boolean;
+  run: RunFn;
+}) {
+  const [candidates, setCandidates] = useState<SectionCandidate[] | null>(null);
+  const [chosen, setChosen] = useState<Set<number>>(new Set());
+  const [loading, setLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  async function review() {
+    setLoading(true);
+    setReviewError(null);
+    setCandidates(null);
+    setChosen(new Set());
+    try {
+      const { sections } = await api.listSections(id, pdfId);
+      setCandidates(sections);
+    } catch (exc) {
+      setReviewError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function toggle(index: number) {
+    setChosen((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  return (
+    <div className="mb-3 rounded-card border border-line bg-surface-subtle p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void review()}
+          disabled={loading || busy}
+          className="rounded-badge bg-primary px-3 py-1 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+        >
+          {loading ? "Splitting…" : "Review sections"}
+        </button>
+        <span className="text-xs text-ink-muted">
+          heading-split candidates — pick the ones worth scraping
+        </span>
+      </div>
+      {reviewError && <p className="mt-2 text-sm text-status-red">{reviewError}</p>}
+      {candidates && candidates.length === 0 && (
+        <p className="mt-2 text-sm text-ink-muted">No sections found in this PDF.</p>
+      )}
+      {candidates && candidates.length > 0 && (
+        <>
+          <ul className="mt-2 mb-2 max-h-72 space-y-1 overflow-y-auto">
+            {candidates.map((section) => (
+              <li
+                key={section.section_index}
+                className="flex items-center gap-2 text-sm"
+              >
+                <input
+                  type="checkbox"
+                  aria-label={`select section ${section.section_index}`}
+                  checked={chosen.has(section.section_index)}
+                  disabled={section.already_selected}
+                  onChange={() => toggle(section.section_index)}
+                />
+                <span className="font-medium">
+                  {section.heading ?? <em>preamble</em>}
+                </span>
+                <span className="text-xs text-ink-muted">
+                  {section.char_count.toLocaleString()} chars
+                </span>
+                {section.suggested_data_type && (
+                  <StatusBadge tone="amber">{section.suggested_data_type}</StatusBadge>
+                )}
+                {section.already_selected && (
+                  <StatusBadge tone="green">selected</StatusBadge>
+                )}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            disabled={busy || chosen.size === 0}
+            onClick={() =>
+              void run("Add sections", async () => {
+                const result = await api.selectSections(id, pdfId, [...chosen]);
+                setCandidates(null);
+                setChosen(new Set());
+                return result;
+              })
+            }
+            className="rounded-badge bg-primary px-3 py-1 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+          >
+            Add {chosen.size} selected section{chosen.size === 1 ? "" : "s"}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+
 function UploadPdfControl({
   id,
   busy,
@@ -765,6 +877,9 @@ function PdfsCard({
                   />
                 )}
               </div>
+              {pdf.status === "active" && (
+                <SectionReviewPanel id={id} pdfId={pdf.pdf_id} busy={busy} run={run} />
+              )}
               {pdf.sections.length > 0 && (
                 <table className="w-full text-left text-sm">
                   <thead className="text-xs uppercase text-ink-muted">
