@@ -21,3 +21,6 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+
+# Runtime file storage (uploaded PDFs) — never commit uploads
+backend/storage/

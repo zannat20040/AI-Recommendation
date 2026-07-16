@@ -133,6 +133,31 @@ CREATE TABLE university_metadata_staging (
 );
 
 -- ─────────────────────────────────────────────
+-- Alumni upload staging — the review pipeline (Sprint 5).
+-- Raw uploaded files are NEVER stored: pass 1 (deterministic PII strip)
+-- runs in memory and only the redacted text is persisted, BEFORE any LLM
+-- sees the content. Pass 2 (LLM structured extraction) fills
+-- extracted_profile; the Review Modal confirms it into confirmed_profile;
+-- outcome mapping then creates the final alumni_profiles row + embedding.
+-- ─────────────────────────────────────────────
+CREATE TABLE alumni_staging (
+    upload_id            VARCHAR(50) PRIMARY KEY,
+    original_filename    TEXT NOT NULL,
+    redacted_text        TEXT NOT NULL,    -- PII-stripped document text (pass 1 output)
+    pii_redactions       INT DEFAULT 0,    -- spans removed by pass 1 (audit trail)
+    extracted_profile    JSONB NOT NULL,   -- pass 2 LLM output; {} if extraction failed
+    extraction_error     TEXT,             -- non-NULL = pass 2 failed after retries
+    confirmed_profile    JSONB,            -- Review Modal output; non-NULL = reviewed
+    review_status        VARCHAR(20) DEFAULT 'pending_review',
+                                           -- pending_review | reviewed | stored
+    alumni_id            VARCHAR(50) REFERENCES alumni_profiles(alumni_id),
+                                           -- set when the final row is created (stored)
+    created_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at          TIMESTAMP,
+    stored_at            TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
 -- Alumni success records
 -- ─────────────────────────────────────────────
 CREATE TABLE alumni_profiles (
@@ -153,7 +178,10 @@ CREATE TABLE alumni_profiles (
     alumni_scholarship_amount     INT DEFAULT 0,
     alumni_original_pref_countries TEXT[],
     alumni_visa_rejection_history  TEXT[],
-    raw_success_story_text         TEXT NOT NULL,   -- AI-written, anonymized
+    raw_success_story_text         TEXT NOT NULL,   -- AI-written from the CONFIRMED anonymized
+                                                    -- profile, never from raw documents
     status                         VARCHAR(20) DEFAULT 'active',  -- active | flagged
+    pinecone_status                VARCHAR(20) DEFAULT 'synced',  -- synced | orphaned: the story
+                                                    -- embedding upsert failed and needs a retry
     created_at                     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

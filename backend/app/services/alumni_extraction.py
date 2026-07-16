@@ -1,0 +1,94 @@
+"""Pass 2 of the alumni pipeline: LLM structured extraction from REDACTED text.
+
+The input to every function here is the pass-1 output (PII already stripped,
+deterministically). The LLM never sees a raw document. Extraction returns a
+flat profile matching alumni_profiles columns; None = not stated.
+"""
+
+from pydantic import BaseModel, Field
+
+from app.services.llm import StructuredLLM
+from app.services.pdf_sections import extract_pdf_text
+
+MAX_EXTRACTION_CHARS = 60_000
+
+
+class UnsupportedDocumentError(Exception):
+    def __init__(self, filename: str) -> None:
+        super().__init__(
+            f"{filename!r}: only .pdf and .txt documents are supported "
+            "(export CRM documents to one of these first)"
+        )
+
+
+class ExtractedAlumniProfile(BaseModel):
+    """Profile values found in the redacted documents. None = not stated."""
+
+    alumni_previous_major: str | None = Field(
+        default=None,
+        description="Field of the applicant's previous degree, e.g. 'Computer Science'",
+    )
+    alumni_cgpa: float | None = Field(
+        default=None, description="CGPA/GPA on the scale stated in the documents"
+    )
+    alumni_ielts_score: float | None = Field(
+        default=None, description="Overall IELTS band, if an IELTS result is stated"
+    )
+    alumni_moi_accepted: bool | None = Field(
+        default=None, description="Whether a Medium of Instruction letter was used/accepted"
+    )
+    alumni_work_experience_years: int | None = Field(
+        default=None, description="Total full-time work experience in whole years"
+    )
+    alumni_publications_count: int | None = Field(
+        default=None, description="Number of academic publications mentioned"
+    )
+    alumni_study_gap_years: int | None = Field(
+        default=None, description="Gap between the last education and the enrolment, in years"
+    )
+    alumni_tuition_budget_paid: int | None = Field(
+        default=None, description="Annual tuition actually paid, in GBP"
+    )
+    alumni_got_scholarship: bool | None = Field(
+        default=None, description="Whether any scholarship was awarded"
+    )
+    alumni_scholarship_amount: int | None = Field(
+        default=None, description="Scholarship amount in GBP, if stated"
+    )
+    alumni_original_pref_countries: list[str] = Field(
+        default_factory=list, description="Countries the applicant originally preferred"
+    )
+    alumni_visa_rejection_history: list[str] = Field(
+        default_factory=list, description="Countries that previously rejected a visa application"
+    )
+
+
+EXTRACTION_SYSTEM_PROMPT = """\
+You extract a structured study-abroad profile from anonymized application
+documents (resume, SOP, transcripts). Personal identifiers were removed and
+replaced with placeholders like [NAME] and [EMAIL] — ignore the placeholders.
+
+Rules:
+- Report a value ONLY when the documents state it explicitly. Never guess or
+  infer; leave a field null when it is not stated.
+- Amounts are annual figures in GBP; convert only when the documents state
+  the currency explicitly.
+- Lists (preferred countries, visa rejections) are empty when not mentioned."""
+
+
+def extract_document_text(filename: str, data: bytes) -> str:
+    """Raw bytes -> text. Supports .pdf and .txt; anything else is rejected."""
+    lowered = filename.lower()
+    if lowered.endswith(".pdf"):
+        return extract_pdf_text(data)
+    if lowered.endswith(".txt"):
+        return data.decode("utf-8", errors="replace")
+    raise UnsupportedDocumentError(filename)
+
+
+async def extract_profile(llm: StructuredLLM, redacted_text: str) -> ExtractedAlumniProfile:
+    return await llm.generate_structured(
+        system=EXTRACTION_SYSTEM_PROMPT,
+        user=f"Anonymized application documents:\n{redacted_text[:MAX_EXTRACTION_CHARS]}",
+        schema=ExtractedAlumniProfile,
+    )
