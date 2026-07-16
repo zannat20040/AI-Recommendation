@@ -131,9 +131,26 @@ async function request<T>(
 
 const AnyReport = z.object({}).passthrough();
 
+export const UniversityCreatedSchema = z
+  .object({
+    master_university_id: z.string(),
+    university_name: z.string(),
+  })
+  .passthrough();
+export type UniversityCreated = z.infer<typeof UniversityCreatedSchema>;
+
 export const api = {
   listUniversities: () =>
     request(z.array(UniversitySummarySchema), "/universities"),
+  createUniversity: (universityName: string, masterUniversityId?: string) =>
+    request(UniversityCreatedSchema, "/universities", {
+      method: "POST",
+      body: JSON.stringify({
+        university_name: universityName,
+        // omit -> the backend generates a uni-<hex> id
+        master_university_id: masterUniversityId || null,
+      }),
+    }),
   getUniversity: (id: string) =>
     request(UniversityDetailSchema, `/universities/${id}`),
 

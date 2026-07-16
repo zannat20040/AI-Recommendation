@@ -2,8 +2,24 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { z } from "zod";
 import { api, type UniversitySummary } from "@/lib/api";
 import { CountPill, StatusBadge } from "@/components/StatusBadge";
+
+const CreateUniversityForm = z.object({
+  university_name: z
+    .string()
+    .trim()
+    .min(1, "University name is required")
+    .max(255, "University name must be 255 characters or fewer"),
+  master_university_id: z
+    .string()
+    .trim()
+    .max(50, "Id must be 50 characters or fewer")
+    .regex(/^[a-z0-9][a-z0-9-]*$/i, "Id may only contain letters, digits and dashes")
+    .optional()
+    .or(z.literal("")),
+});
 
 export default function UniversitiesPage() {
   const [universities, setUniversities] = useState<UniversitySummary[] | null>(
@@ -52,6 +68,17 @@ export default function UniversitiesPage() {
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl font-semibold text-primary">Universities</h1>
+      <CreateUniversityCard
+        onCreated={async (name, id) => {
+          setMessage(`Created ${name} (${id})`);
+          setError(null);
+          await refresh();
+        }}
+        onError={(detail) => {
+          setError(detail);
+          setMessage(null);
+        }}
+      />
       {message && (
         <div className="rounded-card border border-status-green-line bg-status-green-bg px-4 py-2 text-sm text-status-green">
           {message}
@@ -207,6 +234,101 @@ export default function UniversitiesPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function CreateUniversityCard({
+  onCreated,
+  onError,
+}: {
+  onCreated: (name: string, id: string) => Promise<void>;
+  onError: (detail: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [id, setId] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [creating, setCreating] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const parsed = CreateUniversityForm.safeParse({
+      university_name: name,
+      master_university_id: id,
+    });
+    if (!parsed.success) {
+      const errors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        errors[String(issue.path[0])] = issue.message;
+      }
+      setFieldErrors(errors);
+      return;
+    }
+    setFieldErrors({});
+    setCreating(true);
+    try {
+      const created = await api.createUniversity(
+        parsed.data.university_name,
+        parsed.data.master_university_id || undefined,
+      );
+      setName("");
+      setId("");
+      await onCreated(created.university_name, created.master_university_id);
+    } catch (exc) {
+      onError(
+        `Create university failed: ${exc instanceof Error ? exc.message : String(exc)}`,
+      );
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={submit}
+      className="rounded-card border border-line bg-surface p-4"
+      noValidate
+    >
+      <h2 className="mb-3 text-base font-semibold">Create university</h2>
+      <div className="flex flex-wrap items-start gap-3">
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+            University name
+          </span>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="University of Example"
+            className="w-72 rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+          />
+          {fieldErrors.university_name && (
+            <span className="text-xs text-status-red">{fieldErrors.university_name}</span>
+          )}
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+            Id (optional — generated if blank)
+          </span>
+          <input
+            value={id}
+            onChange={(e) => setId(e.target.value)}
+            placeholder="uni-example"
+            className="w-56 rounded-badge border border-line bg-surface px-2 py-1.5 font-mono text-xs"
+          />
+          {fieldErrors.master_university_id && (
+            <span className="text-xs text-status-red">
+              {fieldErrors.master_university_id}
+            </span>
+          )}
+        </label>
+        <button
+          type="submit"
+          disabled={creating}
+          className="mt-5 rounded-badge bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+        >
+          {creating ? "Creating…" : "Create"}
+        </button>
+      </div>
+    </form>
   );
 }
 
