@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -6,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.services import admin_actions as admin_actions_service
 from app.services import link_discovery as link_discovery_service
+from app.services import metadata_delta as metadata_delta_service
 from app.services import overview as overview_service
 from app.services import scrape_lock
 from app.services import scraping as scraping_service
@@ -24,6 +26,12 @@ from app.services.link_discovery import (
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
     StaleWhitelistedLink,
+)
+from app.services.metadata_delta import (
+    DeltaNotFoundError,
+    DeltaNotReviewableError,
+    DeltaReviewValidationError,
+    ReviewedDelta,
 )
 from app.services.overview import UniversityDetail, UniversitySummary
 from app.services.universities import (
@@ -388,6 +396,37 @@ async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueu
         master_university_id=university_id,
         stale_lock_takeover=stale_takeover,
     )
+
+
+class DeltaReviewRequest(BaseModel):
+    """Field -> final proposed value. Fields of the delta not present are rejected."""
+
+    accepted: dict[str, Any]
+
+
+@router.post(
+    "/{university_id}/delta/{delta_id}/review",
+    response_model=ReviewedDelta,
+    status_code=status.HTTP_201_CREATED,
+)
+async def review_delta(
+    request: Request, university_id: str, delta_id: int, payload: DeltaReviewRequest
+) -> ReviewedDelta:
+    """Field-level review of the newest staged delta: accept, edit, or reject.
+
+    Stores a NEW staging row with only the accepted (possibly edited) fields —
+    the next cutover applies that row; the original stays for audit.
+    """
+    try:
+        return await metadata_delta_service.review_delta(
+            request.app.state.clients.engine, university_id, delta_id, payload.accepted
+        )
+    except DeltaNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except DeltaNotReviewableError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except DeltaReviewValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)

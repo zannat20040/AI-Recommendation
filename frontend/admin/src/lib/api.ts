@@ -163,6 +163,14 @@ export const api = {
   // Cutover (promotes staged chunks + metadata delta)
   cutover: (id: string) =>
     request(AnyReport, `/universities/${id}/cutover`, { method: "POST" }),
+  // Field-level delta review: accepted = field -> final value (edited or as
+  // proposed); omitted fields are rejected. Stores a new staging row that the
+  // next cutover applies; the original delta stays for audit.
+  reviewDelta: (id: string, deltaId: number, accepted: Record<string, unknown>) =>
+    request(AnyReport, `/universities/${id}/delta/${deltaId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ accepted }),
+    }),
   // Delete Entity — Pinecone-first cascade
   deleteUniversity: (id: string) =>
     request(AnyReport, `/universities/${id}`, { method: "DELETE" }),

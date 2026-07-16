@@ -360,6 +360,62 @@ def test_scrape_unknown_university_returns_404_without_enqueuing(
     assert response.status_code == 404
 
 
+def test_review_delta_route_returns_created_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.metadata_delta import ReviewedDelta
+
+    captured: dict[str, object] = {}
+
+    async def fake_review(
+        engine: object, university_id: str, delta_id: int, accepted: dict[str, object]
+    ) -> ReviewedDelta:
+        captured["args"] = (university_id, delta_id, accepted)
+        return ReviewedDelta(
+            id=99,
+            reviewed_from_id=delta_id,
+            proposed_changes={
+                "average_tuition_fee_annual_gbp": {"current": None, "proposed": 16000}
+            },
+            model_used="admin-review of #45 via gemini-3.1-flash-lite",
+        )
+
+    monkeypatch.setattr("app.services.metadata_delta.review_delta", fake_review)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/delta/45/review",
+            json={"accepted": {"average_tuition_fee_annual_gbp": "16000"}},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["id"] == 99
+    assert body["reviewed_from_id"] == 45
+    assert captured["args"] == ("uni-x", 45, {"average_tuition_fee_annual_gbp": "16000"})
+
+
+def test_review_delta_route_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.metadata_delta import (
+        DeltaNotFoundError,
+        DeltaNotReviewableError,
+        DeltaReviewValidationError,
+    )
+
+    cases = [
+        (DeltaNotFoundError(45), 404),
+        (DeltaNotReviewableError("delta 45 already went live via cutover"), 409),
+        (DeltaReviewValidationError("fields ['bogus'] are not part of delta 45"), 422),
+    ]
+    for exc, expected_status in cases:
+
+        async def fake_review(*args: object, _exc: Exception = exc) -> object:
+            raise _exc
+
+        monkeypatch.setattr("app.services.metadata_delta.review_delta", fake_review)
+        with TestClient(app) as client:
+            response = client.post("/universities/uni-x/delta/45/review", json={"accepted": {}})
+        assert response.status_code == expected_status, str(exc)
+
+
 def test_discover_links_returns_tagged_candidates_and_stale_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

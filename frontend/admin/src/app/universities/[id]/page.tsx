@@ -160,7 +160,7 @@ export default function UniversityDetailPage() {
       ) : (
         <>
           <ChunksCard detail={detail} />
-          <DeltaCard delta={detail.newest_delta} />
+          <DeltaCard id={id} delta={detail.newest_delta} busy={busy} run={run} />
           <LinksCard
             id={id}
             whitelist={detail.whitelist}
@@ -271,7 +271,37 @@ function ChunksCard({ detail }: { detail: UniversityDetail }) {
   );
 }
 
-function DeltaCard({ delta }: { delta: StagedDelta | null }) {
+function DeltaCard({
+  id,
+  delta,
+  busy,
+  run,
+}: {
+  id: string;
+  delta: StagedDelta | null;
+  busy: boolean;
+  run: RunFn;
+}) {
+  // per-field review state, reset whenever a different delta arrives
+  const [accepted, setAccepted] = useState<Set<string>>(new Set());
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [deltaKey, setDeltaKey] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (delta && delta.id !== deltaKey) {
+      setDeltaKey(delta.id);
+      setAccepted(new Set(Object.keys(delta.proposed_changes)));
+      setValues(
+        Object.fromEntries(
+          Object.entries(delta.proposed_changes).map(([field, change]) => [
+            field,
+            String(change.proposed),
+          ]),
+        ),
+      );
+    }
+  }, [delta, deltaKey]);
+
   if (delta === null) {
     return (
       <Card title="Metadata delta">
@@ -279,39 +309,131 @@ function DeltaCard({ delta }: { delta: StagedDelta | null }) {
       </Card>
     );
   }
+
+  const pending = !delta.error && !delta.applied_at;
+  const fields = Object.entries(delta.proposed_changes);
+  const edited = fields.some(
+    ([field, change]) =>
+      accepted.has(field) && values[field] !== String(change.proposed),
+  );
+  const rejectedCount = fields.length - accepted.size;
   const state = delta.error
     ? { badge: <StatusBadge tone="red">check failed</StatusBadge>, note: delta.error }
     : delta.applied_at
       ? { badge: <StatusBadge tone="green">applied</StatusBadge>, note: `went live ${delta.applied_at}` }
       : {
           badge: <StatusBadge tone="amber">pending review</StatusBadge>,
-          note: "review these values, then Run Cutover to apply them with the chunk flip",
+          note: "accept, edit or reject each field, save the review, then Run Cutover",
         };
+
   return (
     <Card title={`Metadata delta #${delta.id}`}>
-      <div className="mb-2 flex items-center gap-2 text-sm">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
         {state.badge}
         <span className="text-ink-muted">{state.note}</span>
       </div>
-      {Object.keys(delta.proposed_changes).length > 0 && (
+      {delta.model_used && (
+        <p className="mb-2 font-mono text-xs text-ink-muted">source: {delta.model_used}</p>
+      )}
+      {fields.length > 0 && (
         <table className="w-full text-left text-sm">
           <thead className="text-xs uppercase text-ink-muted">
             <tr>
+              {pending && <th className="py-1 pr-2" title="include in cutover" />}
               <th className="py-1 pr-3">Field</th>
               <th className="py-1 pr-3">Current</th>
               <th className="py-1">Proposed</th>
             </tr>
           </thead>
           <tbody>
-            {Object.entries(delta.proposed_changes).map(([field, change]) => (
-              <tr key={field} className="border-t border-line">
-                <td className="py-1 pr-3 font-mono text-xs">{field}</td>
-                <td className="py-1 pr-3">{String(change.current)}</td>
-                <td className="py-1 font-medium">{String(change.proposed)}</td>
-              </tr>
-            ))}
+            {fields.map(([field, change]) => {
+              const isAccepted = accepted.has(field);
+              return (
+                <tr key={field} className={`border-t border-line ${isAccepted ? "" : "opacity-50"}`}>
+                  {pending && (
+                    <td className="py-1 pr-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`include ${field} in cutover`}
+                        checked={isAccepted}
+                        onChange={() =>
+                          setAccepted((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(field)) next.delete(field);
+                            else next.add(field);
+                            return next;
+                          })
+                        }
+                      />
+                    </td>
+                  )}
+                  <td className="py-1 pr-3 font-mono text-xs">
+                    {field}
+                    {!isAccepted && pending && (
+                      <span className="ml-2">
+                        <StatusBadge tone="red">rejected</StatusBadge>
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-1 pr-3">{String(change.current)}</td>
+                  <td className="py-1 font-medium">
+                    {pending ? (
+                      <input
+                        value={values[field] ?? ""}
+                        disabled={!isAccepted}
+                        aria-label={`proposed value for ${field}`}
+                        onChange={(e) =>
+                          setValues((prev) => ({ ...prev, [field]: e.target.value }))
+                        }
+                        className="w-40 rounded-badge border border-line bg-surface px-2 py-0.5 text-sm disabled:opacity-60"
+                      />
+                    ) : (
+                      String(change.proposed)
+                    )}
+                    {pending && isAccepted && values[field] !== String(change.proposed) && (
+                      <span className="ml-2">
+                        <StatusBadge tone="amber">edited</StatusBadge>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
+      )}
+      {pending && fields.length > 0 && (
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(
+                "Save delta review",
+                () =>
+                  api.reviewDelta(
+                    id,
+                    delta.id,
+                    Object.fromEntries(
+                      fields
+                        .filter(([field]) => accepted.has(field))
+                        .map(([field]) => [field, values[field]]),
+                    ),
+                  ),
+                rejectedCount === fields.length
+                  ? { confirmText: "Reject every proposed field? The next cutover will apply no metadata changes." }
+                  : undefined,
+              )
+            }
+            className="rounded-badge bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+          >
+            Save review ({accepted.size} accepted{rejectedCount ? `, ${rejectedCount} rejected` : ""}
+            {edited ? ", edited" : ""})
+          </button>
+          <span className="text-xs text-ink-muted">
+            saving stores a reviewed copy — the original #{delta.id} stays for audit
+          </span>
+        </div>
       )}
     </Card>
   );
