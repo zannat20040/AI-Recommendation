@@ -1,0 +1,475 @@
+# ShabujGlobal AI University Recommendation System
+## Engineering Roadmap — Sprint-Wise Build Plan
+
+**Audience:** Backend, frontend, and data/AI engineers building this system.
+**Companion doc:** *System Design Report* (architecture rationale, diagrams, non-technical overview).
+**This doc:** what to build, in what order, sprint by sprint, with schema and API detail.
+
+---
+
+## 1. How to Use This Document
+
+- Sprints are **2 weeks** each. Adjust to your team's actual velocity — the order matters more than the exact length.
+- Each sprint lists tasks by track: **Backend**, **Frontend/Admin**, **Data/AI**, **DevOps/QA**.
+- Each sprint ends with a **Definition of Done** — don't move on until it's met.
+- Sprints are ordered by dependency, not by team size. If you have separate backend/frontend engineers, many tracks run in parallel within a sprint.
+- "Gotcha" callouts (⚠️) mark places where an earlier version of this design had a bug — these are worth reading even if you think the logic is obvious.
+
+---
+
+## 2. Tech Stack
+
+| Layer | Technology | Notes |
+|---|---|---|
+| Admin Panel + Widget | Next.js + Tailwind CSS | Widget also ships standalone via CDN (Preact/Vanilla JS, Vite-bundled) |
+| Backend API | FastAPI (Python) | Single service, internal module boundaries by domain |
+| Relational DB | PostgreSQL | Source of truth for all structured/filterable data |
+| Vector DB | Pinecone (Serverless) | Two indexes: university content, alumni stories |
+| Cache | Redis | Also doubles as the Celery broker — no separate message queue needed |
+| Background Jobs | Celery (worker + beat) | Long-running ingestion, report generation, email |
+| Session/Interaction Logs | MongoDB | Append-only, not used for anything filterable |
+| Scraping | Firecrawl (Node SDK) / Crawl4AI (Python) | Website path only |
+| Document Parsing | LlamaParse / GPT-4o structured output | PDF and alumni document extraction |
+| LLM (delta-check, extraction) | GPT-4o-mini / Gemma-2-9b | Cheap model, structured JSON output only |
+| LLM (final reasoning) | Full-context capable model | Used only at the final recommendation step |
+| Email | SendGrid (or Mailgun) | PDF report delivery |
+| Validation | Pydantic | All incoming widget payloads |
+
+---
+
+## 3. Architecture Recap (short version)
+
+Four independent layers: **Front Door** (widget/admin UI) → **Backend API** (FastAPI) → **Storage** (Postgres/Pinecone/Redis/Mongo) → **Admin Control Panel** (manages the storage layer).
+
+Two content sources feed the system: **university data** (website scrape or PDF upload) and **alumni data** (uploaded student documents). Both go through human review before anything is stored. University content additionally goes through a **staging → cutover** freshness cycle. Deletion anywhere in the system is **flag-first, purge-later** — nothing is ever removed instantly.
+
+Matching runs in two stages: **Stage 1** classifies the student profile into up to four categories (composable, not exclusive). **Stage 2** checks alumni precedent first, and only falls back to a full university search if no strong alumni match exists.
+
+If any of this is unfamiliar, read the System Design Report first — this document assumes it.
+
+---
+
+## 4. Database Schema (Final, Build This First)
+
+### 4.1 PostgreSQL
+
+```sql
+-- ─────────────────────────────────────────────
+-- University core record
+-- ─────────────────────────────────────────────
+CREATE TABLE university_metadata (
+    master_university_id       VARCHAR(50) PRIMARY KEY,
+    university_name            VARCHAR(255) NOT NULL,
+    min_ielts_required         FLOAT DEFAULT 99.0,
+    min_pte_required           INT DEFAULT 99,
+    min_cgpa_required_masters  FLOAT DEFAULT 4.0,
+    min_cgpa_required_bachelors FLOAT DEFAULT 4.0,
+    moi_allowed                BOOLEAN DEFAULT FALSE,
+    average_tuition_fee_annual_gbp INT DEFAULT NULL,
+    average_living_cost_annual_gbp INT DEFAULT NULL,
+    scholarship_available       BOOLEAN DEFAULT FALSE,
+    max_study_gap_years         INT DEFAULT 0,
+    available_intakes           TEXT[],
+    available_degrees           TEXT[],
+    last_updated                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
+-- Website links approved for scraping
+-- (moved here from Mongo — needs FK cascade)
+-- ─────────────────────────────────────────────
+CREATE TABLE university_whitelist_urls (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    url                   TEXT NOT NULL,
+    normalized_url        TEXT NOT NULL,   -- lowercase, no trailing slash, no query params
+    status                VARCHAR(20) DEFAULT 'active',  -- active | removed
+    added_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
+-- PDFs uploaded as an alternative to scraping
+-- ─────────────────────────────────────────────
+CREATE TABLE university_pdf_sources (
+    pdf_id                VARCHAR(50) PRIMARY KEY,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    original_filename     TEXT NOT NULL,
+    storage_path          TEXT NOT NULL,   -- local:// in dev, spaces:// in prod
+    status                VARCHAR(20) DEFAULT 'active',  -- active | removed
+    uploaded_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
+-- Chunks — source-agnostic (URL or PDF)
+-- ─────────────────────────────────────────────
+CREATE TABLE university_chunks (
+    chunk_id              SERIAL PRIMARY KEY,   -- reused directly as the Pinecone vector id
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    source_type           VARCHAR(10) NOT NULL DEFAULT 'url',  -- url | pdf
+    source_url            TEXT,                  -- null if source_type = pdf
+    pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id),  -- null if source_type = url
+    data_type             VARCHAR(100),           -- tuition_fees | admission_criteria | accommodation | ...
+    raw_chunked_data      TEXT NOT NULL,
+    status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged
+    pinecone_status       VARCHAR(20) DEFAULT 'synced',   -- synced | orphaned  (see §9.3)
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
+-- Alumni success records
+-- ─────────────────────────────────────────────
+CREATE TABLE alumni_profiles (
+    alumni_id                    VARCHAR(50) PRIMARY KEY,
+    master_university_id         VARCHAR(50) REFERENCES university_metadata(master_university_id),
+    enrolled_course               VARCHAR(255) NOT NULL,
+    intake                        VARCHAR(50) NOT NULL,
+    degree_level                  VARCHAR(50) NOT NULL,
+    alumni_previous_major         VARCHAR(255) NOT NULL,
+    alumni_cgpa                   FLOAT NOT NULL,
+    alumni_ielts_score            FLOAT DEFAULT NULL,
+    alumni_moi_accepted           BOOLEAN DEFAULT FALSE,
+    alumni_work_experience_years  INT DEFAULT 0,
+    alumni_publications_count     INT DEFAULT 0,
+    alumni_study_gap_years        INT DEFAULT 0,
+    alumni_tuition_budget_paid    INT NOT NULL,
+    alumni_got_scholarship        BOOLEAN DEFAULT FALSE,
+    alumni_scholarship_amount     INT DEFAULT 0,
+    alumni_original_pref_countries TEXT[],
+    alumni_visa_rejection_history  TEXT[],
+    raw_success_story_text         TEXT NOT NULL,   -- AI-written, anonymized
+    status                         VARCHAR(20) DEFAULT 'active',  -- active | flagged
+    created_at                     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+⚠️ **Gotcha:** `chunk_id` is a plain auto-increment integer, not a content hash. Freshness is handled by the staging/cutover **status** field, not by deterministic overwriting — don't reintroduce hash-based IDs, it'll conflict with the cutover logic in §4.3.
+
+### 4.2 Pinecone
+
+**University index** — one vector per chunk:
+```json
+{
+  "id": "<chunk_id>",
+  "values": [ /* 1536-dim embedding */ ],
+  "metadata": {
+    "master_university_id": "univ_aston_001",
+    "chunk_id": "1042",
+    "status": "scraped"
+  }
+}
+```
+
+**Alumni index** — one vector per alumni record, embedding the success story text:
+```json
+{
+  "id": "<alumni_id>",
+  "values": [ /* embedding of raw_success_story_text */ ],
+  "metadata": {
+    "alumni_id": "alm_9942"
+  }
+}
+```
+
+⚠️ **Gotcha:** the alumni index intentionally holds **no** GPA/IELTS/budget fields — those live only in Postgres. Hard-filtering alumni candidates happens in Postgres first; Pinecone is only used for the semantic similarity step on the filtered set.
+
+### 4.3 Status Enum (used identically in Postgres and Pinecone)
+
+`staging` → `scraped` (live) → `flagged` (soft-deleted) → *purged* (hard-deleted, no longer exists)
+
+This one enum drives ingestion freshness, link/PDF removal, and cleanup. Don't invent parallel status fields elsewhere.
+
+### 4.4 Redis Key Convention
+
+```
+univ:{master_university_id}:*      -- cached filter/search results for a university
+search:{query_hash}                -- cached hard-filter query results
+```
+On any metadata write, purge all keys under `univ:{id}:*` (SCAN + DEL, or pub/sub invalidation). Never let a stale cache outlive a cutover.
+
+### 4.5 MongoDB Session Log (unchanged shape)
+
+```json
+{
+  "session_id": "sess_2026_sg_8923",
+  "timestamp": "2026-07-13T19:30:00Z",
+  "student_profile": { "...": "..." },
+  "assigned_categories": ["B", "D"],
+  "ai_final_recommendations": [ { "...": "..." } ],
+  "status": "email_dispatched"
+}
+```
+Append-only. Never queried for filtering — if you find yourself wanting to filter on this collection, that data belongs in Postgres instead.
+
+---
+
+## 5. Phase Overview
+
+| Phase | Sprints | Goal |
+|---|---|---|
+| 0. Foundation | 1 | Infra, schema, skeleton services running |
+| 1. University Ingestion | 2 | Website + PDF paths, chunking, staging storage |
+| 2. Freshness + Admin Panel | 2 | Cutover lifecycle, all 6 admin actions |
+| 3. Alumni Pipeline | 1 | Upload → extract → review → store |
+| 4. Matching Engine | 2 | Category matrix, hard filter, alumni-first search |
+| 5. Delivery + Hardening | 2 | Caching, background jobs, testing, launch |
+
+**10 sprints ≈ 20 weeks.** Compress by running Frontend/Admin tasks a sprint ahead of the Backend tasks they depend on, once the API contract is agreed.
+
+---
+
+## 6. Sprint-by-Sprint Plan
+
+### Sprint 0 — Foundation & Infrastructure
+
+**Goal:** every service boots, every data store is reachable, schema exists.
+
+- **Backend:** FastAPI skeleton, project structure by domain (`ingestion/`, `alumni/`, `matching/`, `admin/`). Health-check endpoint hitting all four data stores.
+- **Data/AI:** Provision Pinecone (2 indexes: `university`, `alumni`). Confirm embedding model + dimension.
+- **DevOps:** Postgres, Redis, MongoDB provisioned (dev + staging). CI pipeline (lint, test, deploy). Secrets management for API keys (Firecrawl, OpenAI, Pinecone, SendGrid).
+- **Backend:** Run schema from §4.1 as the first migration. Set up a migration tool (Alembic) from day one — you will alter this schema constantly in the next few sprints.
+
+**Definition of Done:** a blank FastAPI app deploys to staging, connects to all 4 stores, and passes a smoke test.
+
+---
+
+### Sprint 1 — University Ingestion: Website Path
+
+**Goal:** admin can submit a domain, review discovered links, and whitelist them.
+
+- **Backend:** `POST /universities` (create entity + `master_university_id`). `POST /universities/{id}/discover-links` — triggers Firecrawl/Crawl4AI sitemap scan, returns link tree.
+- **Backend:** Regex-based `data_type` auto-tagging (fees→tuition_fees, admission/ielts→admission_criteria, accommodation/hostel→accommodation).
+- **Backend:** `POST /universities/{id}/whitelist` — accepts selected URLs, writes to `university_whitelist_urls` with normalized URL (strip protocol variance, trailing slash, query params).
+- **Backend:** `GET /universities/{id}/whitelist` — used by the "Discover/Sync Links" admin action to pre-check already-whitelisted links against a fresh scan.
+- **Frontend/Admin:** Entity creation form. Link tree view with checkboxes. "Sync Links" flow (diff against existing whitelist, pre-check greens).
+- **QA:** Test URL normalization against real-world variants (http vs https, trailing slash, `?ref=` params) — this must treat all of these as the same link.
+
+**Definition of Done:** submitting a real university domain produces a reviewable link list, and selected links persist correctly with no duplicates on re-scan.
+
+---
+
+### Sprint 2 — University Ingestion: Chunking, Metadata, Staging
+
+**Goal:** whitelisted content becomes chunks and metadata, sitting safely in `staging`.
+
+- **Backend:** Scrape job (Celery task) — pulls text/markdown from whitelisted URLs only.
+- **Backend:** Chunking logic — break scraped text into logical pieces, write to `university_chunks` with `status = 'staging'`.
+- **Data/AI:** Delta-check LLM call — compares new chunk against current `university_metadata` row, returns only changed fields as JSON. Apply the **minimum-wins** rule for GPA/IELTS only when comparing *same-scrape-cycle* values — see §9.1 for the freshness gotcha this replaced.
+- **Backend:** Metadata field updates write to a **staging copy** of the university_metadata row, not the live row directly (needed for Sprint 3's atomic cutover).
+- **Data/AI:** Pinecone upsert — chunk embedding + metadata (`master_university_id`, `chunk_id`, `status: staging`).
+- **QA:** Verify a single whitelisted page produces the expected `data_type`, chunk count, and staging status — nothing should be visible to search yet.
+
+**Definition of Done:** a full scrape cycle for one university produces staged chunks + staged metadata, completely invisible to any live query.
+
+---
+
+### Sprint 3 — PDF Path + Freshness Cutover
+
+**Goal:** PDF becomes an equal alternative to website scraping, and staged content can safely go live.
+
+- **Backend:** `POST /universities/{id}/pdf` — file upload, stored via storage abstraction (`local://` dev, `spaces://` prod). Insert into `university_pdf_sources`.
+- **Data/AI:** PDF heading/section splitter. Per-section review payload (mirrors the link-tree review UX, but for document sections).
+- **Backend:** `POST /universities/{id}/pdf/{pdf_id}/select-sections` — same role as whitelisting, writes selected sections forward into the chunking pipeline from Sprint 2 (chunking must now branch on `source_type`).
+- **Data/AI:** Per-chunk `data_type` classification for PDF content (regex won't work here — no URL to inspect). Use a lightweight LLM classification call.
+- **Backend:** **Cutover job** — per university, per URL/PDF-section:
+  - Completeness check: every selected source must have a successful staged chunk before cutover is allowed.
+  - Atomic status flip: `scraped` → `flagged` (old), `staging` → `scraped` (new) — single Postgres transaction.
+  - Pinecone status flip confirmed **before** Postgres commits (see §9.2 for why the order matters).
+  - Bounded retry (3 attempts) on partial failure; full revert to old state if still failing, with an alert.
+  - Per-university lock (`rescrape_in_progress` flag) to block duplicate concurrent runs.
+- **QA:** Simulate a partial failure (kill one chunk mid-scrape) and confirm cutover correctly refuses to proceed and old data stays live.
+
+**Definition of Done:** re-scraping a university with one broken page does not corrupt live data; a clean re-scrape correctly replaces old content with zero downtime.
+
+---
+
+### Sprint 4 — Admin Control Panel (Actions 1–6)
+
+**Goal:** every action from the design report's admin panel table is live and safe.
+
+| # | Action | Backend task |
+|---|---|---|
+| 1 | Delete Entity | Pinecone bulk delete by `master_university_id` **first**, confirm, then `DELETE FROM university_metadata` (cascades via FK to chunks/whitelist/pdf_sources). Alumni PII gets a separate immediate hard-delete path — do not route it through flag/purge. |
+| 2 | Scrape/Re-scrape | Per-URL/per-section checkbox trigger, reuses Sprint 2/3 pipeline. Auto-detects first-scrape vs. re-scrape per item (existing chunk row for that source? → re-scrape path). |
+| 3 | Remove Link | Whitelist row → `status = 'removed'`. Cascade: related chunks + vectors → `status = 'flagged'`. No physical delete here. |
+| 4 | Restore | Flip `flagged` → `scraped` directly. No re-embedding — the vector already exists in Pinecone. |
+| 5 | Clean Up (Purge) | Hard-delete everything `status = 'flagged'`. Pinecone first, then Postgres. If Pinecone delete fails, mark row `pinecone_status = 'orphaned'` instead of deleting the Postgres row — retry later. |
+| 6 | Discover/Sync Links | Re-run link discovery from Sprint 1, diff against current whitelist, surface new/removed links for admin review. |
+
+- **Frontend/Admin:** Six action buttons per university entity, each with per-item checkboxes where relevant (2, 3, 6). Confirmation modal for irreversible actions (1, 5).
+- **QA:** Double-click every button — confirm the per-university lock prevents duplicate runs, and confirm action 5 never fires without an explicit confirmation step.
+
+**Definition of Done:** an admin can fully manage a university's lifecycle (create → scrape → edit → remove → restore → purge → delete) without touching a database console.
+
+---
+
+### Sprint 5 — Alumni Data Pipeline
+
+**Goal:** past student outcomes become searchable, anonymized success records.
+
+- **Backend:** `POST /alumni/bulk-upload` — accepts a batch of files (resume, SOP, transcripts) from the CRM export.
+- **Data/AI:** Two-pass extraction:
+  1. PII strip pass (name, email, phone) — deterministic (regex + NER), **before** any LLM call, not instead of one.
+  2. Structured extraction pass (GPA, IELTS, work experience, budget, study gap, visa rejection history) → flat JSON matching `alumni_profiles` columns.
+- **Frontend/Admin:** Review Modal — pre-filled form from the extraction pass, staff corrects and confirms.
+- **Frontend/Admin:** Outcome mapping screen — dropdown selection of university/course/intake the student was accepted into.
+- **Data/AI:** AI-generated success story (short narrative text) from the confirmed profile — this is what gets embedded, not the raw documents.
+- **Backend:** Storage split — full row to `alumni_profiles` (Postgres), only `alumni_id` + story embedding to the Pinecone `alumni` index.
+- **QA:** Confirm no name/email/phone survives into either the stored profile or the success story text. This is a hard requirement, not a nice-to-have — test with real sample documents, not synthetic ones.
+
+**Definition of Done:** uploading a real (anonymizable) student file batch produces reviewed, storage-split alumni records with zero identifiable information at rest.
+
+---
+
+### Sprint 6 — Student Widget + Category Matrix (Stage 1)
+
+**Goal:** a submitted student profile gets correctly classified before any search happens.
+
+- **Backend:** Pydantic schema for `StudentProfilePayload` (as specified — required core academic fields, optional preference fields, nested `EnglishTestSchema` / `WorkExperienceSchema`).
+- **Backend:** Minimum threshold check — reject/pause incomplete submissions before they reach the category logic.
+- **Backend:** Category matrix evaluator — **all four categories checked independently and combined**, not routed exclusively:
+  - A: all data present → straight to hard filter.
+  - B: missing English score → check past-education country → Waived, else check MOI, else `Conditional Admission Pathway` flag (never invent a score).
+  - C: missing budget/country → flag for 3-bracket search (High/Moderate/Low-No-Tuition) in Stage 2.
+  - D: visa rejection on record → negative filter flag for the rejected country.
+- **Frontend:** Widget script (CDN-hosted, single `<script>` embed), chat-style profile intake.
+- **QA:** Test a profile that should hit **two** categories at once (e.g., missing IELTS *and* a visa rejection) — confirm both sets of rules apply together, not just the first match.
+
+**Definition of Done:** any incoming profile — however incomplete — produces a correct, combined set of matching rules with no silent assumptions.
+
+---
+
+### Sprint 7 — Matching Engine (Stage 2)
+
+**Goal:** alumni-first search with a scored fallback to university-wide search.
+
+- **Backend:** Combined hard filter — merges all Stage 1 category rules (country, budget, min IELTS/CGPA, negative filters) into one query, applied once.
+- **Backend:** Alumni search — hard filter runs against `alumni_profiles` in Postgres first (candidate ID set), then vector similarity against those candidates' embeddings in the Pinecone `alumni` index.
+- **Backend:** Threshold decision — best alumni match ≥ 75–80% → treat as strong precedent, skip university-wide search entirely.
+- **Backend:** Fallback path — below threshold → hard filter + vector search against the `university` Pinecone index, take top 5 candidates.
+- **Data/AI:** Final reasoning call — single precedent → AI writes a justification; top-5 → AI reasons through and ranks all 5. Full chunk/story context goes into this call, not just metadata.
+- **QA:** Test the threshold boundary explicitly (74% vs 76% alumni match) — confirm the fallback path triggers correctly on either side.
+
+**Definition of Done:** given a student profile with a known strong alumni precedent, the system returns that pathway without ever touching the university-wide index; given one with no precedent, it correctly falls back and ranks 5 results.
+
+---
+
+### Sprint 8 — Caching + Program-Level Accuracy
+
+**Goal:** fast repeat queries, and matching that doesn't cross program boundaries.
+
+- **Backend:** Redis cache layer on hard-filter and search results, keyed per §4.4. Cache invalidation wired into every metadata write (Sprint 2/3/4 code needs a follow-up here).
+- **Data/AI:** Add `detected_program_tags` to the chunking step (Sprint 2) — chunks get tagged with the program(s) they actually discuss. Retroactively backfill existing chunks if any exist in staging/prod by this point.
+- **Backend:** Wire program tags into the Pinecone metadata filter at query time, so a "MSc Data Science" query can't surface a "MSc Finance" chunk as if it were relevant.
+- **QA:** Confirm cache invalidation — update a university's tuition fee, immediately re-query, and verify the new value is returned (not a stale cached one).
+
+**Definition of Done:** a repeated identical query is measurably faster on the second call, and cross-program leakage in search results is gone.
+
+---
+
+### Sprint 9 — Background Jobs & Delivery
+
+**Goal:** instant chat response, with full report and logging happening asynchronously.
+
+- **Backend:** Celery task — on a completed recommendation, write the full session (profile + categories + final recommendations) to MongoDB per the §4.5 schema.
+- **Backend:** PDF report generation (student + counselor facing) from the same session object.
+- **Backend:** SendGrid integration — email dispatch, retry on failure, status tracked back on the session record.
+- **Backend:** Widget response streams instantly from the Stage 2 result; the Celery task fires in the background and does not block the chat reply.
+- **QA:** Load-test the async path specifically — confirm a burst of submissions doesn't block instant chat replies while background jobs queue up.
+
+**Definition of Done:** a student sees their answer in the chat immediately; the PDF report and log entry land within an acceptable delay (define an SLA, e.g. under 2 minutes) without affecting chat latency.
+
+---
+
+### Sprint 10 — Testing, Hardening, Launch
+
+**Goal:** production-ready under real load, with known edge cases covered.
+
+- **QA:** Concurrency test — 500+ simulated live users, confirm cache + Celery queue absorb load without dropped requests.
+- **QA:** Run the full edge-case checklist in §7 below.
+- **Backend:** Security pass — confirm PII stripping (Sprint 5) holds under adversarial test documents; confirm admin endpoints are auth-gated.
+- **DevOps:** Production environment provisioned, secrets rotated from dev/staging values, monitoring + alerting wired to the bounded-retry failure paths (Sprint 3, Sprint 4 action 5).
+- **All:** Staging → production rollout, smoke test every admin action and the full student flow end-to-end on real data.
+
+**Definition of Done:** system is live, monitored, and every scenario in §7 has been manually verified at least once in staging.
+
+---
+
+## 7. Edge-Case Checklist (test these explicitly — don't assume)
+
+- [ ] Re-scraping a university with one page returning a 404 does not block the other pages from going live.
+- [ ] Double-clicking "Scrape" (or a slow UI + impatient admin) does not start two concurrent jobs for the same university.
+- [ ] Deleting a whitelist link does **not** delete its already-scraped chunks (flag only).
+- [ ] Removing a PDF cascades the same way a removed link does.
+- [ ] A Pinecone delete that succeeds but a Postgres delete that fails leaves the row `orphaned`, not silently stuck.
+- [ ] Cutover mid-failure leaves the **old** data live, never a partial mix of old and new.
+- [ ] A student profile matching categories B and D simultaneously applies both rule sets, not just one.
+- [ ] Alumni match scoring exactly at the 75–80% boundary is tested on both sides.
+- [ ] No name, email, or phone number survives into any stored alumni record or success story.
+- [ ] A cross-program search (e.g. querying for MSc Finance) never returns a chunk that only discusses MSc Data Science.
+- [ ] Updating a university's fee immediately invalidates any cached result for that university.
+- [ ] Instant chat reply latency is unaffected by a backlog in the background report/email queue.
+
+---
+
+## 8. API Endpoint Reference (consolidated)
+
+| Method | Endpoint | Sprint | Purpose |
+|---|---|---|---|
+| POST | `/universities` | 1 | Create university entity |
+| POST | `/universities/{id}/discover-links` | 1 | Scan domain, return link tree |
+| POST | `/universities/{id}/whitelist` | 1 | Save selected links |
+| GET | `/universities/{id}/whitelist` | 1 | Fetch current whitelist (for sync diff) |
+| POST | `/universities/{id}/scrape` | 2/4 | Trigger scrape/re-scrape on selected items |
+| POST | `/universities/{id}/pdf` | 3 | Upload PDF |
+| POST | `/universities/{id}/pdf/{pdf_id}/select-sections` | 3 | Save selected PDF sections |
+| POST | `/universities/{id}/cutover` | 3 | Trigger staging → live swap |
+| DELETE | `/universities/{id}` | 4 | Hard delete entity (cascade) |
+| POST | `/universities/{id}/whitelist/{url_id}/remove` | 4 | Flag a link + cascade |
+| POST | `/universities/{id}/restore` | 4 | Un-flag item(s) |
+| POST | `/universities/{id}/purge` | 4 | Hard-delete flagged items |
+| POST | `/alumni/bulk-upload` | 5 | Upload alumni documents |
+| POST | `/alumni/{id}/review` | 5 | Confirm/correct extracted profile |
+| POST | `/alumni/{id}/outcome` | 5 | Confirm accepted university/course/intake |
+| POST | `/widget/submit-profile` | 6 | Student profile intake |
+| POST | `/match/recommend` | 7 | Run Stage 1 + Stage 2, return recommendation |
+
+---
+
+## 9. Design Gotchas Worth Remembering
+
+These came up during architecture review — keep them in mind while implementing, since each one looks "obviously fine" until you hit the specific failure case.
+
+**9.1 — Freshness is time-based, not value-based.**
+Don't keep "the lowest score ever seen" as a permanent rule. If a university raises its IELTS requirement, the system must pick up the *new* value, not cling to an old lower one forever. The staging/cutover cycle (Sprint 3) is what fixes this — always trust the most recent successful scrape, never the historical minimum.
+
+**9.2 — Pinecone before Postgres, always, on every delete path.**
+Postgres is the recovery ledger. If you delete the Postgres row first and the Pinecone delete then fails, you have an orphaned vector with nothing pointing back to it — unrecoverable. Delete Pinecone first; if that fails, the Postgres row is still there to retry against.
+
+**9.3 — `pinecone_status = 'orphaned'` is not optional.**
+Without this flag, a failed Pinecone delete just leaves a silently stale Postgres row with no way to know it needs a retry. Build the reconciliation job in Sprint 4 alongside the purge logic, not as an afterthought.
+
+**9.4 — Program-level tagging matters more than it looks like it should.**
+A university-wide hard filter is a *coarse* pass — it tells you the university is plausible, not that the specific program matches. Without chunk-level program tags (Sprint 8), the AI's final reasoning step can confidently cite the wrong program's requirements, because the retrieved chunk was never checked for program relevance in the first place.
+
+**9.5 — Alumni index has no filterable fields on purpose.**
+Don't be tempted to add GPA/IELTS to the alumni Pinecone metadata "for convenience." The hard filter for alumni candidates must run in Postgres first — this keeps sensitive scores out of the vector store and keeps the filter logic in one place (Postgres), not split across two stores.
+
+**9.6 — A student profile is never single-category.**
+Resist any implementation shortcut that routes a profile to "the first matching category and stops." All four checks are independent and combine. This was a real bug caught during design review — the fix is cheap now, expensive to patch after Stage 2 is built on top of the wrong assumption.
+
+**9.7 — Whitelist/PDF-section removal is a flag, not a delete, by default.**
+Only the dedicated Purge action performs a hard delete. If a removal action in your implementation ever directly touches `university_chunks` or Pinecone, that's a sign the flag/purge separation has been short-circuited — go back and fix the call path instead of the symptom.
+
+---
+
+## 10. Suggested Team Split (if team size allows)
+
+| Track | Focus | Sprints most active |
+|---|---|---|
+| Backend Engineer A | Ingestion pipeline, freshness/cutover, admin panel | 0–4 |
+| Backend Engineer B | Alumni pipeline, matching engine, delivery | 5, 7–9 |
+| Frontend Engineer | Admin UI, student widget | 1, 3, 4, 6 |
+| Data/AI Engineer | Extraction prompts, embeddings, reasoning prompts, program tagging | throughout, heaviest 2, 5, 7, 8 |
+| DevOps/QA | Infra, CI/CD, edge-case testing, load testing | 0, 3, 4, 9, 10 |
+
+A team of 2–3 engineers can run this sequentially in roughly the sprint order above. A team of 4–5 can parallelize tracks and compress to ~12–14 weeks.

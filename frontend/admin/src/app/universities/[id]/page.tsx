@@ -64,7 +64,7 @@ export default function UniversityDetailPage() {
         <div className="rounded-card border border-status-green-line bg-status-green-bg px-4 py-2 text-sm text-status-green">
           {message ?? "Entity deleted."}
         </div>
-        <Link href="/" className="text-sm text-brand hover:text-brand-hover">
+        <Link href="/" className="text-sm text-brand hover:text-primary">
           ← Back to universities
         </Link>
       </div>
@@ -73,14 +73,14 @@ export default function UniversityDetailPage() {
 
   return (
     <div className="space-y-6">
-      <Link href="/" className="text-sm text-brand hover:text-brand-hover">
+      <Link href="/" className="text-sm text-brand hover:text-primary">
         ← Universities
       </Link>
 
       {detail && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold">
+            <h1 className="font-display text-xl font-semibold text-primary">
               {detail.metadata.university_name}
             </h1>
             <div className="font-mono text-xs text-ink-muted">{id}</div>
@@ -405,7 +405,7 @@ function DiscoverPanel({
           type="button"
           onClick={() => void discover()}
           disabled={discovering || siteUrl.trim() === ""}
-          className="rounded-badge bg-brand px-3 py-1 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-50"
+          className="rounded-badge bg-primary px-3 py-1 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
         >
           {discovering ? "Discovering…" : "Discover"}
         </button>
@@ -445,7 +445,7 @@ function DiscoverPanel({
                 return result;
               })
             }
-            className="rounded-badge bg-brand px-3 py-1 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-50"
+            className="rounded-badge bg-primary px-3 py-1 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
           >
             Add {selected.size} selected to whitelist
           </button>

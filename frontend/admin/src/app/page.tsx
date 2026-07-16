@@ -51,7 +51,7 @@ export default function UniversitiesPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Universities</h1>
+      <h1 className="font-display text-xl font-semibold text-primary">Universities</h1>
       {message && (
         <div className="rounded-card border border-status-green-line bg-status-green-bg px-4 py-2 text-sm text-status-green">
           {message}
@@ -89,7 +89,7 @@ export default function UniversitiesPage() {
                   <td className="px-3 py-2">
                     <Link
                       href={`/universities/${u.master_university_id}`}
-                      className="font-medium text-brand hover:text-brand-hover"
+                      className="font-medium text-brand hover:text-primary"
                     >
                       {u.university_name}
                     </Link>

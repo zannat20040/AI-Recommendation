@@ -1,40 +1,55 @@
 @import "tailwindcss";
 
 /*
- * Design tokens — mirrors docs/design-tokens.md (the source of truth).
- * Status colors: green = live/healthy, amber = pending/review, red = attention.
- * Never color a status with anything outside these three tones.
+ * Design tokens — mirrors docs/design-tokens.md ("Editorial Global Academia")
+ * and src/lib/tokens.ts. Never hardcode a hex value in a component.
+ *
+ * Status colors: green = live/scraped/active, amber = staging/pending/
+ * superseded, red = flagged/removed/orphaned/error. Never a one-off color
+ * for a status badge.
+ *
+ * Derived tones (not new hues): ink-muted and line are ink at reduced
+ * opacity — the spec's "1px hairline in a low-contrast tone"; badge borders
+ * are each status text color at low opacity.
  */
 @theme {
-  --color-brand: #4f46e5;
-  --color-brand-hover: #4338ca;
-  --color-ink: #0f172a;
-  --color-ink-muted: #64748b;
+  --color-ink: #1c2321;
+  --color-ink-muted: rgb(28 35 33 / 0.62);
+  --color-paper: #fafaf8;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f8fafc;
-  --color-line: #e2e8f0;
+  --color-surface-subtle: #fafaf8; /* alias of paper for subtle fills */
+  --color-line: rgb(28 35 33 / 0.12);
 
-  --color-status-green: #047857;
-  --color-status-green-bg: #ecfdf5;
-  --color-status-green-line: #a7f3d0;
-  --color-status-amber: #b45309;
-  --color-status-amber-bg: #fffbeb;
-  --color-status-amber-line: #fde68a;
-  --color-status-red: #b91c1c;
-  --color-status-red-bg: #fef2f2;
-  --color-status-red-line: #fecaca;
+  --color-primary: #143c2b; /* deep emerald — headlines, primary actions */
+  --color-brand: #1b5e20; /* brighter green — active states, links */
+  --color-brass: #a6824a; /* premium accent — sparing use only */
 
+  --color-status-green: #1b5e20;
+  --color-status-green-bg: #e8f5e9;
+  --color-status-green-line: rgb(27 94 32 / 0.3);
+  --color-status-amber: #b7791f;
+  --color-status-amber-bg: #fff3dc;
+  --color-status-amber-line: rgb(183 121 31 / 0.3);
+  --color-status-red: #9b4a3f;
+  --color-status-red-bg: #fbeae7;
+  --color-status-red-line: rgb(155 74 63 / 0.3);
+
+  /* Fraunces = display (large sizes only), Inter = body/UI, IBM Plex Mono = data/ids */
+  --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
   --font-sans:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, Arial, sans-serif;
+  --font-mono:
+    var(--font-ibm-plex-mono), ui-monospace, "Cascadia Mono", Consolas,
+    monospace;
 
-  --radius-badge: 6px;
-  --radius-card: 10px;
+  /* 12px cards, 8px buttons/inputs/badges — soft but not bubbly */
+  --radius-card: 12px;
+  --radius-badge: 8px;
 }
 
 body {
-  background-color: var(--color-surface-subtle);
+  background-color: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
 }
