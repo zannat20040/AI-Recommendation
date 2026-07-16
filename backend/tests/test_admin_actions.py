@@ -326,23 +326,62 @@ def _patch_pinecone_index(monkeypatch: pytest.MonkeyPatch, index: _FakeDeleteInd
     monkeypatch.setattr("app.services.admin_actions.Pinecone", _FakePinecone)
 
 
+def _patch_confirm_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr("app.services.admin_actions.time.sleep", waits.append)
+    return waits
+
+
 def test_vector_delete_confirms_by_fetch_back(monkeypatch: pytest.MonkeyPatch) -> None:
     index = _FakeDeleteIndex({"1", "2", "3"})
     _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
 
     _delete_vectors_sync(_SETTINGS, [1, 2, 3])  # must not raise
 
     assert index.delete_batches == [["1", "2", "3"]]
     assert index.fetch_batches == [["1", "2", "3"]]  # confirmation actually ran
+    assert waits == []  # vectors gone on the first check: no backoff needed
 
 
-def test_vector_delete_raises_when_a_vector_survives(monkeypatch: pytest.MonkeyPatch) -> None:
-    # the delete call "succeeds" but vector 2 is still there on fetch-back
+def test_vector_delete_tolerates_eventual_consistency(monkeypatch: pytest.MonkeyPatch) -> None:
+    # serverless deletes lag: the vectors keep appearing in fetches for a
+    # while after the delete call, then disappear — confirmation must wait
+    index = _FakeDeleteIndex({"1", "2"}, undeletable={"1", "2"})
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    original_fetch = index.fetch
+
+    def lagging_fetch(ids: list[str]) -> Any:
+        result = original_fetch(ids)
+        if len(index.fetch_batches) >= 3:  # consistency catches up on the 3rd poll
+            index.vectors -= set(ids)
+        return result
+
+    index.fetch = lagging_fetch
+
+    _delete_vectors_sync(_SETTINGS, [1, 2])  # must not raise
+
+    assert len(index.fetch_batches) >= 3  # it polled rather than giving up
+    assert waits[: len(waits)] == list(
+        admin_actions.PINECONE_DELETE_CONFIRM_WAITS_SECONDS[: len(waits)]
+    )
+
+
+def test_vector_delete_raises_when_a_vector_survives_every_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the delete call "succeeds" but vector 2 is still there on every fetch-back
     index = _FakeDeleteIndex({"1", "2", "3"}, undeletable={"2"})
     _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
 
     with pytest.raises(PineconeDeleteError, match=r"1 vectors still present.*'2'"):
         _delete_vectors_sync(_SETTINGS, [1, 2, 3])
+
+    # every backoff step was exhausted before declaring failure
+    assert waits == list(admin_actions.PINECONE_DELETE_CONFIRM_WAITS_SECONDS)
 
 
 def test_delete_entity_unconfirmed_pinecone_delete_never_reaches_postgres(
@@ -351,6 +390,7 @@ def test_delete_entity_unconfirmed_pinecone_delete_never_reaches_postgres(
     _patch_exists(monkeypatch)
     index = _FakeDeleteIndex({"1", "2"}, undeletable={"1"})
     _patch_pinecone_index(monkeypatch, index)
+    _patch_confirm_sleep(monkeypatch)
     engine = _delete_engine()
 
     with pytest.raises(PineconeDeleteError):

@@ -15,6 +15,7 @@ still references.
 """
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ from app.services.pdf_sources import _local_path
 
 PINECONE_DELETE_BATCH_SIZE = 1000  # Pinecone's per-request id limit
 PINECONE_FETCH_BATCH_SIZE = 100  # fetch-back confirmation batch (same as cutover)
+# serverless deletes are eventually consistent: poll the fetch-back with
+# these waits before declaring a vector undeleted (~15s total patience)
+PINECONE_DELETE_CONFIRM_WAITS_SECONDS = (1.0, 2.0, 4.0, 8.0)
 
 
 class AdminActionNotConfiguredError(Exception):
@@ -168,25 +172,44 @@ _DELETE_REMOVED_URLS = text("""
     """)
 
 
+def _still_present(index: Any, vector_ids: list[str]) -> list[str]:
+    survivors: list[str] = []
+    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
+        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
+        fetched = index.fetch(ids=batch).vectors
+        survivors.extend(vector_id for vector_id in batch if vector_id in fetched)
+    return survivors
+
+
 def _delete_vectors_sync(settings: Settings, chunk_ids: list[int]) -> None:
     """Delete vectors by id, then fetch back and confirm every one is gone.
 
     Same confirmation pattern as the cutover flip: Postgres is only touched
     after Pinecone's state is verified, never on the delete call's say-so.
+
+    Pinecone serverless deletes are eventually consistent — a fetch issued
+    immediately after a successful delete can still return the vector for a
+    few seconds (observed live on 2026-07-16). The confirmation therefore
+    polls with bounded backoff and only vectors that survive every retry
+    fail the delete.
     """
     index = Pinecone(api_key=settings.pinecone_api_key).Index(settings.pinecone_university_index)
     vector_ids = [str(chunk_id) for chunk_id in chunk_ids]
     for start in range(0, len(vector_ids), PINECONE_DELETE_BATCH_SIZE):
         index.delete(ids=vector_ids[start : start + PINECONE_DELETE_BATCH_SIZE])
-    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
-        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
-        fetched = index.fetch(ids=batch).vectors
-        still_present = [vector_id for vector_id in batch if vector_id in fetched]
-        if still_present:
+
+    remaining = vector_ids
+    for wait in (*PINECONE_DELETE_CONFIRM_WAITS_SECONDS, None):
+        remaining = _still_present(index, remaining)
+        if not remaining:
+            return
+        if wait is None:
             raise PineconeDeleteError(
-                f"{len(still_present)} vectors still present after delete "
-                f"(e.g. {still_present[:5]}) — aborting before any Postgres delete"
+                f"{len(remaining)} vectors still present after delete and "
+                f"{len(PINECONE_DELETE_CONFIRM_WAITS_SECONDS)} confirmation retries "
+                f"(e.g. {remaining[:5]}) — aborting before any Postgres delete"
             )
+        time.sleep(wait)
 
 
 async def _delete_synced_vectors(settings: Settings, synced_ids: list[int]) -> None:
