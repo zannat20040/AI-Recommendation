@@ -1,6 +1,7 @@
 import asyncio
 from typing import Any
 
+import httpx
 import pytest
 
 from app.core.config import Settings
@@ -9,6 +10,7 @@ from app.services.link_discovery import (
     discover_links,
     merge_round_robin,
     parse_search_keywords,
+    probe_url_liveness,
 )
 from app.services.whitelist import WhitelistEntry
 
@@ -216,6 +218,7 @@ def test_discover_links_redistributes_slots_when_a_keyword_runs_dry(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    _patch_active_entries(monkeypatch, [])
 
     result = asyncio.run(
         discover_links(
@@ -245,36 +248,34 @@ def _patch_active_entries(monkeypatch: pytest.MonkeyPatch, entries: list[Whiteli
     monkeypatch.setattr("app.services.whitelist.get_active_whitelist_entries", fake_entries)
 
 
-def test_unfiltered_scan_flags_stale_whitelisted_links(
+def test_discover_flags_only_probe_confirmed_stale_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_exists(engine: object, university_id: str) -> bool:
         return True
 
     async def fake_fetch(settings: Settings, site_url: str, limit: int) -> list[str]:
-        return [
-            "https://x.ac.uk/tuition-fees",
-            "https://x.ac.uk/accommodation",
-            "https://x.ac.uk/about/history",
-        ]
+        # NOTE: neither whitelisted URL appears in the scan — with probe-based
+        # detection that alone must flag nothing
+        return ["https://x.ac.uk/tuition-fees"]
 
     async def fake_whitelisted(engine: object, university_id: str) -> set[str]:
-        return {"x.ac.uk/tuition-fees", "x.ac.uk/old-fees-page", "x.ac.uk/about/history"}
+        return {"x.ac.uk/old-fees-page", "x.ac.uk/about/history"}
+
+    async def fake_probe(client: Any, url: str) -> str | None:
+        return "HTTP 404" if url == "https://x.ac.uk/old-fees-page" else None
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    monkeypatch.setattr("app.services.link_discovery.probe_url_liveness", fake_probe)
     _patch_active_entries(
         monkeypatch,
         [
             WhitelistEntry(
-                id=3, url="https://x.ac.uk/tuition-fees", normalized_url="x.ac.uk/tuition-fees"
-            ),
-            WhitelistEntry(
                 id=7, url="https://x.ac.uk/old-fees-page", normalized_url="x.ac.uk/old-fees-page"
             ),
-            # beyond the response cap of 2, but still in the SCANNED set ->
-            # present on the site, must not be flagged stale
+            # absent from the scan but the probe says it is alive -> NOT stale
             WhitelistEntry(
                 id=9, url="https://x.ac.uk/about/history", normalized_url="x.ac.uk/about/history"
             ),
@@ -285,13 +286,12 @@ def test_unfiltered_scan_flags_stale_whitelisted_links(
         discover_links(None, Settings(), "uni-x", "https://x.ac.uk", limit=2)  # type: ignore[arg-type]
     )
 
-    assert [stale.id for stale in result.stale_whitelisted] == [7]
-    assert result.stale_whitelisted[0].url == "https://x.ac.uk/old-fees-page"
+    assert [(stale.id, stale.reason) for stale in result.stale_whitelisted] == [(7, "HTTP 404")]
 
 
-def test_keyword_filtered_scan_never_flags_stale_links(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_keyword_scans_also_probe_for_stale_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    # probing is direct evidence, so it runs for keyword-filtered scans too
+    # (the old absence-based detection had to be disabled for them)
     async def fake_exists(engine: object, university_id: str) -> bool:
         return True
 
@@ -301,16 +301,18 @@ def test_keyword_filtered_scan_never_flags_stale_links(
         return ["https://x.ac.uk/fees", "https://x.ac.uk/costs"]
 
     async def fake_whitelisted(engine: object, university_id: str) -> set[str]:
-        return {"x.ac.uk/accommodation"}
+        return {"x.ac.uk/dead-page"}
 
-    async def entries_must_not_be_called(engine: object, university_id: str) -> list[Any]:
-        raise AssertionError("a keyword-filtered scan proves nothing about absence")
+    async def fake_probe(client: Any, url: str) -> str | None:
+        return "HTTP 410"
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
-    monkeypatch.setattr(
-        "app.services.whitelist.get_active_whitelist_entries", entries_must_not_be_called
+    monkeypatch.setattr("app.services.link_discovery.probe_url_liveness", fake_probe)
+    _patch_active_entries(
+        monkeypatch,
+        [WhitelistEntry(id=4, url="https://x.ac.uk/dead-page", normalized_url="x.ac.uk/dead-page")],
     )
 
     result = asyncio.run(
@@ -324,4 +326,69 @@ def test_keyword_filtered_scan_never_flags_stale_links(
         )
     )
 
-    assert result.stale_whitelisted == []
+    assert [stale.reason for stale in result.stale_whitelisted] == ["HTTP 410"]
+
+
+# ── probe_url_liveness classification (real httpx against MockTransport) ──
+
+
+def _probe(handler: Any) -> str | None:
+    async def run() -> str | None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await probe_url_liveness(client, "https://x.ac.uk/page")
+
+    return asyncio.run(run())
+
+
+def test_probe_alive_on_200() -> None:
+    assert _probe(lambda request: httpx.Response(200)) is None
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_probe_stale_on_gone_statuses(status: int) -> None:
+    assert _probe(lambda request: httpx.Response(status)) == f"HTTP {status}"
+
+
+@pytest.mark.parametrize("status", [403, 429, 500, 503])
+def test_probe_never_marks_stale_on_blocks_or_hiccups(status: int) -> None:
+    # bot walls and server errors are not evidence the page is gone
+    assert _probe(lambda request: httpx.Response(status)) is None
+
+
+def test_probe_falls_back_to_get_when_head_rejected() -> None:
+    methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        return httpx.Response(405 if request.method == "HEAD" else 200)
+
+    assert _probe(handler) is None
+    assert methods == ["HEAD", "GET"]
+
+
+def test_probe_stale_on_repeated_connection_failure() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    reason = _probe(handler)
+    assert reason is not None and reason.startswith("unreachable:")
+
+
+def test_probe_alive_when_retry_after_connect_error_answers() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ConnectError("blip")
+        return httpx.Response(200)
+
+    assert _probe(handler) is None
+
+
+def test_probe_alive_on_read_timeout() -> None:
+    # slow is not gone
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("too slow")
+
+    assert _probe(handler) is None

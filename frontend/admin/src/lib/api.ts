@@ -91,6 +91,7 @@ export const StaleWhitelistedLinkSchema = z.object({
   id: z.number(),
   url: z.string(),
   normalized_url: z.string(),
+  reason: z.string(), // probe evidence: "HTTP 404" / "unreachable: ..."
 });
 export type StaleWhitelistedLink = z.infer<typeof StaleWhitelistedLinkSchema>;
 

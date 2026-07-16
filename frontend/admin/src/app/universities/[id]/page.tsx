@@ -601,12 +601,12 @@ function DiscoverPanel({
       {stale.length > 0 && (
         <div className="mb-3 rounded-card border border-status-red-line bg-status-red-bg p-3">
           <h4 className="mb-1 text-sm font-semibold text-status-red">
-            Stale whitelisted links — no longer found on the site
+            Stale whitelisted links — direct probe confirmed they are gone
           </h4>
           <ul className="space-y-1">
             {stale.map((link) => (
               <li key={link.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge tone="red">stale</StatusBadge>
+                <StatusBadge tone="red">{link.reason}</StatusBadge>
                 <span className="break-all font-mono text-xs">{link.url}</span>
                 <Action
                   label="Remove"

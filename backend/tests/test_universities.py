@@ -440,6 +440,7 @@ def test_discover_links_returns_tagged_candidates_and_stale_links(
                     id=7,
                     url="https://x.ac.uk/old-fees-page",
                     normalized_url="x.ac.uk/old-fees-page",
+                    reason="HTTP 404",
                 )
             ],
         )
@@ -456,12 +457,13 @@ def test_discover_links_returns_tagged_candidates_and_stale_links(
     assert len(body["links"]) == 2
     assert body["links"][0]["suggested_data_type"] == "tuition_fees"
     assert body["links"][1]["already_whitelisted"] is True
-    # the other direction of the sync diff: whitelisted but gone from the site
+    # the other direction of the sync diff: probe-confirmed gone, with evidence
     assert body["stale_whitelisted"] == [
         {
             "id": 7,
             "url": "https://x.ac.uk/old-fees-page",
             "normalized_url": "x.ac.uk/old-fees-page",
+            "reason": "HTTP 404",
         }
     ]
 

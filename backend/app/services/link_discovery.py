@@ -20,6 +20,12 @@ from app.services.urls import normalize_url
 
 FIRECRAWL_TIMEOUT_SECONDS = 30.0
 MAX_SEARCH_KEYWORDS = 5
+# stale detection probes each active whitelisted URL directly (HEAD, GET
+# fallback) — one cheap request per URL against the university site itself,
+# run concurrently so the wall-clock cost is roughly one slowest probe
+PROBE_TIMEOUT_SECONDS = 10.0
+PROBE_USER_AGENT = "ShabujGlobalLinkCheck/1.0 (+admin whitelist maintenance)"
+STALE_STATUS_CODES = {404, 410}  # gone for sure; 403/429/5xx are NOT proof of gone
 # limit caps the final merged list, not the per-request fetch: each map
 # request oversamples so dedup losses don't leave the response under-filled
 FETCH_OVERSAMPLE_FACTOR = 2
@@ -58,19 +64,20 @@ class DiscoveredLink(BaseModel):
 
 
 class StaleWhitelistedLink(BaseModel):
-    """An active whitelisted URL that did not appear in the fresh scan."""
+    """An active whitelisted URL whose direct probe confirmed it is gone."""
 
     id: int  # whitelist row id, so the admin can Remove it directly
     url: str
     normalized_url: str
+    reason: str  # the probe evidence: "HTTP 404" / "HTTP 410" / "unreachable: ..."
 
 
 class DiscoveryResult(BaseModel):
     links: list[DiscoveredLink]
-    # the other direction of the sync diff. Computed only for UNFILTERED scans:
-    # a keyword-filtered map legitimately omits most of the site, so absence
-    # there proves nothing. Best-effort — a site larger than the fetch cap can
-    # still shadow a live link.
+    # the other direction of the sync diff: every active whitelisted URL is
+    # probed directly (HEAD/GET) and listed here only when the probe CONFIRMS
+    # it is gone — never inferred from absence in a capped scan. Runs for
+    # keyword-filtered scans too.
     stale_whitelisted: list[StaleWhitelistedLink] = []
 
 
@@ -146,6 +153,58 @@ async def fetch_site_links(
     return [link for link in links if isinstance(link, str)]
 
 
+async def probe_url_liveness(client: httpx.AsyncClient, url: str) -> str | None:
+    """None = the page answered (alive); a string = confirmed-stale reason.
+
+    Classification is deliberately conservative — only positive evidence of
+    "gone" counts:
+    - HTTP 404/410 -> stale ("HTTP <code>")
+    - connection-level failure (DNS, refused) that persists on a retry
+      -> stale ("unreachable: ...")
+    - 403/429/5xx (bot walls, rate limits, hiccups) and read timeouts
+      (slow is not gone) -> alive
+    HEAD is tried first; servers that reject HEAD (405/501) get a GET.
+    """
+    try:
+        status = (await client.head(url)).status_code
+        if status in (405, 501):  # HEAD not supported — ask properly
+            status = (await client.get(url)).status_code
+    except httpx.ConnectError:
+        try:
+            status = (await client.get(url)).status_code
+        except httpx.ConnectError as retry_exc:
+            return f"unreachable: {retry_exc}"  # confirmed twice
+        except httpx.HTTPError:
+            return None  # answered at the transport level on retry — not gone
+    except httpx.HTTPError:
+        return None  # timeouts/read errors: no evidence the page is gone
+    return f"HTTP {status}" if status in STALE_STATUS_CODES else None
+
+
+async def find_stale_whitelisted(
+    engine: AsyncEngine, master_university_id: str
+) -> list[StaleWhitelistedLink]:
+    """Probe every active whitelisted URL concurrently; return the confirmed-gone ones."""
+    entries = await whitelist.get_active_whitelist_entries(engine, master_university_id)
+    if not entries:
+        return []
+    async with httpx.AsyncClient(
+        timeout=PROBE_TIMEOUT_SECONDS,
+        follow_redirects=True,
+        headers={"User-Agent": PROBE_USER_AGENT},
+    ) as client:
+        reasons = await asyncio.gather(
+            *(probe_url_liveness(client, entry.url) for entry in entries)
+        )
+    return [
+        StaleWhitelistedLink(
+            id=entry.id, url=entry.url, normalized_url=entry.normalized_url, reason=reason
+        )
+        for entry, reason in zip(entries, reasons, strict=True)
+        if reason is not None
+    ]
+
+
 async def discover_links(
     engine: AsyncEngine,
     settings: Settings,
@@ -196,16 +255,8 @@ async def discover_links(
             )
         )
 
-    # the other direction of the sync diff: active whitelisted URLs missing
-    # from the FULL scanned set (pre-limit), unfiltered scans only — a keyword
-    # scan legitimately omits most of the site
-    stale: list[StaleWhitelistedLink] = []
-    if not keywords:
-        scanned = {normalize_url(link) for link in links}
-        stale = [
-            StaleWhitelistedLink(id=entry.id, url=entry.url, normalized_url=entry.normalized_url)
-            for entry in await whitelist.get_active_whitelist_entries(engine, master_university_id)
-            if entry.normalized_url not in scanned
-        ]
+    # the other direction of the sync diff: probe each active whitelisted URL
+    # directly — absence from a capped scan proves nothing, a probe does
+    stale = await find_stale_whitelisted(engine, master_university_id)
 
     return DiscoveryResult(links=discovered, stale_whitelisted=stale)
