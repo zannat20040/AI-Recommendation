@@ -136,6 +136,11 @@ export default function UniversitiesPage() {
                         count={u.chunks.orphaned}
                         tone="red"
                       />
+                      <CountPill
+                        label="purge retry"
+                        count={u.chunks.purge_failed}
+                        tone="red"
+                      />
                     </div>
                   </td>
                   <td className="px-3 py-2">

@@ -218,6 +218,11 @@ function ChunksCard({ detail }: { detail: UniversityDetail }) {
         <CountPill label="flagged (awaiting purge)" count={c.flagged} tone="red" />
         <CountPill label="superseded (awaiting purge)" count={c.superseded} tone="amber" />
         <CountPill label="orphaned (no vector)" count={c.orphaned} tone="red" />
+        <CountPill
+          label="purge retry pending (pinecone delete failed)"
+          count={c.purge_failed}
+          tone="red"
+        />
         {c.staging + c.scraped + c.flagged + c.superseded + c.orphaned === 0 && (
           <span className="text-sm text-ink-muted">No chunks yet — run a scrape.</span>
         )}

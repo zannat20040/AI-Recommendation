@@ -22,6 +22,8 @@ class ChunkCounts(BaseModel):
     flagged: int = 0  # retired, awaiting Purge
     superseded: int = 0  # staging that will never go live, awaiting Purge
     orphaned: int = 0  # rows with no Pinecone vector
+    purge_failed: int = 0  # stamped purge_failed_at — a Purge's Pinecone delete
+    # failed and needs a retry; never silent, always visible on the university
 
 
 class StagedDeltaInfo(BaseModel):
@@ -106,7 +108,8 @@ _CHUNK_COUNTS_SELECT = """
     COUNT(*) FILTER (WHERE status = 'scraped') AS scraped,
     COUNT(*) FILTER (WHERE status = 'flagged') AS flagged,
     COUNT(*) FILTER (WHERE status = 'staging' AND superseded_at IS NOT NULL) AS superseded,
-    COUNT(*) FILTER (WHERE pinecone_status = 'orphaned') AS orphaned
+    COUNT(*) FILTER (WHERE pinecone_status = 'orphaned') AS orphaned,
+    COUNT(*) FILTER (WHERE purge_failed_at IS NOT NULL) AS purge_failed
     """
 
 _CHUNK_COUNTS_BY_UNIVERSITY = text(f"""
@@ -169,6 +172,7 @@ def _chunk_counts(row: Any) -> ChunkCounts:
         flagged=row.flagged,
         superseded=row.superseded,
         orphaned=row.orphaned,
+        purge_failed=row.purge_failed,
     )
 
 

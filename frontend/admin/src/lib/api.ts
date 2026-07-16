@@ -8,6 +8,7 @@ export const ChunkCountsSchema = z.object({
   flagged: z.number(),
   superseded: z.number(),
   orphaned: z.number(),
+  purge_failed: z.number(), // stamped purge_failed_at — purge retry pending
 });
 
 export const UniversitySummarySchema = z.object({

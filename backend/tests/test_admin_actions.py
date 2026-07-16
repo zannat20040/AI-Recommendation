@@ -534,7 +534,7 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
                 university_name="University of X",
                 last_updated=datetime(2026, 7, 16),
                 active_urls=3,
-                chunks=ChunkCounts(staging=5, scraped=12, flagged=2),
+                chunks=ChunkCounts(staging=5, scraped=12, flagged=2, purge_failed=2),
                 has_unapplied_delta=True,
             )
         ]
@@ -548,6 +548,9 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
     body = response.json()
     assert body[0]["master_university_id"] == "uni-x"
     assert body[0]["chunks"]["scraped"] == 12
+    # the purge-retry marker is visible on the summary, never only in a
+    # one-time purge response
+    assert body[0]["chunks"]["purge_failed"] == 2
     assert body[0]["has_unapplied_delta"] is True
 
 
