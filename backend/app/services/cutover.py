@@ -16,13 +16,16 @@ values and rolls the transaction back — chunks and the metadata row move
 together or not at all. The flip is retried up to CUTOVER_MAX_ATTEMPTS times;
 a failed cutover leaves both stores exactly as they were.
 
-The flip runs only after a completeness check across all selected sources:
-every active whitelist URL and every selected PDF section must have staging
-chunks, no URL may be marked retry-needed, no staging chunk may be orphaned
-in Pinecone, and the newest staged delta must be applicable — its delta
-check succeeded and its recorded "current" values still match the live row.
-Human review of a staged delta happens BEFORE triggering cutover; a stale or
-failed delta blocks the cutover, it is never silently skipped.
+The flip is PER-SOURCE: only live chunks whose source (url / pdf section)
+has fresh staging chunks are retired — sources not in the pending batch keep
+their live content, which is what lets a selective scrape cut over on its
+own. A full scrape stages every source, making the flip university-wide as
+before. The completeness check gates the pending generation: no URL may be
+marked retry-needed, no staging chunk may be orphaned in Pinecone, the batch
+must be non-empty, and the newest staged delta must be applicable — its
+delta check succeeded and its recorded "current" values still match the live
+row. Human review of a staged delta happens BEFORE triggering cutover; a
+stale or failed delta blocks the cutover, it is never silently skipped.
 
 Crash recovery: when the enqueue endpoint takes over a stale lock left by a
 dead task (a previous run died mid-flip), the new run first reconciles
@@ -87,9 +90,8 @@ class _FlipFailed(Exception):
 
 
 class CompletenessIssue(BaseModel):
-    # url_missing_chunks | url_scrape_error | section_missing_chunks
-    # | orphaned_chunks | nothing_staged | delta_check_failed | stale_delta
-    # | missing_vectors
+    # url_scrape_error | orphaned_chunks | nothing_staged
+    # | delta_check_failed | stale_delta | missing_vectors
     kind: str
     detail: str
 
@@ -132,36 +134,17 @@ class ConsistencyReport(BaseModel):
     missing_live_chunk_ids: list[int] = []
 
 
-_SELECT_URLS_MISSING_CHUNKS = text("""
-    SELECT w.url FROM university_whitelist_urls w
-    WHERE w.master_university_id = :master_university_id AND w.status = 'active'
-      AND NOT EXISTS (
-          SELECT 1 FROM university_chunks c
-          WHERE c.master_university_id = w.master_university_id
-            AND c.status = 'staging' AND c.superseded_at IS NULL
-            AND c.source_type = 'url' AND c.source_url = w.url
-      )
-    ORDER BY w.id
-    """)
-
+# Completeness gates the PENDING GENERATION, not the whole whitelist: since
+# the flip is per-source (only live chunks of sources being replaced are
+# retired), a source without fresh staging chunks simply keeps its live
+# content — it is not an error. This is what lets a selective scrape of one
+# URL cut over on its own. The roadmap's "every selected source must have a
+# successful staged chunk" is read as "selected for the scrape run".
 _SELECT_URLS_WITH_SCRAPE_ERROR = text("""
     SELECT url FROM university_whitelist_urls
     WHERE master_university_id = :master_university_id AND status = 'active'
       AND last_scrape_error IS NOT NULL
     ORDER BY id
-    """)
-
-_SELECT_SECTIONS_MISSING_CHUNKS = text("""
-    SELECT s.pdf_id, s.section_index FROM university_pdf_sections s
-    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
-    WHERE s.master_university_id = :master_university_id
-      AND s.status = 'active' AND p.status = 'active'
-      AND NOT EXISTS (
-          SELECT 1 FROM university_chunks c
-          WHERE c.status = 'staging' AND c.superseded_at IS NULL
-            AND c.pdf_section_id = s.id
-      )
-    ORDER BY s.pdf_id, s.section_index
     """)
 
 _COUNT_ORPHANED_STAGING = text("""
@@ -221,11 +204,30 @@ _STAMP_DELTA_APPLIED = text("""
 # FOR UPDATE: hold the row locks for the whole flip so nothing can change the
 # chunk sets between the UPDATEs and the commit. Superseded staging chunks are
 # excluded — cutover promotes only the newest batch; superseded rows await Purge.
+#
+# The flip is PER-SOURCE: live ('scraped') chunks are retired only when their
+# source (url / pdf section) has fresh staging chunks replacing them. A full
+# scrape stages every source, so every live chunk flips — identical to the old
+# whole-university behavior. A selective scrape retires only what it replaces,
+# so the other sources' live content survives the cutover untouched.
 _SELECT_FLIP_SETS_FOR_UPDATE = text("""
     SELECT chunk_id, status FROM university_chunks
     WHERE master_university_id = :master_university_id
-      AND status IN ('scraped', 'staging')
-      AND (status = 'scraped' OR superseded_at IS NULL)
+      AND (
+        (status = 'staging' AND superseded_at IS NULL)
+        OR (status = 'scraped' AND (
+             (source_type = 'url' AND source_url IN (
+                 SELECT DISTINCT source_url FROM university_chunks
+                 WHERE master_university_id = :master_university_id
+                   AND status = 'staging' AND superseded_at IS NULL
+                   AND source_type = 'url'))
+             OR (source_type = 'pdf' AND pdf_section_id IN (
+                 SELECT DISTINCT pdf_section_id FROM university_chunks
+                 WHERE master_university_id = :master_university_id
+                   AND status = 'staging' AND superseded_at IS NULL
+                   AND source_type = 'pdf'))
+        ))
+      )
     ORDER BY chunk_id
     FOR UPDATE
     """)
@@ -282,32 +284,21 @@ _FLIP_STAGING_TO_SCRAPED = text("""
 async def check_completeness(
     engine: AsyncEngine, master_university_id: str
 ) -> list[CompletenessIssue]:
-    """Every selected source must be fully staged before a cutover may run."""
+    """The pending staging generation must be cleanly promotable.
+
+    Sources WITHOUT fresh staging chunks are fine — the per-source flip
+    leaves their live content untouched. What blocks: a source that failed
+    its last scrape (needs retry or removal), orphaned staging vectors, an
+    empty batch, and an unapplicable metadata delta.
+    """
     issues: list[CompletenessIssue] = []
     params = {"master_university_id": master_university_id}
     async with engine.connect() as conn:
-        for url in (await conn.execute(_SELECT_URLS_MISSING_CHUNKS, params)).scalars():
-            issues.append(
-                CompletenessIssue(
-                    kind="url_missing_chunks",
-                    detail=f"whitelisted url {url!r} has no staging chunks",
-                )
-            )
         for url in (await conn.execute(_SELECT_URLS_WITH_SCRAPE_ERROR, params)).scalars():
             issues.append(
                 CompletenessIssue(
                     kind="url_scrape_error",
                     detail=f"whitelisted url {url!r} failed its last scrape and needs a retry",
-                )
-            )
-        for row in (await conn.execute(_SELECT_SECTIONS_MISSING_CHUNKS, params)).all():
-            issues.append(
-                CompletenessIssue(
-                    kind="section_missing_chunks",
-                    detail=(
-                        f"selected section {row.section_index} of pdf {row.pdf_id!r} "
-                        "has no staging chunks"
-                    ),
                 )
             )
         orphaned = (await conn.execute(_COUNT_ORPHANED_STAGING, params)).scalar_one()

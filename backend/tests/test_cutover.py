@@ -425,11 +425,7 @@ _CLEAN_STAGING = {
 def test_completeness_reports_every_kind_of_gap() -> None:
     engine = _completeness_engine(
         {
-            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=["https://x.ac.uk/fees"]),
             cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=["https://x.ac.uk/apply"]),
-            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(
-                rows=[SimpleNamespace(pdf_id="pdf-abc123", section_index=2)]
-            ),
             cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=4),
             cutover._COUNT_STAGING: _QueryResult(scalar=9),
         }
@@ -438,22 +434,17 @@ def test_completeness_reports_every_kind_of_gap() -> None:
     issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
 
     assert [issue.kind for issue in issues] == [
-        "url_missing_chunks",
         "url_scrape_error",
-        "section_missing_chunks",
         "orphaned_chunks",
     ]
-    assert "https://x.ac.uk/fees" in issues[0].detail
-    assert "section 2 of pdf 'pdf-abc123'" in issues[2].detail
-    assert "4 staging chunks" in issues[3].detail
+    assert "https://x.ac.uk/apply" in issues[0].detail
+    assert "4 staging chunks" in issues[1].detail
 
 
 def test_completeness_requires_something_staged() -> None:
     engine = _completeness_engine(
         {
-            cutover._SELECT_URLS_MISSING_CHUNKS: _QueryResult(rows=[]),
             cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=[]),
-            cutover._SELECT_SECTIONS_MISSING_CHUNKS: _QueryResult(rows=[]),
             cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
             cutover._COUNT_STAGING: _QueryResult(scalar=0),
         }
@@ -462,6 +453,21 @@ def test_completeness_requires_something_staged() -> None:
     issues = asyncio.run(cutover.check_completeness(engine, "uni-x"))
 
     assert [issue.kind for issue in issues] == ["nothing_staged"]
+
+
+def test_completeness_allows_a_partial_staging_batch() -> None:
+    # a selective scrape stages only SOME sources: that is not an issue — the
+    # per-source flip leaves unstaged sources' live content untouched, so a
+    # selective scrape can complete a cutover on its own
+    engine = _completeness_engine(
+        {
+            cutover._SELECT_URLS_WITH_SCRAPE_ERROR: _QueryResult(rows=[]),
+            cutover._COUNT_ORPHANED_STAGING: _QueryResult(scalar=0),
+            cutover._COUNT_STAGING: _QueryResult(scalar=3),  # one URL's worth
+        }
+    )
+
+    assert asyncio.run(cutover.check_completeness(engine, "uni-x")) == []
 
 
 def test_completeness_passes_with_fully_staged_sources_and_no_delta() -> None:
@@ -724,8 +730,8 @@ def test_cutover_blocks_on_completeness_issues(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch,
         issues=[
             CompletenessIssue(
-                kind="url_missing_chunks",
-                detail="whitelisted url 'https://x.ac.uk/fees' has no staging chunks",
+                kind="url_scrape_error",
+                detail="whitelisted url 'https://x.ac.uk/fees' failed its last scrape",
             )
         ],
     )
@@ -734,7 +740,7 @@ def test_cutover_blocks_on_completeness_issues(monkeypatch: pytest.MonkeyPatch) 
 
     assert report.success is False
     assert report.completeness_passed is False
-    assert report.issues[0].kind == "url_missing_chunks"
+    assert report.issues[0].kind == "url_scrape_error"
     assert calls["flips"] == 0  # nothing may be flipped on an incomplete staging set
 
 
