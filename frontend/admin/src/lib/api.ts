@@ -1,0 +1,175 @@
+import { z } from "zod";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export const ChunkCountsSchema = z.object({
+  staging: z.number(),
+  scraped: z.number(),
+  flagged: z.number(),
+  superseded: z.number(),
+  orphaned: z.number(),
+});
+
+export const UniversitySummarySchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+  last_updated: z.string(),
+  active_urls: z.number(),
+  removed_urls: z.number(),
+  urls_with_errors: z.number(),
+  active_pdfs: z.number(),
+  chunks: ChunkCountsSchema,
+  has_unapplied_delta: z.boolean(),
+  delta_check_failed: z.boolean(),
+});
+export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
+
+export const WhitelistUrlRowSchema = z.object({
+  id: z.number(),
+  url: z.string(),
+  status: z.string(),
+  last_scrape_error: z.string().nullable(),
+  added_at: z.string(),
+});
+export type WhitelistUrlRow = z.infer<typeof WhitelistUrlRowSchema>;
+
+export const PdfSectionRowSchema = z.object({
+  id: z.number(),
+  section_index: z.number(),
+  heading: z.string().nullable(),
+  data_type: z.string().nullable(),
+  status: z.string(),
+});
+export type PdfSectionRow = z.infer<typeof PdfSectionRowSchema>;
+
+export const PdfRowSchema = z.object({
+  pdf_id: z.string(),
+  original_filename: z.string(),
+  status: z.string(),
+  uploaded_at: z.string(),
+  sections: z.array(PdfSectionRowSchema),
+});
+export type PdfRow = z.infer<typeof PdfRowSchema>;
+
+export const StagedDeltaSchema = z.object({
+  id: z.number(),
+  proposed_changes: z.record(
+    z.object({ current: z.unknown(), proposed: z.unknown() }),
+  ),
+  model_used: z.string().nullable(),
+  error: z.string().nullable(),
+  applied_at: z.string().nullable(),
+  created_at: z.string(),
+});
+export type StagedDelta = z.infer<typeof StagedDeltaSchema>;
+
+export const UniversityDetailSchema = z.object({
+  metadata: z
+    .object({
+      master_university_id: z.string(),
+      university_name: z.string(),
+      last_updated: z.string(),
+    })
+    .passthrough(),
+  whitelist: z.array(WhitelistUrlRowSchema),
+  pdfs: z.array(PdfRowSchema),
+  chunks: ChunkCountsSchema,
+  newest_delta: StagedDeltaSchema.nullable(),
+});
+export type UniversityDetail = z.infer<typeof UniversityDetailSchema>;
+
+export const DiscoveredLinkSchema = z.object({
+  url: z.string(),
+  normalized_url: z.string(),
+  suggested_data_type: z.string().nullable(),
+  already_whitelisted: z.boolean(),
+});
+export type DiscoveredLink = z.infer<typeof DiscoveredLinkSchema>;
+
+async function request<T>(
+  schema: z.ZodType<T>,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail =
+      body !== null &&
+      typeof body === "object" &&
+      "detail" in body &&
+      typeof (body as { detail: unknown }).detail === "string"
+        ? (body as { detail: string }).detail
+        : `${response.status} ${response.statusText}`;
+    throw new Error(detail);
+  }
+  return schema.parse(body);
+}
+
+const AnyReport = z.object({}).passthrough();
+
+export const api = {
+  listUniversities: () =>
+    request(z.array(UniversitySummarySchema), "/universities"),
+  getUniversity: (id: string) =>
+    request(UniversityDetailSchema, `/universities/${id}`),
+
+  // Scrape / Re-scrape trigger
+  scrape: (id: string) =>
+    request(AnyReport, `/universities/${id}/scrape`, { method: "POST" }),
+  // Cutover (promotes staged chunks + metadata delta)
+  cutover: (id: string) =>
+    request(AnyReport, `/universities/${id}/cutover`, { method: "POST" }),
+  // Delete Entity — Pinecone-first cascade
+  deleteUniversity: (id: string) =>
+    request(AnyReport, `/universities/${id}`, { method: "DELETE" }),
+  // Clean Up / Purge — hard delete of retired content
+  purge: (id: string) =>
+    request(AnyReport, `/universities/${id}/purge`, { method: "POST" }),
+
+  // Discover / Sync Links
+  discoverLinks: (id: string, url: string, search: string | null) =>
+    request(
+      z.object({ links: z.array(DiscoveredLinkSchema) }),
+      `/universities/${id}/discover-links`,
+      { method: "POST", body: JSON.stringify({ url, search }) },
+    ),
+  addWhitelistUrls: (id: string, urls: string[]) =>
+    request(AnyReport, `/universities/${id}/whitelist`, {
+      method: "POST",
+      body: JSON.stringify({ urls }),
+    }),
+
+  // Remove (flag cascade) / Restore (un-flag)
+  removeUrl: (id: string, urlId: number) =>
+    request(AnyReport, `/universities/${id}/whitelist/${urlId}/remove`, {
+      method: "POST",
+    }),
+  restoreUrl: (id: string, urlId: number) =>
+    request(AnyReport, `/universities/${id}/whitelist/${urlId}/restore`, {
+      method: "POST",
+    }),
+  removePdf: (id: string, pdfId: string) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/remove`, {
+      method: "POST",
+    }),
+  restorePdf: (id: string, pdfId: string) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/restore`, {
+      method: "POST",
+    }),
+  removeSection: (id: string, pdfId: string, sectionId: number) =>
+    request(
+      AnyReport,
+      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/remove`,
+      { method: "POST" },
+    ),
+  restoreSection: (id: string, pdfId: string, sectionId: number) =>
+    request(
+      AnyReport,
+      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/restore`,
+      { method: "POST" },
+    ),
+};

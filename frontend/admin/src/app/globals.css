@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens — mirrors docs/design-tokens.md (the source of truth).
+ * Status colors: green = live/healthy, amber = pending/review, red = attention.
+ * Never color a status with anything outside these three tones.
+ */
+@theme {
+  --color-brand: #4f46e5;
+  --color-brand-hover: #4338ca;
+  --color-ink: #0f172a;
+  --color-ink-muted: #64748b;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f8fafc;
+  --color-line: #e2e8f0;
+
+  --color-status-green: #047857;
+  --color-status-green-bg: #ecfdf5;
+  --color-status-green-line: #a7f3d0;
+  --color-status-amber: #b45309;
+  --color-status-amber-bg: #fffbeb;
+  --color-status-amber-line: #fde68a;
+  --color-status-red: #b91c1c;
+  --color-status-red-bg: #fef2f2;
+  --color-status-red-line: #fecaca;
+
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --radius-badge: 6px;
+  --radius-card: 10px;
+}
+
+body {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}

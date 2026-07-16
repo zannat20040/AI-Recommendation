@@ -20,9 +20,13 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   └── api/routes/       # routers, one module per resource
 │   ├── migrations/           # Alembic (async env, wired to app settings)
 │   └── tests/                # pytest; every endpoint gets a test in the same PR
-└── frontend/                 # (planned) Next.js apps
-    ├── admin/                # admin panel
-    └── widget/               # student widget
+└── frontend/                 # Next.js apps
+    ├── admin/                # admin panel (Next.js + Tailwind v4 + Zod; strict TS)
+    │   └── src/
+    │       ├── app/          # pages: universities list, university detail
+    │       ├── components/   # StatusBadge/CountPill — the only way statuses render
+    │       └── lib/          # api client (Zod-validated), status→tone map
+    └── widget/               # (planned) student widget
 ```
 
 Conventions:
