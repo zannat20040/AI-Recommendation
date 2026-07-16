@@ -306,33 +306,75 @@ def _patch_pinecone(monkeypatch: pytest.MonkeyPatch, index: _FakePineconeIndex) 
     monkeypatch.setattr("app.services.cutover.Pinecone", _FakePinecone)
 
 
+def _patch_confirm_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr("app.services.cutover.time.sleep", waits.append)
+    return waits
+
+
 def test_pinecone_flip_updates_and_confirms(monkeypatch: pytest.MonkeyPatch) -> None:
     index = _FakePineconeIndex({"1": "scraped", "2": "staging"})
     _patch_pinecone(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
 
     _set_pinecone_status_sync(_SETTINGS, {1: "flagged", 2: "scraped"}, confirm=True)
 
     assert index.updates == [("1", "flagged"), ("2", "scraped")]
     assert index.fetched == [["1", "2"]]
+    assert waits == []  # converged on the first check: no backoff needed
+
+
+def test_pinecone_flip_tolerates_eventual_consistency(monkeypatch: pytest.MonkeyPatch) -> None:
+    # serverless metadata writes lag: fetch-back returns the OLD status for a
+    # while after the update — confirmation must poll, not fail instantly
+    index = _FakePineconeIndex({"1": "scraped"})
+    # updates are recorded but NOT applied to the stored state (the lag)
+    index.update = lambda id, set_metadata: index.updates.append((id, set_metadata["status"]))
+    original_fetch = index.fetch
+
+    def lagging_fetch(ids: list[str]) -> Any:
+        if len(index.fetched) >= 2:  # consistency catches up on the 3rd poll
+            for vector_id, status in list(index.updates):
+                index.stored[vector_id] = status
+        return original_fetch(ids)
+
+    index.fetch = lagging_fetch
+    _patch_pinecone(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    _set_pinecone_status_sync(_SETTINGS, {1: "flagged"}, confirm=True)  # must not raise
+
+    assert len(index.fetched) == 3  # polled through the lag
+    assert waits == list(cutover.PINECONE_CONFIRM_WAITS_SECONDS[: len(waits)])
+    assert len(waits) == 2
 
 
 def test_pinecone_flip_raises_when_a_vector_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # the update "succeeds" but the vector never shows up on fetch-back
+    # the update "succeeds" but the vector never shows up on any fetch-back
     index = _FakePineconeIndex({"1": "scraped"}, drop_ids={"2"})
     _patch_pinecone(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
 
     with pytest.raises(PineconeFlipError, match="missing"):
         _set_pinecone_status_sync(_SETTINGS, {1: "flagged", 2: "scraped"}, confirm=True)
 
+    # every backoff step was exhausted before declaring failure
+    assert waits == list(cutover.PINECONE_CONFIRM_WAITS_SECONDS)
+    # converged vector 1 stopped being re-checked; only the laggard was polled
+    assert index.fetched[-1] == ["2"]
 
-def test_pinecone_flip_raises_when_status_does_not_stick(monkeypatch: pytest.MonkeyPatch) -> None:
+
+def test_pinecone_flip_raises_when_status_never_sticks(monkeypatch: pytest.MonkeyPatch) -> None:
     index = _FakePineconeIndex({"1": "scraped"})
     original_update = index.update
     index.update = lambda id, set_metadata: original_update(id, {"status": "staging"})
     _patch_pinecone(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
 
     with pytest.raises(PineconeFlipError, match="expected 'flagged'"):
         _set_pinecone_status_sync(_SETTINGS, {1: "flagged"}, confirm=True)
+
+    assert waits == list(cutover.PINECONE_CONFIRM_WAITS_SECONDS)
 
 
 # ── check_completeness: one issue per unstaged source ──

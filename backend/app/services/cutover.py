@@ -34,6 +34,7 @@ scripts required.
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,6 +53,10 @@ ALLOWED_METADATA_FIELDS = frozenset(ExtractedUniversityMetadata.model_fields)
 CUTOVER_MAX_ATTEMPTS = 3
 CUTOVER_RETRY_WAITS_SECONDS = (2.0, 5.0)  # waits between the 3 total attempts
 PINECONE_FETCH_BATCH_SIZE = 100
+# Pinecone serverless writes are eventually consistent: poll the fetch-back
+# confirmation with these waits (~15s total patience) before declaring a
+# flip unconfirmed — mirrors admin_actions.PINECONE_DELETE_CONFIRM_WAITS_SECONDS
+PINECONE_CONFIRM_WAITS_SECONDS = (1.0, 2.0, 4.0, 8.0)
 
 
 class CutoverNotConfiguredError(Exception):
@@ -441,28 +446,63 @@ def apply_vector_statuses_sync(settings: Settings, statuses: dict[int, str], con
     _set_pinecone_status_sync(settings, statuses, confirm)
 
 
+def _unconfirmed_statuses(
+    index: Any, expected: dict[str, str]
+) -> dict[str, tuple[str, str | None]]:
+    """vector id -> (expected status, observed status or None if missing) for
+    every vector whose fetched state does not yet reflect the write."""
+    problems: dict[str, tuple[str, str | None]] = {}
+    vector_ids = list(expected)
+    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
+        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
+        fetched = index.fetch(ids=batch).vectors
+        for vector_id in batch:
+            vector = fetched.get(vector_id)
+            observed = None if vector is None else (vector.metadata or {}).get("status")
+            if vector is None or observed != expected[vector_id]:
+                problems[vector_id] = (expected[vector_id], observed)
+    return problems
+
+
 def _set_pinecone_status_sync(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
-    """Apply status metadata to vectors; with confirm, fetch back and verify each one."""
+    """Apply status metadata to vectors; with confirm, fetch back and verify each one.
+
+    Pinecone serverless writes are eventually consistent — a fetch issued
+    immediately after a write can return the pre-write state for a few
+    seconds (observed live for deletes on 2026-07-16, same lag applies to
+    metadata updates). Confirmation therefore polls with bounded backoff;
+    only vectors that never converge fail the flip.
+    """
     pinecone = Pinecone(api_key=settings.pinecone_api_key)
     index = pinecone.Index(settings.pinecone_university_index)
     for chunk_id, status in statuses.items():
         index.update(id=str(chunk_id), set_metadata={"status": status})
     if not confirm:
         return
-    vector_ids = [str(chunk_id) for chunk_id in statuses]
-    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
-        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
-        fetched = index.fetch(ids=batch).vectors
-        for vector_id in batch:
-            vector = fetched.get(vector_id)
-            if vector is None:
-                raise PineconeFlipError(f"vector {vector_id} is missing from Pinecone")
-            status = (vector.metadata or {}).get("status")
-            if status != statuses[int(vector_id)]:
-                raise PineconeFlipError(
-                    f"vector {vector_id} status is {status!r} after the flip, "
-                    f"expected {statuses[int(vector_id)]!r}"
+    expected = {str(chunk_id): status for chunk_id, status in statuses.items()}
+    for wait in (*PINECONE_CONFIRM_WAITS_SECONDS, None):
+        problems = _unconfirmed_statuses(index, expected)
+        if not problems:
+            return
+        if wait is None:
+            details = "; ".join(
+                (
+                    f"vector {vector_id} is missing from Pinecone"
+                    if observed is None
+                    else (
+                        f"vector {vector_id} status is {observed!r} after the flip, "
+                        f"expected {wanted!r}"
+                    )
                 )
+                for vector_id, (wanted, observed) in list(problems.items())[:5]
+            )
+            raise PineconeFlipError(
+                f"{len(problems)} vectors unconfirmed after "
+                f"{len(PINECONE_CONFIRM_WAITS_SECONDS)} confirmation retries: {details}"
+            )
+        time.sleep(wait)
+        # only the laggards get re-checked on the next poll
+        expected = {vector_id: wanted for vector_id, (wanted, _) in problems.items()}
 
 
 async def _apply_staged_delta(
