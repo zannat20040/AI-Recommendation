@@ -16,6 +16,7 @@ still references.
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 from pinecone import Pinecone
 from pydantic import BaseModel
@@ -27,11 +28,19 @@ from app.services import universities
 from app.services.pdf_sources import _local_path
 
 PINECONE_DELETE_BATCH_SIZE = 1000  # Pinecone's per-request id limit
+PINECONE_FETCH_BATCH_SIZE = 100  # fetch-back confirmation batch (same as cutover)
 
 
 class AdminActionNotConfiguredError(Exception):
     def __init__(self, missing: str) -> None:
         super().__init__(f"{missing} is not configured")
+
+
+class PineconeDeleteError(Exception):
+    """The Pinecone delete could not be confirmed — vectors may still exist.
+
+    Raised BEFORE any Postgres row is touched, so aborting is always safe.
+    """
 
 
 class UniversityHasAlumniError(Exception):
@@ -66,6 +75,7 @@ class PurgeReport(BaseModel):
     pdfs_deleted: int = 0
     files_deleted: int = 0
     orphaned_marked: int = 0  # rows marked orphaned because PG failed after Pinecone
+    purge_failed_marked: int = 0  # rows stamped purge_failed_at because Pinecone itself failed
     success: bool
     error: str | None = None
 
@@ -95,6 +105,15 @@ _SELECT_ALL_PDF_PATHS = text("""
 
 _MARK_CHUNKS_ORPHANED = text("""
     UPDATE university_chunks SET pinecone_status = 'orphaned'
+    WHERE chunk_id = ANY(:chunk_ids)
+    """)
+
+# durable retry marker for the OTHER failure side: the Pinecone delete call
+# itself failed, so the vectors (probably) still exist. The rows stay
+# purgeable, so the next Purge naturally retries them — this stamp is the
+# trace that a purge was attempted and needs that retry (roadmap §9.3).
+_MARK_CHUNKS_PURGE_FAILED = text("""
+    UPDATE university_chunks SET purge_failed_at = CURRENT_TIMESTAMP
     WHERE chunk_id = ANY(:chunk_ids)
     """)
 
@@ -150,10 +169,24 @@ _DELETE_REMOVED_URLS = text("""
 
 
 def _delete_vectors_sync(settings: Settings, chunk_ids: list[int]) -> None:
+    """Delete vectors by id, then fetch back and confirm every one is gone.
+
+    Same confirmation pattern as the cutover flip: Postgres is only touched
+    after Pinecone's state is verified, never on the delete call's say-so.
+    """
     index = Pinecone(api_key=settings.pinecone_api_key).Index(settings.pinecone_university_index)
     vector_ids = [str(chunk_id) for chunk_id in chunk_ids]
     for start in range(0, len(vector_ids), PINECONE_DELETE_BATCH_SIZE):
         index.delete(ids=vector_ids[start : start + PINECONE_DELETE_BATCH_SIZE])
+    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
+        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
+        fetched = index.fetch(ids=batch).vectors
+        still_present = [vector_id for vector_id in batch if vector_id in fetched]
+        if still_present:
+            raise PineconeDeleteError(
+                f"{len(still_present)} vectors still present after delete "
+                f"(e.g. {still_present[:5]}) — aborting before any Postgres delete"
+            )
 
 
 async def _delete_synced_vectors(settings: Settings, synced_ids: list[int]) -> None:
@@ -169,11 +202,24 @@ async def _mark_orphaned_best_effort(
     engine: AsyncEngine, chunk_ids: list[int]
 ) -> tuple[int, str | None]:
     """Orphan tracking after a partial failure (vectors gone, rows still there)."""
+    return await _stamp_best_effort(engine, _MARK_CHUNKS_ORPHANED, chunk_ids)
+
+
+async def _mark_purge_failed_best_effort(
+    engine: AsyncEngine, chunk_ids: list[int]
+) -> tuple[int, str | None]:
+    """Durable trace after a failed Pinecone delete (vectors still there, rows too)."""
+    return await _stamp_best_effort(engine, _MARK_CHUNKS_PURGE_FAILED, chunk_ids)
+
+
+async def _stamp_best_effort(
+    engine: AsyncEngine, statement: Any, chunk_ids: list[int]
+) -> tuple[int, str | None]:
     if not chunk_ids:
         return 0, None
     try:
         async with engine.begin() as conn:
-            await conn.execute(_MARK_CHUNKS_ORPHANED, {"chunk_ids": chunk_ids})
+            await conn.execute(statement, {"chunk_ids": chunk_ids})
     except Exception as exc:
         return 0, str(exc)
     return len(chunk_ids), None
@@ -251,7 +297,10 @@ async def purge_university(
     """Clean Up / Purge: hard-delete retired content, Pinecone-first.
 
     Chunks already marked orphaned skip the Pinecone step (their vectors are
-    gone) — this is how a previous partial failure gets finished.
+    gone) — this is how a previous partial failure gets finished. When the
+    Pinecone delete itself fails, every targeted row is stamped
+    purge_failed_at (durable retry trace) and nothing is deleted anywhere;
+    the rows stay purgeable, so re-running Purge retries them.
     """
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
@@ -261,7 +310,22 @@ async def purge_university(
 
     all_ids = [row.chunk_id for row in chunk_rows]
     synced_ids = [row.chunk_id for row in chunk_rows if row.pinecone_status == "synced"]
-    await _delete_synced_vectors(settings, synced_ids)  # Pinecone first — raises on failure
+    try:
+        await _delete_synced_vectors(settings, synced_ids)  # Pinecone first
+    except AdminActionNotConfiguredError:
+        raise  # a missing API key is a setup problem, not a retryable purge failure
+    except Exception as exc:
+        marked, mark_error = await _mark_purge_failed_best_effort(engine, synced_ids)
+        detail = f"; stamping purge_failed_at also failed ({mark_error})" if mark_error else ""
+        return PurgeReport(
+            master_university_id=master_university_id,
+            purge_failed_marked=marked,
+            success=False,
+            error=(
+                f"Pinecone delete failed before any row was removed: {exc} — "
+                f"{marked} chunks stamped purge_failed_at; re-run Purge to retry{detail}"
+            ),
+        )
 
     try:
         async with engine.begin() as conn:

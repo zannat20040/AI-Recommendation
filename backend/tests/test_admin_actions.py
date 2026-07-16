@@ -14,8 +14,10 @@ from app.main import app
 from app.services import admin_actions, whitelist
 from app.services.admin_actions import (
     DeleteEntityReport,
+    PineconeDeleteError,
     PurgeReport,
     UniversityHasAlumniError,
+    _delete_vectors_sync,
     delete_university,
     purge_university,
 )
@@ -290,6 +292,73 @@ def test_delete_entity_pinecone_failure_aborts_before_postgres(
     assert engine.committed == []  # Pinecone first: PG rows are untouched
 
 
+# ── vector delete: fetch-back confirmation (the real sync helper) ──
+
+
+class _FakeDeleteIndex:
+    """Pinecone index fake whose fetch reflects what delete actually removed."""
+
+    def __init__(self, vector_ids: set[str], undeletable: set[str] | None = None) -> None:
+        self.vectors = set(vector_ids)
+        self.undeletable = undeletable or set()  # survive delete calls (simulated drift)
+        self.delete_batches: list[list[str]] = []
+        self.fetch_batches: list[list[str]] = []
+
+    def delete(self, ids: list[str]) -> None:
+        self.delete_batches.append(ids)
+        self.vectors -= set(ids) - self.undeletable
+
+    def fetch(self, ids: list[str]) -> SimpleNamespace:
+        self.fetch_batches.append(ids)
+        return SimpleNamespace(
+            vectors={vid: SimpleNamespace(id=vid) for vid in ids if vid in self.vectors}
+        )
+
+
+def _patch_pinecone_index(monkeypatch: pytest.MonkeyPatch, index: _FakeDeleteIndex) -> None:
+    class _FakePinecone:
+        def __init__(self, api_key: str) -> None:
+            pass
+
+        def Index(self, name: str) -> _FakeDeleteIndex:  # noqa: N802 - SDK method name
+            return index
+
+    monkeypatch.setattr("app.services.admin_actions.Pinecone", _FakePinecone)
+
+
+def test_vector_delete_confirms_by_fetch_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = _FakeDeleteIndex({"1", "2", "3"})
+    _patch_pinecone_index(monkeypatch, index)
+
+    _delete_vectors_sync(_SETTINGS, [1, 2, 3])  # must not raise
+
+    assert index.delete_batches == [["1", "2", "3"]]
+    assert index.fetch_batches == [["1", "2", "3"]]  # confirmation actually ran
+
+
+def test_vector_delete_raises_when_a_vector_survives(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the delete call "succeeds" but vector 2 is still there on fetch-back
+    index = _FakeDeleteIndex({"1", "2", "3"}, undeletable={"2"})
+    _patch_pinecone_index(monkeypatch, index)
+
+    with pytest.raises(PineconeDeleteError, match=r"1 vectors still present.*'2'"):
+        _delete_vectors_sync(_SETTINGS, [1, 2, 3])
+
+
+def test_delete_entity_unconfirmed_pinecone_delete_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_exists(monkeypatch)
+    index = _FakeDeleteIndex({"1", "2"}, undeletable={"1"})
+    _patch_pinecone_index(monkeypatch, index)
+    engine = _delete_engine()
+
+    with pytest.raises(PineconeDeleteError):
+        asyncio.run(delete_university(engine, _SETTINGS, "uni-x"))
+
+    assert engine.committed == []  # confirmation failed -> no PG transaction at all
+
+
 def test_delete_entity_pg_failure_marks_chunks_orphaned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -359,6 +428,59 @@ def test_purge_pg_failure_marks_deleted_vectors_orphaned(
     assert report.success is False
     assert report.orphaned_marked == 1  # only the chunk whose vector we actually deleted
     assert "re-run Purge to finish" in (report.error or "")
+
+
+def test_purge_pinecone_failure_stamps_durable_retry_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_exists(monkeypatch)
+    _patch_vector_delete(monkeypatch, fail=True)
+    engine = _purge_engine()
+
+    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+
+    assert report.success is False
+    assert report.vectors_deleted == 0  # nothing was deleted anywhere
+    assert report.chunks_deleted == 0
+    # only the synced chunk was in the failed Pinecone call; the orphaned one
+    # never needed Pinecone and gets no false marker
+    assert report.purge_failed_marked == 1
+    stamp_calls = [
+        params for stmt, params in engine.log if stmt is admin_actions._MARK_CHUNKS_PURGE_FAILED
+    ]
+    assert stamp_calls == [{"chunk_ids": [10]}]
+    executed = [stmt for stmt, _ in engine.log]
+    assert admin_actions._DELETE_CHUNKS not in executed  # no PG delete was attempted
+    assert "re-run Purge to retry" in (report.error or "")
+
+
+def test_purge_reports_when_the_retry_marker_itself_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_exists(monkeypatch)
+    _patch_vector_delete(monkeypatch, fail=True)
+    engine = _purge_engine()
+    engine.fail_stmts.add(admin_actions._MARK_CHUNKS_PURGE_FAILED)
+
+    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+
+    assert report.success is False
+    assert report.purge_failed_marked == 0
+    assert "stamping purge_failed_at also failed" in (report.error or "")
+
+
+def test_purge_missing_api_key_raises_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a missing key is a setup problem (route 503), never a stamped "retry"
+    _patch_exists(monkeypatch)
+    engine = _purge_engine()
+
+    from app.services.admin_actions import AdminActionNotConfiguredError
+
+    with pytest.raises(AdminActionNotConfiguredError):
+        asyncio.run(purge_university(engine, Settings(pinecone_api_key=""), "uni-x"))
+
+    executed = [stmt for stmt, _ in engine.log]
+    assert admin_actions._MARK_CHUNKS_PURGE_FAILED not in executed
 
 
 def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,6 +13,7 @@ from app.services import whitelist as whitelist_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
     DeleteEntityReport,
+    PineconeDeleteError,
     PurgeReport,
     UniversityHasAlumniError,
 )
@@ -155,6 +156,9 @@ async def delete_university(request: Request, university_id: str) -> DeleteEntit
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except AdminActionNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except PineconeDeleteError as exc:
+        # the fetch-back confirmation failed — nothing was touched in Postgres
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     finally:
         await _release_both_locks(request, university_id, task_id)
 

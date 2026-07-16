@@ -95,6 +95,11 @@ CREATE TABLE university_chunks (
     raw_chunked_data      TEXT NOT NULL,
     status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged
     pinecone_status       VARCHAR(20) DEFAULT 'synced',   -- synced | orphaned
+    purge_failed_at       TIMESTAMP,      -- non-NULL = a Purge selected this row but its Pinecone
+                                          -- delete call failed, so the vector (probably) still
+                                          -- exists. Durable retry trace (roadmap §9.3): the row
+                                          -- stays purgeable and the next Purge retries it; the
+                                          -- stamp survives until the row is finally deleted.
     superseded_at         TIMESTAMP,      -- non-NULL = this still-staging chunk will never go live:
                                           -- either a newer scrape replaced it (set in the same
                                           -- transaction that inserts the replacement batch) or its
