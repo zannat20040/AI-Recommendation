@@ -11,6 +11,9 @@
 - Whitelist/PDF-link "remove" = flag, never a hard delete. Only the Purge action hard-deletes.
 - Alumni Pinecone metadata holds only `alumni_id`. Never add GPA/IELTS/budget fields to it.
 - A student profile can match more than one category (A/B/C/D) at once — never route to just one and stop.
+- Restore (un-flag) is source-level only and never resurrects chunks: restored content goes live
+  only via a fresh scrape + cutover (stale-data protection). This intentionally diverges from
+  docs/roadmap.md §6 Sprint 4 action 4 ("flip flagged→scraped directly") — final decision, 2026-07-16.
 
 ## Code conventions
 - Python: type hints required, Pydantic for all request/response models, black + ruff.
