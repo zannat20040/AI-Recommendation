@@ -4,16 +4,25 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
+from app.services import admin_actions as admin_actions_service
 from app.services import link_discovery as link_discovery_service
+from app.services import overview as overview_service
 from app.services import scrape_lock
 from app.services import universities as universities_service
 from app.services import whitelist as whitelist_service
+from app.services.admin_actions import (
+    AdminActionNotConfiguredError,
+    DeleteEntityReport,
+    PurgeReport,
+    UniversityHasAlumniError,
+)
 from app.services.link_discovery import (
     DiscoveredLink,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
 )
+from app.services.overview import UniversityDetail, UniversitySummary
 from app.services.universities import (
     UniversityAlreadyExistsError,
     UniversityCreate,
@@ -21,7 +30,9 @@ from app.services.universities import (
     UniversityRead,
 )
 from app.services.whitelist import (
+    RemoveCascadeError,
     WhitelistRemovedEntry,
+    WhitelistRestoredEntry,
     WhitelistResult,
     WhitelistUrlNotFoundError,
 )
@@ -80,6 +91,95 @@ class CutoverEnqueueResponse(BaseModel):
     stale_lock_takeover: bool = False
 
 
+@router.get("", response_model=list[UniversitySummary])
+async def list_universities(request: Request) -> list[UniversitySummary]:
+    """Universities with source/chunk/delta status summaries for the admin UI."""
+    return await overview_service.list_universities(request.app.state.clients.engine)
+
+
+@router.get("/{university_id}", response_model=UniversityDetail)
+async def get_university(request: Request, university_id: str) -> UniversityDetail:
+    """Full admin view: metadata, whitelist, PDFs + sections, chunk counts, newest delta."""
+    try:
+        return await overview_service.get_university_detail(
+            request.app.state.clients.engine, university_id
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+async def _acquire_both_locks_or_409(
+    request: Request, university_id: str, task_id: str, action: str
+) -> None:
+    """Delete/Purge mutate chunk rows and vectors — a running scrape or cutover
+    (or another admin action) must block them, exactly like cutover blocks scrapes."""
+    clients = request.app.state.clients
+    if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="cutover"):
+        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"a cutover for {university_id!r} is running (task {in_flight}) — "
+            f"{action} cannot start until it finishes",
+        )
+    if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="scrape"):
+        in_flight = await scrape_lock.holder(clients.redis, university_id)
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"a scrape for {university_id!r} is running (task {in_flight}) — "
+            f"{action} cannot start until it finishes",
+        )
+
+
+async def _release_both_locks(request: Request, university_id: str, task_id: str) -> None:
+    clients = request.app.state.clients
+    await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+    await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
+
+
+@router.delete("/{university_id}", response_model=DeleteEntityReport)
+async def delete_university(request: Request, university_id: str) -> DeleteEntityReport:
+    """Delete Entity — Pinecone-first cascade; blocked while alumni still reference it."""
+    clients = request.app.state.clients
+    if not await universities_service.university_exists(clients.engine, university_id):
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
+        )
+    task_id = uuid4().hex
+    await _acquire_both_locks_or_409(request, university_id, task_id, "delete")
+    try:
+        return await admin_actions_service.delete_university(
+            clients.engine, request.app.state.settings, university_id
+        )
+    except UniversityHasAlumniError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except AdminActionNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    finally:
+        await _release_both_locks(request, university_id, task_id)
+
+
+@router.post("/{university_id}/purge", response_model=PurgeReport)
+async def purge_university(request: Request, university_id: str) -> PurgeReport:
+    """Clean Up / Purge — hard-delete retired content (flagged/superseded chunks,
+    removed rows), Pinecone-first, with orphan tracking on partial failure."""
+    clients = request.app.state.clients
+    if not await universities_service.university_exists(clients.engine, university_id):
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
+        )
+    task_id = uuid4().hex
+    await _acquire_both_locks_or_409(request, university_id, task_id, "purge")
+    try:
+        return await admin_actions_service.purge_university(
+            clients.engine, request.app.state.settings, university_id
+        )
+    except AdminActionNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    finally:
+        await _release_both_locks(request, university_id, task_id)
+
+
 @router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)
 async def create_university(request: Request, payload: UniversityCreate) -> UniversityRead:
     try:
@@ -113,9 +213,31 @@ async def add_whitelist_urls(
 async def remove_whitelist_url(
     request: Request, university_id: str, url_id: int
 ) -> WhitelistRemovedEntry:
-    """Flag a whitelist URL as removed — never a hard delete; only Purge hard-deletes."""
+    """Flag a whitelist URL as removed (the flag cascade: staging chunks superseded,
+    live chunks flagged in PG + Pinecone) — never a hard delete; only Purge hard-deletes."""
     try:
         return await whitelist_service.flag_url_removed(
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            university_id,
+            url_id,
+        )
+    except WhitelistUrlNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except RemoveCascadeError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+@router.post(
+    "/{university_id}/whitelist/{url_id}/restore",
+    response_model=WhitelistRestoredEntry,
+)
+async def restore_whitelist_url(
+    request: Request, university_id: str, url_id: int
+) -> WhitelistRestoredEntry:
+    """Restore (un-flag) a removed URL; content returns after the next scrape + cutover."""
+    try:
+        return await whitelist_service.restore_url(
             request.app.state.clients.engine, university_id, url_id
         )
     except WhitelistUrlNotFoundError as exc:

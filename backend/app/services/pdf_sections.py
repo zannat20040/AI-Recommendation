@@ -98,6 +98,13 @@ class SectionRemovedEntry(BaseModel):
     chunks_superseded: int = 0  # still-staging chunks retired with the section
 
 
+class SectionRestoredEntry(BaseModel):
+    id: int
+    section_index: int
+    heading: str | None
+    status: str  # back to 'active'; content returns after the next scrape + cutover
+
+
 def extract_pdf_text(data: bytes) -> str:
     from pypdf import PdfReader  # deferred: pypdf import is measurably slow
 
@@ -192,6 +199,13 @@ _FLAG_SECTION_REMOVED = text("""
 _SUPERSEDE_SECTION_STAGING_CHUNKS = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
     WHERE pdf_section_id = :section_id AND status = 'staging' AND superseded_at IS NULL
+    """)
+
+_RESTORE_SECTION = text("""
+    UPDATE university_pdf_sections SET status = 'active'
+    WHERE id = :section_id AND pdf_id = :pdf_id
+      AND master_university_id = :master_university_id AND status = 'removed'
+    RETURNING id, section_index, heading, status
     """)
 
 
@@ -304,4 +318,30 @@ async def flag_section_removed(
         heading=row.heading,
         status=row.status,
         chunks_superseded=superseded,
+    )
+
+
+async def restore_section(
+    engine: AsyncEngine, master_university_id: str, pdf_id: str, section_id: int
+) -> SectionRestoredEntry:
+    """Restore (un-flag) a removed section — it re-enters the next scrape run.
+
+    Its superseded chunks stay superseded; cutover completeness will demand
+    fresh staging chunks for the section, forcing the re-scrape.
+    """
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _RESTORE_SECTION,
+                {
+                    "section_id": section_id,
+                    "pdf_id": pdf_id,
+                    "master_university_id": master_university_id,
+                },
+            )
+        ).first()
+    if row is None:
+        raise SectionNotFoundError(section_id)
+    return SectionRestoredEntry(
+        id=row.id, section_index=row.section_index, heading=row.heading, status=row.status
     )

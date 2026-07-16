@@ -1,8 +1,11 @@
+import asyncio
+
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.services import universities
+from app.core.config import Settings
+from app.services import cutover, universities
 from app.services.urls import normalize_url
 
 
@@ -33,11 +36,27 @@ class WhitelistUrlNotFoundError(Exception):
         self.url_id = url_id
 
 
+class RemoveCascadeError(Exception):
+    """The live-chunk flag cascade could not be confirmed in Pinecone.
+
+    The whole removal rolled back (URL still active, chunks untouched in
+    Postgres) and the Pinecone flip was reverted best-effort — retrying the
+    Remove action is safe.
+    """
+
+
 class WhitelistRemovedEntry(BaseModel):
     id: int
     url: str
     status: str
     chunks_superseded: int = 0  # still-staging chunks retired with the URL (never go live)
+    chunks_flagged: int = 0  # live 'scraped' chunks flagged immediately (the flag cascade)
+
+
+class WhitelistRestoredEntry(BaseModel):
+    id: int
+    url: str
+    status: str  # back to 'active'; content returns after the next scrape + cutover
 
 
 def plan_additions(urls: list[str], existing_normalized: set[str]) -> WhitelistPlan:
@@ -87,6 +106,30 @@ _SUPERSEDE_URL_STAGING_CHUNKS = text("""
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
+# the flag cascade: a removed URL's LIVE chunks stop serving immediately —
+# flagged in Postgres and in the Pinecone vector metadata (confirmed) before
+# the transaction commits, same safety order as the cutover flip
+_SELECT_LIVE_URL_CHUNKS_FOR_UPDATE = text("""
+    SELECT chunk_id FROM university_chunks
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'url' AND source_url = :url AND status = 'scraped'
+    ORDER BY chunk_id
+    FOR UPDATE
+    """)
+
+_FLAG_CHUNKS = text("""
+    UPDATE university_chunks SET status = 'flagged'
+    WHERE chunk_id = ANY(:chunk_ids)
+    """)
+
+# restore = un-flag, symmetric with remove's idempotent flag; the retry
+# marker is cleared so the URL re-enters the next scrape run cleanly
+_RESTORE_URL = text("""
+    UPDATE university_whitelist_urls SET status = 'active', last_scrape_error = NULL
+    WHERE id = :url_id AND master_university_id = :master_university_id
+    RETURNING id, url, status
+    """)
+
 
 async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: str) -> set[str]:
     async with engine.connect() as conn:
@@ -97,8 +140,18 @@ async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: st
 
 
 async def flag_url_removed(
-    engine: AsyncEngine, master_university_id: str, url_id: int
+    engine: AsyncEngine, settings: Settings, master_university_id: str, url_id: int
 ) -> WhitelistRemovedEntry:
+    """Remove Link — the flag cascade, all in one transaction:
+
+    - the whitelist row is flagged 'removed' (never deleted)
+    - its still-staging chunks are superseded (can never be promoted)
+    - its LIVE chunks are flagged in Postgres AND in Pinecone (confirmed
+      before commit) so the content stops serving immediately
+
+    A Pinecone failure reverts the vector flip and rolls the whole removal
+    back — the URL stays active rather than half-removed.
+    """
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -114,9 +167,68 @@ async def flag_url_removed(
                 {"master_university_id": master_university_id, "url": row.url},
             )
         ).rowcount
+        live_ids = list(
+            (
+                await conn.execute(
+                    _SELECT_LIVE_URL_CHUNKS_FOR_UPDATE,
+                    {"master_university_id": master_university_id, "url": row.url},
+                )
+            ).scalars()
+        )
+        if live_ids:
+            await conn.execute(_FLAG_CHUNKS, {"chunk_ids": live_ids})
+            statuses = {chunk_id: "flagged" for chunk_id in live_ids}
+            try:
+                await asyncio.to_thread(
+                    cutover.apply_vector_statuses_sync, settings, statuses, True
+                )
+            except Exception as exc:
+                # best-effort revert, then propagate: the transaction rolls
+                # back so Postgres never disagrees with Pinecone
+                revert = {chunk_id: "scraped" for chunk_id in live_ids}
+                try:
+                    await asyncio.to_thread(
+                        cutover.apply_vector_statuses_sync, settings, revert, True
+                    )
+                    detail = "the Pinecone flip was reverted"
+                except Exception as revert_exc:
+                    detail = (
+                        f"AND the Pinecone revert failed ({revert_exc}) — the next "
+                        "cutover's consistency scan will heal the drift"
+                    )
+                raise RemoveCascadeError(
+                    f"flagging live chunks in Pinecone failed ({exc}); the removal "
+                    f"was rolled back and {detail} — retrying Remove is safe"
+                ) from exc
+        # commit here — Pinecone confirmed first
     return WhitelistRemovedEntry(
-        id=row.id, url=row.url, status=row.status, chunks_superseded=superseded
+        id=row.id,
+        url=row.url,
+        status=row.status,
+        chunks_superseded=superseded,
+        chunks_flagged=len(live_ids),
     )
+
+
+async def restore_url(
+    engine: AsyncEngine, master_university_id: str, url_id: int
+) -> WhitelistRestoredEntry:
+    """Restore (un-flag) a removed URL.
+
+    Chunks are deliberately NOT resurrected: superseded/flagged content may be
+    stale, so the URL simply re-enters the pipeline — its content returns with
+    the next scrape + cutover (completeness enforces the re-scrape).
+    """
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _RESTORE_URL,
+                {"master_university_id": master_university_id, "url_id": url_id},
+            )
+        ).first()
+    if row is None:
+        raise WhitelistUrlNotFoundError(url_id)
+    return WhitelistRestoredEntry(id=row.id, url=row.url, status=row.status)
 
 
 async def add_urls(

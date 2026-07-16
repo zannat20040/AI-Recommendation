@@ -9,12 +9,14 @@ from app.services.pdf_sections import (
     SectionCandidate,
     SectionNotFoundError,
     SectionRemovedEntry,
+    SectionRestoredEntry,
     SectionSelectionResult,
 )
 from app.services.pdf_sources import (
     InvalidPdfError,
     PdfNotFoundError,
     PdfRemovedEntry,
+    PdfRestoredEntry,
     PdfSourceRead,
     PdfTooLargeError,
 )
@@ -55,6 +57,17 @@ async def remove_pdf(request: Request, university_id: str, pdf_id: str) -> PdfRe
     """Flag a PDF as removed — never a hard delete; only Purge hard-deletes."""
     try:
         return await pdf_sources_service.flag_pdf_removed(
+            request.app.state.clients.engine, university_id, pdf_id
+        )
+    except PdfNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/{pdf_id}/restore", response_model=PdfRestoredEntry)
+async def restore_pdf(request: Request, university_id: str, pdf_id: str) -> PdfRestoredEntry:
+    """Restore (un-flag) a removed PDF; its sections re-enter the next scrape run."""
+    try:
+        return await pdf_sources_service.restore_pdf(
             request.app.state.clients.engine, university_id, pdf_id
         )
     except PdfNotFoundError as exc:
@@ -110,6 +123,19 @@ async def remove_section(
     """Flag a selected section as removed — never a hard delete."""
     try:
         return await pdf_sections_service.flag_section_removed(
+            request.app.state.clients.engine, university_id, pdf_id, section_id
+        )
+    except SectionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/{pdf_id}/sections/{section_id}/restore", response_model=SectionRestoredEntry)
+async def restore_section(
+    request: Request, university_id: str, pdf_id: str, section_id: int
+) -> SectionRestoredEntry:
+    """Restore (un-flag) a removed section; content returns after the next scrape + cutover."""
+    try:
+        return await pdf_sections_service.restore_section(
             request.app.state.clients.engine, university_id, pdf_id, section_id
         )
     except SectionNotFoundError as exc:

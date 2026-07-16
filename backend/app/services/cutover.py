@@ -436,6 +436,11 @@ async def check_and_heal_consistency(
     )
 
 
+def apply_vector_statuses_sync(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+    """Public seam for other admin actions (e.g. Remove Link's flag cascade)."""
+    _set_pinecone_status_sync(settings, statuses, confirm)
+
+
 def _set_pinecone_status_sync(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
     """Apply status metadata to vectors; with confirm, fetch back and verify each one."""
     pinecone = Pinecone(api_key=settings.pinecone_api_key)

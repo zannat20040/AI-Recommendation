@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
     pdf_storage_dir: str = "storage/pdfs"
+    admin_cors_origins: str = "http://localhost:3000"  # comma-separated browser origins
 
 
 @lru_cache

@@ -118,7 +118,9 @@ def test_whitelist_rejects_empty_url_list() -> None:
 def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
     flagged: dict[str, object] = {}
 
-    async def fake_flag(engine: object, university_id: str, url_id: int) -> WhitelistRemovedEntry:
+    async def fake_flag(
+        engine: object, settings: object, university_id: str, url_id: int
+    ) -> WhitelistRemovedEntry:
         flagged["university_id"] = university_id
         flagged["url_id"] = url_id
         return WhitelistRemovedEntry(id=url_id, url="https://x.com/dead", status="removed")
@@ -134,12 +136,15 @@ def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch)
         "url": "https://x.com/dead",
         "status": "removed",
         "chunks_superseded": 0,
+        "chunks_flagged": 0,
     }
     assert flagged == {"university_id": "uni-x", "url_id": 15}
 
 
 def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_flag(engine: object, university_id: str, url_id: int) -> WhitelistRemovedEntry:
+    async def fake_flag(
+        engine: object, settings: object, university_id: str, url_id: int
+    ) -> WhitelistRemovedEntry:
         raise WhitelistUrlNotFoundError(url_id)
 
     monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)

@@ -52,6 +52,12 @@ class PdfRemovedEntry(BaseModel):
     pdf_id: str
     original_filename: str
     status: str
+
+
+class PdfRestoredEntry(BaseModel):
+    pdf_id: str
+    original_filename: str
+    status: str  # back to 'active'; sections re-chunk on the next scrape
     chunks_superseded: int = 0  # still-staging chunks retired with the PDF
 
 
@@ -72,6 +78,12 @@ _SELECT_ACTIVE_PDF = text("""
 _FLAG_PDF_REMOVED = text("""
     UPDATE university_pdf_sources SET status = 'removed'
     WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
+    RETURNING pdf_id, original_filename, status
+    """)
+
+_RESTORE_PDF = text("""
+    UPDATE university_pdf_sources SET status = 'active'
+    WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'removed'
     RETURNING pdf_id, original_filename, status
     """)
 
@@ -178,4 +190,26 @@ async def flag_pdf_removed(
         original_filename=row.original_filename,
         status=row.status,
         chunks_superseded=superseded,
+    )
+
+
+async def restore_pdf(
+    engine: AsyncEngine, master_university_id: str, pdf_id: str
+) -> PdfRestoredEntry:
+    """Restore (un-flag) a removed PDF; its selected sections re-enter the pipeline.
+
+    Superseded chunks stay superseded — content returns with the next
+    scrape + cutover, never by resurrecting possibly-stale chunks.
+    """
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _RESTORE_PDF,
+                {"pdf_id": pdf_id, "master_university_id": master_university_id},
+            )
+        ).first()
+    if row is None:
+        raise PdfNotFoundError(pdf_id)
+    return PdfRestoredEntry(
+        pdf_id=row.pdf_id, original_filename=row.original_filename, status=row.status
     )
