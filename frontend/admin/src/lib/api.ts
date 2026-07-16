@@ -112,9 +112,13 @@ async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
+  // FormData bodies set their own multipart Content-Type (with boundary)
+  const isForm = init?.body instanceof FormData;
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers: isForm
+      ? init?.headers
+      : { "Content-Type": "application/json", ...init?.headers },
   });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
@@ -190,6 +194,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ urls }),
     }),
+
+  // PDF upload (multipart; the review/select-sections flow follows it)
+  uploadPdf: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request(AnyReport, `/universities/${id}/pdfs`, {
+      method: "POST",
+      body: form,
+    });
+  },
 
   // Remove (flag cascade) / Restore (un-flag)
   removeUrl: (id: string, urlId: number) =>

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type DiscoveredLink,
@@ -674,6 +674,49 @@ function DiscoverPanel({
   );
 }
 
+function UploadPdfControl({
+  id,
+  busy,
+  run,
+}: {
+  id: string;
+  busy: boolean;
+  run: RunFn;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          void run(`Upload ${file.name}`, async () => {
+            const result = await api.uploadPdf(id, file);
+            if (inputRef.current) inputRef.current.value = "";
+            return result;
+          });
+        }}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => inputRef.current?.click()}
+        className="rounded-badge bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+      >
+        Upload PDF
+      </button>
+      <span className="text-xs text-ink-muted">
+        PDF only, max 25 MB — sections are selected for scraping after upload
+      </span>
+    </div>
+  );
+}
+
+
 function PdfsCard({
   id,
   pdfs,
@@ -691,6 +734,7 @@ function PdfsCard({
 }) {
   return (
     <Card title="PDF sources">
+      <UploadPdfControl id={id} busy={busy} run={run} />
       {pdfs.length === 0 ? (
         <p className="text-sm text-ink-muted">No PDFs uploaded.</p>
       ) : (
