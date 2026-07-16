@@ -37,6 +37,14 @@ export default function RootLayout({
             <span className="text-sm text-ink-muted">
               University Recommendation System
             </span>
+            <nav className="ml-auto flex gap-4 text-sm">
+              <Link href="/" className="text-brand hover:text-primary">
+                Universities
+              </Link>
+              <Link href="/alumni" className="text-brand hover:text-primary">
+                Alumni
+              </Link>
+            </nav>
           </div>
         </header>
         <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>

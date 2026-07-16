@@ -107,6 +107,69 @@ export type ScrapeSelection = {
   section_ids?: number[];
 };
 
+// ── alumni pipeline ──
+
+export const AlumniProfileSchema = z.object({
+  alumni_previous_major: z.string().nullable(),
+  alumni_cgpa: z.number().nullable(),
+  alumni_ielts_score: z.number().nullable(),
+  alumni_moi_accepted: z.boolean().nullable(),
+  alumni_work_experience_years: z.number().nullable(),
+  alumni_publications_count: z.number().nullable(),
+  alumni_study_gap_years: z.number().nullable(),
+  alumni_tuition_budget_paid: z.number().nullable(),
+  alumni_got_scholarship: z.boolean().nullable(),
+  alumni_scholarship_amount: z.number().nullable(),
+  alumni_original_pref_countries: z.array(z.string()),
+  alumni_visa_rejection_history: z.array(z.string()),
+});
+export type AlumniProfile = z.infer<typeof AlumniProfileSchema>;
+
+export const StagedUploadSchema = z.object({
+  upload_id: z.string(),
+  original_filename: z.string(),
+  pii_redactions: z.number(),
+  extracted_profile: AlumniProfileSchema.partial().passthrough(),
+  extraction_error: z.string().nullable(),
+  confirmed_profile: AlumniProfileSchema.partial().passthrough().nullable(),
+  review_status: z.string(),
+  alumni_id: z.string().nullable(),
+  created_at: z.string(),
+});
+export type StagedUpload = z.infer<typeof StagedUploadSchema>;
+
+export const BulkUploadResultSchema = z.object({
+  items: z.array(
+    z.object({
+      original_filename: z.string(),
+      upload_id: z.string().nullable(),
+      pii_redactions: z.number(),
+      extraction_error: z.string().nullable(),
+      rejected_reason: z.string().nullable(),
+    }),
+  ),
+});
+export type BulkUploadResult = z.infer<typeof BulkUploadResultSchema>;
+
+export const StoredAlumniSchema = z.object({
+  alumni_id: z.string(),
+  upload_id: z.string(),
+  master_university_id: z.string(),
+  enrolled_course: z.string(),
+  intake: z.string(),
+  degree_level: z.string(),
+  success_story: z.string(),
+  embedding_synced: z.boolean(),
+});
+export type StoredAlumni = z.infer<typeof StoredAlumniSchema>;
+
+export type OutcomePayload = {
+  master_university_id: string;
+  enrolled_course: string;
+  intake: string;
+  degree_level: string;
+};
+
 export const SectionCandidateSchema = z.object({
   section_index: z.number(),
   heading: z.string().nullable(),
@@ -256,4 +319,34 @@ export const api = {
       `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/restore`,
       { method: "POST" },
     ),
+
+  // ── alumni pipeline ──
+  alumniBulkUpload: async (files: File[]): Promise<BulkUploadResult> => {
+    const form = new FormData();
+    for (const file of files) form.append("files", file);
+    const response = await fetch(`${API_URL}/alumni/bulk-upload`, {
+      method: "POST",
+      body: form, // browser sets the multipart boundary
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(
+        body !== null && typeof body === "object" && "detail" in body
+          ? String((body as { detail: unknown }).detail)
+          : `${response.status} ${response.statusText}`,
+      );
+    }
+    return BulkUploadResultSchema.parse(body);
+  },
+  alumniPending: () => request(z.array(StagedUploadSchema), "/alumni/pending"),
+  alumniReview: (uploadId: string, profile: AlumniProfile) =>
+    request(StagedUploadSchema, `/alumni/${uploadId}/review`, {
+      method: "POST",
+      body: JSON.stringify(profile),
+    }),
+  alumniOutcome: (uploadId: string, outcome: OutcomePayload) =>
+    request(StoredAlumniSchema, `/alumni/${uploadId}/outcome`, {
+      method: "POST",
+      body: JSON.stringify(outcome),
+    }),
 };

@@ -16,8 +16,12 @@ export const STATUS_TONE: Record<string, Tone> = {
   staging: "amber",
   superseded: "amber",
   pending: "amber",
+  pending_review: "amber",
+  reviewed: "amber",
   running: "amber",
   enqueued: "amber",
+  // green — alumni upload fully stored (row + embedding)
+  stored: "green",
   // red — removed / error / attention
   flagged: "red",
   removed: "red",
