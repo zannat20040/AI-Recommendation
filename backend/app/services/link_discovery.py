@@ -57,6 +57,23 @@ class DiscoveredLink(BaseModel):
     already_whitelisted: bool
 
 
+class StaleWhitelistedLink(BaseModel):
+    """An active whitelisted URL that did not appear in the fresh scan."""
+
+    id: int  # whitelist row id, so the admin can Remove it directly
+    url: str
+    normalized_url: str
+
+
+class DiscoveryResult(BaseModel):
+    links: list[DiscoveredLink]
+    # the other direction of the sync diff. Computed only for UNFILTERED scans:
+    # a keyword-filtered map legitimately omits most of the site, so absence
+    # there proves nothing. Best-effort — a site larger than the fetch cap can
+    # still shadow a live link.
+    stale_whitelisted: list[StaleWhitelistedLink] = []
+
+
 def parse_search_keywords(search: str | None) -> list[str]:
     """Split a comma-separated search string into clean, unique keywords.
 
@@ -136,7 +153,7 @@ async def discover_links(
     site_url: str,
     limit: int,
     search: str | None = None,
-) -> list[DiscoveredLink]:
+) -> DiscoveryResult:
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
 
@@ -178,4 +195,17 @@ async def discover_links(
                 already_whitelisted=normalized in whitelisted,
             )
         )
-    return discovered
+
+    # the other direction of the sync diff: active whitelisted URLs missing
+    # from the FULL scanned set (pre-limit), unfiltered scans only — a keyword
+    # scan legitimately omits most of the site
+    stale: list[StaleWhitelistedLink] = []
+    if not keywords:
+        scanned = {normalize_url(link) for link in links}
+        stale = [
+            StaleWhitelistedLink(id=entry.id, url=entry.url, normalized_url=entry.normalized_url)
+            for entry in await whitelist.get_active_whitelist_entries(engine, master_university_id)
+            if entry.normalized_url not in scanned
+        ]
+
+    return DiscoveryResult(links=discovered, stale_whitelisted=stale)

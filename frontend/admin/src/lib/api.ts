@@ -87,6 +87,25 @@ export const DiscoveredLinkSchema = z.object({
 });
 export type DiscoveredLink = z.infer<typeof DiscoveredLinkSchema>;
 
+export const StaleWhitelistedLinkSchema = z.object({
+  id: z.number(),
+  url: z.string(),
+  normalized_url: z.string(),
+});
+export type StaleWhitelistedLink = z.infer<typeof StaleWhitelistedLinkSchema>;
+
+export const DiscoverResponseSchema = z.object({
+  links: z.array(DiscoveredLinkSchema),
+  // whitelisted URLs missing from the fresh scan (unfiltered scans only)
+  stale_whitelisted: z.array(StaleWhitelistedLinkSchema),
+});
+export type DiscoverResponse = z.infer<typeof DiscoverResponseSchema>;
+
+export type ScrapeSelection = {
+  url_ids?: number[];
+  section_ids?: number[];
+};
+
 async function request<T>(
   schema: z.ZodType<T>,
   path: string,
@@ -118,9 +137,12 @@ export const api = {
   getUniversity: (id: string) =>
     request(UniversityDetailSchema, `/universities/${id}`),
 
-  // Scrape / Re-scrape trigger
-  scrape: (id: string) =>
-    request(AnyReport, `/universities/${id}/scrape`, { method: "POST" }),
+  // Scrape / Re-scrape trigger — with a selection, only those sources run
+  scrape: (id: string, selection?: ScrapeSelection) =>
+    request(AnyReport, `/universities/${id}/scrape`, {
+      method: "POST",
+      ...(selection ? { body: JSON.stringify(selection) } : {}),
+    }),
   // Cutover (promotes staged chunks + metadata delta)
   cutover: (id: string) =>
     request(AnyReport, `/universities/${id}/cutover`, { method: "POST" }),
@@ -131,13 +153,12 @@ export const api = {
   purge: (id: string) =>
     request(AnyReport, `/universities/${id}/purge`, { method: "POST" }),
 
-  // Discover / Sync Links
+  // Discover / Sync Links (both directions: new candidates + stale whitelisted)
   discoverLinks: (id: string, url: string, search: string | null) =>
-    request(
-      z.object({ links: z.array(DiscoveredLinkSchema) }),
-      `/universities/${id}/discover-links`,
-      { method: "POST", body: JSON.stringify({ url, search }) },
-    ),
+    request(DiscoverResponseSchema, `/universities/${id}/discover-links`, {
+      method: "POST",
+      body: JSON.stringify({ url, search }),
+    }),
   addWhitelistUrls: (id: string, urls: string[]) =>
     request(AnyReport, `/universities/${id}/whitelist`, {
       method: "POST",

@@ -7,9 +7,11 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.link_discovery import (
     DiscoveredLink,
+    DiscoveryResult,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
+    StaleWhitelistedLink,
 )
 from app.services.universities import (
     UniversityAlreadyExistsError,
@@ -182,9 +184,12 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
 
     enqueued: dict[str, object] = {}
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
         enqueued["args"] = args
         enqueued["task_id"] = task_id
+        enqueued["kwargs"] = kwargs
         return SimpleNamespace(id=task_id)
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
@@ -201,8 +206,87 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
     assert body["master_university_id"] == "uni-x"
     assert body["task_id"] == enqueued["task_id"]  # the lock's task id is the enqueued one
     assert enqueued["args"] == ["uni-x"]
+    # no body -> full scrape, no source filter
+    assert enqueued["kwargs"] == {"url_ids": None, "section_ids": None}
     assert lock_calls["acquired_with"] == ("uni-x", body["task_id"])
     assert lock_calls["released"] is None  # the worker releases, not the endpoint
+
+
+def test_selective_scrape_passes_source_ids_to_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_missing(
+        engine: object,
+        university_id: str,
+        url_ids: list[int] | None,
+        section_ids: list[int] | None,
+    ) -> tuple[list[int], list[int]]:
+        return [], []  # all requested ids are valid, active sources
+
+    enqueued: dict[str, object] = {}
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        enqueued["kwargs"] = kwargs
+        return SimpleNamespace(id=task_id)
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.scraping.find_missing_source_ids", fake_missing)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    _patch_scrape_lock(monkeypatch, acquired=True)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities/uni-x/scrape", json={"url_ids": [15, 16], "section_ids": [7]}
+        )
+
+    assert response.status_code == 202
+    assert enqueued["kwargs"] == {"url_ids": [15, 16], "section_ids": [7]}
+
+
+def test_selective_scrape_rejects_unknown_source_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_missing(
+        engine: object,
+        university_id: str,
+        url_ids: list[int] | None,
+        section_ids: list[int] | None,
+    ) -> tuple[list[int], list[int]]:
+        return [99], []
+
+    async def fake_acquire(*args: object, **kwargs: object) -> bool:
+        raise AssertionError("invalid selection must never reach the lock")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.scraping.find_missing_source_ids", fake_missing)
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/scrape", json={"url_ids": [15, 99]})
+
+    assert response.status_code == 422
+    assert "[99]" in response.json()["detail"]
+
+
+def test_selective_scrape_rejects_an_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/scrape", json={})
+
+    assert response.status_code == 422
+    assert "omit the body to scrape everything" in response.json()["detail"]
 
 
 def test_scrape_while_in_flight_returns_409_without_enqueuing(
@@ -232,7 +316,9 @@ def test_scrape_releases_lock_when_enqueue_fails(monkeypatch: pytest.MonkeyPatch
     async def fake_exists(engine: object, university_id: str) -> bool:
         return True
 
-    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
         raise RuntimeError("broker down")
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
@@ -274,22 +360,33 @@ def test_scrape_unknown_university_returns_404_without_enqueuing(
     assert response.status_code == 404
 
 
-def test_discover_links_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_discover(*args: object, **kwargs: object) -> list[DiscoveredLink]:
-        return [
-            DiscoveredLink(
-                url="https://x.ac.uk/tuition-fees",
-                normalized_url="x.ac.uk/tuition-fees",
-                suggested_data_type="tuition_fees",
-                already_whitelisted=False,
-            ),
-            DiscoveredLink(
-                url="https://x.ac.uk/accommodation",
-                normalized_url="x.ac.uk/accommodation",
-                suggested_data_type="accommodation",
-                already_whitelisted=True,
-            ),
-        ]
+def test_discover_links_returns_tagged_candidates_and_stale_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_discover(*args: object, **kwargs: object) -> DiscoveryResult:
+        return DiscoveryResult(
+            links=[
+                DiscoveredLink(
+                    url="https://x.ac.uk/tuition-fees",
+                    normalized_url="x.ac.uk/tuition-fees",
+                    suggested_data_type="tuition_fees",
+                    already_whitelisted=False,
+                ),
+                DiscoveredLink(
+                    url="https://x.ac.uk/accommodation",
+                    normalized_url="x.ac.uk/accommodation",
+                    suggested_data_type="accommodation",
+                    already_whitelisted=True,
+                ),
+            ],
+            stale_whitelisted=[
+                StaleWhitelistedLink(
+                    id=7,
+                    url="https://x.ac.uk/old-fees-page",
+                    normalized_url="x.ac.uk/old-fees-page",
+                )
+            ],
+        )
 
     monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
 
@@ -299,10 +396,18 @@ def test_discover_links_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatc
         )
 
     assert response.status_code == 200
-    links = response.json()["links"]
-    assert len(links) == 2
-    assert links[0]["suggested_data_type"] == "tuition_fees"
-    assert links[1]["already_whitelisted"] is True
+    body = response.json()
+    assert len(body["links"]) == 2
+    assert body["links"][0]["suggested_data_type"] == "tuition_fees"
+    assert body["links"][1]["already_whitelisted"] is True
+    # the other direction of the sync diff: whitelisted but gone from the site
+    assert body["stale_whitelisted"] == [
+        {
+            "id": 7,
+            "url": "https://x.ac.uk/old-fees-page",
+            "normalized_url": "x.ac.uk/old-fees-page",
+        }
+    ]
 
 
 def test_discover_links_rejects_more_than_five_keywords() -> None:

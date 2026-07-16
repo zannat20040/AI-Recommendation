@@ -55,12 +55,19 @@ def task_is_alive(task_id: str) -> bool:
     return state != "STARTED"
 
 
-async def _run_scrape_with_fresh_engine(master_university_id: str, task_id: str) -> dict[str, Any]:
+async def _run_scrape_with_fresh_engine(
+    master_university_id: str,
+    task_id: str,
+    url_ids: list[int] | None,
+    section_ids: list[int] | None,
+) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
     try:
-        report = await scraping.run_scrape(engine, settings, master_university_id)
+        report = await scraping.run_scrape(
+            engine, settings, master_university_id, url_ids=url_ids, section_ids=section_ids
+        )
         return report.model_dump()
     finally:
         # success or failure, the scrape lock must not outlive the task
@@ -72,9 +79,20 @@ async def _run_scrape_with_fresh_engine(master_university_id: str, task_id: str)
 
 
 @celery_app.task(name="scrape_university", bind=True)
-def scrape_university(self: Any, master_university_id: str) -> dict[str, Any]:
-    """Scrape whitelisted URLs, stage chunks + embeddings, stage the metadata delta."""
-    return asyncio.run(_run_scrape_with_fresh_engine(master_university_id, self.request.id))
+def scrape_university(
+    self: Any,
+    master_university_id: str,
+    url_ids: list[int] | None = None,
+    section_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Scrape sources, stage chunks + embeddings, stage the metadata delta.
+
+    url_ids/section_ids narrow the run to specific sources (per-item
+    re-scrape); both None = full scrape of every active source.
+    """
+    return asyncio.run(
+        _run_scrape_with_fresh_engine(master_university_id, self.request.id, url_ids, section_ids)
+    )
 
 
 async def _run_cutover_with_fresh_engine(

@@ -20,6 +20,7 @@ from app.services.scraping import (
     ScrapeReport,
     StagedChunk,
     fetch_page_markdown,
+    insert_staging_chunks,
     run_scrape,
     upsert_chunk_embeddings,
 )
@@ -55,10 +56,16 @@ def _patch_pipeline(
     async def fake_current(engine: object, university_id: str) -> dict[str, Any]:
         return dict(CURRENT)
 
-    async def fake_whitelist(engine: object, university_id: str) -> list[str]:
+    async def fake_whitelist(
+        engine: object, university_id: str, url_ids: list[int] | None = None
+    ) -> list[str]:
+        calls["whitelist_url_ids"] = url_ids
         return urls
 
-    async def fake_pdf_sections(engine: object, university_id: str) -> list[ChunkSource]:
+    async def fake_pdf_sections(
+        engine: object, university_id: str, section_ids: list[int] | None = None
+    ) -> list[ChunkSource]:
+        calls["pdf_section_ids"] = section_ids
         return list(pdf_sections or [])
 
     async def fake_fetch(settings: Settings, url: str) -> str:
@@ -73,9 +80,13 @@ def _patch_pipeline(
         calls["outcomes_failed"] = failed
 
     async def fake_insert(
-        engine: object, university_id: str, sources: list[ChunkSource]
+        engine: object,
+        university_id: str,
+        sources: list[ChunkSource],
+        replace_whole_batch: bool = True,
     ) -> tuple[list[StagedChunk], int]:
         calls["insert_sources"] = sources
+        calls["replace_whole_batch"] = replace_whole_batch
         staged = [
             StagedChunk(
                 chunk_id=i + 1,
@@ -241,6 +252,131 @@ def test_run_scrape_with_only_pdf_sections_needs_no_firecrawl(
     assert report.pdf_sections_chunked == 1
     assert report.chunks_created == 1
     assert [s.source_type for s in calls["insert_sources"]] == ["pdf"]
+
+
+def test_full_scrape_replaces_the_whole_staging_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=list(PAGES))
+
+    _run()
+
+    assert calls["whitelist_url_ids"] is None  # no filter: every active source
+    assert calls["replace_whole_batch"] is True
+
+
+def test_selective_scrape_filters_sources_and_partial_supersedes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SECTION])
+
+    report = asyncio.run(
+        run_scrape(None, Settings(), "uni-x", url_ids=[15], section_ids=[7])  # type: ignore[arg-type]
+    )
+
+    assert calls["whitelist_url_ids"] == [15]
+    assert calls["pdf_section_ids"] == [7]
+    # only the re-scraped sources' staging chunks may be superseded
+    assert calls["replace_whole_batch"] is False
+    assert report.pages_scraped == 1
+    assert report.pdf_sections_chunked == 1
+
+
+def test_selective_scrape_with_only_url_ids_never_touches_pdf_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SECTION])
+
+    report = asyncio.run(
+        run_scrape(None, Settings(), "uni-x", url_ids=[15])  # type: ignore[arg-type]
+    )
+
+    assert "pdf_section_ids" not in calls  # the section query never even runs
+    assert report.pdf_sections_chunked == 0
+    assert [s.source_type for s in calls["insert_sources"]] == ["url"]
+
+
+# ── insert_staging_chunks: whole-batch vs per-source supersede (real SQL selection) ──
+
+
+class _InsertResult:
+    def __init__(self, rowcount: int = 0, chunk_id: int = 0) -> None:
+        self.rowcount = rowcount
+        self._chunk_id = chunk_id
+
+    def one(self) -> SimpleNamespace:
+        return SimpleNamespace(chunk_id=self._chunk_id)
+
+
+class _InsertFakeEngine:
+    def __init__(self) -> None:
+        self.executed: list[tuple[Any, dict[str, Any]]] = []
+        self._next_chunk_id = 0
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        engine = self
+
+        class _Conn:
+            async def execute(self, stmt: Any, params: dict[str, Any]) -> _InsertResult:
+                engine.executed.append((stmt, params))
+                if stmt is scraping._SUPERSEDE_PREVIOUS_STAGING:
+                    return _InsertResult(rowcount=9)
+                if stmt is scraping._SUPERSEDE_STAGING_FOR_URLS:
+                    return _InsertResult(rowcount=2)
+                if stmt is scraping._SUPERSEDE_STAGING_FOR_SECTIONS:
+                    return _InsertResult(rowcount=1)
+                engine._next_chunk_id += 1
+                return _InsertResult(chunk_id=engine._next_chunk_id)
+
+        yield _Conn()
+
+
+_URL_SOURCE = ChunkSource(
+    source_type="url", content="15,000 GBP", source_url="https://x.ac.uk/fees"
+)
+
+
+def test_insert_full_scrape_supersedes_whole_batch() -> None:
+    engine = _InsertFakeEngine()
+
+    _, superseded = asyncio.run(
+        insert_staging_chunks(engine, "uni-x", [_URL_SOURCE], replace_whole_batch=True)  # type: ignore[arg-type]
+    )
+
+    assert superseded == 9
+    executed = [stmt for stmt, _ in engine.executed]
+    assert scraping._SUPERSEDE_PREVIOUS_STAGING in executed
+    assert scraping._SUPERSEDE_STAGING_FOR_URLS not in executed
+
+
+def test_insert_selective_scrape_supersedes_only_its_sources() -> None:
+    engine = _InsertFakeEngine()
+
+    _, superseded = asyncio.run(
+        insert_staging_chunks(
+            engine,  # type: ignore[arg-type]
+            "uni-x",
+            [_URL_SOURCE, _PDF_SECTION],
+            replace_whole_batch=False,
+        )
+    )
+
+    assert superseded == 3  # 2 url chunks + 1 section chunk, never the whole batch
+    by_stmt = dict(engine.executed)
+    assert scraping._SUPERSEDE_PREVIOUS_STAGING not in by_stmt
+    assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_URLS]["urls"] == ["https://x.ac.uk/fees"]
+    assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_SECTIONS]["section_ids"] == [7]
+
+
+def test_insert_selective_scrape_with_urls_only_skips_section_statement() -> None:
+    engine = _InsertFakeEngine()
+
+    _, superseded = asyncio.run(
+        insert_staging_chunks(engine, "uni-x", [_URL_SOURCE], replace_whole_batch=False)  # type: ignore[arg-type]
+    )
+
+    assert superseded == 2
+    executed = [stmt for stmt, _ in engine.executed]
+    assert scraping._SUPERSEDE_STAGING_FOR_SECTIONS not in executed
 
 
 def test_run_scrape_isolates_a_failing_page(monkeypatch: pytest.MonkeyPatch) -> None:

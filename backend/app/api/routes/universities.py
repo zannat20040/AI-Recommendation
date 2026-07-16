@@ -8,6 +8,7 @@ from app.services import admin_actions as admin_actions_service
 from app.services import link_discovery as link_discovery_service
 from app.services import overview as overview_service
 from app.services import scrape_lock
+from app.services import scraping as scraping_service
 from app.services import universities as universities_service
 from app.services import whitelist as whitelist_service
 from app.services.admin_actions import (
@@ -22,6 +23,7 @@ from app.services.link_discovery import (
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
+    StaleWhitelistedLink,
 )
 from app.services.overview import UniversityDetail, UniversitySummary
 from app.services.universities import (
@@ -44,6 +46,17 @@ router = APIRouter(prefix="/universities", tags=["universities"])
 
 class WhitelistRequest(BaseModel):
     urls: list[str] = Field(min_length=1)
+
+
+class ScrapeRequest(BaseModel):
+    """Selective scrape: specific whitelist url ids and/or PDF section ids.
+
+    Omit the body entirely for a full scrape of every active source. A body
+    with neither field set is rejected — 'scrape nothing' is never intended.
+    """
+
+    url_ids: list[int] | None = None
+    section_ids: list[int] | None = None
 
 
 class DiscoverLinksRequest(BaseModel):
@@ -77,6 +90,9 @@ class DiscoverLinksRequest(BaseModel):
 
 class DiscoverLinksResponse(BaseModel):
     links: list[DiscoveredLink]
+    # active whitelisted URLs absent from the fresh scan (unfiltered scans
+    # only) — surfaced so the admin can spot and remove dead links
+    stale_whitelisted: list[StaleWhitelistedLink] = []
 
 
 class ScrapeEnqueueResponse(BaseModel):
@@ -253,8 +269,14 @@ async def restore_whitelist_url(
     response_model=ScrapeEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueResponse:
+async def enqueue_scrape(
+    request: Request, university_id: str, payload: ScrapeRequest | None = None
+) -> ScrapeEnqueueResponse:
     """Enqueue the scrape_university Celery task; the task id is returned immediately.
+
+    Without a body, every active source is scraped. With a body, only the
+    given whitelist url ids / PDF section ids are scraped (per-item
+    re-scrape) — unknown or inactive ids are rejected up front.
 
     At most one scrape per university runs at a time: the Redis lock is taken
     before enqueueing (so there is no race window) and the worker releases it
@@ -266,6 +288,24 @@ async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueR
             status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
         )
 
+    url_ids = payload.url_ids if payload else None
+    section_ids = payload.section_ids if payload else None
+    if payload is not None and not url_ids and not section_ids:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "selective scrape needs at least one url_id or section_id "
+            "(omit the body to scrape everything)",
+        )
+    missing_urls, missing_sections = await scraping_service.find_missing_source_ids(
+        clients.engine, university_id, url_ids, section_ids
+    )
+    if missing_urls or missing_sections:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"unknown or inactive sources — url_ids: {missing_urls}, "
+            f"section_ids: {missing_sections}",
+        )
+
     task_id = uuid4().hex
     if not await scrape_lock.acquire(clients.redis, university_id, task_id):
         in_flight = await scrape_lock.holder(clients.redis, university_id)
@@ -274,7 +314,11 @@ async def enqueue_scrape(request: Request, university_id: str) -> ScrapeEnqueueR
             f"a scrape for {university_id!r} is already running (task {in_flight})",
         )
     try:
-        scrape_university.apply_async(args=[university_id], task_id=task_id)
+        scrape_university.apply_async(
+            args=[university_id],
+            kwargs={"url_ids": url_ids, "section_ids": section_ids},
+            task_id=task_id,
+        )
     except Exception:
         await scrape_lock.release(clients.redis, university_id, task_id)
         raise
@@ -351,7 +395,7 @@ async def discover_links(
     request: Request, university_id: str, payload: DiscoverLinksRequest
 ) -> DiscoverLinksResponse:
     try:
-        links = await link_discovery_service.discover_links(
+        result = await link_discovery_service.discover_links(
             request.app.state.clients.engine,
             request.app.state.settings,
             university_id,
@@ -367,4 +411,4 @@ async def discover_links(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except LinkDiscoveryError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
-    return DiscoverLinksResponse(links=links)
+    return DiscoverLinksResponse(links=result.links, stale_whitelisted=result.stale_whitelisted)

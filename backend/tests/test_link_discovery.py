@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -9,6 +10,7 @@ from app.services.link_discovery import (
     merge_round_robin,
     parse_search_keywords,
 )
+from app.services.whitelist import WhitelistEntry
 
 
 def test_merge_round_robin_interleaves_batches_evenly() -> None:
@@ -105,10 +107,11 @@ def test_discover_links_tags_dedupes_and_flags_whitelisted(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    _patch_active_entries(monkeypatch, [])
 
     links = asyncio.run(
         discover_links(None, Settings(), "uni-x", "https://x.ac.uk", limit=100)  # type: ignore[arg-type]
-    )
+    ).links
 
     assert [link.normalized_url for link in links] == [
         "x.ac.uk/tuition-fees",
@@ -171,10 +174,11 @@ def test_discover_links_oversamples_fetch_and_caps_final_list(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    _patch_active_entries(monkeypatch, [])
 
     links = asyncio.run(
         discover_links(None, Settings(), "uni-x", "https://x.ac.uk", limit=2)  # type: ignore[arg-type]
-    )
+    ).links
 
     # fetched 2x the requested limit, but the deduped response is capped at 2
     assert fetch_limits == [4]
@@ -213,7 +217,7 @@ def test_discover_links_redistributes_slots_when_a_keyword_runs_dry(
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
 
-    links = asyncio.run(
+    result = asyncio.run(
         discover_links(
             None,  # type: ignore[arg-type]
             Settings(),
@@ -226,9 +230,98 @@ def test_discover_links_redistributes_slots_when_a_keyword_runs_dry(
 
     # "fees" has one result; its unused slots go to "housing" and the
     # response still fills the requested limit of 4
-    assert [link.normalized_url for link in links] == [
+    assert [link.normalized_url for link in result.links] == [
         "x.ac.uk/fees",
         "x.ac.uk/housing/halls",
         "x.ac.uk/housing/private",
         "x.ac.uk/housing/costs",
     ]
+
+
+def _patch_active_entries(monkeypatch: pytest.MonkeyPatch, entries: list[WhitelistEntry]) -> None:
+    async def fake_entries(engine: object, university_id: str) -> list[WhitelistEntry]:
+        return entries
+
+    monkeypatch.setattr("app.services.whitelist.get_active_whitelist_entries", fake_entries)
+
+
+def test_unfiltered_scan_flags_stale_whitelisted_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_fetch(settings: Settings, site_url: str, limit: int) -> list[str]:
+        return [
+            "https://x.ac.uk/tuition-fees",
+            "https://x.ac.uk/accommodation",
+            "https://x.ac.uk/about/history",
+        ]
+
+    async def fake_whitelisted(engine: object, university_id: str) -> set[str]:
+        return {"x.ac.uk/tuition-fees", "x.ac.uk/old-fees-page", "x.ac.uk/about/history"}
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
+    monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    _patch_active_entries(
+        monkeypatch,
+        [
+            WhitelistEntry(
+                id=3, url="https://x.ac.uk/tuition-fees", normalized_url="x.ac.uk/tuition-fees"
+            ),
+            WhitelistEntry(
+                id=7, url="https://x.ac.uk/old-fees-page", normalized_url="x.ac.uk/old-fees-page"
+            ),
+            # beyond the response cap of 2, but still in the SCANNED set ->
+            # present on the site, must not be flagged stale
+            WhitelistEntry(
+                id=9, url="https://x.ac.uk/about/history", normalized_url="x.ac.uk/about/history"
+            ),
+        ],
+    )
+
+    result = asyncio.run(
+        discover_links(None, Settings(), "uni-x", "https://x.ac.uk", limit=2)  # type: ignore[arg-type]
+    )
+
+    assert [stale.id for stale in result.stale_whitelisted] == [7]
+    assert result.stale_whitelisted[0].url == "https://x.ac.uk/old-fees-page"
+
+
+def test_keyword_filtered_scan_never_flags_stale_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_fetch(
+        settings: Settings, site_url: str, limit: int, search: str | None = None
+    ) -> list[str]:
+        return ["https://x.ac.uk/fees", "https://x.ac.uk/costs"]
+
+    async def fake_whitelisted(engine: object, university_id: str) -> set[str]:
+        return {"x.ac.uk/accommodation"}
+
+    async def entries_must_not_be_called(engine: object, university_id: str) -> list[Any]:
+        raise AssertionError("a keyword-filtered scan proves nothing about absence")
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
+    monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
+    monkeypatch.setattr(
+        "app.services.whitelist.get_active_whitelist_entries", entries_must_not_be_called
+    )
+
+    result = asyncio.run(
+        discover_links(
+            None,  # type: ignore[arg-type]
+            Settings(),
+            "uni-x",
+            "https://x.ac.uk",
+            limit=10,
+            search="fees",
+        )
+    )
+
+    assert result.stale_whitelisted == []

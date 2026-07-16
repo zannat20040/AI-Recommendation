@@ -88,6 +88,29 @@ _SELECT_ACTIVE_WHITELIST = text("""
     ORDER BY id
     """)
 
+_SELECT_ACTIVE_WHITELIST_BY_IDS = text("""
+    SELECT url FROM university_whitelist_urls
+    WHERE master_university_id = :master_university_id AND status = 'active'
+      AND id = ANY(:url_ids)
+    ORDER BY id
+    """)
+
+# selective-scrape validation: which of the requested ids are real, active
+# sources of this university (the endpoint 422s on any that are not)
+_SELECT_VALID_URL_IDS = text("""
+    SELECT id FROM university_whitelist_urls
+    WHERE master_university_id = :master_university_id AND status = 'active'
+      AND id = ANY(:url_ids)
+    """)
+
+_SELECT_VALID_SECTION_IDS = text("""
+    SELECT s.id FROM university_pdf_sections s
+    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
+    WHERE s.master_university_id = :master_university_id
+      AND s.status = 'active' AND p.status = 'active'
+      AND s.id = ANY(:section_ids)
+    """)
+
 _SELECT_CURRENT_METADATA = text("""
     SELECT min_ielts_required, min_pte_required, min_ielts_equivalent_required,
            min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
@@ -97,11 +120,27 @@ _SELECT_CURRENT_METADATA = text("""
     WHERE master_university_id = :master_university_id
     """)
 
-# a new scrape replaces the previous still-staging batch: superseded chunks
-# keep status='staging' (vocabulary unchanged) but are excluded from cutover
+# a new full scrape replaces the previous still-staging batch: superseded
+# chunks keep status='staging' (vocabulary unchanged) but are excluded from
+# cutover
 _SUPERSEDE_PREVIOUS_STAGING = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
     WHERE master_university_id = :master_university_id
+      AND status = 'staging' AND superseded_at IS NULL
+    """)
+
+# a SELECTIVE scrape replaces only the re-scraped sources' staging chunks —
+# every other source's pending batch stays intact and promotable
+_SUPERSEDE_STAGING_FOR_URLS = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'url' AND source_url = ANY(:urls)
+      AND status = 'staging' AND superseded_at IS NULL
+    """)
+
+_SUPERSEDE_STAGING_FOR_SECTIONS = text("""
+    UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
+    WHERE pdf_section_id = ANY(:section_ids)
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
@@ -121,6 +160,16 @@ _SELECT_SELECTED_PDF_SECTIONS = text("""
     JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
     WHERE s.master_university_id = :master_university_id
       AND s.status = 'active' AND p.status = 'active'
+    ORDER BY s.pdf_id, s.section_index
+    """)
+
+_SELECT_SELECTED_PDF_SECTIONS_BY_IDS = text("""
+    SELECT s.id AS section_id, s.pdf_id, s.heading, s.content, s.data_type
+    FROM university_pdf_sections s
+    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
+    WHERE s.master_university_id = :master_university_id
+      AND s.status = 'active' AND p.status = 'active'
+      AND s.id = ANY(:section_ids)
     ORDER BY s.pdf_id, s.section_index
     """)
 
@@ -170,22 +219,45 @@ async def fetch_page_markdown(settings: Settings, url: str) -> str:
 
 
 async def insert_staging_chunks(
-    engine: AsyncEngine, master_university_id: str, sources: list[ChunkSource]
+    engine: AsyncEngine,
+    master_university_id: str,
+    sources: list[ChunkSource],
+    replace_whole_batch: bool = True,
 ) -> tuple[list[StagedChunk], int]:
     """Chunk each source's content and INSERT the chunks — status='staging' only.
 
-    The previous scrape's still-staging chunks are marked superseded in the
-    SAME transaction, so at any commit point exactly one non-superseded
-    staging batch exists per university. Returns (staged chunks, number of
-    chunks superseded).
+    Superseding happens in the SAME transaction as the inserts. A full scrape
+    (replace_whole_batch=True) retires the university's entire previous
+    still-staging batch. A selective scrape retires only the staging chunks of
+    the sources actually in `sources` (i.e. the ones that fetched
+    successfully) — a selected URL that failed keeps its old staging chunks,
+    and unselected sources keep their pending batch untouched.
     """
     staged: list[StagedChunk] = []
     async with engine.begin() as conn:
-        superseded = (
-            await conn.execute(
-                _SUPERSEDE_PREVIOUS_STAGING, {"master_university_id": master_university_id}
-            )
-        ).rowcount
+        if replace_whole_batch:
+            superseded = (
+                await conn.execute(
+                    _SUPERSEDE_PREVIOUS_STAGING, {"master_university_id": master_university_id}
+                )
+            ).rowcount
+        else:
+            superseded = 0
+            replaced_urls = [s.source_url for s in sources if s.source_type == "url"]
+            replaced_sections = [s.pdf_section_id for s in sources if s.source_type == "pdf"]
+            if replaced_urls:
+                superseded += (
+                    await conn.execute(
+                        _SUPERSEDE_STAGING_FOR_URLS,
+                        {"master_university_id": master_university_id, "urls": replaced_urls},
+                    )
+                ).rowcount
+            if replaced_sections:
+                superseded += (
+                    await conn.execute(
+                        _SUPERSEDE_STAGING_FOR_SECTIONS, {"section_ids": replaced_sections}
+                    )
+                ).rowcount
         for source in sources:
             for chunk_text in chunk_markdown(source.content):
                 row = (
@@ -217,24 +289,21 @@ async def insert_staging_chunks(
 
 
 async def get_selected_pdf_sections(
-    engine: AsyncEngine, master_university_id: str
+    engine: AsyncEngine, master_university_id: str, section_ids: list[int] | None = None
 ) -> list[ChunkSource]:
     """Selected (active) sections of active PDFs, ready for the chunking pipeline.
 
+    section_ids narrows to specific sections (selective scrape); None = all.
     The heading is prepended to the body so every chunk of the section carries
     its context into the embedding.
     """
+    params: dict[str, Any] = {"master_university_id": master_university_id}
+    statement = _SELECT_SELECTED_PDF_SECTIONS
+    if section_ids is not None:
+        statement = _SELECT_SELECTED_PDF_SECTIONS_BY_IDS
+        params["section_ids"] = section_ids
     async with engine.connect() as conn:
-        rows = (
-            (
-                await conn.execute(
-                    _SELECT_SELECTED_PDF_SECTIONS,
-                    {"master_university_id": master_university_id},
-                )
-            )
-            .mappings()
-            .all()
-        )
+        rows = (await conn.execute(statement, params)).mappings().all()
     return [
         ChunkSource(
             source_type="pdf",
@@ -319,12 +388,56 @@ async def record_page_outcomes(
             )
 
 
-async def get_active_whitelist_urls(engine: AsyncEngine, master_university_id: str) -> list[str]:
+async def get_active_whitelist_urls(
+    engine: AsyncEngine, master_university_id: str, url_ids: list[int] | None = None
+) -> list[str]:
+    """Active whitelist URLs; url_ids narrows to specific rows (selective scrape)."""
+    params: dict[str, Any] = {"master_university_id": master_university_id}
+    statement = _SELECT_ACTIVE_WHITELIST
+    if url_ids is not None:
+        statement = _SELECT_ACTIVE_WHITELIST_BY_IDS
+        params["url_ids"] = url_ids
     async with engine.connect() as conn:
-        result = await conn.execute(
-            _SELECT_ACTIVE_WHITELIST, {"master_university_id": master_university_id}
-        )
+        result = await conn.execute(statement, params)
         return list(result.scalars())
+
+
+async def find_missing_source_ids(
+    engine: AsyncEngine,
+    master_university_id: str,
+    url_ids: list[int] | None,
+    section_ids: list[int] | None,
+) -> tuple[list[int], list[int]]:
+    """(unknown url ids, unknown section ids) — requested ids that are not
+    active sources of this university. Used by the endpoint to 422 before
+    enqueueing a selective scrape."""
+    missing_urls: list[int] = []
+    missing_sections: list[int] = []
+    async with engine.connect() as conn:
+        if url_ids:
+            found = set(
+                (
+                    await conn.execute(
+                        _SELECT_VALID_URL_IDS,
+                        {"master_university_id": master_university_id, "url_ids": url_ids},
+                    )
+                ).scalars()
+            )
+            missing_urls = sorted(set(url_ids) - found)
+        if section_ids:
+            found = set(
+                (
+                    await conn.execute(
+                        _SELECT_VALID_SECTION_IDS,
+                        {
+                            "master_university_id": master_university_id,
+                            "section_ids": section_ids,
+                        },
+                    )
+                ).scalars()
+            )
+            missing_sections = sorted(set(section_ids) - found)
+    return missing_urls, missing_sections
 
 
 async def get_current_metadata(engine: AsyncEngine, master_university_id: str) -> dict[str, Any]:
@@ -344,12 +457,35 @@ async def get_current_metadata(engine: AsyncEngine, master_university_id: str) -
 
 
 async def run_scrape(
-    engine: AsyncEngine, settings: Settings, master_university_id: str
+    engine: AsyncEngine,
+    settings: Settings,
+    master_university_id: str,
+    url_ids: list[int] | None = None,
+    section_ids: list[int] | None = None,
 ) -> ScrapeReport:
+    """Scrape the university's sources and stage the results.
+
+    url_ids/section_ids select specific sources (per-item re-scrape): only
+    those are fetched, and only their previous staging chunks are superseded.
+    Both None = full scrape (every active source, whole-batch supersede).
+    """
     current = await get_current_metadata(engine, master_university_id)
 
-    urls = await get_active_whitelist_urls(engine, master_university_id)
-    pdf_sources = await get_selected_pdf_sections(engine, master_university_id)
+    selective = url_ids is not None or section_ids is not None
+    if selective:
+        urls = (
+            await get_active_whitelist_urls(engine, master_university_id, url_ids)
+            if url_ids
+            else []
+        )
+        pdf_sources = (
+            await get_selected_pdf_sections(engine, master_university_id, section_ids)
+            if section_ids
+            else []
+        )
+    else:
+        urls = await get_active_whitelist_urls(engine, master_university_id)
+        pdf_sources = await get_selected_pdf_sections(engine, master_university_id)
     if not urls and not pdf_sources:
         return ScrapeReport(
             master_university_id=master_university_id,
@@ -403,7 +539,9 @@ async def run_scrape(
             staged_delta_id=None,
         )
 
-    chunks, chunks_superseded = await insert_staging_chunks(engine, master_university_id, sources)
+    chunks, chunks_superseded = await insert_staging_chunks(
+        engine, master_university_id, sources, replace_whole_batch=not selective
+    )
 
     pinecone_upserted = True
     try:

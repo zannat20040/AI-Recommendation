@@ -8,6 +8,7 @@ import {
   type DiscoveredLink,
   type PdfRow,
   type StagedDelta,
+  type StaleWhitelistedLink,
   type UniversityDetail,
   type WhitelistUrlRow,
 } from "@/lib/api";
@@ -21,6 +22,17 @@ export default function UniversityDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [gone, setGone] = useState(false);
+  // per-source scrape selection: whitelist url ids + pdf section ids
+  const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
+  const [selectedSectionIds, setSelectedSectionIds] = useState<Set<number>>(new Set());
+  const selectedCount = selectedUrlIds.size + selectedSectionIds.size;
+
+  function toggleIn(set: Set<number>, id: number): Set<number> {
+    const next = new Set(set);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  }
 
   const refresh = useCallback(async () => {
     try {
@@ -86,7 +98,24 @@ export default function UniversityDetailPage() {
             <div className="font-mono text-xs text-ink-muted">{id}</div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Action label="Re-scrape" busy={busy} onClick={() => run("Scrape enqueued", () => api.scrape(id))} />
+            {selectedCount > 0 && (
+              <Action
+                label={`Scrape selected (${selectedCount})`}
+                busy={busy}
+                onClick={() =>
+                  run("Selective scrape enqueued", async () => {
+                    const result = await api.scrape(id, {
+                      url_ids: [...selectedUrlIds],
+                      section_ids: [...selectedSectionIds],
+                    });
+                    setSelectedUrlIds(new Set());
+                    setSelectedSectionIds(new Set());
+                    return result;
+                  })
+                }
+              />
+            )}
+            <Action label="Re-scrape all" busy={busy} onClick={() => run("Scrape enqueued", () => api.scrape(id))} />
             <Action label="Run Cutover" busy={busy} onClick={() => run("Cutover enqueued", () => api.cutover(id))} />
             <Action
               label="Purge retired"
@@ -137,8 +166,19 @@ export default function UniversityDetailPage() {
             whitelist={detail.whitelist}
             busy={busy}
             run={run}
+            selected={selectedUrlIds}
+            onToggle={(urlId) => setSelectedUrlIds((prev) => toggleIn(prev, urlId))}
           />
-          <PdfsCard id={id} pdfs={detail.pdfs} busy={busy} run={run} />
+          <PdfsCard
+            id={id}
+            pdfs={detail.pdfs}
+            busy={busy}
+            run={run}
+            selected={selectedSectionIds}
+            onToggle={(sectionId) =>
+              setSelectedSectionIds((prev) => toggleIn(prev, sectionId))
+            }
+          />
         </>
       )}
     </div>
@@ -282,11 +322,15 @@ function LinksCard({
   whitelist,
   busy,
   run,
+  selected,
+  onToggle,
 }: {
   id: string;
   whitelist: WhitelistUrlRow[];
   busy: boolean;
   run: RunFn;
+  selected: Set<number>;
+  onToggle: (urlId: number) => void;
 }) {
   return (
     <Card title="Whitelisted links">
@@ -296,6 +340,7 @@ function LinksCard({
         <table className="mb-4 w-full text-left text-sm">
           <thead className="text-xs uppercase text-ink-muted">
             <tr>
+              <th className="py-1 pr-2" title="select for scrape" />
               <th className="py-1 pr-3">URL</th>
               <th className="py-1 pr-3">Status</th>
               <th className="py-1">Actions</th>
@@ -304,6 +349,16 @@ function LinksCard({
           <tbody>
             {whitelist.map((row) => (
               <tr key={row.id} className="border-t border-line align-top">
+                <td className="py-1.5 pr-2">
+                  {row.status === "active" && (
+                    <input
+                      type="checkbox"
+                      aria-label={`select ${row.url} for scrape`}
+                      checked={selected.has(row.id)}
+                      onChange={() => onToggle(row.id)}
+                    />
+                  )}
+                </td>
                 <td className="max-w-md break-all py-1.5 pr-3 font-mono text-xs">
                   {row.url}
                   {row.last_scrape_error && (
@@ -362,6 +417,7 @@ function DiscoverPanel({
   const [siteUrl, setSiteUrl] = useState("");
   const [keywords, setKeywords] = useState("");
   const [candidates, setCandidates] = useState<DiscoveredLink[] | null>(null);
+  const [stale, setStale] = useState<StaleWhitelistedLink[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [discovering, setDiscovering] = useState(false);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
@@ -370,10 +426,12 @@ function DiscoverPanel({
     setDiscovering(true);
     setDiscoverError(null);
     setCandidates(null);
+    setStale([]);
     setSelected(new Set());
     try {
-      const { links } = await api.discoverLinks(id, siteUrl, keywords.trim() || null);
-      setCandidates(links);
+      const result = await api.discoverLinks(id, siteUrl, keywords.trim() || null);
+      setCandidates(result.links);
+      setStale(result.stale_whitelisted);
     } catch (exc) {
       setDiscoverError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -417,6 +475,40 @@ function DiscoverPanel({
       </div>
       {discoverError && (
         <p className="mb-2 text-sm text-status-red">{discoverError}</p>
+      )}
+      {stale.length > 0 && (
+        <div className="mb-3 rounded-card border border-status-red-line bg-status-red-bg p-3">
+          <h4 className="mb-1 text-sm font-semibold text-status-red">
+            Stale whitelisted links — no longer found on the site
+          </h4>
+          <ul className="space-y-1">
+            {stale.map((link) => (
+              <li key={link.id} className="flex items-center gap-2 text-sm">
+                <StatusBadge tone="red">stale</StatusBadge>
+                <span className="break-all font-mono text-xs">{link.url}</span>
+                <Action
+                  label="Remove"
+                  destructive
+                  busy={busy}
+                  onClick={() =>
+                    void run(
+                      "Remove stale link",
+                      async () => {
+                        const result = await api.removeUrl(id, link.id);
+                        setStale((prev) => prev.filter((s) => s.id !== link.id));
+                        return result;
+                      },
+                      {
+                        confirmText:
+                          "Remove this stale link? Its live chunks are flagged immediately (restorable, not deleted).",
+                      },
+                    )
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {candidates && (
         <>
@@ -465,11 +557,15 @@ function PdfsCard({
   pdfs,
   busy,
   run,
+  selected,
+  onToggle,
 }: {
   id: string;
   pdfs: PdfRow[];
   busy: boolean;
   run: RunFn;
+  selected: Set<number>;
+  onToggle: (sectionId: number) => void;
 }) {
   return (
     <Card title="PDF sources">
@@ -507,6 +603,7 @@ function PdfsCard({
                 <table className="w-full text-left text-sm">
                   <thead className="text-xs uppercase text-ink-muted">
                     <tr>
+                      <th className="py-1 pr-2" title="select for scrape" />
                       <th className="py-1 pr-3">#</th>
                       <th className="py-1 pr-3">Heading</th>
                       <th className="py-1 pr-3">Type</th>
@@ -517,6 +614,16 @@ function PdfsCard({
                   <tbody>
                     {pdf.sections.map((section) => (
                       <tr key={section.id} className="border-t border-line">
+                        <td className="py-1 pr-2">
+                          {section.status === "active" && pdf.status === "active" && (
+                            <input
+                              type="checkbox"
+                              aria-label={`select section ${section.section_index} for scrape`}
+                              checked={selected.has(section.id)}
+                              onChange={() => onToggle(section.id)}
+                            />
+                          )}
+                        </td>
                         <td className="py-1 pr-3 text-xs">{section.section_index}</td>
                         <td className="py-1 pr-3">{section.heading ?? <em>preamble</em>}</td>
                         <td className="py-1 pr-3">

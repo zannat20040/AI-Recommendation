@@ -83,6 +83,12 @@ _SELECT_NORMALIZED = text("""
     WHERE master_university_id = :master_university_id
     """)
 
+_SELECT_ACTIVE_ENTRIES = text("""
+    SELECT id, url, normalized_url FROM university_whitelist_urls
+    WHERE master_university_id = :master_university_id AND status = 'active'
+    ORDER BY id
+    """)
+
 _INSERT_WHITELIST_URL = text("""
     INSERT INTO university_whitelist_urls (master_university_id, url, normalized_url)
     VALUES (:master_university_id, :url, :normalized_url)
@@ -137,6 +143,21 @@ async def get_normalized_whitelist(engine: AsyncEngine, master_university_id: st
             _SELECT_NORMALIZED, {"master_university_id": master_university_id}
         )
         return set(result.scalars())
+
+
+async def get_active_whitelist_entries(
+    engine: AsyncEngine, master_university_id: str
+) -> list[WhitelistEntry]:
+    """Active rows with their ids — the sync diff needs ids to offer Remove."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                _SELECT_ACTIVE_ENTRIES, {"master_university_id": master_university_id}
+            )
+        ).all()
+    return [
+        WhitelistEntry(id=row.id, url=row.url, normalized_url=row.normalized_url) for row in rows
+    ]
 
 
 async def flag_url_removed(
