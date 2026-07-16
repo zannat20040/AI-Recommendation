@@ -123,6 +123,8 @@ def test_text_tagging_follows_schema_rule_precedence() -> None:
     assert suggest_data_type_for_text("TUITION FEES") == "tuition_fees"
     assert suggest_data_type_for_text("Accommodation Options") == "accommodation"
     assert suggest_data_type_for_text("Entry-Requirements") == "admission_criteria"
+    # PDF headings space what URLs hyphenate (live Greenfield demo, 2026-07-17)
+    assert suggest_data_type_for_text("3.1 Entry Requirements") == "admission_criteria"
     # specific categories win over the generic admission_criteria
     assert suggest_data_type_for_text("Admissions Fees") == "tuition_fees"
     assert suggest_data_type_for_text("Campus Life") is None

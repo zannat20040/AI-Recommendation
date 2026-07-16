@@ -90,7 +90,8 @@ CREATE TABLE university_chunks (
                                                   -- admission_criteria.
                                                   --   tuition_fees        \b(tuition|fees?|costs?)\b
                                                   --   accommodation       \b(accommodation|housing|residences?|halls?)\b
-                                                  --   admission_criteria  \b(admissions?|criteria|ielts|entry[-_]requirements?)\b
+                                                  --   admission_criteria  \b(admissions?|criteria|ielts|entry[-_ ]requirements?)\b
+                                                  --     ([-_ ] because URLs hyphenate/underscore what PDF headings space)
                                                   -- Keep in sync with backend/app/services/data_tagging.py.
     raw_chunked_data      TEXT NOT NULL,
     status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged

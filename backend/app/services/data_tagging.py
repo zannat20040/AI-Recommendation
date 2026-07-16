@@ -19,7 +19,8 @@ from app.services.urls import normalize_url
 DATA_TYPE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tuition_fees", re.compile(r"\b(tuition|fees?|costs?)\b")),
     ("accommodation", re.compile(r"\b(accommodation|housing|residences?|halls?)\b")),
-    ("admission_criteria", re.compile(r"\b(admissions?|criteria|ielts|entry[-_]requirements?)\b")),
+    # [-_ ]: URLs use hyphen/underscore, PDF headings use a space ("Entry Requirements")
+    ("admission_criteria", re.compile(r"\b(admissions?|criteria|ielts|entry[-_ ]requirements?)\b")),
 )
 
 
