@@ -1,397 +1,372 @@
-"""Pass-3 merge: N per-document profiles -> ONE profile for a single review."""
+"""Pass-3 merge: N per-document profiles -> ONE profile for a single review.
 
-from app.services.alumni_extraction import ExtractedAlumniProfile
-from app.services.alumni_merge import DocumentProfile, merge_documents
+The merge is an AI call (app/services/alumni_merge.py) for the degree-fact
+bundle and the independent scalar fields; the two list-union fields are
+still merged deterministically in plain code. Tests exercise merge_documents
+against a fake StructuredLLM that returns a canned _AiMergeResult, so no
+network call happens."""
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from app.services.alumni_extraction import DocumentExtraction
+from app.services.alumni_merge import (
+    DocumentProfile,
+    DocumentRef,
+    FieldSource,
+    MergedProfile,
+    _AiMergeResult,
+    _BundleResult,
+    _SourcedBool,
+    _SourcedFloat,
+    _SourcedInt,
+    merge_documents,
+)
 
 
-def _doc(upload_id: str, filename: str, **fields: object) -> DocumentProfile:
+def _doc(
+    upload_id: str, filename: str, document_type: str = "certificate", **fields: object
+) -> DocumentProfile:
     return DocumentProfile(
         upload_id=upload_id,
         original_filename=filename,
-        profile=ExtractedAlumniProfile(**fields),
+        profile=DocumentExtraction(document_type=document_type, **fields),
     )
 
 
-def test_optional_scalar_coalesces_to_first_non_null_in_document_order() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_ielts_score=None),
-            _doc("upl-2", "transcript.pdf", alumni_ielts_score=6.5),
-        ]
+_EMPTY_SOURCED_FLOAT = _SourcedFloat()
+_EMPTY_SOURCED_INT = _SourcedInt()
+_EMPTY_SOURCED_BOOL = _SourcedBool()
+
+
+def _ai_result(
+    *,
+    bundle: _BundleResult | None = None,
+    alumni_ielts_score: _SourcedFloat | None = None,
+    alumni_moi_accepted: _SourcedBool | None = None,
+    alumni_work_experience_years: _SourcedInt | None = None,
+    alumni_publications_count: _SourcedInt | None = None,
+    alumni_got_scholarship: _SourcedBool | None = None,
+    alumni_scholarship_amount: _SourcedInt | None = None,
+) -> _AiMergeResult:
+    return _AiMergeResult(
+        bundle=bundle or _BundleResult(),
+        alumni_ielts_score=alumni_ielts_score or _EMPTY_SOURCED_FLOAT,
+        alumni_moi_accepted=alumni_moi_accepted or _EMPTY_SOURCED_BOOL,
+        alumni_work_experience_years=alumni_work_experience_years or _EMPTY_SOURCED_INT,
+        alumni_publications_count=alumni_publications_count or _EMPTY_SOURCED_INT,
+        alumni_got_scholarship=alumni_got_scholarship or _EMPTY_SOURCED_BOOL,
+        alumni_scholarship_amount=alumni_scholarship_amount or _EMPTY_SOURCED_INT,
     )
 
-    assert result.profile.alumni_ielts_score == 6.5
-    assert result.conflicts == []
+
+class _FakeMergeLLM:
+    model = "fake-model"
+
+    def __init__(self, result: _AiMergeResult) -> None:
+        self.result = result
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        self.calls.append({"system": system, "user": user, "schema": schema})
+        return self.result
 
 
-def test_optional_scalar_no_conflict_when_documents_agree() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_ielts_score=6.5),
-            _doc("upl-2", "transcript.pdf", alumni_ielts_score=6.5),
-        ]
-    )
+class _NeverCalledLLM:
+    model = "fake-model"
 
-    assert result.profile.alumni_ielts_score == 6.5
-    assert result.conflicts == []
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        raise AssertionError("the LLM must not be called when there's nothing to merge")
 
 
-def test_optional_scalar_conflict_reported_but_not_blocking() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_ielts_score=6.5),
-            _doc("upl-2", "certificate.pdf", alumni_ielts_score=7.0),
-        ]
-    )
-
-    assert result.profile.alumni_ielts_score == 6.5  # first-found still wins
-    [conflict] = result.conflicts
-    assert conflict.field == "alumni_ielts_score"
-    assert conflict.blocking is False
-    assert conflict.chosen_value == 6.5
-    assert {opt.value for opt in conflict.options} == {6.5, 7.0}
+# ── the degree-fact bundle ──
 
 
-def test_false_counts_as_a_stated_value_not_missing() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_moi_accepted=False),
-            _doc("upl-2", "transcript.pdf", alumni_moi_accepted=None),
-        ]
-    )
-
-    assert result.profile.alumni_moi_accepted is False
-    assert result.conflicts == []
-
-
-def test_false_vs_true_is_a_conflict() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_moi_accepted=False),
-            _doc("upl-2", "letter.pdf", alumni_moi_accepted=True),
-        ]
-    )
-
-    [conflict] = result.conflicts
-    assert conflict.field == "alumni_moi_accepted"
-    assert conflict.chosen_value is False
-
-
-def test_required_scalar_conflict_withholds_the_value() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_tuition_budget_paid=13000),
-            _doc("upl-2", "receipt.pdf", alumni_tuition_budget_paid=15000),
-        ]
-    )
-
-    assert result.profile.alumni_tuition_budget_paid is None
-    [conflict] = result.conflicts
-    assert conflict.field == "alumni_tuition_budget_paid"
-    assert conflict.blocking is True
-    assert conflict.chosen_value is None
-
-
-def test_required_scalar_no_conflict_still_coalesces() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_tuition_budget_paid=None),
-            _doc("upl-2", "receipt.pdf", alumni_tuition_budget_paid=13000),
-        ]
-    )
-
-    assert result.profile.alumni_tuition_budget_paid == 13000
-    assert result.conflicts == []
-
-
-def test_bundle_picks_the_highest_ranked_degree_level_document() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "bsc_transcript.pdf",
-                alumni_previous_major="Computer Science",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=3.6,
-            ),
-            _doc(
-                "upl-2",
-                "msc_certificate.pdf",
-                alumni_previous_major="Data Science",
-                alumni_previous_degree_level="masters",
-                alumni_cgpa=3.8,
-            ),
-        ]
-    )
-
-    assert result.profile.alumni_previous_major == "Data Science"
-    assert result.profile.alumni_previous_degree_level == "masters"
-    assert result.profile.alumni_cgpa == 3.8
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
-
-
-def test_bundle_tie_with_genuinely_different_cgpa_blocks() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "msc_transcript.pdf",
-                alumni_previous_major="Data Science",
-                alumni_previous_degree_level="masters",
-                alumni_cgpa=3.8,
-            ),
-            _doc(
-                "upl-2",
-                "msc_certificate.pdf",
-                alumni_previous_major="Data Science",
-                alumni_previous_degree_level="masters",
-                alumni_cgpa=3.75,
-            ),
-        ]
-    )
-
-    assert result.profile.alumni_previous_major is None
-    assert result.profile.alumni_previous_degree_level is None
-    assert result.profile.alumni_cgpa is None
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is True
-    assert len(result.bundle_conflict.candidates) == 2
-
-
-def test_bundle_tie_with_genuinely_different_major_blocks() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "cv.pdf",
-                alumni_previous_major="Computer Science",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=3.5,
-            ),
-            _doc(
-                "upl-2",
-                "certificate.pdf",
-                alumni_previous_major="Electrical Engineering",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=3.5,
-            ),
-        ]
-    )
-
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is True
-
-
-def test_bundle_tie_with_identical_major_and_no_cgpa_in_either_does_not_block() -> None:
-    """A CV and an SOP both stating the exact same bachelors degree, with
-    neither stating a CGPA, is agreement, not disagreement -- a real case
-    caught from actual production data (two docs: 'Software Engineering',
-    'bachelors', both CGPA null)."""
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "cv.docx",
-                alumni_previous_major="Software Engineering",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=None,
-            ),
-            _doc(
-                "upl-2",
-                "sop.docx",
-                alumni_previous_major="Software Engineering",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=None,
-            ),
-        ]
-    )
-
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
-    assert result.profile.alumni_previous_major == "Software Engineering"
-    assert result.profile.alumni_previous_degree_level == "bachelors"
-    assert result.profile.alumni_cgpa is None  # neither document stated one -- not a conflict
-
-
-def test_bundle_tie_with_same_major_where_only_one_states_cgpa_combines() -> None:
-    """A field only one tied document stated isn't a disagreement -- combine
-    instead of discarding the value the other document already agrees with."""
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "cv.docx",
-                alumni_previous_major="Software Engineering",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=None,
-            ),
-            _doc(
-                "upl-2",
-                "transcript.docx",
-                alumni_previous_major="Software Engineering",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=3.4,
-            ),
-        ]
-    )
-
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
-    assert result.profile.alumni_cgpa == 3.4
-
-
-def test_bundle_falls_back_to_first_non_null_major_when_no_level_stated() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "sop.pdf", alumni_previous_major=None, alumni_cgpa=3.2),
-            _doc("upl-2", "cv.pdf", alumni_previous_major="Physics", alumni_cgpa=None),
-        ]
-    )
-
-    # fallback anchors on major presence, not completeness -- documented tradeoff
-    assert result.profile.alumni_previous_major == "Physics"
-    assert result.profile.alumni_cgpa is None
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
-
-
-def test_list_fields_union_dedupe_case_insensitive_first_seen_casing() -> None:
-    result = merge_documents(
-        [
-            _doc("upl-1", "cv.pdf", alumni_original_pref_countries=["UK", "Canada"]),
-            _doc("upl-2", "sop.pdf", alumni_original_pref_countries=["uk", "Australia"]),
-        ]
-    )
-
-    assert result.profile.alumni_original_pref_countries == ["UK", "Canada", "Australia"]
-
-
-def test_merge_with_no_documents_returns_blank_profile_and_no_conflicts() -> None:
-    result = merge_documents([])
-
-    assert result.profile == ExtractedAlumniProfile()
-    assert result.conflicts == []
-    assert result.bundle_conflict is None
-
-
-# ── free-text degree levels: known-levels table, unknowns never auto-block ──
-
-
-def test_bundle_ranks_a_known_free_text_level_other_than_the_three_originals() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "diploma.pdf",
-                alumni_previous_major="Business",
-                alumni_previous_degree_level="Diploma",
-                alumni_cgpa=3.0,
-            ),
-            _doc(
-                "upl-2",
-                "bsc.pdf",
+def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
                 alumni_previous_major="Computer Science",
                 alumni_previous_degree_level="Bachelors",
-                alumni_cgpa=3.5,
-            ),
-        ]
+                alumni_cgpa=3.7,
+                alumni_previous_degree_completion_year=2021,
+                source_upload_ids=["upl-1"],
+                conflicting=False,
+            )
+        )
     )
+    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+
+    result = asyncio.run(merge_documents(llm, docs))
 
     assert result.profile.alumni_previous_major == "Computer Science"
     assert result.profile.alumni_previous_degree_level == "Bachelors"
-
-
-def test_bundle_level_matching_is_case_and_whitespace_insensitive() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "cert.pdf",
-                alumni_previous_major="Business",
-                alumni_previous_degree_level="  PhD  ",
-                alumni_cgpa=3.0,
-            ),
-        ]
+    assert result.profile.alumni_cgpa == 3.7
+    assert result.profile.alumni_previous_degree_completion_year == 2021
+    bundle_fields = (
+        "alumni_previous_major",
+        "alumni_previous_degree_level",
+        "alumni_cgpa",
+        "alumni_previous_degree_completion_year",
     )
+    for field in bundle_fields:
+        source = result.field_sources[field]
+        assert source.sources == [
+            DocumentRef(upload_id="upl-1", original_filename="certificate.pdf")
+        ]
+        assert source.conflicting is False
 
-    assert result.profile.alumni_previous_degree_level == "  PhD  "  # original text preserved
-    assert result.bundle_conflict is None  # single candidate, nothing to report
 
-
-def test_bundle_unrecognized_level_never_wins_over_a_recognized_one() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "pgcert.pdf",
-                alumni_previous_major="Postgrad Cert Holder",
-                alumni_previous_degree_level="Postgraduate Certificate in Management",
-                alumni_cgpa=3.9,
-            ),
-            _doc(
-                "upl-2",
-                "bsc.pdf",
+def test_bundle_conflicting_flag_applies_to_every_bundle_field_identically() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
                 alumni_previous_major="Computer Science",
                 alumni_previous_degree_level="Bachelors",
-                alumni_cgpa=3.2,
-            ),
-        ]
+                alumni_cgpa=3.7,
+                source_upload_ids=["upl-1", "upl-2"],
+                conflicting=True,
+            )
+        )
     )
+    docs = [
+        _doc("upl-1", "certificate-a.pdf", document_type="certificate"),
+        _doc("upl-2", "certificate-b.pdf", document_type="certificate"),
+    ]
 
-    # the unrecognized free-text level ("Postgraduate Certificate in
-    # Management" isn't an exact known-table match) never wins the ranking,
-    # even though it's arguably a higher real-world level than a bachelors
-    assert result.profile.alumni_previous_major == "Computer Science"
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
+    result = asyncio.run(merge_documents(llm, docs))
+
+    for field in (
+        "alumni_previous_major",
+        "alumni_previous_degree_level",
+        "alumni_cgpa",
+        "alumni_previous_degree_completion_year",
+    ):
+        source = result.field_sources[field]
+        assert source.conflicting is True
+        assert {ref.upload_id for ref in source.sources} == {"upl-1", "upl-2"}
 
 
-def test_bundle_two_unrecognized_levels_never_force_a_blocking_tie() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "a.pdf",
-                alumni_previous_major="Business Admin",
-                alumni_previous_degree_level="Associate of Arts",
-                alumni_cgpa=3.0,
-            ),
-            _doc(
-                "upl-2",
-                "b.pdf",
-                alumni_previous_major="Marketing",
-                alumni_previous_degree_level="Associate of Arts",
-                alumni_cgpa=3.4,
-            ),
-        ]
+def test_bundle_with_no_document_stating_anything_is_empty_not_an_error() -> None:
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [_doc("upl-1", "recommendation.pdf", document_type="recommendation_letter")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_previous_major is None
+    assert result.profile.alumni_cgpa is None
+    assert result.field_sources["alumni_previous_major"].sources == []
+    assert result.field_sources["alumni_previous_major"].conflicting is False
+
+
+# ── independent scalar fields ──
+
+
+def test_independent_scalar_gets_its_own_value_and_source() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            alumni_ielts_score=_SourcedFloat(
+                value=6.5, source_upload_ids=["upl-2"], conflicting=False
+            )
+        )
     )
+    docs = [
+        _doc("upl-1", "certificate.pdf", document_type="certificate"),
+        _doc("upl-2", "cv.pdf", document_type="cv"),
+    ]
 
-    # same unrecognized level text on both documents -- still never blocks;
-    # falls back to first non-null major (informational only)
-    assert result.bundle_conflict is not None
-    assert result.bundle_conflict.blocking is False
-    assert result.profile.alumni_previous_major == "Business Admin"
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_ielts_score == 6.5
+    source = result.field_sources["alumni_ielts_score"]
+    assert source.sources == [DocumentRef(upload_id="upl-2", original_filename="cv.pdf")]
+    assert source.conflicting is False
+    # an untouched independent field stays empty, not accidentally populated
+    assert result.field_sources["alumni_work_experience_years"].sources == []
 
 
-def test_bundle_recognized_diploma_ranks_below_bachelors() -> None:
-    result = merge_documents(
-        [
-            _doc(
-                "upl-1",
-                "bsc.pdf",
-                alumni_previous_major="Computer Science",
-                alumni_previous_degree_level="bachelors",
-                alumni_cgpa=3.5,
+def test_independent_scalar_conflicting_flag_is_independent_of_the_bundle() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(alumni_cgpa=3.7, source_upload_ids=["upl-1"], conflicting=False),
+            alumni_work_experience_years=_SourcedInt(
+                value=2, source_upload_ids=["upl-1", "upl-2"], conflicting=True
             ),
-            _doc(
-                "upl-2",
-                "diploma.pdf",
-                alumni_previous_major="IT Support",
-                alumni_previous_degree_level="diploma",
-                alumni_cgpa=3.0,
-            ),
-        ]
+        )
     )
+    docs = [
+        _doc("upl-1", "cv.pdf", document_type="cv"),
+        _doc("upl-2", "sop.pdf", document_type="sop"),
+    ]
 
-    assert result.profile.alumni_previous_major == "Computer Science"
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_cgpa"].conflicting is False
+    assert result.field_sources["alumni_work_experience_years"].conflicting is True
+
+
+def test_boolean_scalar_false_is_a_real_value_not_missing() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            alumni_moi_accepted=_SourcedBool(
+                value=False, source_upload_ids=["upl-1"], conflicting=False
+            )
+        )
+    )
+    docs = [_doc("upl-1", "cv.pdf", document_type="cv")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_moi_accepted is False
+    assert result.field_sources["alumni_moi_accepted"].sources != []
+
+
+# ── hallucinated upload_id references are dropped, not crashed on ──
+
+
+def test_hallucinated_upload_id_is_dropped_from_sources() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
+                alumni_cgpa=3.7,
+                source_upload_ids=["upl-1", "upl-does-not-exist"],
+                conflicting=False,
+            )
+        )
+    )
+    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_cgpa"].sources == [
+        DocumentRef(upload_id="upl-1", original_filename="certificate.pdf")
+    ]
+
+
+# ── list-union fields: deterministic, no AI involved ──
+
+
+def test_list_union_fields_are_merged_deterministically_not_by_the_ai() -> None:
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc(
+            "upl-1",
+            "cv.pdf",
+            document_type="cv",
+            alumni_original_pref_countries=["Canada", "UK"],
+        ),
+        _doc(
+            "upl-2",
+            "sop.pdf",
+            document_type="sop",
+            alumni_original_pref_countries=["canada", "Australia"],  # dedupe, case-insensitive
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_original_pref_countries == ["Canada", "UK", "Australia"]
+    source = result.field_sources["alumni_original_pref_countries"]
+    assert {ref.upload_id for ref in source.sources} == {"upl-1", "upl-2"}
+    assert source.conflicting is False
+    # the AI's own output has no bearing on list-union fields
+    assert llm.calls[0]["schema"] is _AiMergeResult
+
+
+def test_list_union_field_with_nothing_stated_has_no_sources() -> None:
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_visa_rejection_history == []
+    assert result.field_sources["alumni_visa_rejection_history"].sources == []
+
+
+# ── empty batch: no LLM call, no error ──
+
+
+def test_merge_with_no_documents_returns_blank_profile_without_calling_the_llm() -> None:
+    result = asyncio.run(merge_documents(_NeverCalledLLM(), []))
+
+    assert result.profile.alumni_previous_major is None
+    assert result.profile.alumni_cgpa is None
+    assert result.profile.alumni_original_pref_countries == []
+    assert isinstance(result, MergedProfile)
+    for field, source in result.field_sources.items():
+        assert source.sources == [], field
+        assert source.conflicting is False, field
+
+
+# ── document_type flows into the AI call's input, not just the schema ──
+
+
+def test_document_type_and_filenames_are_included_in_the_prompt_sent_to_the_ai() -> None:
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc("upl-1", "certificate.pdf", document_type="certificate", alumni_cgpa=3.7),
+        _doc("upl-2", "sop.pdf", document_type="sop"),
+    ]
+
+    asyncio.run(merge_documents(llm, docs))
+
+    user_prompt = llm.calls[0]["user"]
+    assert "upl-1" in user_prompt
+    assert "certificate.pdf" in user_prompt
+    assert '"document_type": "certificate"' in user_prompt
+    assert '"document_type": "sop"' in user_prompt
+    assert "3.7" in user_prompt
+    # list-union fields aren't the AI's job -- excluded from what it's shown
+    assert "alumni_original_pref_countries" not in user_prompt
+
+
+def test_merge_system_prompt_states_the_authority_hierarchy() -> None:
+    from app.services.alumni_merge import MERGE_SYSTEM_PROMPT
+
+    lowered = MERGE_SYSTEM_PROMPT.lower()
+    assert "certificate" in lowered and "transcript" in lowered
+    assert "authoritative" in lowered
+    assert "sop" in lowered and "cv" in lowered and "recommendation_letter" in lowered
+    assert "never" in lowered  # never withhold/guess
+
+
+def test_field_source_default_is_empty_and_not_conflicting() -> None:
+    source = FieldSource()
+    assert source.sources == []
+    assert source.conflicting is False
+
+
+# ── a real (non-mocked) sanity check for the schema itself ──
+
+
+def test_ai_merge_result_schema_accepts_the_shape_the_llm_must_return() -> None:
+    result = _AiMergeResult(
+        bundle=_BundleResult(
+            alumni_previous_major="Computer Science",
+            alumni_previous_degree_level="Bachelors",
+            alumni_cgpa=3.7,
+            alumni_previous_degree_completion_year=2021,
+            source_upload_ids=["upl-1"],
+            conflicting=False,
+        ),
+        alumni_ielts_score=_SourcedFloat(value=6.5, source_upload_ids=["upl-1"]),
+        alumni_moi_accepted=_SourcedBool(value=True, source_upload_ids=["upl-1"]),
+        alumni_work_experience_years=_SourcedInt(value=2, source_upload_ids=["upl-1"]),
+        alumni_publications_count=_SourcedInt(value=0, source_upload_ids=[]),
+        alumni_got_scholarship=_SourcedBool(value=False, source_upload_ids=["upl-1"]),
+        alumni_scholarship_amount=_SourcedInt(value=0, source_upload_ids=[]),
+    )
+    assert result.bundle.alumni_cgpa == 3.7
+
+
+@pytest.mark.parametrize("field", ["alumni_ielts_score", "alumni_work_experience_years"])
+def test_untouched_independent_fields_default_to_empty_source(field: str) -> None:
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources[field].sources == []
+    assert result.field_sources[field].conflicting is False

@@ -2,95 +2,68 @@
 ONE profile for a single Review Modal — one batch (one real student) = one
 review, not one file = one review.
 
-Pure function, no I/O. Callers pass only the documents whose pass-2 extraction
-succeeded, in document order (doc_index ascending) — this module has no notion
-of extraction_error.
+Unlike the deterministic rule-based merge this module used to be, this is now
+an LLM call: it's given every document's Pass-2 output (DocumentExtraction —
+the extracted field values plus a document_type classification) and picks a
+final value per field, which document(s) it came from, and whether sources
+at the SAME authority tier genuinely disagreed. Two fields are still merged
+deterministically in plain code, not by the AI: alumni_original_pref_countries
+and alumni_visa_rejection_history are a straightforward union-and-dedupe with
+no judgment call involved, so there's no reason to spend a model call (or risk
+a model mistake) on them.
 
-Two merge rules:
-- Optional fields coalesce to the first non-null value found, in document
-  order; a conflict (more than one distinct non-null value) is reported but
-  never blocks — the picked value is still returned.
-- Required fields (alumni_tuition_budget_paid, and the
-  {alumni_previous_major, alumni_previous_degree_level, alumni_cgpa} bundle)
-  are withheld entirely on a conflict — ConfirmedProfile's existing
-  required-field validation then forces staff to make an explicit choice
-  rather than silently trusting a guessed default for something that feeds
-  hard-filter matching downstream.
+Never blocks: the AI always picks a best value even when sources disagree —
+`conflicting=True` on a field is a signal for the human reviewer to double-
+check, not a withheld value the way the old rule-based merge withheld
+required fields on conflict. Blocking on missing/conflicting DATA moved
+entirely to review-submission time (ConfirmedProfile's required fields);
+this pass is purely "give the reviewer the best starting point."
 
-alumni_previous_degree_level is free text (documents state "Diploma",
-"Postgraduate Certificate", "Associate Degree", etc., not just
-bachelors/masters/phd) — the bundle is ranked against a small known-level
-table (_KNOWN_LEVEL_RANK); anything not in that table is treated as
-unrankable, exactly like no level being stated at all: it never wins the
-ranking and never forces a blocking tie by itself, but it's always still
-visible in BundleConflict.candidates for staff to read and decide manually.
+The degree-fact bundle (alumni_previous_major, alumni_previous_degree_level,
+alumni_cgpa, alumni_previous_degree_completion_year) is resolved TOGETHER,
+from one winning document (or a single tied set of agreeing documents) — the
+AI is explicitly instructed never to mix e.g. major from one certificate with
+CGPA from a different one, even if both are certificates.
 
-A tie at the top rank is not automatically a conflict: two documents both
-stating "Software Engineering, bachelors" with no CGPA in either is
-agreement, not disagreement (a real case caught from production data). The
-tied candidates only block when they state DIFFERENT non-null values for
-major or CGPA; otherwise they're combined (first non-null per field, in
-document order) instead of discarding data every source already agrees on.
+Callers (app/services/alumni.py) run this ONCE per batch, right after every
+document in a bulk_upload/add_documents call finishes Pass-2 extraction, and
+persist the result (alumni_batches.ai_merged_profile) — this module has no
+opinion on when it's called or how the result is cached; it just does the
+merge for whatever successfully-extracted documents it's given.
 """
 
+import json
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.services.alumni_extraction import ExtractedAlumniProfile
+from app.services.alumni_extraction import DocumentExtraction, ExtractedAlumniProfile
+from app.services.llm import StructuredLLM
 
-# alumni_previous_degree_level is free text (documents state all sorts of
-# levels: Diploma, Associate Degree, Postgraduate Certificate, ...), not a
-# fixed vocabulary -- this is a small table of well-known level names for
-# ranking the bundle by "highest previous degree". Anything not in here
-# ranks 0 ("unrankable"), same as no level stated at all: it never wins the
-# ranking and never forces a blocking tie, but it's still returned in
-# `candidates` for the informational/manual-review view.
-_KNOWN_LEVEL_RANK: dict[str, int] = {
-    "certificate": 1,
-    "diploma": 2,
-    "associate degree": 2,
-    "foundation degree": 2,
-    "advanced diploma": 3,
-    "bachelors": 4,
-    "bachelor's": 4,
-    "bachelor's degree": 4,
-    "undergraduate": 4,
-    "postgraduate certificate": 5,
-    "postgraduate diploma": 5,
-    "masters": 6,
-    "master's": 6,
-    "master's degree": 6,
-    "postgraduate": 6,
-    "phd": 7,
-    "doctorate": 7,
-    "doctoral degree": 7,
-}
+_LIST_UNION_FIELDS = ("alumni_original_pref_countries", "alumni_visa_rejection_history")
 
-
-def _rank_for_level(level: str | None) -> int:
-    if level is None:
-        return 0
-    return _KNOWN_LEVEL_RANK.get(level.strip().lower(), 0)
-
-
-_OPTIONAL_SCALAR_FIELDS = (
+# every field EXCEPT the list-union ones -- those are merged deterministically
+# below, not by the AI (see module docstring).
+_BUNDLE_FIELDS = (
+    "alumni_previous_major",
+    "alumni_previous_degree_level",
+    "alumni_cgpa",
+    "alumni_previous_degree_completion_year",
+)
+_INDEPENDENT_SCALAR_FIELDS = (
     "alumni_ielts_score",
     "alumni_moi_accepted",
     "alumni_work_experience_years",
     "alumni_publications_count",
-    "alumni_study_gap_years",
     "alumni_got_scholarship",
     "alumni_scholarship_amount",
 )
-_REQUIRED_SCALAR_FIELDS = ("alumni_tuition_budget_paid",)
-_LIST_UNION_FIELDS = ("alumni_original_pref_countries", "alumni_visa_rejection_history")
 
 
 class DocumentProfile(BaseModel):
     upload_id: str
     original_filename: str
-    profile: ExtractedAlumniProfile
+    profile: DocumentExtraction
 
 
 class DocumentRef(BaseModel):
@@ -98,191 +71,198 @@ class DocumentRef(BaseModel):
     original_filename: str
 
 
-class ConflictOption(BaseModel):
-    value: Any
-    sources: list[DocumentRef]  # every document that stated this exact value
+class FieldSource(BaseModel):
+    """Every field in the merged profile gets one of these — not just
+    conflicting ones. sources is empty when no document stated the field."""
 
-
-class FieldConflict(BaseModel):
-    field: str
-    blocking: bool  # required field -> chosen_value is withheld (None)
-    chosen_value: Any
-    options: list[ConflictOption]  # len >= 2 distinct values, first-appearance order
-
-
-class BundleCandidate(BaseModel):
-    upload_id: str
-    original_filename: str
-    alumni_previous_major: str | None
-    alumni_previous_degree_level: str | None
-    alumni_cgpa: float | None
-    rank: int  # 0 if degree_level unstated or unrecognized, else _KNOWN_LEVEL_RANK[level]
-
-
-class BundleConflict(BaseModel):
-    blocking: bool  # True when >=2 candidates tie at the top rank
-    chosen: BundleCandidate
-    candidates: list[BundleCandidate]
+    sources: list[DocumentRef] = Field(default_factory=list)
+    conflicting: bool = False
 
 
 class MergedProfile(BaseModel):
     profile: ExtractedAlumniProfile
-    conflicts: list[FieldConflict]
-    bundle_conflict: BundleConflict | None = None
+    field_sources: dict[str, FieldSource]
 
 
-def merge_documents(documents: list[DocumentProfile]) -> MergedProfile:
-    merged: dict[str, Any] = {}
-    conflicts: list[FieldConflict] = []
+# ── the AI call's output schema — one concrete wrapper per value type, so
+# every provider's structured-output/function-calling layer sees plain
+# concrete types, never a generic or a union-of-models ──
 
-    for field in _OPTIONAL_SCALAR_FIELDS:
-        chosen, conflict = _merge_scalar(field, documents, blocking=False)
-        merged[field] = chosen
-        if conflict is not None:
-            conflicts.append(conflict)
 
-    for field in _REQUIRED_SCALAR_FIELDS:
-        chosen, conflict = _merge_scalar(field, documents, blocking=True)
-        merged[field] = chosen
-        if conflict is not None:
-            conflicts.append(conflict)
-
-    bundle = _merge_bundle(documents)
-    merged["alumni_previous_major"] = bundle.chosen.alumni_previous_major
-    merged["alumni_previous_degree_level"] = bundle.chosen.alumni_previous_degree_level
-    merged["alumni_cgpa"] = bundle.chosen.alumni_cgpa
-    bundle_conflict = bundle if len(bundle.candidates) > 1 else None
-
-    for field in _LIST_UNION_FIELDS:
-        merged[field] = _merge_list(field, documents)
-
-    return MergedProfile(
-        profile=ExtractedAlumniProfile(**merged),
-        conflicts=conflicts,
-        bundle_conflict=bundle_conflict,
+class _BundleResult(BaseModel):
+    alumni_previous_major: str | None = None
+    alumni_previous_degree_level: str | None = None
+    alumni_cgpa: float | None = None
+    alumni_previous_degree_completion_year: int | None = None
+    source_upload_ids: list[str] = Field(
+        default_factory=list,
+        description="upload_id(s) this quartet was taken from; empty if no document stated it",
+    )
+    conflicting: bool = Field(
+        default=False,
+        description="true only when documents at the SAME authority tier state genuinely "
+        "different values for major/degree_level/cgpa/completion_year",
     )
 
 
-def _merge_scalar(
-    field: str, documents: list[DocumentProfile], *, blocking: bool
-) -> tuple[Any, FieldConflict | None]:
-    chosen: Any = None
-    options: list[ConflictOption] = []
-    for doc in documents:
-        value = getattr(doc.profile, field)
-        if value is None:
-            continue
-        if chosen is None:
-            chosen = value
-        ref = DocumentRef(upload_id=doc.upload_id, original_filename=doc.original_filename)
-        match = next((opt for opt in options if opt.value == value), None)
-        if match is not None:
-            match.sources.append(ref)
-        else:
-            options.append(ConflictOption(value=value, sources=[ref]))
-    if len(options) <= 1:
-        return chosen, None
-    if blocking:
-        chosen = None
-    return chosen, FieldConflict(
-        field=field, blocking=blocking, chosen_value=chosen, options=options
-    )
+class _SourcedFloat(BaseModel):
+    value: float | None = None
+    source_upload_ids: list[str] = Field(default_factory=list)
+    conflicting: bool = False
 
 
-def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
-    candidates = [
-        BundleCandidate(
-            upload_id=doc.upload_id,
-            original_filename=doc.original_filename,
-            alumni_previous_major=doc.profile.alumni_previous_major,
-            alumni_previous_degree_level=doc.profile.alumni_previous_degree_level,
-            alumni_cgpa=doc.profile.alumni_cgpa,
-            rank=_rank_for_level(doc.profile.alumni_previous_degree_level),
-        )
-        for doc in documents
-        if doc.profile.alumni_previous_major is not None
-        or doc.profile.alumni_previous_degree_level is not None
-        or doc.profile.alumni_cgpa is not None
-    ]
-    if not candidates:
-        empty = BundleCandidate(
-            upload_id="",
-            original_filename="",
-            alumni_previous_major=None,
-            alumni_previous_degree_level=None,
-            alumni_cgpa=None,
-            rank=0,
-        )
-        return BundleConflict(blocking=False, chosen=empty, candidates=[])
-
-    # only candidates with a RECOGNIZED level (rank > 0) can win the ranking.
-    # A level that's simply unstated, or free text we don't recognize (e.g. a
-    # level name not in _KNOWN_LEVEL_RANK), is treated the same way: it never
-    # forces a blocking tie and never silently wins either -- it always stays
-    # visible in `candidates` for the informational/manual-review view.
-    ranked = [c for c in candidates if c.rank > 0]
-    if ranked:
-        top_rank = max(c.rank for c in ranked)
-        top_ranked = [c for c in ranked if c.rank == top_rank]
-        if len(top_ranked) > 1:
-            # a tie at the same rank is NOT automatically a conflict -- e.g.
-            # a CV and an SOP both mentioning "Software Engineering,
-            # bachelors" with no CGPA in either is agreement, not
-            # disagreement. Only block when the tied documents actually
-            # state DIFFERENT non-null values for major or CGPA; a field
-            # only one of them stated isn't a disagreement, it's just less
-            # detail, so combine (first non-null per field, document order)
-            # instead of discarding what staff can otherwise see agrees.
-            distinct_majors = {
-                c.alumni_previous_major for c in top_ranked if c.alumni_previous_major is not None
-            }
-            distinct_cgpas = {c.alumni_cgpa for c in top_ranked if c.alumni_cgpa is not None}
-            if len(distinct_majors) > 1 or len(distinct_cgpas) > 1:
-                withheld = BundleCandidate(
-                    upload_id="",
-                    original_filename="",
-                    alumni_previous_major=None,
-                    alumni_previous_degree_level=None,
-                    alumni_cgpa=None,
-                    rank=top_rank,
-                )
-                return BundleConflict(blocking=True, chosen=withheld, candidates=candidates)
-            chosen = BundleCandidate(
-                upload_id=top_ranked[0].upload_id,
-                original_filename=top_ranked[0].original_filename,
-                alumni_previous_major=next(
-                    (c.alumni_previous_major for c in top_ranked if c.alumni_previous_major),
-                    None,
-                ),
-                alumni_previous_degree_level=next(
-                    (
-                        c.alumni_previous_degree_level
-                        for c in top_ranked
-                        if c.alumni_previous_degree_level
-                    ),
-                    None,
-                ),
-                alumni_cgpa=next(
-                    (c.alumni_cgpa for c in top_ranked if c.alumni_cgpa is not None), None
-                ),
-                rank=top_rank,
-            )
-        else:
-            chosen = top_ranked[0]
-    else:
-        # no document has a recognizable level -- fall back to the first
-        # non-null major, informational only, never blocking.
-        chosen = next((c for c in candidates if c.alumni_previous_major is not None), candidates[0])
-    return BundleConflict(blocking=False, chosen=chosen, candidates=candidates)
+class _SourcedInt(BaseModel):
+    value: int | None = None
+    source_upload_ids: list[str] = Field(default_factory=list)
+    conflicting: bool = False
 
 
-def _merge_list(field: str, documents: list[DocumentProfile]) -> list[str]:
+class _SourcedBool(BaseModel):
+    value: bool | None = None
+    source_upload_ids: list[str] = Field(default_factory=list)
+    conflicting: bool = False
+
+
+class _AiMergeResult(BaseModel):
+    bundle: _BundleResult
+    alumni_ielts_score: _SourcedFloat
+    alumni_moi_accepted: _SourcedBool
+    alumni_work_experience_years: _SourcedInt
+    alumni_publications_count: _SourcedInt
+    alumni_got_scholarship: _SourcedBool
+    alumni_scholarship_amount: _SourcedInt
+
+
+MERGE_SYSTEM_PROMPT = """\
+You resolve ONE student's final study-abroad profile from multiple documents'
+ALREADY-EXTRACTED field values (not raw text) — every document describes the
+SAME real student, from a batch of their application documents.
+
+Each document has a document_type: certificate, transcript, sop, cv,
+recommendation_letter, or other.
+
+Authority rules:
+- certificate and transcript documents are AUTHORITATIVE for the degree-fact
+  bundle: alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
+  and alumni_previous_degree_completion_year. Prefer their stated values over
+  any sop/cv/recommendation_letter/other document for these four fields.
+- sop, cv, and recommendation_letter documents are SUPPLEMENTARY: trust them
+  fully for fields no certificate/transcript covers (IELTS, MOI acceptance,
+  work experience, publications, scholarship), but treat them as LOWER-TRUST
+  than a certificate/transcript specifically for the degree-fact bundle when
+  they disagree with one.
+
+Rules for every field:
+- Always pick a best single value. NEVER return a withheld/blocked value,
+  even when sources disagree — a human reviewer sees your conflicting flag
+  and can override your choice, but you must never leave it empty just
+  because two documents disagree.
+- Set conflicting=true ONLY when two documents at the SAME authority tier
+  state genuinely DIFFERENT non-null values for that field (or, for the
+  bundle, for any field in it). A value only one document stated is not a
+  conflict. Two documents stating the SAME value is not a conflict.
+- If no document states a field at all, its value is null and
+  source_upload_ids is empty — never guess or infer a value.
+- The degree-fact bundle MUST all come from the SAME source document(s) —
+  never mix major from one document with CGPA from a different one, even if
+  both are the same document_type.
+- Report source_upload_ids using the exact upload_id values given to you."""
+
+
+def _merge_list(
+    field: str, documents: list[DocumentProfile]
+) -> tuple[list[str], list[DocumentRef]]:
     seen_lower: set[str] = set()
-    result: list[str] = []
+    values: list[str] = []
+    sources: list[DocumentRef] = []
     for doc in documents:
+        contributed = False
         for value in getattr(doc.profile, field):
             key = value.lower()
             if key not in seen_lower:
                 seen_lower.add(key)
-                result.append(value)
-    return result
+                values.append(value)
+                contributed = True
+        if contributed:
+            sources.append(
+                DocumentRef(upload_id=doc.upload_id, original_filename=doc.original_filename)
+            )
+    return values, sources
+
+
+def _document_input(doc: DocumentProfile) -> dict[str, Any]:
+    return {
+        "upload_id": doc.upload_id,
+        "original_filename": doc.original_filename,
+        "document_type": doc.profile.document_type,
+        **doc.profile.model_dump(exclude=set(_LIST_UNION_FIELDS) | {"document_type"}),
+    }
+
+
+def _merge_user_prompt(documents: list[DocumentProfile]) -> str:
+    payload = [_document_input(doc) for doc in documents]
+    return f"Documents for this student:\n{json.dumps(payload, indent=2)}"
+
+
+def _refs_for(upload_ids: list[str], by_upload_id: dict[str, DocumentProfile]) -> list[DocumentRef]:
+    """Drop any upload_id the AI referenced that isn't actually in this
+    batch's document set -- a hallucinated reference is a model mistake,
+    not something that should break the whole batch view."""
+    return [
+        DocumentRef(upload_id=uid, original_filename=by_upload_id[uid].original_filename)
+        for uid in upload_ids
+        if uid in by_upload_id
+    ]
+
+
+async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) -> MergedProfile:
+    if not documents:
+        return MergedProfile(
+            profile=ExtractedAlumniProfile(),
+            field_sources={
+                field: FieldSource()
+                for field in _BUNDLE_FIELDS + _INDEPENDENT_SCALAR_FIELDS + _LIST_UNION_FIELDS
+            },
+        )
+
+    ai_result = await llm.generate_structured(
+        system=MERGE_SYSTEM_PROMPT,
+        user=_merge_user_prompt(documents),
+        schema=_AiMergeResult,
+    )
+    by_upload_id = {doc.upload_id: doc for doc in documents}
+
+    bundle = ai_result.bundle
+    profile_fields: dict[str, Any] = {
+        "alumni_previous_major": bundle.alumni_previous_major,
+        "alumni_previous_degree_level": bundle.alumni_previous_degree_level,
+        "alumni_cgpa": bundle.alumni_cgpa,
+        "alumni_previous_degree_completion_year": bundle.alumni_previous_degree_completion_year,
+        "alumni_ielts_score": ai_result.alumni_ielts_score.value,
+        "alumni_moi_accepted": ai_result.alumni_moi_accepted.value,
+        "alumni_work_experience_years": ai_result.alumni_work_experience_years.value,
+        "alumni_publications_count": ai_result.alumni_publications_count.value,
+        "alumni_got_scholarship": ai_result.alumni_got_scholarship.value,
+        "alumni_scholarship_amount": ai_result.alumni_scholarship_amount.value,
+    }
+
+    bundle_source = FieldSource(
+        sources=_refs_for(bundle.source_upload_ids, by_upload_id),
+        conflicting=bundle.conflicting,
+    )
+    field_sources: dict[str, FieldSource] = {field: bundle_source for field in _BUNDLE_FIELDS}
+    for field in _INDEPENDENT_SCALAR_FIELDS:
+        sourced = getattr(ai_result, field)
+        field_sources[field] = FieldSource(
+            sources=_refs_for(sourced.source_upload_ids, by_upload_id),
+            conflicting=sourced.conflicting,
+        )
+
+    for field in _LIST_UNION_FIELDS:
+        values, sources = _merge_list(field, documents)
+        profile_fields[field] = values
+        field_sources[field] = FieldSource(sources=sources, conflicting=False)
+
+    return MergedProfile(
+        profile=ExtractedAlumniProfile(**profile_fields), field_sources=field_sources
+    )

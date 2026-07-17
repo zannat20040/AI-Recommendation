@@ -91,6 +91,19 @@ async def add_documents(request: Request, batch_id: str, files: list[UploadFile]
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
+@router.post("/{batch_id}/remerge", response_model=StagedBatch)
+async def remerge_batch(request: Request, batch_id: str) -> StagedBatch:
+    """Retry the pass-3 AI merge (bulk_upload/add_documents run it
+    automatically; use this when merge_error is set and the automatic run
+    failed) — re-runs and re-persists it over the batch's current documents."""
+    try:
+        return await alumni_service.remerge_batch(
+            request.app.state.clients.engine, request.app.state.settings, batch_id
+        )
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
 @router.post("/{batch_id}/review", response_model=StagedBatch)
 async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
     """Review Modal confirmation: the staff-corrected profile becomes canonical."""

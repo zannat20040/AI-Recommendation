@@ -4,22 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import {
   api,
   type AlumniProfile,
+  type FieldSource,
   type StagedBatch,
   type StoredAlumni,
   type UniversitySummary,
 } from "@/lib/api";
 import { StatusBadge } from "@/components/StatusBadge";
-
-const FIELD_LABELS: Record<string, string> = {
-  alumni_ielts_score: "IELTS overall",
-  alumni_moi_accepted: "MOI accepted",
-  alumni_work_experience_years: "Work experience",
-  alumni_publications_count: "Publications",
-  alumni_study_gap_years: "Study gap",
-  alumni_got_scholarship: "Got scholarship",
-  alumni_scholarship_amount: "Scholarship amount",
-  alumni_tuition_budget_paid: "Tuition budget paid",
-};
 
 export default function AlumniPage() {
   const [pending, setPending] = useState<StagedBatch[] | null>(null);
@@ -109,6 +99,18 @@ export default function AlumniPage() {
     }
   }
 
+  async function remergeBatch(batch: StagedBatch) {
+    setMessage(null);
+    setError(null);
+    try {
+      await api.alumniRemergeBatch(batch.batch_id);
+      setMessage(`Batch ${batch.batch_id}: merge retried.`);
+      await refresh();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl font-semibold text-primary">Alumni pipeline</h1>
@@ -174,6 +176,7 @@ export default function AlumniPage() {
             onReview={(batch) => setReviewing(batch)}
             onAddDocuments={addDocuments}
             onDiscard={discardBatch}
+            onRemerge={remergeBatch}
             showActionButton
           />
         )}
@@ -196,6 +199,7 @@ export default function AlumniPage() {
             onReview={() => {}}
             onAddDocuments={addDocuments}
             onDiscard={() => {}}
+            onRemerge={remergeBatch}
             showActionButton={false}
           />
         )}
@@ -222,12 +226,14 @@ function BatchTable({
   onReview,
   onAddDocuments,
   onDiscard,
+  onRemerge,
   showActionButton,
 }: {
   batches: StagedBatch[];
   onReview: (batch: StagedBatch) => void;
   onAddDocuments: (batch: StagedBatch, fileList: FileList | null) => void;
   onDiscard: (batch: StagedBatch) => void;
+  onRemerge: (batch: StagedBatch) => void;
   showActionButton: boolean;
 }) {
   return (
@@ -268,6 +274,11 @@ function BatchTable({
                   ))}
                 </div>
                 <div className="font-mono text-xs text-ink-muted">{batch.batch_id}</div>
+                {batch.merge_error && (
+                  <div className="mt-1 text-xs text-status-red">
+                    AI merge failed: {batch.merge_error}
+                  </div>
+                )}
               </td>
               <td className="py-1.5 pr-3">{totalPii} spans</td>
               <td className="py-1.5 pr-3">
@@ -300,6 +311,15 @@ function BatchTable({
                       className="rounded-badge border border-status-red-line px-2 py-1 text-xs font-medium text-status-red hover:bg-status-red-bg"
                     >
                       Discard
+                    </button>
+                  )}
+                  {batch.merge_error && (
+                    <button
+                      type="button"
+                      onClick={() => onRemerge(batch)}
+                      className="rounded-badge border border-status-amber-line px-2 py-1 text-xs font-medium text-status-amber hover:bg-status-amber-bg"
+                    >
+                      Retry merge
                     </button>
                   )}
                   <input
@@ -338,17 +358,43 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_previous_major: null,
   alumni_previous_degree_level: null,
   alumni_cgpa: null,
+  alumni_previous_degree_completion_year: null,
   alumni_ielts_score: null,
   alumni_moi_accepted: false,
   alumni_work_experience_years: 0,
   alumni_publications_count: 0,
-  alumni_study_gap_years: 0,
-  alumni_tuition_budget_paid: null,
   alumni_got_scholarship: false,
   alumni_scholarship_amount: 0,
   alumni_original_pref_countries: [],
   alumni_visa_rejection_history: [],
 };
+
+// Small tag rendered next to every field's label: which document(s) it came
+// from, normal styling when uncontested, a warning style listing every
+// conflicting source when field_sources[field].conflicting is true. Absent
+// entirely when no document stated the field at all.
+function FieldSourceTag({ source }: { source?: FieldSource }) {
+  if (!source || source.sources.length === 0) return null;
+  const filenames = source.sources.map((s) => s.original_filename).join(", ");
+  if (source.conflicting) {
+    return (
+      <span
+        title={`Sources disagree: ${filenames}`}
+        className="rounded-badge border border-status-amber-line bg-status-amber-bg px-1.5 py-0.5 text-[10px] font-normal text-status-amber"
+      >
+        ⚠ {filenames}
+      </span>
+    );
+  }
+  return (
+    <span
+      title={filenames}
+      className="rounded-badge border border-status-green-line bg-status-green-bg px-1.5 py-0.5 text-[10px] font-normal text-status-green"
+    >
+      {filenames}
+    </span>
+  );
+}
 
 // merged_profile/confirmed_profile are full dicts with an explicit `null` for
 // every field no document stated -- a plain object spread would let that null
@@ -463,6 +509,13 @@ function ReviewModal({
             confirming.
           </div>
         )}
+        {batch.merge_error && (
+          <div className="mb-3 rounded-card border border-status-red-line bg-status-red-bg px-3 py-2 text-sm text-status-red">
+            The AI merge failed ({batch.merge_error}) — the fields below reflect the last
+            successful merge, or are empty if it has never succeeded. Close this and use "Retry
+            merge" on the batch list, or correct the fields manually below.
+          </div>
+        )}
         {error && (
           <div className="mb-3 rounded-card border border-status-red-line bg-status-red-bg px-3 py-2 text-sm text-status-red">
             {error}
@@ -471,105 +524,57 @@ function ReviewModal({
 
         {step === "review" ? (
           <div className="space-y-3">
-            {(batch.field_conflicts.length > 0 ||
-              (batch.bundle_conflict && batch.bundle_conflict.candidates.length > 1)) && (
-              <div className="space-y-2 rounded-card border border-line bg-surface-subtle p-3 text-xs">
-                {batch.bundle_conflict && batch.bundle_conflict.candidates.length > 1 && (
-                  <div>
-                    <p className={batch.bundle_conflict.blocking ? "text-status-red" : "text-status-amber"}>
-                      Previous degree —{" "}
-                      {batch.bundle_conflict.blocking
-                        ? "documents disagree at the same rank; choose manually below:"
-                        : `using ${batch.bundle_conflict.chosen.original_filename}. Check whether the ` +
-                          "other document(s) below are a genuinely different degree or just an " +
-                          "extraction inconsistency (same degree, worded differently):"}
-                    </p>
-                    <ul className="ml-4 list-disc">
-                      {batch.bundle_conflict.candidates.map((c) => (
-                        <li key={c.upload_id}>
-                          <span className="font-mono">{c.original_filename}</span>: major=
-                          {c.alumni_previous_major ?? "not stated"}, level=
-                          {c.alumni_previous_degree_level ?? "not stated"}, CGPA=
-                          {c.alumni_cgpa !== null ? c.alumni_cgpa : "not stated"}
-                          {!batch.bundle_conflict!.blocking &&
-                            c.upload_id === batch.bundle_conflict!.chosen.upload_id && (
-                              <strong> — used</strong>
-                            )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {batch.field_conflicts.map((conflict) => (
-                  <div key={conflict.field}>
-                    <p className={conflict.blocking ? "text-status-red" : "text-status-amber"}>
-                      {FIELD_LABELS[conflict.field] ?? conflict.field} —{" "}
-                      {conflict.blocking
-                        ? "required, documents disagree; choose one below:"
-                        : `using ${String(conflict.chosen_value)}. Values found:`}
-                    </p>
-                    <ul className="ml-4 list-disc">
-                      {conflict.options.map((opt, i) => (
-                        <li key={i}>
-                          {String(opt.value)} —{" "}
-                          <span className="font-mono">
-                            {opt.sources.map((s) => s.original_filename).join(", ")}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
             <div className="grid grid-cols-2 gap-3">
               <LabeledInput
                 label="Previous major *"
                 value={profile.alumni_previous_major ?? ""}
                 onChange={(v) => set("alumni_previous_major", v || null)}
+                source={batch.field_sources.alumni_previous_major}
               />
               <LabeledInput
                 label="Previous degree level"
                 value={profile.alumni_previous_degree_level ?? ""}
                 onChange={(v) => set("alumni_previous_degree_level", v || null)}
                 placeholder="e.g. Bachelors, Diploma, Postgraduate Certificate"
+                source={batch.field_sources.alumni_previous_degree_level}
               />
               <LabeledNumber
                 label="CGPA *"
                 value={profile.alumni_cgpa}
                 step="0.01"
                 onChange={(v) => set("alumni_cgpa", v)}
+                source={batch.field_sources.alumni_cgpa}
+              />
+              <LabeledNumber
+                label="Previous degree completion year"
+                value={profile.alumni_previous_degree_completion_year}
+                onChange={(v) => set("alumni_previous_degree_completion_year", v)}
+                source={batch.field_sources.alumni_previous_degree_completion_year}
               />
               <LabeledNumber
                 label="IELTS overall"
                 value={profile.alumni_ielts_score}
                 step="0.5"
                 onChange={(v) => set("alumni_ielts_score", v)}
-              />
-              <LabeledNumber
-                label="Tuition budget paid (GBP/yr) *"
-                value={profile.alumni_tuition_budget_paid}
-                onChange={(v) => set("alumni_tuition_budget_paid", v)}
+                source={batch.field_sources.alumni_ielts_score}
               />
               <LabeledNumber
                 label="Work experience (years)"
                 value={profile.alumni_work_experience_years}
                 onChange={(v) => set("alumni_work_experience_years", v ?? 0)}
+                source={batch.field_sources.alumni_work_experience_years}
               />
               <LabeledNumber
                 label="Publications"
                 value={profile.alumni_publications_count}
                 onChange={(v) => set("alumni_publications_count", v ?? 0)}
-              />
-              <LabeledNumber
-                label="Study gap (years)"
-                value={profile.alumni_study_gap_years}
-                onChange={(v) => set("alumni_study_gap_years", v ?? 0)}
+                source={batch.field_sources.alumni_publications_count}
               />
               <LabeledNumber
                 label="Scholarship amount (GBP)"
                 value={profile.alumni_scholarship_amount}
                 onChange={(v) => set("alumni_scholarship_amount", v ?? 0)}
+                source={batch.field_sources.alumni_scholarship_amount}
               />
             </div>
             <div className="flex gap-6 text-sm">
@@ -580,6 +585,7 @@ function ReviewModal({
                   onChange={(e) => set("alumni_moi_accepted", e.target.checked)}
                 />
                 MOI accepted
+                <FieldSourceTag source={batch.field_sources.alumni_moi_accepted} />
               </label>
               <label className="flex items-center gap-2">
                 <input
@@ -588,6 +594,7 @@ function ReviewModal({
                   onChange={(e) => set("alumni_got_scholarship", e.target.checked)}
                 />
                 Got scholarship
+                <FieldSourceTag source={batch.field_sources.alumni_got_scholarship} />
               </label>
             </div>
             <LabeledInput
@@ -599,6 +606,7 @@ function ReviewModal({
                   v.split(",").map((s) => s.trim()).filter(Boolean),
                 )
               }
+              source={batch.field_sources.alumni_original_pref_countries}
             />
             <LabeledInput
               label="Visa rejection history (countries, comma-separated)"
@@ -609,15 +617,11 @@ function ReviewModal({
                   v.split(",").map((s) => s.trim()).filter(Boolean),
                 )
               }
+              source={batch.field_sources.alumni_visa_rejection_history}
             />
             <button
               type="button"
-              disabled={
-                busy ||
-                !profile.alumni_previous_major ||
-                profile.alumni_cgpa === null ||
-                profile.alumni_tuition_budget_paid === null
-              }
+              disabled={busy || !profile.alumni_previous_major || profile.alumni_cgpa === null}
               onClick={() => void confirmReview()}
               className="rounded-badge bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
             >
@@ -700,15 +704,20 @@ function LabeledInput({
   value,
   onChange,
   placeholder,
+  source,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  source?: FieldSource;
 }) {
   return (
     <label className="block text-sm">
-      <span className="mb-1 block text-ink-muted">{label}</span>
+      <span className="mb-1 flex items-center gap-1.5 text-ink-muted">
+        {label}
+        <FieldSourceTag source={source} />
+      </span>
       <input
         value={value}
         placeholder={placeholder}
@@ -724,15 +733,20 @@ function LabeledNumber({
   value,
   onChange,
   step,
+  source,
 }: {
   label: string;
   value: number | null;
   onChange: (value: number | null) => void;
   step?: string;
+  source?: FieldSource;
 }) {
   return (
     <label className="block text-sm">
-      <span className="mb-1 block text-ink-muted">{label}</span>
+      <span className="mb-1 flex items-center gap-1.5 text-ink-muted">
+        {label}
+        <FieldSourceTag source={source} />
+      </span>
       <input
         type="number"
         step={step}

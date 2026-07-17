@@ -6,23 +6,32 @@ Flow (roadmap Sprint 5, redesigned so one real student = one review):
    persisted), PASS 2 LLM structured extraction over the REDACTED text.
    EVERY file gets a staging row, success or failure — nothing silently
    disappears.
-2. Reading a batch (list_pending/list_stored/get_batch) runs PASS 3 — merges
-   every successfully-extracted document's profile into ONE profile at read
-   time (app/services/alumni_merge.py). Nothing merged is persisted until a
-   human confirms it.
+2. PASS 3 (app/services/alumni_merge.py) runs ONCE, right after every
+   document in this call finishes Pass 2 — an AI call that merges every
+   successfully-extracted document's profile into ONE profile, weighing
+   certificates/transcripts as authoritative for the degree-fact bundle and
+   SOPs/CVs/recommendation letters as supplementary. The result (chosen
+   values + per-field source document(s) + a conflicting flag) is PERSISTED
+   (alumni_batches.ai_merged_profile) — reading a batch (list_pending/
+   list_stored/get_batch) reads that persisted result, it does NOT re-run
+   the merge. A merge failure (rate limit, provider error) is persisted as
+   ai_merge_error instead of losing the whole bulk_upload/add_documents
+   call; the batch still appears in review with a visible error and can be
+   retried via remerge_batch().
 3. review: staff corrects the pre-filled MERGED profile in the Review Modal;
    text fields are scanned for PII and refused on a hit.
 4. add_documents: a batch accepts more files at ANY review_status, including
    'stored' — appending to an already-reviewed/stored batch reopens it to
    'pending_review' WITHOUT clearing confirmed_profile/alumni_id, so a
    document discovered late amends the existing record instead of
-   duplicating it.
+   duplicating it. The merge (step 2) reruns and re-persists over the FULL
+   document set, not just the newly added files.
 5. outcome: staff maps the accepted university/course/intake. This finalizes:
    the success story is AI-written from the CONFIRMED, ANONYMIZED profile —
    never from the documents — then the storage split runs: the full row goes
    to Postgres alumni_profiles (UPDATE if this batch was already stored
    once — an amend — else INSERT); ONLY alumni_id + the story embedding go to
-   the Pinecone alumni index (CLAUDE.md: no GPA/IELTS/budget in vector
+   the Pinecone alumni index (CLAUDE.md: no GPA/IELTS/etc. in vector
    metadata, ever). A failed upsert marks the row pinecone_status='orphaned';
    a successful one (fresh or amend) marks it 'synced'.
 """
@@ -42,14 +51,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.services import universities
 from app.services.alumni_extraction import (
+    DocumentExtraction,
     ExtractedAlumniProfile,
     extract_document_text,
     extract_profile,
 )
 from app.services.alumni_merge import (
-    BundleConflict,
     DocumentProfile,
-    FieldConflict,
+    FieldSource,
+    MergedProfile,
     merge_documents,
 )
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
@@ -96,14 +106,15 @@ class StoryGenerationError(Exception):
 
 
 class ConfirmedProfile(ExtractedAlumniProfile):
-    """The Review Modal's output — same fields, but the NOT NULL columns are required."""
+    """The Review Modal's output — same fields, but the NOT NULL columns are
+    required. alumni_previous_degree_completion_year stays optional here (as
+    it is on ExtractedAlumniProfile) — unlike CGPA/major, nothing downstream
+    hard-filters on it."""
 
     alumni_previous_major: str = Field(min_length=1, max_length=255)
     alumni_cgpa: float
-    alumni_tuition_budget_paid: int
     alumni_work_experience_years: int = 0
     alumni_publications_count: int = 0
-    alumni_study_gap_years: int = 0
     alumni_moi_accepted: bool = False
     alumni_got_scholarship: bool = False
     alumni_scholarship_amount: int = 0
@@ -129,13 +140,20 @@ class BatchDocumentStatus(BaseModel):
 
 
 class StagedBatch(BaseModel):
-    """One batch = one review, merged fresh from its documents on every read."""
+    """One batch = one review. merged_profile/field_sources are the
+    PERSISTED pass-3 AI merge result (app/services/alumni_merge.py), computed
+    once at bulk_upload/add_documents time — reading a batch never re-runs
+    it. field_sources has one entry per merged_profile field, always (not
+    just conflicting ones): which document(s) it came from, and whether
+    same-authority-tier sources genuinely disagreed."""
 
     batch_id: str
     documents: list[BatchDocumentStatus]
     merged_profile: dict[str, Any]
-    field_conflicts: list[FieldConflict]
-    bundle_conflict: BundleConflict | None
+    field_sources: dict[str, FieldSource]
+    merge_error: str | None = None  # set when the pass-3 AI merge call failed;
+    # merged_profile/field_sources then reflect the last successful merge (or
+    # are empty if it has never succeeded) — see remerge_batch() to retry
     confirmed_profile: dict[str, Any] | None = None
     review_status: str
     alumni_id: str | None = None
@@ -180,9 +198,8 @@ Rules:
 - NEVER invent or include a name, email, phone number, or any identifier —
   refer to the person only as "the student".
 - Mention the concrete facts that make the precedent useful: previous major,
-  CGPA, English proficiency (or MOI), work experience, study gap, budget,
-  scholarship, visa-rejection history, and the accepted university, course
-  and intake.
+  CGPA, English proficiency (or MOI), work experience, scholarship,
+  visa-rejection history, and the accepted university, course and intake.
 - Plain factual tone; no marketing language."""
 
 
@@ -190,12 +207,14 @@ _INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
 
 _SELECT_BATCH_STATUS = text("""
     SELECT batch_id, review_status, confirmed_profile, filename_key_hash,
-           has_late_append, alumni_id, created_at, reviewed_at, stored_at
+           has_late_append, alumni_id, ai_merged_profile, ai_merge_error,
+           created_at, reviewed_at, stored_at
     FROM alumni_batches WHERE batch_id = :batch_id
     """)
 
 _SELECT_PENDING_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id, created_at
+    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
+           ai_merged_profile, ai_merge_error, created_at
     FROM alumni_batches
     WHERE review_status <> 'stored'
     ORDER BY created_at, batch_id
@@ -215,11 +234,22 @@ _DISCARD_BATCH = text("""
     """)
 
 _SELECT_STORED_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id, created_at
+    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
+           ai_merged_profile, ai_merge_error, created_at
     FROM alumni_batches
     WHERE review_status = 'stored'
     ORDER BY stored_at DESC
     LIMIT :limit
+    """)
+
+_SAVE_MERGE = text("""
+    UPDATE alumni_batches
+    SET ai_merged_profile = CAST(:ai_merged_profile AS JSONB), ai_merge_error = NULL
+    WHERE batch_id = :batch_id
+    """)
+
+_SAVE_MERGE_ERROR = text("""
+    UPDATE alumni_batches SET ai_merge_error = :ai_merge_error WHERE batch_id = :batch_id
     """)
 
 _SET_BATCH_FILENAME_KEY_HASH = text("""
@@ -295,17 +325,17 @@ _INSERT_ALUMNI = text("""
     INSERT INTO alumni_profiles (
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
         alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
-        alumni_ielts_score, alumni_moi_accepted,
-        alumni_work_experience_years, alumni_publications_count, alumni_study_gap_years,
-        alumni_tuition_budget_paid, alumni_got_scholarship, alumni_scholarship_amount,
+        alumni_previous_degree_completion_year, alumni_ielts_score, alumni_moi_accepted,
+        alumni_work_experience_years, alumni_publications_count,
+        alumni_got_scholarship, alumni_scholarship_amount,
         alumni_original_pref_countries, alumni_visa_rejection_history,
         raw_success_story_text
     ) VALUES (
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
         :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
-        :alumni_ielts_score, :alumni_moi_accepted,
-        :alumni_work_experience_years, :alumni_publications_count, :alumni_study_gap_years,
-        :alumni_tuition_budget_paid, :alumni_got_scholarship, :alumni_scholarship_amount,
+        :alumni_previous_degree_completion_year, :alumni_ielts_score, :alumni_moi_accepted,
+        :alumni_work_experience_years, :alumni_publications_count,
+        :alumni_got_scholarship, :alumni_scholarship_amount,
         CAST(:alumni_original_pref_countries AS TEXT[]),
         CAST(:alumni_visa_rejection_history AS TEXT[]),
         :raw_success_story_text
@@ -321,12 +351,11 @@ _UPDATE_ALUMNI = text("""
         alumni_previous_major = :alumni_previous_major,
         alumni_previous_degree_level = :alumni_previous_degree_level,
         alumni_cgpa = :alumni_cgpa,
+        alumni_previous_degree_completion_year = :alumni_previous_degree_completion_year,
         alumni_ielts_score = :alumni_ielts_score,
         alumni_moi_accepted = :alumni_moi_accepted,
         alumni_work_experience_years = :alumni_work_experience_years,
         alumni_publications_count = :alumni_publications_count,
-        alumni_study_gap_years = :alumni_study_gap_years,
-        alumni_tuition_budget_paid = :alumni_tuition_budget_paid,
         alumni_got_scholarship = :alumni_got_scholarship,
         alumni_scholarship_amount = :alumni_scholarship_amount,
         alumni_original_pref_countries = CAST(:alumni_original_pref_countries AS TEXT[]),
@@ -386,29 +415,47 @@ async def _existing_outcome(engine: AsyncEngine, alumni_id: str | None) -> Outco
     )
 
 
+_EMPTY_FIELD_SOURCES: dict[str, FieldSource] = {
+    field: FieldSource()
+    for field in (
+        "alumni_previous_major",
+        "alumni_previous_degree_level",
+        "alumni_cgpa",
+        "alumni_previous_degree_completion_year",
+        "alumni_ielts_score",
+        "alumni_moi_accepted",
+        "alumni_work_experience_years",
+        "alumni_publications_count",
+        "alumni_got_scholarship",
+        "alumni_scholarship_amount",
+        "alumni_original_pref_countries",
+        "alumni_visa_rejection_history",
+    )
+}
+
+
 async def _build_staged_batch(
     engine: AsyncEngine, batch_row: Any, doc_rows: list[Any]
 ) -> StagedBatch:
-    """PASS 3: merge every successfully-extracted document's profile, fresh on
-    every read — nothing merged is persisted until a human confirms it."""
+    """Reads the PERSISTED pass-3 AI merge result — does not recompute it.
+    ai_merged_profile is NULL when the merge has never succeeded yet (still
+    running, or every attempt so far failed); ai_merge_error then surfaces
+    why, and merged_profile/field_sources fall back to empty rather than
+    ever silently guessing at a merge that hasn't actually happened."""
     documents = [_batch_document_status(r) for r in doc_rows]
-    succeeded = [
-        DocumentProfile(
-            upload_id=r.upload_id,
-            original_filename=r.original_filename,
-            profile=ExtractedAlumniProfile(**(_parse_json(r.extracted_profile) or {})),
-        )
-        for r in doc_rows
-        if r.extraction_error is None and r.extracted_profile is not None
-    ]
-    merged = merge_documents(succeeded)
+    merged_raw = _parse_json(batch_row.ai_merged_profile)
+    merged = (
+        MergedProfile(**merged_raw)
+        if merged_raw is not None
+        else MergedProfile(profile=ExtractedAlumniProfile(), field_sources=_EMPTY_FIELD_SOURCES)
+    )
     existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
     return StagedBatch(
         batch_id=batch_row.batch_id,
         documents=documents,
         merged_profile=merged.profile.model_dump(),
-        field_conflicts=merged.conflicts,
-        bundle_conflict=merged.bundle_conflict,
+        field_sources=merged.field_sources,
+        merge_error=batch_row.ai_merge_error,
         confirmed_profile=_parse_json(batch_row.confirmed_profile),
         review_status=batch_row.review_status,
         alumni_id=batch_row.alumni_id,
@@ -416,6 +463,41 @@ async def _build_staged_batch(
         has_late_append=batch_row.has_late_append,
         created_at=batch_row.created_at,
     )
+
+
+async def _run_and_persist_merge(engine: AsyncEngine, settings: Settings, batch_id: str) -> None:
+    """Pass 3: run the AI merge over every successfully-extracted document in
+    this batch (the full set, not just newly-added files) and persist the
+    result. Never raises — a merge failure (rate limit, provider error, or a
+    missing LLM key) is persisted as ai_merge_error so the batch still
+    appears in review with a visible error and a retry action (see
+    remerge_batch), instead of losing the whole bulk_upload/add_documents
+    call over a transient LLM problem."""
+    async with engine.connect() as conn:
+        doc_rows = (await conn.execute(_SELECT_DOCS_FOR_BATCH, {"batch_id": batch_id})).all()
+    succeeded = [
+        DocumentProfile(
+            upload_id=r.upload_id,
+            original_filename=r.original_filename,
+            profile=DocumentExtraction(**(_parse_json(r.extracted_profile) or {})),
+        )
+        for r in doc_rows
+        if r.extraction_error is None and r.extracted_profile is not None
+    ]
+    try:
+        llm = get_structured_llm(settings)
+        merged = await merge_documents(llm, succeeded)
+    except Exception as exc:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _SAVE_MERGE_ERROR, {"batch_id": batch_id, "ai_merge_error": str(exc)}
+            )
+        return
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            _SAVE_MERGE, {"batch_id": batch_id, "ai_merged_profile": merged.model_dump_json()}
+        )
 
 
 async def _batch_status_row(engine: AsyncEngine, batch_id: str) -> Any:
@@ -499,7 +581,7 @@ async def _stage_documents(
         upload_id = f"upl-{uuid4().hex[:12]}"
         redacted_text: str | None = None
         pii_redactions = 0
-        extracted: ExtractedAlumniProfile | None = None
+        extracted: DocumentExtraction | None = None
         extraction_error = text_error
 
         if raw_text is not None:
@@ -572,6 +654,7 @@ async def bulk_upload(
                 _SET_BATCH_FILENAME_KEY_HASH,
                 {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
             )
+    await _run_and_persist_merge(engine, settings, batch_id)
     return BulkUploadResult(batch_id=batch_id, documents=documents)
 
 
@@ -618,6 +701,16 @@ async def add_documents(
                 _SET_BATCH_FILENAME_KEY_HASH,
                 {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
             )
+    await _run_and_persist_merge(engine, settings, batch_id)
+    return await get_batch(engine, batch_id)
+
+
+async def remerge_batch(engine: AsyncEngine, settings: Settings, batch_id: str) -> StagedBatch:
+    """Explicit retry for a batch whose automatic merge (bulk_upload/
+    add_documents) failed and left merge_error set — re-runs and re-persists
+    pass 3 over the batch's current document set."""
+    await _batch_status_row(engine, batch_id)  # raises BatchNotFoundError if missing
+    await _run_and_persist_merge(engine, settings, batch_id)
     return await get_batch(engine, batch_id)
 
 
@@ -752,7 +845,7 @@ def _upsert_story_embedding_sync(settings: Settings, alumni_id: str, story: str)
                 "id": alumni_id,
                 "values": embeddings[0].values,
                 # the storage split, enforced: ONLY alumni_id in metadata.
-                # GPA/IELTS/budget live in Postgres alone (CLAUDE.md).
+                # GPA/IELTS/etc. live in Postgres alone (CLAUDE.md).
                 "metadata": {"alumni_id": alumni_id},
             }
         ]

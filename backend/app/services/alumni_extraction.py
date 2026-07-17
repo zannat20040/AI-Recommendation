@@ -1,17 +1,23 @@
 """Pass 2 of the alumni pipeline: LLM structured extraction from REDACTED text.
 
 The input to every function here is the pass-1 output (PII already stripped,
-deterministically). The LLM never sees a raw document. Extraction returns a
-flat profile matching alumni_profiles columns; None = not stated.
+deterministically). The LLM never sees a raw document. Extraction returns
+DocumentExtraction: the flat profile fields matching alumni_profiles columns
+(None = not stated), plus a document_type classification pass 3
+(app/services/alumni_merge.py) uses to weigh sources by authority when
+resolving disagreements across a batch's documents.
 """
 
 import io
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.services.llm import StructuredLLM
 from app.services.ocr import PdfOcr, is_near_empty
 from app.services.pdf_sections import extract_pdf_text
+
+DocumentType = Literal["certificate", "transcript", "sop", "cv", "recommendation_letter", "other"]
 
 MAX_EXTRACTION_CHARS = 60_000
 
@@ -72,11 +78,14 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_publications_count: int | None = Field(
         default=None, description="Number of academic publications mentioned"
     )
-    alumni_study_gap_years: int | None = Field(
-        default=None, description="Gap between the last education and the enrolment, in years"
-    )
-    alumni_tuition_budget_paid: int | None = Field(
-        default=None, description="Annual tuition actually paid, in GBP"
+    alumni_previous_degree_completion_year: int | None = Field(
+        default=None,
+        description=(
+            "The YEAR the previous degree (the SAME one alumni_previous_major/"
+            "alumni_previous_degree_level/alumni_cgpa describe) was completed or "
+            "awarded, if stated. Report ONLY the year, even if the document states "
+            "a full date — never infer a specific month or day that wasn't stated."
+        ),
     )
     alumni_got_scholarship: bool | None = Field(
         default=None, description="Whether any scholarship was awarded"
@@ -92,6 +101,30 @@ class ExtractedAlumniProfile(BaseModel):
     )
 
 
+class DocumentExtraction(ExtractedAlumniProfile):
+    """Pass-2 output for ONE document — the same flat value fields as
+    ExtractedAlumniProfile, plus a document_type classification the merge
+    step (pass 3) needs to weigh sources by authority. document_type is
+    deliberately NOT on ExtractedAlumniProfile itself: that class is also
+    reused for the MERGED/confirmed profile shape (ConfirmedProfile, the
+    alumni_profiles storage row), where "which document is this" is
+    meaningless — a merged profile describes one student's chosen facts,
+    not a single source document."""
+
+    document_type: DocumentType = Field(
+        description=(
+            "What kind of document this is, based on its actual content — never "
+            "guess from the filename. 'certificate' = a degree/award/completion "
+            "certificate. 'transcript' = an academic transcript or mark sheet "
+            "listing courses/grades. 'sop' = a statement of purpose / personal "
+            "statement essay. 'cv' = a resume/CV listing experience and education. "
+            "'recommendation_letter' = a reference/recommendation letter written by "
+            "a third party (professor, employer) on the applicant's behalf. "
+            "'other' = anything else (passport, permit, financial document, etc.)."
+        )
+    )
+
+
 EXTRACTION_SYSTEM_PROMPT = """\
 You extract a structured study-abroad profile from anonymized application
 documents (resume, SOP, transcripts). Personal identifiers were removed and
@@ -102,7 +135,11 @@ Rules:
   infer; leave a field null when it is not stated.
 - Amounts are annual figures in GBP; convert only when the documents state
   the currency explicitly.
-- Lists (preferred countries, visa rejections) are empty when not mentioned."""
+- Lists (preferred countries, visa rejections) are empty when not mentioned.
+- alumni_previous_degree_completion_year is the YEAR only — never infer a
+  month or day even if a full date is stated.
+- document_type is classified from the document's actual content and
+  structure, never guessed from the filename."""
 
 
 def extract_docx_text(data: bytes) -> str:
@@ -142,9 +179,9 @@ def extract_document_text(filename: str, data: bytes, pdf_ocr: PdfOcr | None) ->
     raise UnsupportedDocumentError(filename)
 
 
-async def extract_profile(llm: StructuredLLM, redacted_text: str) -> ExtractedAlumniProfile:
+async def extract_profile(llm: StructuredLLM, redacted_text: str) -> DocumentExtraction:
     return await llm.generate_structured(
         system=EXTRACTION_SYSTEM_PROMPT,
         user=f"Anonymized application documents:\n{redacted_text[:MAX_EXTRACTION_CHARS]}",
-        schema=ExtractedAlumniProfile,
+        schema=DocumentExtraction,
     )

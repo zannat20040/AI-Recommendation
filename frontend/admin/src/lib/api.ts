@@ -113,12 +113,11 @@ export const AlumniProfileSchema = z.object({
   alumni_previous_major: z.string().nullable(),
   alumni_previous_degree_level: z.string().nullable(),
   alumni_cgpa: z.number().nullable(),
+  alumni_previous_degree_completion_year: z.number().nullable(),
   alumni_ielts_score: z.number().nullable(),
   alumni_moi_accepted: z.boolean().nullable(),
   alumni_work_experience_years: z.number().nullable(),
   alumni_publications_count: z.number().nullable(),
-  alumni_study_gap_years: z.number().nullable(),
-  alumni_tuition_budget_paid: z.number().nullable(),
   alumni_got_scholarship: z.boolean().nullable(),
   alumni_scholarship_amount: z.number().nullable(),
   alumni_original_pref_countries: z.array(z.string()),
@@ -142,34 +141,14 @@ const DocumentRefSchema = z.object({
   original_filename: z.string(),
 });
 
-const ConflictOptionSchema = z.object({
-  value: z.unknown(),
+// One per merged_profile field, always present (not just conflicting ones):
+// which document(s) it came from, and whether same-authority-tier sources
+// genuinely disagreed (app/services/alumni_merge.py's FieldSource).
+export const FieldSourceSchema = z.object({
   sources: z.array(DocumentRefSchema),
+  conflicting: z.boolean(),
 });
-
-export const FieldConflictSchema = z.object({
-  field: z.string(),
-  blocking: z.boolean(),
-  chosen_value: z.unknown(),
-  options: z.array(ConflictOptionSchema),
-});
-export type FieldConflict = z.infer<typeof FieldConflictSchema>;
-
-const BundleCandidateSchema = z.object({
-  upload_id: z.string(),
-  original_filename: z.string(),
-  alumni_previous_major: z.string().nullable(),
-  alumni_previous_degree_level: z.string().nullable(),
-  alumni_cgpa: z.number().nullable(),
-  rank: z.number(),
-});
-
-export const BundleConflictSchema = z.object({
-  blocking: z.boolean(),
-  chosen: BundleCandidateSchema,
-  candidates: z.array(BundleCandidateSchema),
-});
-export type BundleConflict = z.infer<typeof BundleConflictSchema>;
+export type FieldSource = z.infer<typeof FieldSourceSchema>;
 
 export const OutcomeRequestSchema = z.object({
   master_university_id: z.string(),
@@ -182,8 +161,8 @@ export const StagedBatchSchema = z.object({
   batch_id: z.string(),
   documents: z.array(BatchDocumentStatusSchema),
   merged_profile: AlumniProfileSchema.partial().passthrough(),
-  field_conflicts: z.array(FieldConflictSchema),
-  bundle_conflict: BundleConflictSchema.nullable(),
+  field_sources: z.record(z.string(), FieldSourceSchema),
+  merge_error: z.string().nullable(),
   confirmed_profile: AlumniProfileSchema.partial().passthrough().nullable(),
   review_status: z.string(),
   alumni_id: z.string().nullable(),
@@ -402,6 +381,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(profile),
     }),
+  // Retry the pass-3 AI merge after it failed (merge_error set) — bulk
+  // upload/add-documents already run it automatically
+  alumniRemergeBatch: (batchId: string) =>
+    request(StagedBatchSchema, `/alumni/${batchId}/remerge`, { method: "POST" }),
   alumniOutcome: (batchId: string, outcome: OutcomePayload) =>
     request(StoredAlumniSchema, `/alumni/${batchId}/outcome`, {
       method: "POST",

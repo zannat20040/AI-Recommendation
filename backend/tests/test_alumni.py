@@ -32,9 +32,17 @@ from app.services.alumni import (
     list_pending,
     list_stored,
     map_outcome,
+    remerge_batch,
     save_review,
 )
-from app.services.alumni_extraction import ExtractedAlumniProfile
+from app.services.alumni_extraction import DocumentExtraction
+from app.services.alumni_merge import (
+    _AiMergeResult,
+    _BundleResult,
+    _SourcedBool,
+    _SourcedFloat,
+    _SourcedInt,
+)
 from app.services.llm import LLMRateLimitError
 
 _SETTINGS = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test")
@@ -140,30 +148,56 @@ def _new_engine(extra: dict[Any, _FakeResult] | None = None) -> _FakeEngine:
     return _FakeEngine(results)
 
 
+# the default canned pass-3 merge response for tests that don't care about
+# merge specifics -- every field empty/unsourced, never touches the LLM's
+# actual reasoning since _SELECT_DOCS_FOR_BATCH defaults to no rows anyway
+# (merge_documents() short-circuits before calling the LLM at all when
+# there are no successfully-extracted documents to merge).
+_DEFAULT_MERGE_RESULT = _AiMergeResult(
+    bundle=_BundleResult(),
+    alumni_ielts_score=_SourcedFloat(),
+    alumni_moi_accepted=_SourcedBool(),
+    alumni_work_experience_years=_SourcedInt(),
+    alumni_publications_count=_SourcedInt(),
+    alumni_got_scholarship=_SourcedBool(),
+    alumni_scholarship_amount=_SourcedInt(),
+)
+
+
 class _FakeLLM:
     """Dispatches on the requested schema; records every prompt it is given."""
 
     model = "fake-model"
 
-    def __init__(self, story: str = "The student, a Computer Science graduate, succeeded.") -> None:
+    def __init__(
+        self,
+        story: str = "The student, a Computer Science graduate, succeeded.",
+        merge_result: _AiMergeResult | None = None,
+    ) -> None:
         self.story = story
+        self.merge_result = merge_result or _DEFAULT_MERGE_RESULT
         self.calls: list[dict[str, Any]] = []
         self.extraction_raises: Exception | None = None
+        self.merge_raises: Exception | None = None
 
     async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
         self.calls.append({"system": system, "user": user, "schema": schema.__name__})
-        if schema is ExtractedAlumniProfile:
+        if schema is DocumentExtraction:
             if self.extraction_raises is not None:
                 raise self.extraction_raises
-            return ExtractedAlumniProfile(
+            return DocumentExtraction(
+                document_type="cv",
                 alumni_previous_major="Computer Science",
                 alumni_cgpa=3.6,
                 alumni_ielts_score=6.5,
                 alumni_work_experience_years=2,
-                alumni_tuition_budget_paid=13000,
             )
         if schema is GeneratedStory:
             return GeneratedStory(story=self.story)
+        if schema is _AiMergeResult:
+            if self.merge_raises is not None:
+                raise self.merge_raises
+            return self.merge_result
         raise AssertionError(f"unexpected schema {schema}")
 
 
@@ -176,7 +210,6 @@ CONFIRMED = ConfirmedProfile(
     alumni_cgpa=3.6,
     alumni_ielts_score=6.5,
     alumni_work_experience_years=2,
-    alumni_tuition_budget_paid=13000,
     alumni_visa_rejection_history=["Canada"],
 )
 
@@ -195,6 +228,8 @@ def _batch_row(
     alumni_id: str | None = None,
     filename_key_hash: str | None = None,
     has_late_append: bool = False,
+    ai_merged_profile: dict[str, Any] | None = None,
+    ai_merge_error: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         batch_id=batch_id,
@@ -203,6 +238,8 @@ def _batch_row(
         filename_key_hash=filename_key_hash,
         has_late_append=has_late_append,
         alumni_id=alumni_id,
+        ai_merged_profile=json.dumps(ai_merged_profile) if ai_merged_profile else None,
+        ai_merge_error=ai_merge_error,
         created_at=datetime(2026, 7, 17),
         reviewed_at=None,
         stored_at=None,
@@ -468,6 +505,169 @@ def test_bulk_upload_does_not_flag_a_consistent_filename_prefix(
     assert result.documents[1].filename_key_mismatch is False
 
 
+# ── pass 3: the AI merge runs once and is persisted, not recomputed on read ──
+
+
+def test_run_and_persist_merge_excludes_failed_extractions_from_the_ai_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _FakeLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(
+                rows=[
+                    _doc_row(
+                        upload_id="upl-1",
+                        filename="cv.pdf",
+                        profile={"document_type": "cv", "alumni_cgpa": 3.6},
+                        doc_index=0,
+                    ),
+                    _doc_row(
+                        upload_id="upl-2",
+                        filename="corrupt.pdf",
+                        error="could not extract text from PDF: corrupt file",
+                        doc_index=1,
+                    ),
+                ]
+            ),
+        }
+    )
+
+    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+
+    merge_call = next(c for c in llm.calls if c["schema"] == "_AiMergeResult")
+    assert "upl-1" in merge_call["user"]
+    assert "upl-2" not in merge_call["user"]  # the failed document was never sent
+
+
+def test_run_and_persist_merge_saves_the_merged_profile_on_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _FakeLLM(
+        merge_result=_AiMergeResult(
+            bundle=_BundleResult(alumni_cgpa=3.6, source_upload_ids=["upl-1"]),
+            alumni_ielts_score=_SourcedFloat(),
+            alumni_moi_accepted=_SourcedBool(),
+            alumni_work_experience_years=_SourcedInt(),
+            alumni_publications_count=_SourcedInt(),
+            alumni_got_scholarship=_SourcedBool(),
+            alumni_scholarship_amount=_SourcedInt(),
+        )
+    )
+    _patch_llm(monkeypatch, llm)
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(
+                rows=[
+                    _doc_row(
+                        upload_id="upl-1",
+                        filename="cv.pdf",
+                        profile={"document_type": "cv", "alumni_cgpa": 3.6},
+                        doc_index=0,
+                    )
+                ]
+            ),
+        }
+    )
+
+    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+
+    saved = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE)
+    saved_profile = json.loads(saved["ai_merged_profile"])
+    assert saved_profile["profile"]["alumni_cgpa"] == 3.6
+    assert not any(stmt is alumni._SAVE_MERGE_ERROR for stmt, _ in engine.log)
+
+
+def test_run_and_persist_merge_saves_an_error_when_the_llm_call_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _FakeLLM()
+    llm.merge_raises = LLMRateLimitError("gemini rate limited (429)")
+    _patch_llm(monkeypatch, llm)
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(
+                rows=[
+                    _doc_row(
+                        upload_id="upl-1",
+                        filename="cv.pdf",
+                        profile={"document_type": "cv", "alumni_cgpa": 3.6},
+                        doc_index=0,
+                    )
+                ]
+            ),
+        }
+    )
+
+    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+
+    error_call = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE_ERROR)
+    assert "429" in error_call["ai_merge_error"]
+    assert not any(stmt is alumni._SAVE_MERGE for stmt, _ in engine.log)
+
+
+def test_bulk_upload_persists_a_merge_error_without_failing_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient merge failure must not lose an otherwise-successful
+    bulk_upload — the batch and its staged documents still exist; only the
+    merge is retried later (remerge_batch). _run_and_persist_merge does its
+    own fresh SELECT of the batch's documents (matching the real DB, where
+    that read would see the row bulk_upload just inserted); the fake here
+    supplies that same successfully-extracted row directly so the merge's
+    LLM call actually fires and hits merge_raises."""
+    llm = _FakeLLM()
+    llm.merge_raises = LLMRateLimitError("gemini rate limited (429)")
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine(
+        {
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(
+                rows=[
+                    _doc_row(
+                        upload_id="upl-1",
+                        filename="resume.txt",
+                        profile={"document_type": "cv", "alumni_cgpa": 3.6},
+                        doc_index=0,
+                    )
+                ]
+            ),
+        }
+    )
+
+    result = asyncio.run(bulk_upload(engine, _SETTINGS, [("resume.txt", RESUME_TXT)]))  # type: ignore[arg-type]
+
+    assert result.batch_id is not None
+    assert result.documents[0].extraction_error is None  # extraction itself succeeded
+    error_call = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE_ERROR)
+    assert "429" in error_call["ai_merge_error"]
+
+
+def test_remerge_batch_reruns_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
+    llm = _FakeLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review", ai_merge_error="previous failure")]
+            ),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    result = asyncio.run(remerge_batch(engine, _SETTINGS, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert any(stmt is alumni._SAVE_MERGE for stmt, _ in engine.log)
+    assert result.batch_id == "bat-abc123"
+
+
+def test_remerge_batch_unknown_id_raises() -> None:
+    engine = _FakeEngine({alumni._SELECT_BATCH_STATUS: _FakeResult(rows=[])})
+
+    with pytest.raises(BatchNotFoundError):
+        asyncio.run(remerge_batch(engine, _SETTINGS, "bat-missing"))  # type: ignore[arg-type]
+
+
 # ── add_documents: late files at any review stage ──
 
 
@@ -601,14 +801,33 @@ def test_add_documents_raises_not_found_for_unknown_batch(
         asyncio.run(add_documents(engine, _SETTINGS, "bat-missing", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
 
-# ── reading batches: merge at read time, grouped correctly ──
+# ── reading batches: PERSISTED merge, grouped correctly ──
 
 
-def test_get_batch_excludes_failed_documents_from_merge_but_still_lists_them() -> None:
+def test_get_batch_lists_a_failed_document_and_reads_the_persisted_merge() -> None:
+    """get_batch() never recomputes the merge -- it just reads
+    ai_merged_profile off the batch row (persisted by bulk_upload/
+    add_documents) and separately lists every document, including ones
+    that failed extraction."""
     engine = _FakeEngine(
         {
             alumni._SELECT_BATCH_STATUS: _FakeResult(
-                rows=[_batch_row(review_status="pending_review")]
+                rows=[
+                    _batch_row(
+                        review_status="pending_review",
+                        ai_merged_profile={
+                            "profile": {"alumni_cgpa": 3.6, "alumni_previous_major": "CS"},
+                            "field_sources": {
+                                "alumni_cgpa": {
+                                    "sources": [
+                                        {"upload_id": "upl-1", "original_filename": "cv.pdf"}
+                                    ],
+                                    "conflicting": False,
+                                }
+                            },
+                        },
+                    )
+                ]
             ),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(
                 rows=[
@@ -634,7 +853,45 @@ def test_get_batch_excludes_failed_documents_from_merge_but_still_lists_them() -
     assert len(result.documents) == 2  # the failed document is still listed
     assert result.documents[1].extraction_error is not None
     assert result.documents[1].extracted_profile is None
-    assert result.merged_profile["alumni_cgpa"] == 3.6  # only the successful doc contributed
+    assert result.merged_profile["alumni_cgpa"] == 3.6
+    assert result.field_sources["alumni_cgpa"].sources[0].original_filename == "cv.pdf"
+
+
+def test_get_batch_with_no_merge_yet_returns_an_empty_profile_not_an_error() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review", ai_merged_profile=None)]
+            ),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    result = asyncio.run(get_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert result.merged_profile["alumni_cgpa"] is None
+    assert result.field_sources["alumni_cgpa"].sources == []
+    assert result.merge_error is None
+
+
+def test_get_batch_surfaces_a_persisted_merge_error() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[
+                    _batch_row(
+                        review_status="pending_review",
+                        ai_merge_error="gemini rate limited (429)",
+                    )
+                ]
+            ),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    result = asyncio.run(get_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert result.merge_error == "gemini rate limited (429)"
 
 
 def test_list_pending_groups_documents_by_batch() -> None:
@@ -1086,8 +1343,8 @@ def _fake_staged_batch(**overrides: Any) -> StagedBatch:
         batch_id="bat-abc123",
         documents=[],
         merged_profile={"alumni_cgpa": 3.6},
-        field_conflicts=[],
-        bundle_conflict=None,
+        field_sources={},
+        merge_error=None,
         confirmed_profile=None,
         review_status="pending_review",
         alumni_id=None,
@@ -1151,6 +1408,31 @@ def test_add_documents_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
             "/alumni/bat-missing/documents",
             files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
         )
+
+    assert response.status_code == 404
+
+
+def test_remerge_batch_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
+        return _fake_staged_batch(batch_id=batch_id)
+
+    monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
+
+    with TestClient(app) as client:
+        response = client.post("/alumni/bat-abc123/remerge")
+
+    assert response.status_code == 200
+    assert response.json()["batch_id"] == "bat-abc123"
+
+
+def test_remerge_batch_route_not_found_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
+        raise BatchNotFoundError(batch_id)
+
+    monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
+
+    with TestClient(app) as client:
+        response = client.post("/alumni/bat-missing/remerge")
 
     assert response.status_code == 404
 

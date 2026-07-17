@@ -136,10 +136,15 @@ CREATE TABLE university_metadata_staging (
 -- Alumni batches — one review per real student (Sprint 5 redesign).
 -- One POST /alumni/bulk-upload call = one batch: every file selected in that
 -- multi-select joins ONE batch_id here. alumni_staging holds the per-FILE
--- extraction; the pass-3 merge that produces ONE profile for the Review
--- Modal runs at READ time over every non-blocked, successfully-extracted
--- document in the batch (app/services/alumni_merge.py) — nothing merged is
--- persisted until a human confirms it into confirmed_profile below.
+-- extraction (pass 2, DocumentExtraction — flat field values plus a
+-- document_type classification); the pass-3 merge that produces ONE profile
+-- for the Review Modal (app/services/alumni_merge.py) is an AI call that
+-- weighs certificate/transcript documents as authoritative for the
+-- degree-fact bundle and sop/cv/recommendation_letter documents as
+-- supplementary. It runs ONCE, right after bulk_upload/add_documents
+-- finishes staging every file, and is PERSISTED here (ai_merged_profile) —
+-- reading a batch never re-runs it. Nothing merged is confirmed until a
+-- human reviews it into confirmed_profile below.
 -- A batch accepts more files via POST /alumni/{batch_id}/documents at ANY
 -- review_status, including 'stored': appending to an already-reviewed or
 -- stored batch resets review_status back to 'pending_review' WITHOUT
@@ -180,6 +185,16 @@ CREATE TABLE alumni_batches (
                                            -- only unlinked (this column set NULL), never cascaded
                                            -- — the application does that unlinking itself, in the
                                            -- same transaction as the profile delete.
+    ai_merged_profile   JSONB,            -- PERSISTED pass-3 result: chosen field values +
+                                           -- per-field source document(s) + a conflicting flag
+                                           -- for each (app/services/alumni_merge.py.MergedProfile).
+                                           -- NULL until the first successful merge.
+    ai_merge_error      TEXT,             -- non-NULL = the pass-3 AI call itself failed (rate
+                                           -- limit, provider error, missing LLM key) — the batch
+                                           -- still appears in review with this surfaced and
+                                           -- ai_merged_profile left as the last successful merge
+                                           -- (or NULL if it's never succeeded); retry via
+                                           -- POST /alumni/{batch_id}/remerge.
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     reviewed_at         TIMESTAMP,
     stored_at           TIMESTAMP
@@ -231,21 +246,25 @@ CREATE TABLE alumni_profiles (
     alumni_previous_major         VARCHAR(255) NOT NULL,
     alumni_previous_degree_level  VARCHAR(100) DEFAULT NULL,  -- free text as stated in the
                                                     -- documents (e.g. "Diploma",
-                                                    -- "Postgraduate Certificate", "MSc") — not
-                                                    -- a fixed vocabulary; ranked for the merge's
-                                                    -- "highest previous degree wins" rule against
-                                                    -- a small known-levels table in
-                                                    -- app/services/alumni_merge.py, with anything
-                                                    -- unrecognized falling back to
-                                                    -- informational-only (never auto-blocking).
+                                                    -- "Postgraduate Certificate", "MSc") — not a
+                                                    -- fixed vocabulary. Part of the degree-fact
+                                                    -- "bundle" (with alumni_previous_major,
+                                                    -- alumni_cgpa, alumni_previous_degree_
+                                                    -- completion_year below) the pass-3 AI merge
+                                                    -- (app/services/alumni_merge.py) always
+                                                    -- resolves TOGETHER from one winning document
+                                                    -- — never mixed across documents.
                                                     -- NOT the OUTCOME degree_level column above
     alumni_cgpa                   FLOAT NOT NULL,
+    alumni_previous_degree_completion_year INT DEFAULT NULL,  -- YEAR only (never a fabricated
+                                                    -- month/day) the SAME previous degree
+                                                    -- major/level/cgpa describe was completed, if
+                                                    -- stated — part of the same bundle as those
+                                                    -- three fields, see above
     alumni_ielts_score            FLOAT DEFAULT NULL,
     alumni_moi_accepted           BOOLEAN DEFAULT FALSE,
     alumni_work_experience_years  INT DEFAULT 0,
     alumni_publications_count     INT DEFAULT 0,
-    alumni_study_gap_years        INT DEFAULT 0,
-    alumni_tuition_budget_paid    INT NOT NULL,
     alumni_got_scholarship        BOOLEAN DEFAULT FALSE,
     alumni_scholarship_amount     INT DEFAULT 0,
     alumni_original_pref_countries TEXT[],
