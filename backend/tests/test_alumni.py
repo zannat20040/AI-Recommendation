@@ -74,9 +74,12 @@ RESUME_DOCX = _make_docx_bytes(_RESUME_LINES)
 
 
 class _FakeResult:
-    def __init__(self, rows: list[Any] | None = None, rowcount: int = 0) -> None:
+    def __init__(
+        self, rows: list[Any] | None = None, rowcount: int = 0, scalar: Any = None
+    ) -> None:
         self._rows = rows or []
         self.rowcount = rowcount
+        self._scalar = scalar
 
     def all(self) -> list[Any]:
         return self._rows
@@ -88,6 +91,9 @@ class _FakeResult:
         if not self._rows:
             raise AssertionError("_FakeResult.one() called with no configured rows")
         return self._rows[0]
+
+    def scalar_one(self) -> Any:
+        return self._scalar
 
 
 class _FakeEngine:
@@ -715,6 +721,131 @@ def test_save_review_stores_the_confirmed_profile() -> None:
     assert result.review_status == "reviewed"
 
 
+# ── discard_batch: hard delete for a batch never mapped to an outcome ──
+
+
+def test_discard_batch_deletes_a_never_stored_batch() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review")]
+            ),
+            alumni._COUNT_BATCH_DOCUMENTS: _FakeResult(scalar=3),
+            alumni._DISCARD_BATCH: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
+        }
+    )
+
+    result = asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert result.batch_id == "bat-abc123"
+    assert result.documents_deleted == 3
+    discard_params = next(p for stmt, p in engine.log if stmt is alumni._DISCARD_BATCH)
+    assert discard_params == {"batch_id": "bat-abc123"}
+    assert engine.committed == [True]
+
+
+def test_discard_batch_unknown_id_raises_without_deleting() -> None:
+    engine = _FakeEngine({alumni._SELECT_BATCH_STATUS: _FakeResult(rows=[])})
+
+    with pytest.raises(BatchNotFoundError):
+        asyncio.run(alumni.discard_batch(engine, "bat-missing"))  # type: ignore[arg-type]
+
+    assert engine.committed == []
+
+
+def test_discard_batch_blocked_when_stored() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="stored", alumni_id="alm-existing")]
+            ),
+        }
+    )
+
+    with pytest.raises(AlreadyStoredError, match="alm-existing"):
+        asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert engine.committed == []  # nothing was touched
+
+
+def test_discard_batch_blocked_when_reopened_after_being_stored() -> None:
+    """review_status is back to 'pending_review' (a late add_documents call
+    reopened it) but alumni_id is still set -- this batch WAS stored and
+    must stay blocked, not just batches currently review_status='stored'."""
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review", alumni_id="alm-existing")]
+            ),
+        }
+    )
+
+    with pytest.raises(AlreadyStoredError, match="alm-existing"):
+        asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert engine.committed == []
+
+
+class _RacingEngine:
+    """_SELECT_BATCH_STATUS returns a not-yet-stored row on its first call and
+    a now-stored row on its second -- simulating outcome() committing in the
+    window between discard_batch()'s initial read and its delete."""
+
+    def __init__(self) -> None:
+        self.status_calls = 0
+        self.log: list[tuple[Any, dict[str, Any] | None]] = []
+        self.committed: list[bool] = []
+
+    async def _execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
+        self.log.append((stmt, params))
+        if stmt is alumni._SELECT_BATCH_STATUS:
+            self.status_calls += 1
+            if self.status_calls == 1:
+                return _FakeResult(rows=[_batch_row(review_status="pending_review")])
+            return _FakeResult(
+                rows=[_batch_row(review_status="stored", alumni_id="alm-won-the-race")]
+            )
+        if stmt is alumni._COUNT_BATCH_DOCUMENTS:
+            return _FakeResult(scalar=1)
+        if stmt is alumni._DISCARD_BATCH:
+            return _FakeResult(rows=[])  # WHERE excluded the row: lost the race
+        return _FakeResult()
+
+    def _conn(self) -> Any:
+        engine = self
+
+        class _Conn:
+            async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
+                return await engine._execute(stmt, params)
+
+        return _Conn()
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield self._conn()
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        try:
+            yield self._conn()
+        except BaseException:
+            self.committed.append(False)
+            raise
+        self.committed.append(True)
+
+
+def test_discard_batch_loses_the_outcome_race_raises_already_stored() -> None:
+    """The initial read shows alumni_id NULL, but outcome() commits and mints
+    alumni_id before the delete's WHERE clause evaluates -- the atomic
+    'alumni_id IS NULL' guard on _DISCARD_BATCH excludes the row (no
+    RETURNING row), and a fresh read surfaces the real conflict instead of
+    silently deleting a batch that just became a stored profile."""
+    engine = _RacingEngine()
+
+    with pytest.raises(AlreadyStoredError, match="alm-won-the-race"):
+        asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+
 # ── outcome: story from the confirmed profile, storage split, amend-in-place ──
 
 
@@ -1142,3 +1273,48 @@ def test_delete_alumni_profile_route_not_configured_returns_503(
         response = client.delete("/alumni/alm-xyz")
 
     assert response.status_code == 503
+
+
+# ── Discard batch route — hard delete for a batch never mapped to an outcome ──
+
+
+def test_discard_batch_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.alumni import DiscardedBatch
+
+    async def fake_discard(engine: object, batch_id: str) -> DiscardedBatch:
+        return DiscardedBatch(batch_id=batch_id, documents_deleted=3)
+
+    monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/batch/bat-abc123")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["batch_id"] == "bat-abc123"
+    assert body["documents_deleted"] == 3
+
+
+def test_discard_batch_route_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discard(engine: object, batch_id: str) -> Any:
+        raise BatchNotFoundError(batch_id)
+
+    monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/batch/bat-missing")
+
+    assert response.status_code == 404
+
+
+def test_discard_batch_route_already_stored_returns_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_discard(engine: object, batch_id: str) -> Any:
+        raise AlreadyStoredError(batch_id, "alm-existing")
+
+    monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/batch/bat-abc123")
+
+    assert response.status_code == 409
+    assert "alm-existing" in response.json()["detail"]

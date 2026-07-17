@@ -13,6 +13,7 @@ from app.services.alumni import (
     BatchNotFoundError,
     BulkUploadResult,
     ConfirmedProfile,
+    DiscardedBatch,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
@@ -58,6 +59,20 @@ async def get_batch(request: Request, batch_id: str) -> StagedBatch:
         return await alumni_service.get_batch(request.app.state.clients.engine, batch_id)
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.delete("/batch/{batch_id}", response_model=DiscardedBatch)
+async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
+    """Discard a batch that hasn't been mapped to an outcome yet — a hard
+    delete (alumni_staging rows cascade automatically), never the flag-first
+    pattern used elsewhere. Blocked with 409 for a batch that's already
+    stored (or was ever stored, even if since reopened for a late append)."""
+    try:
+        return await alumni_service.discard_batch(request.app.state.clients.engine, batch_id)
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except AlreadyStoredError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
 @router.post(

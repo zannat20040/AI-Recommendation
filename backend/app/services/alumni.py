@@ -151,6 +151,11 @@ class BulkUploadResult(BaseModel):
     documents: list[BatchDocumentStatus]
 
 
+class DiscardedBatch(BaseModel):
+    batch_id: str
+    documents_deleted: int
+
+
 class StoredAlumni(BaseModel):
     alumni_id: str
     batch_id: str
@@ -194,6 +199,19 @@ _SELECT_PENDING_BATCHES = text("""
     FROM alumni_batches
     WHERE review_status <> 'stored'
     ORDER BY created_at, batch_id
+    """)
+
+_COUNT_BATCH_DOCUMENTS = text("""
+    SELECT COUNT(*) FROM alumni_staging WHERE batch_id = :batch_id
+    """)
+
+# the alumni_id IS NULL guard is the real safety net, not just the earlier
+# read in discard_batch() -- it also covers the race where outcome() mints
+# alumni_id and commits between that read and this delete. alumni_staging
+# rows cascade-delete automatically (ON DELETE CASCADE on batch_id).
+_DISCARD_BATCH = text("""
+    DELETE FROM alumni_batches WHERE batch_id = :batch_id AND alumni_id IS NULL
+    RETURNING batch_id
     """)
 
 _SELECT_STORED_BATCHES = text("""
@@ -634,6 +652,35 @@ async def get_batch(engine: AsyncEngine, batch_id: str) -> StagedBatch:
     async with engine.connect() as conn:
         doc_rows = (await conn.execute(_SELECT_DOCS_FOR_BATCH, {"batch_id": batch_id})).all()
     return await _build_staged_batch(engine, batch_row, doc_rows)
+
+
+async def discard_batch(engine: AsyncEngine, batch_id: str) -> DiscardedBatch:
+    """Hard-delete a batch that has never been mapped to an outcome — the
+    only path alumni_id gets set (and the only moment a Pinecone vector
+    could ever come to exist for this batch) is map_outcome() minting it
+    and upserting the story embedding. An eligible batch has alumni_id
+    NULL, so there is categorically no vector id to check for — the real
+    safety net is the atomic 'alumni_id IS NULL' guard on _DISCARD_BATCH
+    itself, which also catches the race where outcome() commits between
+    the read below and the delete. Blocked (AlreadyStoredError) for any
+    batch that has ever been stored, even if a later add_documents call
+    reopened it back to review_status='pending_review' without clearing
+    alumni_id (see docs/schema.sql's alumni_batches comment).
+    alumni_staging rows cascade-delete automatically."""
+    row = await _batch_status_row(engine, batch_id)
+    if row.alumni_id is not None:
+        raise AlreadyStoredError(batch_id, row.alumni_id)
+
+    async with engine.begin() as conn:
+        doc_count = (
+            await conn.execute(_COUNT_BATCH_DOCUMENTS, {"batch_id": batch_id})
+        ).scalar_one()
+        deleted = (await conn.execute(_DISCARD_BATCH, {"batch_id": batch_id})).first()
+    if deleted is None:
+        fresh = await _batch_status_row(engine, batch_id)
+        raise AlreadyStoredError(batch_id, fresh.alumni_id or "unknown")
+
+    return DiscardedBatch(batch_id=batch_id, documents_deleted=doc_count)
 
 
 async def save_review(engine: AsyncEngine, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:

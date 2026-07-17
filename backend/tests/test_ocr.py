@@ -71,7 +71,9 @@ def test_extract_text_reports_a_clear_error_for_a_missing_binary() -> None:
         ocr.extract_text(data)
 
 
-@pytest.mark.skipif(not TESSERACT_INSTALLED, reason="tesseract binary not installed on this machine")
+@pytest.mark.skipif(
+    not TESSERACT_INSTALLED, reason="tesseract binary not installed on this machine"
+)
 def test_extract_text_runs_real_tesseract_on_a_rendered_page() -> None:
     """No mocking -- renders real text to an image (mirroring a scanned
     document with no text layer) and runs it through the actual tesseract

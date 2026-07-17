@@ -199,6 +199,12 @@ export const BulkUploadResultSchema = z.object({
 });
 export type BulkUploadResult = z.infer<typeof BulkUploadResultSchema>;
 
+export const DiscardedBatchSchema = z.object({
+  batch_id: z.string(),
+  documents_deleted: z.number(),
+});
+export type DiscardedBatch = z.infer<typeof DiscardedBatchSchema>;
+
 export const StoredAlumniSchema = z.object({
   alumni_id: z.string(),
   batch_id: z.string(),
@@ -400,5 +406,10 @@ export const api = {
     request(StoredAlumniSchema, `/alumni/${batchId}/outcome`, {
       method: "POST",
       body: JSON.stringify(outcome),
+    }),
+  // Discard — hard delete of a batch never mapped to an outcome
+  alumniDiscardBatch: (batchId: string) =>
+    request(DiscardedBatchSchema, `/alumni/batch/${batchId}`, {
+      method: "DELETE",
     }),
 };

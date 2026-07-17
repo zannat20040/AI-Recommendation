@@ -87,6 +87,28 @@ export default function AlumniPage() {
     }
   }
 
+  async function discardBatch(batch: StagedBatch) {
+    if (
+      !window.confirm(
+        `Discard batch ${batch.batch_id}? This permanently deletes ${batch.documents.length} ` +
+          "document(s) and cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.alumniDiscardBatch(batch.batch_id);
+      setMessage(
+        `Batch ${result.batch_id} discarded (${result.documents_deleted} document(s) removed).`,
+      );
+      await refresh();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl font-semibold text-primary">Alumni pipeline</h1>
@@ -151,6 +173,7 @@ export default function AlumniPage() {
             batches={pending}
             onReview={(batch) => setReviewing(batch)}
             onAddDocuments={addDocuments}
+            onDiscard={discardBatch}
             showActionButton
           />
         )}
@@ -172,6 +195,7 @@ export default function AlumniPage() {
             batches={recentlyStored}
             onReview={() => {}}
             onAddDocuments={addDocuments}
+            onDiscard={() => {}}
             showActionButton={false}
           />
         )}
@@ -197,11 +221,13 @@ function BatchTable({
   batches,
   onReview,
   onAddDocuments,
+  onDiscard,
   showActionButton,
 }: {
   batches: StagedBatch[];
   onReview: (batch: StagedBatch) => void;
   onAddDocuments: (batch: StagedBatch, fileList: FileList | null) => void;
+  onDiscard: (batch: StagedBatch) => void;
   showActionButton: boolean;
 }) {
   return (
@@ -265,6 +291,15 @@ function BatchTable({
                       className="rounded-badge border border-line px-2 py-1 text-xs font-medium hover:bg-surface-subtle"
                     >
                       {batch.review_status === "reviewed" ? "Map outcome" : "Review"}
+                    </button>
+                  )}
+                  {showActionButton && !batch.alumni_id && (
+                    <button
+                      type="button"
+                      onClick={() => onDiscard(batch)}
+                      className="rounded-badge border border-status-red-line px-2 py-1 text-xs font-medium text-status-red hover:bg-status-red-bg"
+                    >
+                      Discard
                     </button>
                   )}
                   <input
