@@ -131,7 +131,7 @@ def test_bundle_picks_the_highest_ranked_degree_level_document() -> None:
     assert result.bundle_conflict.blocking is False
 
 
-def test_bundle_tie_at_the_same_rank_withholds_all_three_fields() -> None:
+def test_bundle_tie_with_genuinely_different_cgpa_blocks() -> None:
     result = merge_documents(
         [
             _doc(
@@ -157,6 +157,88 @@ def test_bundle_tie_at_the_same_rank_withholds_all_three_fields() -> None:
     assert result.bundle_conflict is not None
     assert result.bundle_conflict.blocking is True
     assert len(result.bundle_conflict.candidates) == 2
+
+
+def test_bundle_tie_with_genuinely_different_major_blocks() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "cv.pdf",
+                alumni_previous_major="Computer Science",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=3.5,
+            ),
+            _doc(
+                "upl-2",
+                "certificate.pdf",
+                alumni_previous_major="Electrical Engineering",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=3.5,
+            ),
+        ]
+    )
+
+    assert result.bundle_conflict is not None
+    assert result.bundle_conflict.blocking is True
+
+
+def test_bundle_tie_with_identical_major_and_no_cgpa_in_either_does_not_block() -> None:
+    """A CV and an SOP both stating the exact same bachelors degree, with
+    neither stating a CGPA, is agreement, not disagreement -- a real case
+    caught from actual production data (two docs: 'Software Engineering',
+    'bachelors', both CGPA null)."""
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "cv.docx",
+                alumni_previous_major="Software Engineering",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=None,
+            ),
+            _doc(
+                "upl-2",
+                "sop.docx",
+                alumni_previous_major="Software Engineering",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=None,
+            ),
+        ]
+    )
+
+    assert result.bundle_conflict is not None
+    assert result.bundle_conflict.blocking is False
+    assert result.profile.alumni_previous_major == "Software Engineering"
+    assert result.profile.alumni_previous_degree_level == "bachelors"
+    assert result.profile.alumni_cgpa is None  # neither document stated one -- not a conflict
+
+
+def test_bundle_tie_with_same_major_where_only_one_states_cgpa_combines() -> None:
+    """A field only one tied document stated isn't a disagreement -- combine
+    instead of discarding the value the other document already agrees with."""
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "cv.docx",
+                alumni_previous_major="Software Engineering",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=None,
+            ),
+            _doc(
+                "upl-2",
+                "transcript.docx",
+                alumni_previous_major="Software Engineering",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=3.4,
+            ),
+        ]
+    )
+
+    assert result.bundle_conflict is not None
+    assert result.bundle_conflict.blocking is False
+    assert result.profile.alumni_cgpa == 3.4
 
 
 def test_bundle_falls_back_to_first_non_null_major_when_no_level_stated() -> None:

@@ -445,10 +445,10 @@ function ReviewModal({
                     <ul className="ml-4 list-disc">
                       {batch.bundle_conflict.candidates.map((c) => (
                         <li key={c.upload_id}>
-                          <span className="font-mono">{c.original_filename}</span>:{" "}
-                          {c.alumni_previous_major ?? "—"}
-                          {c.alumni_previous_degree_level ? ` (${c.alumni_previous_degree_level})` : ""}
-                          {c.alumni_cgpa !== null ? `, CGPA ${c.alumni_cgpa}` : ""}
+                          <span className="font-mono">{c.original_filename}</span>: major=
+                          {c.alumni_previous_major ?? "not stated"}, level=
+                          {c.alumni_previous_degree_level ?? "not stated"}, CGPA=
+                          {c.alumni_cgpa !== null ? c.alumni_cgpa : "not stated"}
                           {!batch.bundle_conflict!.blocking &&
                             c.upload_id === batch.bundle_conflict!.chosen.upload_id && (
                               <strong> — used</strong>

@@ -24,6 +24,13 @@ table (_KNOWN_LEVEL_RANK); anything not in that table is treated as
 unrankable, exactly like no level being stated at all: it never wins the
 ranking and never forces a blocking tie by itself, but it's always still
 visible in BundleConflict.candidates for staff to read and decide manually.
+
+A tie at the top rank is not automatically a conflict: two documents both
+stating "Software Engineering, bachelors" with no CGPA in either is
+agreement, not disagreement (a real case caught from production data). The
+tied candidates only block when they state DIFFERENT non-null values for
+major or CGPA; otherwise they're combined (first non-null per field, in
+document order) instead of discarding data every source already agrees on.
 """
 
 from typing import Any
@@ -218,16 +225,50 @@ def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
         top_rank = max(c.rank for c in ranked)
         top_ranked = [c for c in ranked if c.rank == top_rank]
         if len(top_ranked) > 1:
-            withheld = BundleCandidate(
-                upload_id="",
-                original_filename="",
-                alumni_previous_major=None,
-                alumni_previous_degree_level=None,
-                alumni_cgpa=None,
+            # a tie at the same rank is NOT automatically a conflict -- e.g.
+            # a CV and an SOP both mentioning "Software Engineering,
+            # bachelors" with no CGPA in either is agreement, not
+            # disagreement. Only block when the tied documents actually
+            # state DIFFERENT non-null values for major or CGPA; a field
+            # only one of them stated isn't a disagreement, it's just less
+            # detail, so combine (first non-null per field, document order)
+            # instead of discarding what staff can otherwise see agrees.
+            distinct_majors = {
+                c.alumni_previous_major for c in top_ranked if c.alumni_previous_major is not None
+            }
+            distinct_cgpas = {c.alumni_cgpa for c in top_ranked if c.alumni_cgpa is not None}
+            if len(distinct_majors) > 1 or len(distinct_cgpas) > 1:
+                withheld = BundleCandidate(
+                    upload_id="",
+                    original_filename="",
+                    alumni_previous_major=None,
+                    alumni_previous_degree_level=None,
+                    alumni_cgpa=None,
+                    rank=top_rank,
+                )
+                return BundleConflict(blocking=True, chosen=withheld, candidates=candidates)
+            chosen = BundleCandidate(
+                upload_id=top_ranked[0].upload_id,
+                original_filename=top_ranked[0].original_filename,
+                alumni_previous_major=next(
+                    (c.alumni_previous_major for c in top_ranked if c.alumni_previous_major),
+                    None,
+                ),
+                alumni_previous_degree_level=next(
+                    (
+                        c.alumni_previous_degree_level
+                        for c in top_ranked
+                        if c.alumni_previous_degree_level
+                    ),
+                    None,
+                ),
+                alumni_cgpa=next(
+                    (c.alumni_cgpa for c in top_ranked if c.alumni_cgpa is not None), None
+                ),
                 rank=top_rank,
             )
-            return BundleConflict(blocking=True, chosen=withheld, candidates=candidates)
-        chosen = top_ranked[0]
+        else:
+            chosen = top_ranked[0]
     else:
         # no document has a recognizable level -- fall back to the first
         # non-null major, informational only, never blocking.
