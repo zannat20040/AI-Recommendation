@@ -1,6 +1,12 @@
 """Pass-1 PII stripping — the hard requirement: no name/email/phone survives."""
 
-from app.services.pii import extract_email_key, redact_filename, redact_pii, scan_pii
+from app.services.pii import (
+    detect_names,
+    extract_email_key,
+    redact_filename,
+    redact_pii,
+    scan_pii,
+)
 
 RESUME = """Rahim Uddin Chowdhury
 Email: rahim.chowdhury93@gmail.com
@@ -214,3 +220,66 @@ def test_no_space_variant_for_a_three_token_name() -> None:
 
     assert "RahimUddinChowdhury" not in result.text
     assert "UddinChowdhury" not in result.text
+
+
+# ── detect_names(): pure detection, for batch-wide name sharing ──
+
+
+def test_detect_names_finds_the_header_name() -> None:
+    assert detect_names("Shab Noor\n\nComputer Science graduate.\n") == ["Shab Noor"]
+
+
+def test_detect_names_finds_relation_pair_and_signature_together() -> None:
+    doc = """Shab Noor D/O Abdul Karim
+
+Sincerely,
+Dr. Jonathan Reyes
+"""
+    names = detect_names(doc)
+
+    assert "Shab Noor" in names
+    assert "Abdul Karim" in names
+    assert "Jonathan Reyes" in names
+
+
+def test_detect_names_is_empty_for_a_document_with_no_anchored_name() -> None:
+    doc = "To Whom It May Concern,\n\nI am writing to recommend the applicant.\n"
+
+    assert detect_names(doc) == []
+
+
+# ── redact_pii(extra_names=...): batch-wide sharing catches an unanchored
+# mention of a name that's only anchored in a SIBLING document ──
+
+
+def test_extra_names_redacts_a_name_this_document_never_anchors_on_its_own() -> None:
+    """The exact real-world gap: a recommendation letter opens 'To Whom It
+    May Concern,' (no header name of its own) and mentions the applicant by
+    name mid-paragraph -- local detect_names() finds nothing, but the name
+    is anchored in a SIBLING document (the CV) in the same batch."""
+    letter = """To Whom It May Concern,
+
+I am writing to recommend Shab Noor for admission to your graduate program.
+I have supervised Shab Noor for two years.
+
+Sincerely,
+Dr. Jonathan Reyes
+"""
+    assert detect_names(letter) == ["Jonathan Reyes"]  # nothing anchors "Shab Noor" here
+
+    result = redact_pii(letter, extra_names=["Shab Noor"])
+
+    assert "Shab Noor" not in result.text
+    assert "recommend [NAME] for admission" in result.text
+    assert "supervised [NAME] for two years" in result.text
+    assert "Jonathan Reyes" not in result.text  # local detection still applies too
+
+
+def test_extra_names_does_not_duplicate_redaction_counts_for_a_name_also_found_locally() -> None:
+    doc = "Shab Noor\n\nShab Noor graduated with distinction.\n"
+
+    without_extra = redact_pii(doc)
+    with_extra = redact_pii(doc, extra_names=["Shab Noor"])
+
+    assert without_extra.text == with_extra.text
+    assert without_extra.redactions == with_extra.redactions

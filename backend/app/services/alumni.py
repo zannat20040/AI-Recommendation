@@ -53,7 +53,14 @@ from app.services.alumni_merge import (
     merge_documents,
 )
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
-from app.services.pii import extract_email_key, redact_filename, redact_pii, scan_pii
+from app.services.pii import (
+    dedupe_names,
+    detect_names,
+    extract_email_key,
+    redact_filename,
+    redact_pii,
+    scan_pii,
+)
 
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 
@@ -400,40 +407,80 @@ async def _stage_documents(
     start_index: int,
     filename_key_hash: str | None,
 ) -> tuple[list[BatchDocumentStatus], str | None]:
-    """Pass 1 + pass 2 per file. EVERY outcome — oversized, unsupported type,
-    text-extraction failure, LLM failure, or success — produces exactly one
-    row; nothing is silently dropped. Returns the staged documents and the
-    batch's filename_key_hash after this call (established by the first file
-    with a detectable email in its filename, if any)."""
+    """Three stages for this call's files. EVERY outcome — oversized,
+    unsupported type, text-extraction failure, LLM failure, or success —
+    produces exactly one row; nothing is silently dropped. Returns the
+    staged documents and the batch's filename_key_hash after this call
+    (established by the first file with a detectable email in its
+    filename, if any).
+
+    Stage 1 extracts raw text for every file in this call, without
+    redacting any of them yet. Stage 2 collects every name detect_names()
+    finds ANYWHERE across those files into one shared list — this is what
+    catches a name that's anchored (header/signature/D-O pattern) in one
+    document but only appears unanchored, mid-paragraph, in a sibling
+    document (a recommendation letter that opens "To Whom It May Concern,"
+    and never states the applicant's name as its own header, while the CV
+    in the same call does). Stage 3 — PASS 1 of the pipeline proper — then
+    redacts each document against its own signals PLUS that shared list,
+    before PASS 2's LLM call sees anything. Raw text for every file is held
+    in memory only until stage 3 finishes; nothing raw is ever persisted.
+
+    Scope note: sharing is limited to files processed together in this ONE
+    call. A name first established by a document added in a LATER
+    add_documents() call is not retroactively applied to documents already
+    redacted and stored in an earlier call — their raw text no longer
+    exists to re-redact, and persisting the shared name list itself across
+    calls would mean storing raw PII in a new column, which defeats the
+    point of this module."""
+    # ── stage 1: extract raw text for every file; nothing redacted yet ──
+    raw_texts: list[str | None] = []
+    text_extraction_errors: list[str | None] = []
+    for filename, data in files:
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raw_texts.append(None)
+            text_extraction_errors.append(
+                f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}"
+            )
+            continue
+        try:
+            raw_texts.append(await asyncio.to_thread(extract_document_text, filename, data))
+            text_extraction_errors.append(None)
+        except Exception as exc:
+            raw_texts.append(None)
+            text_extraction_errors.append(str(exc))
+
+    # ── stage 2: every name detectable ANYWHERE in this call's files,
+    # collected BEFORE redacting any single one of them ──
+    shared_names = dedupe_names(
+        [name for raw_text in raw_texts if raw_text is not None for name in detect_names(raw_text)]
+    )
+
+    # ── stage 3: redact each document against its own signals + the shared
+    # list, then PASS 2 structured extraction, then insert its row ──
     llm = get_structured_llm(settings)
     documents: list[BatchDocumentStatus] = []
-    for offset, (filename, data) in enumerate(files):
+    for offset, ((filename, _data), raw_text, text_error) in enumerate(
+        zip(files, raw_texts, text_extraction_errors, strict=True)
+    ):
         upload_id = f"upl-{uuid4().hex[:12]}"
         redacted_text: str | None = None
         pii_redactions = 0
         extracted: ExtractedAlumniProfile | None = None
-        extraction_error: str | None = None
+        extraction_error = text_error
 
-        if len(data) > MAX_DOCUMENT_BYTES:
-            extraction_error = f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}"
-        else:
+        if raw_text is not None:
+            # PASS 1 — deterministic PII strip, before the LLM sees anything.
+            # Only the redacted text survives past this line.
+            redaction = redact_pii(raw_text, extra_names=shared_names)
+            redacted_text, pii_redactions = redaction.text, redaction.redactions
+            # PASS 2 — structured extraction over the redacted text. A
+            # failure is recorded on the row; review can proceed from a
+            # blank/partial merge.
             try:
-                raw_text = await asyncio.to_thread(extract_document_text, filename, data)
-            except Exception as exc:
+                extracted = await extract_profile(llm, redacted_text)
+            except LLMRateLimitError as exc:
                 extraction_error = str(exc)
-            else:
-                # PASS 1 — deterministic PII strip, before the LLM sees anything.
-                # Only the redacted text survives past this line.
-                redaction = redact_pii(raw_text)
-                del raw_text
-                redacted_text, pii_redactions = redaction.text, redaction.redactions
-                # PASS 2 — structured extraction over the redacted text. A
-                # failure is recorded on the row; review can proceed from a
-                # blank/partial merge.
-                try:
-                    extracted = await extract_profile(llm, redacted_text)
-                except LLMRateLimitError as exc:
-                    extraction_error = str(exc)
 
         key = extract_email_key(filename)
         mismatch = False
@@ -472,6 +519,7 @@ async def _stage_documents(
                 created_at=row.created_at,
             )
         )
+    del raw_texts  # raw text is never persisted -- drop it once every document is redacted
     return documents, filename_key_hash
 
 

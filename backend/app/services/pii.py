@@ -30,6 +30,19 @@ chars), adjacent-pair concatenation, and full concatenation — this is the
 NER-lite step; a spaCy NER pass can be added behind the same function
 without changing callers.
 
+Detection is deliberately split from redaction (detect_names() vs.
+redact_pii()) so a CALLER can share names across an entire batch: a
+document's header/signature/D-O signals only ever look at that ONE
+document's text, but a name is often anchored in one document (a CV's
+header) and only appears unanchored, mid-paragraph, in a sibling document
+in the same batch (a recommendation letter that opens "To Whom It May
+Concern," and never states the applicant's name as its own header).
+Callers processing a batch should call detect_names() on every document
+FIRST, before redacting any single one, then pass the combined list as
+redact_pii(text, extra_names=...) for each document — see
+app/services/alumni.py's _stage_documents() for the batch-wide orchestration
+this module has no visibility into on its own.
+
 scan_pii() is the exit guard: it re-checks any text that is about to be
 stored (confirmed profile fields, the generated success story) and callers
 must refuse to store on a hit.
@@ -155,7 +168,7 @@ def _detect_signature_name(text: str) -> str | None:
     return None
 
 
-def _dedupe_names(names: list[str]) -> list[str]:
+def dedupe_names(names: list[str]) -> list[str]:
     seen: set[str] = set()
     unique: list[str] = []
     for name in names:
@@ -166,7 +179,33 @@ def _dedupe_names(names: list[str]) -> list[str]:
     return unique
 
 
-def redact_pii(text: str) -> RedactionResult:
+def detect_names(text: str) -> list[str]:
+    """Every name detectable in THIS ONE document via header/relation-pair/
+    signature-block signals — no mutation, just detection.
+
+    Used both by redact_pii() itself (to catch a document's OWN names) and
+    by callers doing BATCH-WIDE name-sharing: collect this from every
+    document in a batch BEFORE redacting any single one of them, so a name
+    that's only anchored (header/signature/D-O pattern) in one document
+    still gets redacted in a sibling document where it appears unanchored,
+    mid-paragraph (e.g. a recommendation letter that never states the
+    applicant's name as its own header, but the CV in the same batch does)."""
+    names: list[str] = []
+    header_name = _detect_header_name(text)
+    if header_name:
+        names.append(header_name)
+    names.extend(_detect_relation_names(text))
+    signature_name = _detect_signature_name(text)
+    if signature_name:
+        names.append(signature_name)
+    return names
+
+
+def redact_pii(text: str, extra_names: list[str] | None = None) -> RedactionResult:
+    """extra_names: names detected elsewhere (e.g. a batch-wide shared list
+    built by calling detect_names() on every document in a batch before
+    redacting any of them) — scrubbed here in addition to whatever this
+    document's own signals detect locally."""
     count = 0
 
     def counted(pattern: re.Pattern[str], replacement: str, value: str) -> str:
@@ -200,18 +239,11 @@ def redact_pii(text: str) -> RedactionResult:
         return value
 
     # ── detection phase: find every name BEFORE any pass mangles the text ──
-    names_to_scrub: list[str] = []
-    header_name = _detect_header_name(text)
-    if header_name:
-        names_to_scrub.append(header_name)
-    names_to_scrub.extend(_detect_relation_names(text))
-    signature_name = _detect_signature_name(text)
-    if signature_name:
-        names_to_scrub.append(signature_name)
+    names_to_scrub = detect_names(text) + list(extra_names or [])
 
     # ── mutation phase: labeled lines first (their values may hold names/
     # addresses no generic pattern would catch), then the generic patterns,
-    # then every detected name ──
+    # then every detected name (local + batch-shared) ──
     def redact_label(match: re.Match[str]) -> str:
         nonlocal count
         count += 1
@@ -223,7 +255,7 @@ def redact_pii(text: str) -> RedactionResult:
     text = counted(_PERSONAL_URL, REDACTED_URL, text)
     text = counted(_PHONE, REDACTED_PHONE, text)
 
-    for name in _dedupe_names(names_to_scrub):
+    for name in dedupe_names(names_to_scrub):
         text = scrub_name(name, text)
 
     return RedactionResult(text=text, redactions=count)

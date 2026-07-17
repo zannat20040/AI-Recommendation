@@ -374,6 +374,44 @@ def test_bulk_upload_mints_one_batch_id_for_the_whole_call(
     assert len(result.documents) == 3
 
 
+def test_bulk_upload_shares_names_across_documents_in_the_same_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cross-document name-leak: a recommendation letter opens 'To Whom
+    It May Concern,' and never states the applicant's name as its own
+    header, so redact_pii() on that ONE document alone finds nothing to
+    anchor on. Uploaded together with the CV in the same bulk_upload call,
+    the batch-wide shared-name pass must still catch it in the letter."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+
+    cv = b"Shab Noor\n\nComputer Science graduate, CGPA 3.60/4.00.\n"
+    recommendation_letter = (
+        b"To Whom It May Concern,\n\n"
+        b"I am writing to recommend Shab Noor for admission to your graduate program.\n"
+        b"I have supervised Shab Noor for two years.\n"
+    )
+
+    asyncio.run(
+        bulk_upload(
+            engine,  # type: ignore[arg-type]
+            _SETTINGS,
+            [("cv.txt", cv), ("recommendation.txt", recommendation_letter)],
+        )
+    )
+
+    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    cv_text = inserts[0]["redacted_text"]
+    letter_text = inserts[1]["redacted_text"]
+
+    assert "Shab Noor" not in cv_text
+    # the letter has no header/signature/D-O signal of its own to anchor on --
+    # only the batch-wide shared list (from the CV) can catch this
+    assert "Shab Noor" not in letter_text
+    assert "recommend [NAME] for admission" in letter_text
+    assert "supervised [NAME] for two years" in letter_text
+
+
 def test_bulk_upload_flags_filename_mismatch_within_the_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
