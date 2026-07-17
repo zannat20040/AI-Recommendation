@@ -188,6 +188,7 @@ export const StagedBatchSchema = z.object({
   review_status: z.string(),
   alumni_id: z.string().nullable(),
   existing_outcome: OutcomeRequestSchema.nullable(),
+  has_late_append: z.boolean(),
   created_at: z.string(),
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;

@@ -421,6 +421,13 @@ function ReviewModal({
             </span>
           )}
         </p>
+        {batch.has_late_append && (
+          <div className="mb-3 rounded-card border border-status-amber-line bg-status-amber-bg px-3 py-2 text-sm text-status-amber">
+            These new documents could not be cross-checked against earlier documents in this
+            batch for name redaction — please double-check the newly added document(s) before
+            confirming.
+          </div>
+        )}
         {error && (
           <div className="mb-3 rounded-card border border-status-red-line bg-status-red-bg px-3 py-2 text-sm text-status-red">
             {error}

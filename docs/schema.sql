@@ -157,6 +157,19 @@ CREATE TABLE alumni_batches (
                                            -- prefix in this batch — a consistency fingerprint
                                            -- only, never the raw email; see alumni_staging
                                            -- .filename_key_mismatch below
+    has_late_append      BOOLEAN NOT NULL DEFAULT FALSE,
+                                           -- TRUE once ANY POST .../documents call has appended
+                                           -- to this batch after it already had documents.
+                                           -- Name-sharing across documents (app/services/pii.py
+                                           -- detect_names()/extra_names) only runs across files
+                                           -- processed together in ONE call — raw text from an
+                                           -- earlier call is gone by the time a later append
+                                           -- happens, so those later files were never
+                                           -- cross-checked against the earlier ones. This flag
+                                           -- drives a review-modal warning telling staff to
+                                           -- double-check the newly-added document(s) by hand;
+                                           -- it is NOT retroactively cleared, since the gap it
+                                           -- describes is permanent for this batch's history.
     alumni_id           VARCHAR(50) REFERENCES alumni_profiles(alumni_id),
                                            -- set when the final row is created (stored)
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

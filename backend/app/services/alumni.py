@@ -139,6 +139,9 @@ class StagedBatch(BaseModel):
     review_status: str
     alumni_id: str | None = None
     existing_outcome: OutcomeRequest | None = None  # set when amending a stored batch
+    has_late_append: bool = False  # a later add_documents call couldn't cross-check
+    # its files against documents already in this batch -- see alumni_batches
+    # .has_late_append in docs/schema.sql
     created_at: datetime
 
 
@@ -181,19 +184,19 @@ _INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
 
 _SELECT_BATCH_STATUS = text("""
     SELECT batch_id, review_status, confirmed_profile, filename_key_hash,
-           alumni_id, created_at, reviewed_at, stored_at
+           has_late_append, alumni_id, created_at, reviewed_at, stored_at
     FROM alumni_batches WHERE batch_id = :batch_id
     """)
 
 _SELECT_PENDING_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, alumni_id, created_at
+    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id, created_at
     FROM alumni_batches
     WHERE review_status <> 'stored'
     ORDER BY created_at, batch_id
     """)
 
 _SELECT_STORED_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, alumni_id, created_at
+    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id, created_at
     FROM alumni_batches
     WHERE review_status = 'stored'
     ORDER BY stored_at DESC
@@ -208,6 +211,10 @@ _SET_BATCH_FILENAME_KEY_HASH = text("""
 _REOPEN_BATCH_FOR_REVIEW = text("""
     UPDATE alumni_batches SET review_status = 'pending_review'
     WHERE batch_id = :batch_id AND review_status <> 'pending_review'
+    """)
+
+_MARK_BATCH_HAS_LATE_APPEND = text("""
+    UPDATE alumni_batches SET has_late_append = TRUE WHERE batch_id = :batch_id
     """)
 
 _SELECT_NEXT_DOC_INDEX = text("""
@@ -387,6 +394,7 @@ async def _build_staged_batch(
         review_status=batch_row.review_status,
         alumni_id=batch_row.alumni_id,
         existing_outcome=existing_outcome,
+        has_late_append=batch_row.has_late_append,
         created_at=batch_row.created_at,
     )
 
@@ -549,7 +557,14 @@ async def add_documents(
     reviewed/stored batch to 'pending_review' without touching
     confirmed_profile/alumni_id, so a document discovered after storage
     amends the existing record on the next outcome call instead of
-    duplicating it."""
+    duplicating it.
+
+    If the batch already had documents before this call, the new files
+    were NOT cross-checked against them for name redaction — detect_names()
+    sharing only runs across files processed together in one call, and raw
+    text from the earlier call no longer exists to re-scan. Flag this
+    permanently on the batch (has_late_append) so the Review Modal can warn
+    staff to double-check the newly added document(s) by hand."""
     status_row = await _batch_status_row(engine, batch_id)
     if status_row.review_status != "pending_review":
         async with engine.begin() as conn:
@@ -559,6 +574,10 @@ async def add_documents(
         next_index = (
             (await conn.execute(_SELECT_NEXT_DOC_INDEX, {"batch_id": batch_id})).one().next_index
         )
+
+    if next_index > 0:
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_BATCH_HAS_LATE_APPEND, {"batch_id": batch_id})
 
     _, filename_key_hash = await _stage_documents(
         engine,

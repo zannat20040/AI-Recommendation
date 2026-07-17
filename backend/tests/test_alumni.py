@@ -188,12 +188,14 @@ def _batch_row(
     confirmed: dict[str, Any] | None = None,
     alumni_id: str | None = None,
     filename_key_hash: str | None = None,
+    has_late_append: bool = False,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         batch_id=batch_id,
         review_status=review_status,
         confirmed_profile=json.dumps(confirmed) if confirmed else None,
         filename_key_hash=filename_key_hash,
+        has_late_append=has_late_append,
         alumni_id=alumni_id,
         created_at=datetime(2026, 7, 17),
         reviewed_at=None,
@@ -481,6 +483,66 @@ def test_add_documents_appends_to_the_open_batch(monkeypatch: pytest.MonkeyPatch
     assert insert_params["batch_id"] == "bat-abc123"
     assert insert_params["doc_index"] == 2
     assert not any(stmt is alumni._REOPEN_BATCH_FOR_REVIEW for stmt, _ in engine.log)
+
+
+def test_add_documents_marks_has_late_append_when_batch_already_had_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exact trigger: a batch that already had documents (next_index > 0)
+    receives an append -- the new file(s) were never cross-checked against
+    the earlier ones for name redaction, so this must be flagged permanently."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review")]
+            ),
+            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=2)]),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
+
+    marked = next(p for stmt, p in engine.log if stmt is alumni._MARK_BATCH_HAS_LATE_APPEND)
+    assert marked["batch_id"] == "bat-abc123"
+
+
+def test_add_documents_does_not_mark_has_late_append_for_a_still_empty_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Appending to a batch that has ZERO documents so far (next_index == 0,
+    e.g. bulk_upload was called with no files) isn't a late append -- there
+    is nothing yet for these files to have failed to cross-check against."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review")]
+            ),
+            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=0)]),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
+
+    assert not any(stmt is alumni._MARK_BATCH_HAS_LATE_APPEND for stmt, _ in engine.log)
+
+
+def test_get_batch_surfaces_has_late_append_from_the_batch_row() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="pending_review", has_late_append=True)]
+            ),
+            alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
+        }
+    )
+
+    result = asyncio.run(get_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert result.has_late_append is True
 
 
 def test_add_documents_reopens_a_reviewed_batch_without_clearing_confirmed_profile(
