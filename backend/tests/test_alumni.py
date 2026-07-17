@@ -1,6 +1,7 @@
 """Alumni pipeline: two-pass extraction, review, outcome, storage split."""
 
 import asyncio
+import io
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -40,6 +41,28 @@ Phone: +880 1712 000111
 Computer Science graduate, CGPA 3.60/4.00, IELTS 6.5 overall.
 Two years as a data analyst. Budget around 13,000 GBP per year.
 """
+
+_RESUME_LINES = [
+    "Selina Akter",
+    "Email: selina.akter@example.com",
+    "Phone: +880 1712 000111",
+    "Computer Science graduate, CGPA 3.60/4.00, IELTS 6.5 overall.",
+    "Two years as a data analyst. Budget around 13,000 GBP per year.",
+]
+
+
+def _make_docx_bytes(lines: list[str]) -> bytes:
+    from docx import Document
+
+    document = Document()
+    for line in lines:
+        document.add_paragraph(line)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+RESUME_DOCX = _make_docx_bytes(_RESUME_LINES)
 
 
 # ── shared fakes ──
@@ -219,13 +242,36 @@ def test_bulk_upload_rejects_unsupported_files_without_aborting_the_batch(
         bulk_upload(
             engine,  # type: ignore[arg-type]
             _SETTINGS,
-            [("photo.docx", b"binary"), ("resume.txt", RESUME_TXT)],
+            [("photo.jpg", b"binary"), ("resume.txt", RESUME_TXT)],
         )
     )
 
     assert result.items[0].upload_id is None
-    assert ".pdf and .txt" in (result.items[0].rejected_reason or "")
+    assert ".pdf, .txt, and .docx" in (result.items[0].rejected_reason or "")
     assert result.items[1].upload_id is not None  # the good file still went through
+
+
+def test_bulk_upload_docx_gets_the_same_pii_strip_as_txt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DOCX text funnels through extract_document_text into the identical
+    redact_pii() pass used for PDF/TXT — same regex, same name detection."""
+    llm = _FakeLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _FakeEngine()
+
+    result = asyncio.run(bulk_upload(engine, _SETTINGS, [("resume.docx", RESUME_DOCX)]))  # type: ignore[arg-type]
+
+    assert result.items[0].upload_id is not None
+    assert result.items[0].pii_redactions >= 3
+    extraction_prompt = llm.calls[0]["user"]
+    assert "selina.akter@example.com" not in extraction_prompt
+    assert "selina" not in extraction_prompt.lower()
+    assert "1712" not in extraction_prompt
+    assert "Email: [REDACTED]" in extraction_prompt
+    assert "[NAME]" in extraction_prompt
+    assert "3.60/4.00" in extraction_prompt
+    assert "IELTS 6.5" in extraction_prompt
 
 
 # ── review ──

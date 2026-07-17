@@ -5,6 +5,8 @@ deterministically). The LLM never sees a raw document. Extraction returns a
 flat profile matching alumni_profiles columns; None = not stated.
 """
 
+import io
+
 from pydantic import BaseModel, Field
 
 from app.services.llm import StructuredLLM
@@ -16,9 +18,14 @@ MAX_EXTRACTION_CHARS = 60_000
 class UnsupportedDocumentError(Exception):
     def __init__(self, filename: str) -> None:
         super().__init__(
-            f"{filename!r}: only .pdf and .txt documents are supported "
+            f"{filename!r}: only .pdf, .txt, and .docx documents are supported "
             "(export CRM documents to one of these first)"
         )
+
+
+class DocxExtractionError(Exception):
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"could not extract text from DOCX: {detail}")
 
 
 class ExtractedAlumniProfile(BaseModel):
@@ -76,13 +83,29 @@ Rules:
 - Lists (preferred countries, visa rejections) are empty when not mentioned."""
 
 
+def extract_docx_text(data: bytes) -> str:
+    from docx import Document  # deferred: python-docx import is measurably slow
+
+    try:
+        document = Document(io.BytesIO(data))
+    except Exception as exc:
+        raise DocxExtractionError(str(exc)) from exc
+    parts = [p.text for p in document.paragraphs]
+    for table in document.tables:
+        for row in table.rows:
+            parts.extend(cell.text for cell in row.cells)
+    return "\n".join(part for part in parts if part.strip())
+
+
 def extract_document_text(filename: str, data: bytes) -> str:
-    """Raw bytes -> text. Supports .pdf and .txt; anything else is rejected."""
+    """Raw bytes -> text. Supports .pdf, .txt, and .docx; anything else is rejected."""
     lowered = filename.lower()
     if lowered.endswith(".pdf"):
         return extract_pdf_text(data)
     if lowered.endswith(".txt"):
         return data.decode("utf-8", errors="replace")
+    if lowered.endswith(".docx"):
+        return extract_docx_text(data)
     raise UnsupportedDocumentError(filename)
 
 

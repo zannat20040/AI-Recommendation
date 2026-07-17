@@ -63,13 +63,13 @@ export default function AlumniPage() {
       <section className="rounded-card border border-line bg-surface p-4">
         <h2 className="mb-2 text-base font-semibold">Bulk upload documents</h2>
         <p className="mb-2 text-sm text-ink-muted">
-          Resume / SOP / transcript exports (.pdf or .txt). Every file is PII-stripped
+          Resume / SOP / transcript exports (.pdf, .txt, or .docx). Every file is PII-stripped
           deterministically before any AI pass; raw documents are never stored.
         </p>
         <input
           type="file"
           multiple
-          accept=".pdf,.txt"
+          accept=".pdf,.txt,.docx"
           disabled={uploading}
           onChange={(event) => {
             void upload(event.target.files);

@@ -20,7 +20,7 @@ router = APIRouter(prefix="/alumni", tags=["alumni"])
 
 @router.post("/bulk-upload", response_model=BulkUploadResult, status_code=status.HTTP_201_CREATED)
 async def bulk_upload(request: Request, files: list[UploadFile]) -> BulkUploadResult:
-    """Batch upload of alumni documents (.pdf/.txt). Each file is PII-stripped
+    """Batch upload of alumni documents (.pdf/.txt/.docx). Each file is PII-stripped
     deterministically BEFORE the LLM extraction pass; raw content is never stored."""
     payload = [(file.filename or "upload", await file.read()) for file in files]
     return await alumni_service.bulk_upload(
