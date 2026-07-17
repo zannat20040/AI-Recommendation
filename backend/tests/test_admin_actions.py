@@ -13,11 +13,15 @@ from app.core.config import Settings
 from app.main import app
 from app.services import admin_actions, whitelist
 from app.services.admin_actions import (
+    AdminActionNotConfiguredError,
+    AlumniProfileNotFoundError,
     DeleteEntityReport,
     PineconeDeleteError,
     PurgeReport,
     UniversityHasAlumniError,
+    _delete_alumni_vector_sync,
     _delete_vectors_sync,
+    delete_alumni_profile,
     delete_university,
     purge_university,
 )
@@ -542,6 +546,177 @@ def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
     assert report.success is True
     assert report.vectors_deleted == 0
     assert report.chunks_deleted == 0
+
+
+# ── Delete Alumni Profile: immediate hard delete, Pinecone first, never flag-first ──
+
+
+def _alumni_delete_engine(fail_pg: bool = False) -> _FakeEngine:
+    return _FakeEngine(
+        {
+            admin_actions._ALUMNI_PROFILE_EXISTS: _FakeResult(rows=[SimpleNamespace(x=1)]),
+            admin_actions._UNLINK_ALUMNI_BATCHES: _FakeResult(rowcount=2),
+            admin_actions._DELETE_ALUMNI_PROFILE: _FakeResult(rowcount=1),
+        },
+        fail_stmts={admin_actions._DELETE_ALUMNI_PROFILE} if fail_pg else set(),
+    )
+
+
+def _patch_alumni_vector_delete(monkeypatch: pytest.MonkeyPatch, fail: bool = False) -> list[str]:
+    deleted: list[str] = []
+
+    def fake_delete(settings: Settings, alumni_id: str) -> None:
+        if fail:
+            raise RuntimeError("pinecone delete failed")
+        deleted.append(alumni_id)
+
+    monkeypatch.setattr("app.services.admin_actions._delete_alumni_vector_sync", fake_delete)
+    return deleted
+
+
+def test_delete_alumni_profile_deletes_pinecone_first_then_unlinks_and_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted = _patch_alumni_vector_delete(monkeypatch)
+    engine = _alumni_delete_engine()
+
+    report = asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert report.success is True
+    assert deleted == ["alm-x"]
+    assert report.batches_unlinked == 2
+    # Pinecone deletion happened BEFORE the PG transaction (which then committed)
+    unlink_index = next(
+        i for i, (stmt, _) in enumerate(engine.log) if stmt is admin_actions._UNLINK_ALUMNI_BATCHES
+    )
+    assert engine.log[unlink_index - 1][0] is admin_actions._ALUMNI_PROFILE_EXISTS
+    assert engine.committed == [True]
+
+
+def test_delete_alumni_profile_unknown_id_raises_without_touching_pinecone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_delete(settings: Settings, alumni_id: str) -> None:
+        raise AssertionError("unknown alumni_id -> Pinecone must not be touched")
+
+    monkeypatch.setattr("app.services.admin_actions._delete_alumni_vector_sync", fail_delete)
+    engine = _alumni_delete_engine()
+    engine.results[admin_actions._ALUMNI_PROFILE_EXISTS] = _FakeResult(rows=[])
+
+    with pytest.raises(AlumniProfileNotFoundError):
+        asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-missing"))
+
+    assert engine.committed == []
+
+
+def test_delete_alumni_profile_pinecone_failure_aborts_before_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_alumni_vector_delete(monkeypatch, fail=True)
+    engine = _alumni_delete_engine()
+
+    with pytest.raises(RuntimeError, match="pinecone delete failed"):
+        asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert engine.committed == []  # Pinecone first: PG rows are untouched
+
+
+def test_delete_alumni_profile_missing_api_key_raises_not_configured() -> None:
+    engine = _alumni_delete_engine()
+
+    with pytest.raises(AdminActionNotConfiguredError):
+        asyncio.run(delete_alumni_profile(engine, Settings(pinecone_api_key=""), "alm-x"))
+
+    assert engine.committed == []
+
+
+def test_delete_alumni_profile_pg_failure_marks_the_row_orphaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted = _patch_alumni_vector_delete(monkeypatch)
+    engine = _alumni_delete_engine(fail_pg=True)
+
+    report = asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert report.success is False
+    assert deleted == ["alm-x"]  # the vector was already gone when PG failed
+    assert "retrying this delete will finish it" in (report.error or "")
+    orphan_calls = [
+        p for stmt, p in engine.log if stmt is admin_actions._MARK_ALUMNI_PROFILE_ORPHANED
+    ]
+    assert orphan_calls == [{"alumni_id": "alm-x"}]
+
+
+def test_delete_alumni_profile_reports_when_the_orphan_marker_itself_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_alumni_vector_delete(monkeypatch)
+    engine = _alumni_delete_engine(fail_pg=True)
+    engine.fail_stmts.add(admin_actions._MARK_ALUMNI_PROFILE_ORPHANED)
+
+    report = asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert report.success is False
+    assert "marking the row orphaned also failed" in (report.error or "")
+
+
+# ── alumni vector delete: fetch-back confirmation (the real sync helper) ──
+
+
+def test_alumni_vector_delete_confirms_by_fetch_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = _FakeDeleteIndex({"alm-x"})
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    _delete_alumni_vector_sync(_SETTINGS, "alm-x")  # must not raise
+
+    assert index.delete_batches == [["alm-x"]]
+    assert index.fetch_batches == [["alm-x"]]
+    assert waits == []  # gone on the first check: no backoff needed
+
+
+def test_alumni_vector_delete_is_a_harmless_noop_when_never_synced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A profile whose pinecone_status is 'orphaned' (never actually synced)
+    still goes through the same delete-and-confirm call, unconditionally —
+    deleting an id that was never present is a no-op, and the fetch-back
+    confirms absence immediately."""
+    index = _FakeDeleteIndex(set())
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    _delete_alumni_vector_sync(_SETTINGS, "alm-never-synced")  # must not raise
+
+    assert index.delete_batches == [["alm-never-synced"]]
+    assert waits == []
+
+
+def test_alumni_vector_delete_raises_when_the_vector_survives_every_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _FakeDeleteIndex({"alm-x"}, undeletable={"alm-x"})
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    with pytest.raises(PineconeDeleteError, match=r"'alm-x' still present"):
+        _delete_alumni_vector_sync(_SETTINGS, "alm-x")
+
+    assert waits == list(admin_actions.PINECONE_DELETE_CONFIRM_WAITS_SECONDS)
+
+
+def test_delete_alumni_profile_unconfirmed_pinecone_delete_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _FakeDeleteIndex({"alm-x"}, undeletable={"alm-x"})
+    _patch_pinecone_index(monkeypatch, index)
+    _patch_confirm_sleep(monkeypatch)
+    engine = _alumni_delete_engine()
+
+    with pytest.raises(PineconeDeleteError):
+        asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert engine.committed == []  # confirmation failed -> no PG transaction at all
 
 
 # ── routes ──

@@ -171,7 +171,15 @@ CREATE TABLE alumni_batches (
                                            -- it is NOT retroactively cleared, since the gap it
                                            -- describes is permanent for this batch's history.
     alumni_id           VARCHAR(50) REFERENCES alumni_profiles(alumni_id),
-                                           -- set when the final row is created (stored)
+                                           -- set when the final row is created (stored).
+                                           -- Deliberately NO "ON DELETE" clause: Delete Alumni
+                                           -- Profile (app/services/admin_actions.py) is a
+                                           -- right-to-erasure hard delete, but the batch row
+                                           -- itself is kept as a historical review record (no
+                                           -- name/email/phone of its own — already redacted) and
+                                           -- only unlinked (this column set NULL), never cascaded
+                                           -- — the application does that unlinking itself, in the
+                                           -- same transaction as the profile delete.
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     reviewed_at         TIMESTAMP,
     stored_at           TIMESTAMP

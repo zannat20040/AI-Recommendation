@@ -1,4 +1,5 @@
-"""Admin actions that hard-delete: Delete Entity and Clean Up (Purge).
+"""Admin actions that hard-delete: Delete Entity, Clean Up (Purge), and
+Delete Alumni Profile.
 
 Non-negotiable order (CLAUDE.md / gotchas §9.2): Pinecone first, then
 Postgres — never the reverse. A failed Pinecone delete aborts before any
@@ -12,6 +13,15 @@ files, sections, chunks, staged deltas). Purge removes only what earlier
 flag-style removals retired: flagged chunks, superseded staging chunks,
 'removed' whitelist/PDF/section rows — and only rows no remaining chunk
 still references.
+
+Delete Alumni Profile is different in kind from the two above: it is an
+IMMEDIATE hard delete, never the flag-first pattern used elsewhere in this
+codebase (whitelist/PDF "remove" = flag; alumni_profiles.status='flagged'
+is its own separate thing and is untouched by this action). This backs a
+right-to-erasure request for personal data, so there is no flag-then-purge
+staging period — same Pinecone-first-then-Postgres order, same fetch-back
+confirmation, but the Postgres step runs unconditionally in the very same
+call, not on a later Purge.
 """
 
 import asyncio
@@ -56,6 +66,11 @@ class UniversityHasAlumniError(Exception):
         self.count = count
 
 
+class AlumniProfileNotFoundError(Exception):
+    def __init__(self, alumni_id: str) -> None:
+        super().__init__(f"alumni profile {alumni_id!r} does not exist")
+
+
 class DeleteEntityReport(BaseModel):
     master_university_id: str
     vectors_deleted: int = 0
@@ -80,6 +95,13 @@ class PurgeReport(BaseModel):
     files_deleted: int = 0
     orphaned_marked: int = 0  # rows marked orphaned because PG failed after Pinecone
     purge_failed_marked: int = 0  # rows stamped purge_failed_at because Pinecone itself failed
+    success: bool
+    error: str | None = None
+
+
+class DeleteAlumniProfileReport(BaseModel):
+    alumni_id: str
+    batches_unlinked: int = 0  # alumni_batches rows that pointed here, kept but unlinked
     success: bool
     error: str | None = None
 
@@ -171,6 +193,28 @@ _DELETE_REMOVED_URLS = text("""
     WHERE master_university_id = :master_university_id AND status = 'removed'
     """)
 
+_ALUMNI_PROFILE_EXISTS = text("""
+    SELECT 1 FROM alumni_profiles WHERE alumni_id = :alumni_id
+    """)
+
+# alumni_batches.alumni_id REFERENCES alumni_profiles(alumni_id) with no
+# ON DELETE clause -- every stored profile has at least one such batch row,
+# so the profile delete below would always hit a foreign-key violation
+# unless this runs first, in the SAME transaction. The batch row itself is
+# kept (an already-PII-redacted historical review record) rather than
+# cascaded — explicit product decision, 2026-07-17.
+_UNLINK_ALUMNI_BATCHES = text("""
+    UPDATE alumni_batches SET alumni_id = NULL WHERE alumni_id = :alumni_id
+    """)
+
+_DELETE_ALUMNI_PROFILE = text("""
+    DELETE FROM alumni_profiles WHERE alumni_id = :alumni_id
+    """)
+
+_MARK_ALUMNI_PROFILE_ORPHANED = text("""
+    UPDATE alumni_profiles SET pinecone_status = 'orphaned' WHERE alumni_id = :alumni_id
+    """)
+
 
 def _still_present(index: Any, vector_ids: list[str]) -> list[str]:
     survivors: list[str] = []
@@ -219,6 +263,37 @@ async def _delete_synced_vectors(settings: Settings, synced_ids: list[int]) -> N
     if not settings.pinecone_api_key:
         raise AdminActionNotConfiguredError("PINECONE_API_KEY")
     await asyncio.to_thread(_delete_vectors_sync, settings, synced_ids)
+
+
+def _delete_alumni_vector_sync(settings: Settings, alumni_id: str) -> None:
+    """Delete this alumni's single Pinecone vector (id == alumni_id), then
+    fetch back and confirm it's gone — same confirmation pattern as
+    _delete_vectors_sync (Delete Entity). Always attempted regardless of the
+    row's pinecone_status: this backs a right-to-erasure request, so a
+    stale/wrong status must never leave a vector behind. Deleting an id
+    that was never actually synced is a harmless no-op in Pinecone."""
+    index = Pinecone(api_key=settings.pinecone_api_key).Index(settings.pinecone_alumni_index)
+    index.delete(ids=[alumni_id])
+
+    remaining = [alumni_id]
+    for wait in (*PINECONE_DELETE_CONFIRM_WAITS_SECONDS, None):
+        remaining = _still_present(index, remaining)
+        if not remaining:
+            return
+        if wait is None:
+            raise PineconeDeleteError(
+                f"vector {alumni_id!r} still present after delete and "
+                f"{len(PINECONE_DELETE_CONFIRM_WAITS_SECONDS)} confirmation retries — "
+                "aborting before any Postgres delete"
+            )
+        time.sleep(wait)
+
+
+async def _delete_alumni_vector(settings: Settings, alumni_id: str) -> None:
+    """Pinecone FIRST. Raises before any Postgres row is touched on failure."""
+    if not settings.pinecone_api_key:
+        raise AdminActionNotConfiguredError("PINECONE_API_KEY")
+    await asyncio.to_thread(_delete_alumni_vector_sync, settings, alumni_id)
 
 
 async def _mark_orphaned_best_effort(
@@ -387,3 +462,57 @@ async def purge_university(
         files_deleted=files,
         success=True,
     )
+
+
+async def delete_alumni_profile(
+    engine: AsyncEngine, settings: Settings, alumni_id: str
+) -> DeleteAlumniProfileReport:
+    """Delete Alumni Profile: an immediate hard delete, never the flag-first
+    pattern used elsewhere — this is personal data, so it must support a
+    right-to-erasure request in one call. Pinecone vector deleted and
+    fetch-back confirmed FIRST; only then one Postgres transaction unlinks
+    any alumni_batches row still pointing at this alumni_id (kept as a
+    historical, already-PII-redacted review record, not cascaded — see
+    _UNLINK_ALUMNI_BATCHES) and deletes the alumni_profiles row itself.
+    """
+    async with engine.connect() as conn:
+        exists = (await conn.execute(_ALUMNI_PROFILE_EXISTS, {"alumni_id": alumni_id})).first()
+    if not exists:
+        raise AlumniProfileNotFoundError(alumni_id)
+
+    await _delete_alumni_vector(settings, alumni_id)  # Pinecone first — raises on failure
+
+    try:
+        async with engine.begin() as conn:
+            batches_unlinked = (
+                await conn.execute(_UNLINK_ALUMNI_BATCHES, {"alumni_id": alumni_id})
+            ).rowcount
+            await conn.execute(_DELETE_ALUMNI_PROFILE, {"alumni_id": alumni_id})
+    except Exception as exc:
+        _, orphan_error = await _stamp_best_effort_single(
+            engine, _MARK_ALUMNI_PROFILE_ORPHANED, alumni_id
+        )
+        detail = f"; marking the row orphaned also failed ({orphan_error})" if orphan_error else ""
+        return DeleteAlumniProfileReport(
+            alumni_id=alumni_id,
+            success=False,
+            error=(
+                f"Postgres delete failed after the Pinecone vector was removed: {exc} — "
+                f"the row is marked orphaned; retrying this delete will finish it{detail}"
+            ),
+        )
+
+    return DeleteAlumniProfileReport(
+        alumni_id=alumni_id, batches_unlinked=batches_unlinked, success=True
+    )
+
+
+async def _stamp_best_effort_single(
+    engine: AsyncEngine, statement: Any, alumni_id: str
+) -> tuple[bool, str | None]:
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(statement, {"alumni_id": alumni_id})
+    except Exception as exc:
+        return False, str(exc)
+    return True, None

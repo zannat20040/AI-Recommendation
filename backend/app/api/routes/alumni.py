@@ -1,6 +1,13 @@
 from fastapi import APIRouter, HTTPException, Request, UploadFile, status
 
+from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
+from app.services.admin_actions import (
+    AdminActionNotConfiguredError,
+    AlumniProfileNotFoundError,
+    DeleteAlumniProfileReport,
+    PineconeDeleteError,
+)
 from app.services.alumni import (
     AlreadyStoredError,
     BatchNotFoundError,
@@ -104,3 +111,22 @@ async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> S
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except StoryGenerationError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+
+@router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport)
+async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumniProfileReport:
+    """Delete Alumni Profile — an immediate hard delete for a right-to-erasure
+    request, never the flag-first pattern used elsewhere. Pinecone vector
+    deleted and fetch-back confirmed first; only then the alumni_profiles
+    row (and any batch's link to it) in Postgres."""
+    try:
+        return await admin_actions_service.delete_alumni_profile(
+            request.app.state.clients.engine, request.app.state.settings, alumni_id
+        )
+    except AlumniProfileNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except AdminActionNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except PineconeDeleteError as exc:
+        # the fetch-back confirmation failed — nothing was touched in Postgres
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc

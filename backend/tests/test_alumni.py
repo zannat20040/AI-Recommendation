@@ -1073,3 +1073,72 @@ def test_outcome_route_conflict_when_not_reviewed(monkeypatch: pytest.MonkeyPatc
         response = client.post("/alumni/bat-abc123/outcome", json=OUTCOME.model_dump())
 
     assert response.status_code == 409
+
+
+# ── Delete Alumni Profile route — immediate hard delete, right-to-erasure ──
+
+
+def test_delete_alumni_profile_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.admin_actions import DeleteAlumniProfileReport
+
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> Any:
+        return DeleteAlumniProfileReport(alumni_id=alumni_id, batches_unlinked=1, success=True)
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/alm-xyz")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alumni_id"] == "alm-xyz"
+    assert body["batches_unlinked"] == 1
+    assert body["success"] is True
+
+
+def test_delete_alumni_profile_route_unknown_id_returns_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.admin_actions import AlumniProfileNotFoundError
+
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> Any:
+        raise AlumniProfileNotFoundError(alumni_id)
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/alm-missing")
+
+    assert response.status_code == 404
+
+
+def test_delete_alumni_profile_route_pinecone_failure_returns_502(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.admin_actions import PineconeDeleteError
+
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> Any:
+        raise PineconeDeleteError("vector still present after every retry")
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/alm-xyz")
+
+    assert response.status_code == 502
+
+
+def test_delete_alumni_profile_route_not_configured_returns_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.admin_actions import AdminActionNotConfiguredError
+
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> Any:
+        raise AdminActionNotConfiguredError("PINECONE_API_KEY")
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+
+    with TestClient(app) as client:
+        response = client.delete("/alumni/alm-xyz")
+
+    assert response.status_code == 503
