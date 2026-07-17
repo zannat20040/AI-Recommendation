@@ -16,6 +16,14 @@ Two merge rules:
   required-field validation then forces staff to make an explicit choice
   rather than silently trusting a guessed default for something that feeds
   hard-filter matching downstream.
+
+alumni_previous_degree_level is free text (documents state "Diploma",
+"Postgraduate Certificate", "Associate Degree", etc., not just
+bachelors/masters/phd) — the bundle is ranked against a small known-level
+table (_KNOWN_LEVEL_RANK); anything not in that table is treated as
+unrankable, exactly like no level being stated at all: it never wins the
+ranking and never forces a blocking tie by itself, but it's always still
+visible in BundleConflict.candidates for staff to read and decide manually.
 """
 
 from typing import Any
@@ -24,7 +32,40 @@ from pydantic import BaseModel
 
 from app.services.alumni_extraction import ExtractedAlumniProfile
 
-_DEGREE_RANK: dict[str, int] = {"bachelors": 1, "masters": 2, "phd": 3}
+# alumni_previous_degree_level is free text (documents state all sorts of
+# levels: Diploma, Associate Degree, Postgraduate Certificate, ...), not a
+# fixed vocabulary -- this is a small table of well-known level names for
+# ranking the bundle by "highest previous degree". Anything not in here
+# ranks 0 ("unrankable"), same as no level stated at all: it never wins the
+# ranking and never forces a blocking tie, but it's still returned in
+# `candidates` for the informational/manual-review view.
+_KNOWN_LEVEL_RANK: dict[str, int] = {
+    "certificate": 1,
+    "diploma": 2,
+    "associate degree": 2,
+    "foundation degree": 2,
+    "advanced diploma": 3,
+    "bachelors": 4,
+    "bachelor's": 4,
+    "bachelor's degree": 4,
+    "undergraduate": 4,
+    "postgraduate certificate": 5,
+    "postgraduate diploma": 5,
+    "masters": 6,
+    "master's": 6,
+    "master's degree": 6,
+    "postgraduate": 6,
+    "phd": 7,
+    "doctorate": 7,
+    "doctoral degree": 7,
+}
+
+
+def _rank_for_level(level: str | None) -> int:
+    if level is None:
+        return 0
+    return _KNOWN_LEVEL_RANK.get(level.strip().lower(), 0)
+
 
 _OPTIONAL_SCALAR_FIELDS = (
     "alumni_ielts_score",
@@ -68,7 +109,7 @@ class BundleCandidate(BaseModel):
     alumni_previous_major: str | None
     alumni_previous_degree_level: str | None
     alumni_cgpa: float | None
-    rank: int  # 0 if degree_level unstated, else _DEGREE_RANK[level]
+    rank: int  # 0 if degree_level unstated or unrecognized, else _KNOWN_LEVEL_RANK[level]
 
 
 class BundleConflict(BaseModel):
@@ -149,7 +190,7 @@ def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
             alumni_previous_major=doc.profile.alumni_previous_major,
             alumni_previous_degree_level=doc.profile.alumni_previous_degree_level,
             alumni_cgpa=doc.profile.alumni_cgpa,
-            rank=_DEGREE_RANK.get(doc.profile.alumni_previous_degree_level or "", 0),
+            rank=_rank_for_level(doc.profile.alumni_previous_degree_level),
         )
         for doc in documents
         if doc.profile.alumni_previous_major is not None
@@ -167,10 +208,15 @@ def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
         )
         return BundleConflict(blocking=False, chosen=empty, candidates=[])
 
-    with_level = [c for c in candidates if c.alumni_previous_degree_level is not None]
-    if with_level:
-        top_rank = max(c.rank for c in with_level)
-        top_ranked = [c for c in with_level if c.rank == top_rank]
+    # only candidates with a RECOGNIZED level (rank > 0) can win the ranking.
+    # A level that's simply unstated, or free text we don't recognize (e.g. a
+    # level name not in _KNOWN_LEVEL_RANK), is treated the same way: it never
+    # forces a blocking tie and never silently wins either -- it always stays
+    # visible in `candidates` for the informational/manual-review view.
+    ranked = [c for c in candidates if c.rank > 0]
+    if ranked:
+        top_rank = max(c.rank for c in ranked)
+        top_ranked = [c for c in ranked if c.rank == top_rank]
         if len(top_ranked) > 1:
             withheld = BundleCandidate(
                 upload_id="",
@@ -183,6 +229,8 @@ def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
             return BundleConflict(blocking=True, chosen=withheld, candidates=candidates)
         chosen = top_ranked[0]
     else:
+        # no document has a recognizable level -- fall back to the first
+        # non-null major, informational only, never blocking.
         chosen = next((c for c in candidates if c.alumni_previous_major is not None), candidates[0])
     return BundleConflict(blocking=False, chosen=chosen, candidates=candidates)
 

@@ -208,10 +208,16 @@ CREATE TABLE alumni_profiles (
     intake                        VARCHAR(50) NOT NULL,
     degree_level                  VARCHAR(50) NOT NULL,
     alumni_previous_major         VARCHAR(255) NOT NULL,
-    alumni_previous_degree_level  VARCHAR(20) DEFAULT NULL,  -- bachelors | masters | phd | NULL;
-                                                    -- level of the PREVIOUS degree this
-                                                    -- major/CGPA came from — NOT the OUTCOME
-                                                    -- degree_level column above
+    alumni_previous_degree_level  VARCHAR(100) DEFAULT NULL,  -- free text as stated in the
+                                                    -- documents (e.g. "Diploma",
+                                                    -- "Postgraduate Certificate", "MSc") — not
+                                                    -- a fixed vocabulary; ranked for the merge's
+                                                    -- "highest previous degree wins" rule against
+                                                    -- a small known-levels table in
+                                                    -- app/services/alumni_merge.py, with anything
+                                                    -- unrecognized falling back to
+                                                    -- informational-only (never auto-blocking).
+                                                    -- NOT the OUTCOME degree_level column above
     alumni_cgpa                   FLOAT NOT NULL,
     alumni_ielts_score            FLOAT DEFAULT NULL,
     alumni_moi_accepted           BOOLEAN DEFAULT FALSE,

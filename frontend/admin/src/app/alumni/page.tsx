@@ -429,36 +429,54 @@ function ReviewModal({
 
         {step === "review" ? (
           <div className="space-y-3">
-            {(batch.field_conflicts.length > 0 || batch.bundle_conflict) && (
-              <div className="space-y-1 rounded-card border border-line bg-surface-subtle p-3 text-xs">
-                {batch.bundle_conflict &&
-                  (batch.bundle_conflict.blocking ? (
-                    <p className="text-status-red">
-                      Previous degree: {batch.bundle_conflict.candidates.length} documents
-                      disagree at the same degree level — choose the previous major, degree
-                      level, and CGPA manually below.
+            {(batch.field_conflicts.length > 0 ||
+              (batch.bundle_conflict && batch.bundle_conflict.candidates.length > 1)) && (
+              <div className="space-y-2 rounded-card border border-line bg-surface-subtle p-3 text-xs">
+                {batch.bundle_conflict && batch.bundle_conflict.candidates.length > 1 && (
+                  <div>
+                    <p className={batch.bundle_conflict.blocking ? "text-status-red" : "text-status-amber"}>
+                      Previous degree —{" "}
+                      {batch.bundle_conflict.blocking
+                        ? "documents disagree at the same rank; choose manually below:"
+                        : `using ${batch.bundle_conflict.chosen.original_filename}. Check whether the ` +
+                          "other document(s) below are a genuinely different degree or just an " +
+                          "extraction inconsistency (same degree, worded differently):"}
                     </p>
-                  ) : (
-                    <p className="text-status-amber">
-                      Previous degree: using {batch.bundle_conflict.chosen.alumni_previous_major}
-                      {batch.bundle_conflict.chosen.alumni_previous_degree_level
-                        ? ` (${batch.bundle_conflict.chosen.alumni_previous_degree_level})`
-                        : ""}{" "}
-                      from {batch.bundle_conflict.chosen.original_filename} —{" "}
-                      {batch.bundle_conflict.candidates.length - 1} other document(s) also
-                      mentioned a previous degree.
-                    </p>
-                  ))}
+                    <ul className="ml-4 list-disc">
+                      {batch.bundle_conflict.candidates.map((c) => (
+                        <li key={c.upload_id}>
+                          <span className="font-mono">{c.original_filename}</span>:{" "}
+                          {c.alumni_previous_major ?? "—"}
+                          {c.alumni_previous_degree_level ? ` (${c.alumni_previous_degree_level})` : ""}
+                          {c.alumni_cgpa !== null ? `, CGPA ${c.alumni_cgpa}` : ""}
+                          {!batch.bundle_conflict!.blocking &&
+                            c.upload_id === batch.bundle_conflict!.chosen.upload_id && (
+                              <strong> — used</strong>
+                            )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {batch.field_conflicts.map((conflict) => (
-                  <p
-                    key={conflict.field}
-                    className={conflict.blocking ? "text-status-red" : "text-status-amber"}
-                  >
-                    {FIELD_LABELS[conflict.field] ?? conflict.field}:{" "}
-                    {conflict.blocking
-                      ? `required — ${conflict.options.length} different values found across documents, choose one below.`
-                      : `${conflict.options.length} values found across documents — using ${String(conflict.chosen_value)}.`}
-                  </p>
+                  <div key={conflict.field}>
+                    <p className={conflict.blocking ? "text-status-red" : "text-status-amber"}>
+                      {FIELD_LABELS[conflict.field] ?? conflict.field} —{" "}
+                      {conflict.blocking
+                        ? "required, documents disagree; choose one below:"
+                        : `using ${String(conflict.chosen_value)}. Values found:`}
+                    </p>
+                    <ul className="ml-4 list-disc">
+                      {conflict.options.map((opt, i) => (
+                        <li key={i}>
+                          {String(opt.value)} —{" "}
+                          <span className="font-mono">
+                            {opt.sources.map((s) => s.original_filename).join(", ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ))}
               </div>
             )}
@@ -468,24 +486,12 @@ function ReviewModal({
                 value={profile.alumni_previous_major ?? ""}
                 onChange={(v) => set("alumni_previous_major", v || null)}
               />
-              <label className="block text-sm">
-                <span className="mb-1 block text-ink-muted">Previous degree level</span>
-                <select
-                  value={profile.alumni_previous_degree_level ?? ""}
-                  onChange={(e) =>
-                    set(
-                      "alumni_previous_degree_level",
-                      (e.target.value || null) as AlumniProfile["alumni_previous_degree_level"],
-                    )
-                  }
-                  className="w-full rounded-badge border border-line bg-surface px-2 py-1.5"
-                >
-                  <option value="">— unspecified —</option>
-                  <option value="bachelors">bachelors</option>
-                  <option value="masters">masters</option>
-                  <option value="phd">phd</option>
-                </select>
-              </label>
+              <LabeledInput
+                label="Previous degree level"
+                value={profile.alumni_previous_degree_level ?? ""}
+                onChange={(v) => set("alumni_previous_degree_level", v || null)}
+                placeholder="e.g. Bachelors, Diploma, Postgraduate Certificate"
+              />
               <LabeledNumber
                 label="CGPA *"
                 value={profile.alumni_cgpa}
@@ -651,16 +657,19 @@ function LabeledInput({
   label,
   value,
   onChange,
+  placeholder,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  placeholder?: string;
 }) {
   return (
     <label className="block text-sm">
       <span className="mb-1 block text-ink-muted">{label}</span>
       <input
         value={value}
+        placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-badge border border-line bg-surface px-2 py-1.5"
       />

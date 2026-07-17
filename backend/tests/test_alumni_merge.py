@@ -191,3 +191,125 @@ def test_merge_with_no_documents_returns_blank_profile_and_no_conflicts() -> Non
     assert result.profile == ExtractedAlumniProfile()
     assert result.conflicts == []
     assert result.bundle_conflict is None
+
+
+# ── free-text degree levels: known-levels table, unknowns never auto-block ──
+
+
+def test_bundle_ranks_a_known_free_text_level_other_than_the_three_originals() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "diploma.pdf",
+                alumni_previous_major="Business",
+                alumni_previous_degree_level="Diploma",
+                alumni_cgpa=3.0,
+            ),
+            _doc(
+                "upl-2",
+                "bsc.pdf",
+                alumni_previous_major="Computer Science",
+                alumni_previous_degree_level="Bachelors",
+                alumni_cgpa=3.5,
+            ),
+        ]
+    )
+
+    assert result.profile.alumni_previous_major == "Computer Science"
+    assert result.profile.alumni_previous_degree_level == "Bachelors"
+
+
+def test_bundle_level_matching_is_case_and_whitespace_insensitive() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "cert.pdf",
+                alumni_previous_major="Business",
+                alumni_previous_degree_level="  PhD  ",
+                alumni_cgpa=3.0,
+            ),
+        ]
+    )
+
+    assert result.profile.alumni_previous_degree_level == "  PhD  "  # original text preserved
+    assert result.bundle_conflict is None  # single candidate, nothing to report
+
+
+def test_bundle_unrecognized_level_never_wins_over_a_recognized_one() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "pgcert.pdf",
+                alumni_previous_major="Postgrad Cert Holder",
+                alumni_previous_degree_level="Postgraduate Certificate in Management",
+                alumni_cgpa=3.9,
+            ),
+            _doc(
+                "upl-2",
+                "bsc.pdf",
+                alumni_previous_major="Computer Science",
+                alumni_previous_degree_level="Bachelors",
+                alumni_cgpa=3.2,
+            ),
+        ]
+    )
+
+    # the unrecognized free-text level ("Postgraduate Certificate in
+    # Management" isn't an exact known-table match) never wins the ranking,
+    # even though it's arguably a higher real-world level than a bachelors
+    assert result.profile.alumni_previous_major == "Computer Science"
+    assert result.bundle_conflict is not None
+    assert result.bundle_conflict.blocking is False
+
+
+def test_bundle_two_unrecognized_levels_never_force_a_blocking_tie() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "a.pdf",
+                alumni_previous_major="Business Admin",
+                alumni_previous_degree_level="Associate of Arts",
+                alumni_cgpa=3.0,
+            ),
+            _doc(
+                "upl-2",
+                "b.pdf",
+                alumni_previous_major="Marketing",
+                alumni_previous_degree_level="Associate of Arts",
+                alumni_cgpa=3.4,
+            ),
+        ]
+    )
+
+    # same unrecognized level text on both documents -- still never blocks;
+    # falls back to first non-null major (informational only)
+    assert result.bundle_conflict is not None
+    assert result.bundle_conflict.blocking is False
+    assert result.profile.alumni_previous_major == "Business Admin"
+
+
+def test_bundle_recognized_diploma_ranks_below_bachelors() -> None:
+    result = merge_documents(
+        [
+            _doc(
+                "upl-1",
+                "bsc.pdf",
+                alumni_previous_major="Computer Science",
+                alumni_previous_degree_level="bachelors",
+                alumni_cgpa=3.5,
+            ),
+            _doc(
+                "upl-2",
+                "diploma.pdf",
+                alumni_previous_major="IT Support",
+                alumni_previous_degree_level="diploma",
+                alumni_cgpa=3.0,
+            ),
+        ]
+    )
+
+    assert result.profile.alumni_previous_major == "Computer Science"

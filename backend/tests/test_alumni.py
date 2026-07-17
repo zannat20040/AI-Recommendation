@@ -712,6 +712,24 @@ def test_outcome_persists_previous_degree_level(monkeypatch: pytest.MonkeyPatch)
     assert insert["alumni_previous_degree_level"] == "masters"
 
 
+def test_outcome_persists_a_free_text_degree_level_not_in_the_original_three(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The field is free text, not a closed bachelors/masters/phd enum --
+    confirm a real-world level like this round-trips into storage."""
+    llm = _FakeLLM()
+    _patch_outcome(monkeypatch, llm)
+    confirmed = CONFIRMED.model_copy(
+        update={"alumni_previous_degree_level": "Postgraduate Certificate"}
+    )
+    engine = _outcome_engine(_batch_row(confirmed=confirmed.model_dump()))
+
+    asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+
+    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_ALUMNI)
+    assert insert["alumni_previous_degree_level"] == "Postgraduate Certificate"
+
+
 def test_outcome_amends_the_existing_alumni_profile_instead_of_duplicating(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
