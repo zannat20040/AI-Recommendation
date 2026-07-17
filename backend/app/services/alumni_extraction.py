@@ -6,6 +6,7 @@ flat profile matching alumni_profiles columns; None = not stated.
 """
 
 import io
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -34,6 +35,15 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_previous_major: str | None = Field(
         default=None,
         description="Field of the applicant's previous degree, e.g. 'Computer Science'",
+    )
+    alumni_previous_degree_level: Literal["bachelors", "masters", "phd"] | None = Field(
+        default=None,
+        description=(
+            "Level of the previous degree that alumni_previous_major and alumni_cgpa "
+            "describe TOGETHER — never the program the applicant is enrolling into. If "
+            "the document mentions more than one previous degree (e.g. both a BSc and an "
+            "MSc), report major/degree_level/cgpa for the same one degree, not mixed."
+        ),
     )
     alumni_cgpa: float | None = Field(
         default=None, description="CGPA/GPA on the scale stated in the documents"

@@ -4,23 +4,40 @@ import { useCallback, useEffect, useState } from "react";
 import {
   api,
   type AlumniProfile,
-  type StagedUpload,
+  type StagedBatch,
   type StoredAlumni,
   type UniversitySummary,
 } from "@/lib/api";
 import { StatusBadge } from "@/components/StatusBadge";
 
+const FIELD_LABELS: Record<string, string> = {
+  alumni_ielts_score: "IELTS overall",
+  alumni_moi_accepted: "MOI accepted",
+  alumni_work_experience_years: "Work experience",
+  alumni_publications_count: "Publications",
+  alumni_study_gap_years: "Study gap",
+  alumni_got_scholarship: "Got scholarship",
+  alumni_scholarship_amount: "Scholarship amount",
+  alumni_tuition_budget_paid: "Tuition budget paid",
+};
+
 export default function AlumniPage() {
-  const [pending, setPending] = useState<StagedUpload[] | null>(null);
+  const [pending, setPending] = useState<StagedBatch[] | null>(null);
+  const [recentlyStored, setRecentlyStored] = useState<StagedBatch[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [reviewing, setReviewing] = useState<StagedUpload | null>(null);
+  const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
   const [stored, setStored] = useState<StoredAlumni | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setPending(await api.alumniPending());
+      const [pendingBatches, storedBatches] = await Promise.all([
+        api.alumniPending(),
+        api.alumniStored(),
+      ]);
+      setPending(pendingBatches);
+      setRecentlyStored(storedBatches);
       setError(null);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -38,14 +55,15 @@ export default function AlumniPage() {
     setError(null);
     try {
       const result = await api.alumniBulkUpload([...fileList]);
-      const accepted = result.items.filter((item) => item.upload_id !== null);
-      const rejected = result.items.filter((item) => item.rejected_reason !== null);
-      const redactions = accepted.reduce((sum, item) => sum + item.pii_redactions, 0);
+      const failed = result.documents.filter((doc) => doc.extraction_error !== null);
+      const redactions = result.documents.reduce((sum, doc) => sum + doc.pii_redactions, 0);
       setMessage(
-        `${accepted.length} document(s) staged (${redactions} PII spans stripped before ` +
-          `extraction)${rejected.length ? `; ${rejected.length} rejected` : ""}` +
-          (rejected.length
-            ? ` — ${rejected.map((r) => `${r.original_filename}: ${r.rejected_reason}`).join("; ")}`
+        `Batch ${result.batch_id}: ${result.documents.length} document(s) staged ` +
+          `(${redactions} PII spans stripped before extraction)` +
+          (failed.length
+            ? ` — ${failed.length} failed extraction (${failed
+                .map((d) => `${d.original_filename}: ${d.extraction_error}`)
+                .join("; ")}); review from a partial merge`
             : ""),
       );
       await refresh();
@@ -56,6 +74,19 @@ export default function AlumniPage() {
     }
   }
 
+  async function addDocuments(batch: StagedBatch, fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setMessage(null);
+    setError(null);
+    try {
+      await api.alumniAddDocuments(batch.batch_id, [...fileList]);
+      setMessage(`${fileList.length} document(s) added to batch ${batch.batch_id}.`);
+      await refresh();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl font-semibold text-primary">Alumni pipeline</h1>
@@ -63,8 +94,10 @@ export default function AlumniPage() {
       <section className="rounded-card border border-line bg-surface p-4">
         <h2 className="mb-2 text-base font-semibold">Bulk upload documents</h2>
         <p className="mb-2 text-sm text-ink-muted">
-          Resume / SOP / transcript exports (.pdf, .txt, or .docx). Every file is PII-stripped
-          deterministically before any AI pass; raw documents are never stored.
+          Select ALL of one student&apos;s files at once (resume, SOP, transcripts,
+          certificates — .pdf, .txt, or .docx). They&apos;re grouped into one batch and merged
+          into a single review. Every file is PII-stripped deterministically before any AI
+          pass; raw documents are never stored.
         </p>
         <input
           type="file"
@@ -114,53 +147,39 @@ export default function AlumniPage() {
         ) : pending.length === 0 ? (
           <p className="text-sm text-ink-muted">Nothing pending.</p>
         ) : (
-          <table className="w-full text-left text-sm">
-            <thead className="text-xs uppercase text-ink-muted">
-              <tr>
-                <th className="py-1 pr-3">Document</th>
-                <th className="py-1 pr-3">PII stripped</th>
-                <th className="py-1 pr-3">Extraction</th>
-                <th className="py-1 pr-3">Status</th>
-                <th className="py-1">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pending.map((upload) => (
-                <tr key={upload.upload_id} className="border-t border-line">
-                  <td className="py-1.5 pr-3">
-                    {upload.original_filename}
-                    <div className="font-mono text-xs text-ink-muted">{upload.upload_id}</div>
-                  </td>
-                  <td className="py-1.5 pr-3">{upload.pii_redactions} spans</td>
-                  <td className="py-1.5 pr-3">
-                    {upload.extraction_error ? (
-                      <StatusBadge tone="red">failed — review from blank</StatusBadge>
-                    ) : (
-                      <StatusBadge tone="green">extracted</StatusBadge>
-                    )}
-                  </td>
-                  <td className="py-1.5 pr-3">
-                    <StatusBadge status={upload.review_status} />
-                  </td>
-                  <td className="py-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setReviewing(upload)}
-                      className="rounded-badge border border-line px-2 py-1 text-xs font-medium hover:bg-surface-subtle"
-                    >
-                      {upload.review_status === "reviewed" ? "Map outcome" : "Review"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <BatchTable
+            batches={pending}
+            onReview={(batch) => setReviewing(batch)}
+            onAddDocuments={addDocuments}
+            showActionButton
+          />
+        )}
+      </section>
+
+      <section className="rounded-card border border-line bg-surface p-4">
+        <h2 className="mb-3 text-base font-semibold">Recently stored</h2>
+        <p className="mb-2 text-xs text-ink-muted">
+          A document discovered after storage can be added here — it reopens the batch for
+          review (see it above once added) and amends the existing record instead of creating
+          a duplicate.
+        </p>
+        {recentlyStored === null ? (
+          <p className="text-sm text-ink-muted">Loading…</p>
+        ) : recentlyStored.length === 0 ? (
+          <p className="text-sm text-ink-muted">Nothing stored yet.</p>
+        ) : (
+          <BatchTable
+            batches={recentlyStored}
+            onReview={() => {}}
+            onAddDocuments={addDocuments}
+            showActionButton={false}
+          />
         )}
       </section>
 
       {reviewing && (
         <ReviewModal
-          upload={reviewing}
+          batch={reviewing}
           onClose={() => setReviewing(null)}
           onStored={(record) => {
             setStored(record);
@@ -174,8 +193,115 @@ export default function AlumniPage() {
   );
 }
 
+function BatchTable({
+  batches,
+  onReview,
+  onAddDocuments,
+  showActionButton,
+}: {
+  batches: StagedBatch[];
+  onReview: (batch: StagedBatch) => void;
+  onAddDocuments: (batch: StagedBatch, fileList: FileList | null) => void;
+  showActionButton: boolean;
+}) {
+  return (
+    <table className="w-full text-left text-sm">
+      <thead className="text-xs uppercase text-ink-muted">
+        <tr>
+          <th className="py-1 pr-3">Documents</th>
+          <th className="py-1 pr-3">PII stripped</th>
+          <th className="py-1 pr-3">Extraction</th>
+          <th className="py-1 pr-3">Status</th>
+          <th className="py-1">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {batches.map((batch) => {
+          const totalPii = batch.documents.reduce((sum, doc) => sum + doc.pii_redactions, 0);
+          const failedCount = batch.documents.filter((doc) => doc.extraction_error !== null).length;
+          return (
+            <tr key={batch.batch_id} className="border-t border-line align-top">
+              <td className="py-1.5 pr-3">
+                <div className="flex flex-wrap gap-1">
+                  {batch.documents.map((doc) => (
+                    <StatusBadge
+                      key={doc.upload_id}
+                      tone={doc.extraction_error ? "red" : doc.filename_key_mismatch ? "amber" : "green"}
+                    >
+                      <span
+                        title={
+                          doc.extraction_error ??
+                          (doc.filename_key_mismatch
+                            ? "filename looks like it belongs to a different student"
+                            : undefined)
+                        }
+                      >
+                        {doc.original_filename}
+                      </span>
+                    </StatusBadge>
+                  ))}
+                </div>
+                <div className="font-mono text-xs text-ink-muted">{batch.batch_id}</div>
+              </td>
+              <td className="py-1.5 pr-3">{totalPii} spans</td>
+              <td className="py-1.5 pr-3">
+                {failedCount === 0 ? (
+                  <StatusBadge tone="green">{batch.documents.length} extracted</StatusBadge>
+                ) : (
+                  <StatusBadge tone="red">
+                    {failedCount}/{batch.documents.length} failed
+                  </StatusBadge>
+                )}
+              </td>
+              <td className="py-1.5 pr-3">
+                <StatusBadge status={batch.review_status} />
+              </td>
+              <td className="py-1.5">
+                <div className="flex items-center gap-2">
+                  {showActionButton && (
+                    <button
+                      type="button"
+                      onClick={() => onReview(batch)}
+                      className="rounded-badge border border-line px-2 py-1 text-xs font-medium hover:bg-surface-subtle"
+                    >
+                      {batch.review_status === "reviewed" ? "Map outcome" : "Review"}
+                    </button>
+                  )}
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.txt,.docx"
+                    className="w-28 text-xs"
+                    title="Add documents to this batch"
+                    onClick={(event) => {
+                      if (
+                        batch.review_status === "stored" &&
+                        !window.confirm(
+                          `This record is already stored as ${batch.alumni_id} — adding a ` +
+                            "document reopens it for correction, not a new record. Continue?",
+                        )
+                      ) {
+                        event.preventDefault();
+                      }
+                    }}
+                    onChange={(event) => {
+                      onAddDocuments(batch, event.target.files);
+                      event.target.value = "";
+                    }}
+                  />
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 const EMPTY_PROFILE: AlumniProfile = {
   alumni_previous_major: null,
+  alumni_previous_degree_level: null,
   alumni_cgpa: null,
   alumni_ielts_score: null,
   alumni_moi_accepted: false,
@@ -189,28 +315,48 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_visa_rejection_history: [],
 };
 
+// merged_profile/confirmed_profile are full dicts with an explicit `null` for
+// every field no document stated -- a plain object spread would let that null
+// clobber EMPTY_PROFILE's safe defaults (0/false), so a review submitted
+// without touching every optional checkbox would 422 on the backend's
+// non-nullable ConfirmedProfile fields. Coalesce field-by-field instead.
+function coalesceProfile(
+  ...sources: Array<Partial<AlumniProfile> | null | undefined>
+): AlumniProfile {
+  const result: Record<string, unknown> = { ...EMPTY_PROFILE };
+  for (const source of sources) {
+    if (!source) continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== null && value !== undefined) {
+        result[key] = value;
+      }
+    }
+  }
+  return result as AlumniProfile;
+}
+
 function ReviewModal({
-  upload,
+  batch,
   onClose,
   onStored,
   onReviewed,
 }: {
-  upload: StagedUpload;
+  batch: StagedBatch;
   onClose: () => void;
   onStored: (record: StoredAlumni) => void;
   onReviewed: () => void;
 }) {
-  const prefill = { ...EMPTY_PROFILE, ...upload.extracted_profile, ...upload.confirmed_profile };
+  const prefill = coalesceProfile(batch.merged_profile, batch.confirmed_profile);
   const [profile, setProfile] = useState<AlumniProfile>(prefill);
   const [step, setStep] = useState<"review" | "outcome">(
-    upload.review_status === "reviewed" ? "outcome" : "review",
+    batch.review_status === "reviewed" ? "outcome" : "review",
   );
   const [universities, setUniversities] = useState<UniversitySummary[]>([]);
   const [outcome, setOutcome] = useState({
-    master_university_id: "",
-    enrolled_course: "",
-    intake: "",
-    degree_level: "masters",
+    master_university_id: batch.existing_outcome?.master_university_id ?? "",
+    enrolled_course: batch.existing_outcome?.enrolled_course ?? "",
+    intake: batch.existing_outcome?.intake ?? "",
+    degree_level: batch.existing_outcome?.degree_level ?? "masters",
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -227,7 +373,7 @@ function ReviewModal({
     setBusy(true);
     setError(null);
     try {
-      await api.alumniReview(upload.upload_id, profile);
+      await api.alumniReview(batch.batch_id, profile);
       onReviewed();
       setStep("outcome");
     } catch (exc) {
@@ -241,7 +387,7 @@ function ReviewModal({
     setBusy(true);
     setError(null);
     try {
-      onStored(await api.alumniOutcome(upload.upload_id, outcome));
+      onStored(await api.alumniOutcome(batch.batch_id, outcome));
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -249,23 +395,30 @@ function ReviewModal({
     }
   }
 
+  const failedDocs = batch.documents.filter((doc) => doc.extraction_error !== null);
+  const totalPii = batch.documents.reduce((sum, doc) => sum + doc.pii_redactions, 0);
+
   return (
     // the design system's one allowed elevated moment: the modal
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-card border border-line bg-surface p-5 shadow-xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-display text-lg font-semibold text-primary">
-            {step === "review" ? "Review extracted profile" : "Map accepted outcome"}
+            {step === "review" ? "Review merged profile" : "Map accepted outcome"}
           </h2>
           <button type="button" onClick={onClose} className="text-sm text-ink-muted hover:text-ink">
             ✕ close
           </button>
         </div>
         <p className="mb-3 text-sm text-ink-muted">
-          {upload.original_filename} — {upload.pii_redactions} PII spans stripped before
-          extraction.
-          {upload.extraction_error && (
-            <span className="text-status-red"> Extraction failed; fill the form manually.</span>
+          {batch.documents.length} document(s), {totalPii} PII spans stripped before extraction.
+          {failedDocs.length > 0 && (
+            <span className="text-status-red">
+              {" "}
+              {failedDocs.length} document(s) failed extraction (
+              {failedDocs.map((d) => d.original_filename).join(", ")}) — fill those fields
+              manually.
+            </span>
           )}
         </p>
         {error && (
@@ -276,12 +429,63 @@ function ReviewModal({
 
         {step === "review" ? (
           <div className="space-y-3">
+            {(batch.field_conflicts.length > 0 || batch.bundle_conflict) && (
+              <div className="space-y-1 rounded-card border border-line bg-surface-subtle p-3 text-xs">
+                {batch.bundle_conflict &&
+                  (batch.bundle_conflict.blocking ? (
+                    <p className="text-status-red">
+                      Previous degree: {batch.bundle_conflict.candidates.length} documents
+                      disagree at the same degree level — choose the previous major, degree
+                      level, and CGPA manually below.
+                    </p>
+                  ) : (
+                    <p className="text-status-amber">
+                      Previous degree: using {batch.bundle_conflict.chosen.alumni_previous_major}
+                      {batch.bundle_conflict.chosen.alumni_previous_degree_level
+                        ? ` (${batch.bundle_conflict.chosen.alumni_previous_degree_level})`
+                        : ""}{" "}
+                      from {batch.bundle_conflict.chosen.original_filename} —{" "}
+                      {batch.bundle_conflict.candidates.length - 1} other document(s) also
+                      mentioned a previous degree.
+                    </p>
+                  ))}
+                {batch.field_conflicts.map((conflict) => (
+                  <p
+                    key={conflict.field}
+                    className={conflict.blocking ? "text-status-red" : "text-status-amber"}
+                  >
+                    {FIELD_LABELS[conflict.field] ?? conflict.field}:{" "}
+                    {conflict.blocking
+                      ? `required — ${conflict.options.length} different values found across documents, choose one below.`
+                      : `${conflict.options.length} values found across documents — using ${String(conflict.chosen_value)}.`}
+                  </p>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <LabeledInput
                 label="Previous major *"
                 value={profile.alumni_previous_major ?? ""}
                 onChange={(v) => set("alumni_previous_major", v || null)}
               />
+              <label className="block text-sm">
+                <span className="mb-1 block text-ink-muted">Previous degree level</span>
+                <select
+                  value={profile.alumni_previous_degree_level ?? ""}
+                  onChange={(e) =>
+                    set(
+                      "alumni_previous_degree_level",
+                      (e.target.value || null) as AlumniProfile["alumni_previous_degree_level"],
+                    )
+                  }
+                  className="w-full rounded-badge border border-line bg-surface px-2 py-1.5"
+                >
+                  <option value="">— unspecified —</option>
+                  <option value="bachelors">bachelors</option>
+                  <option value="masters">masters</option>
+                  <option value="phd">phd</option>
+                </select>
+              </label>
               <LabeledNumber
                 label="CGPA *"
                 value={profile.alumni_cgpa}
@@ -421,6 +625,7 @@ function ReviewModal({
               Confirming writes the full profile to Postgres, generates the anonymized success
               story from the confirmed profile (never from the documents), and sends only the
               id + story embedding to Pinecone.
+              {batch.alumni_id && " This amends the existing record rather than creating a new one."}
             </p>
             <button
               type="button"
@@ -433,7 +638,7 @@ function ReviewModal({
               onClick={() => void confirmOutcome()}
               className="rounded-badge bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
             >
-              {busy ? "Storing…" : "Confirm outcome & store"}
+              {busy ? "Storing…" : batch.alumni_id ? "Confirm outcome & amend" : "Confirm outcome & store"}
             </button>
           </div>
         )}

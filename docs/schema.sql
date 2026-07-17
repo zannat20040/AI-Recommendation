@@ -133,28 +133,69 @@ CREATE TABLE university_metadata_staging (
 );
 
 -- ─────────────────────────────────────────────
--- Alumni upload staging — the review pipeline (Sprint 5).
+-- Alumni batches — one review per real student (Sprint 5 redesign).
+-- One POST /alumni/bulk-upload call = one batch: every file selected in that
+-- multi-select joins ONE batch_id here. alumni_staging holds the per-FILE
+-- extraction; the pass-3 merge that produces ONE profile for the Review
+-- Modal runs at READ time over every non-blocked, successfully-extracted
+-- document in the batch (app/services/alumni_merge.py) — nothing merged is
+-- persisted until a human confirms it into confirmed_profile below.
+-- A batch accepts more files via POST /alumni/{batch_id}/documents at ANY
+-- review_status, including 'stored': appending to an already-reviewed or
+-- stored batch resets review_status back to 'pending_review' WITHOUT
+-- clearing confirmed_profile/alumni_id, so a document discovered after
+-- storage amends the existing alumni_profiles row (same alumni_id, same
+-- Pinecone vector id) instead of creating a duplicate.
+-- ─────────────────────────────────────────────
+CREATE TABLE alumni_batches (
+    batch_id            VARCHAR(50) PRIMARY KEY,
+    review_status       VARCHAR(20) DEFAULT 'pending_review',
+                                           -- pending_review | reviewed | stored
+    confirmed_profile   JSONB,            -- Review Modal output over the MERGED profile;
+                                           -- non-NULL = reviewed
+    filename_key_hash    VARCHAR(64),     -- sha256 of the first detected email-like filename
+                                           -- prefix in this batch — a consistency fingerprint
+                                           -- only, never the raw email; see alumni_staging
+                                           -- .filename_key_mismatch below
+    alumni_id           VARCHAR(50) REFERENCES alumni_profiles(alumni_id),
+                                           -- set when the final row is created (stored)
+    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at         TIMESTAMP,
+    stored_at           TIMESTAMP
+);
+
+-- ─────────────────────────────────────────────
+-- Alumni upload staging — one row per uploaded FILE (Sprint 5 redesign).
 -- Raw uploaded files are NEVER stored: pass 1 (deterministic PII strip)
 -- runs in memory and only the redacted text is persisted, BEFORE any LLM
 -- sees the content. Pass 2 (LLM structured extraction) fills
--- extracted_profile; the Review Modal confirms it into confirmed_profile;
--- outcome mapping then creates the final alumni_profiles row + embedding.
+-- extracted_profile. EVERY file included in a bulk-upload/add-documents
+-- call gets a row here, always — unsupported file type, oversized file, raw
+-- text-extraction failure (corrupt/unparseable PDF or DOCX), and LLM
+-- structured-extraction failure all collapse into extraction_error;
+-- redacted_text/extracted_profile are then NULL. doc_index is the file's
+-- position within its batch (0-based, monotonic across the original
+-- bulk_upload call and any later add_documents calls) — the merge's "first
+-- non-null value found, in document order" rule sorts by this column, not
+-- created_at (same-transaction timestamps aren't a reliable tie-break).
 -- ─────────────────────────────────────────────
 CREATE TABLE alumni_staging (
-    upload_id            VARCHAR(50) PRIMARY KEY,
-    original_filename    TEXT NOT NULL,
-    redacted_text        TEXT NOT NULL,    -- PII-stripped document text (pass 1 output)
-    pii_redactions       INT DEFAULT 0,    -- spans removed by pass 1 (audit trail)
-    extracted_profile    JSONB NOT NULL,   -- pass 2 LLM output; {} if extraction failed
-    extraction_error     TEXT,             -- non-NULL = pass 2 failed after retries
-    confirmed_profile    JSONB,            -- Review Modal output; non-NULL = reviewed
-    review_status        VARCHAR(20) DEFAULT 'pending_review',
-                                           -- pending_review | reviewed | stored
-    alumni_id            VARCHAR(50) REFERENCES alumni_profiles(alumni_id),
-                                           -- set when the final row is created (stored)
-    created_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    reviewed_at          TIMESTAMP,
-    stored_at            TIMESTAMP
+    upload_id             VARCHAR(50) PRIMARY KEY,
+    batch_id              VARCHAR(50) NOT NULL REFERENCES alumni_batches(batch_id) ON DELETE CASCADE,
+    doc_index             INT NOT NULL DEFAULT 0,
+    original_filename     TEXT NOT NULL,   -- always passed through pii.redact_filename()
+                                           -- first — CRM filenames can embed a student email
+    filename_key_mismatch BOOLEAN NOT NULL DEFAULT FALSE,
+                                           -- TRUE = this file's filename looked like it belongs
+                                           -- to a different student than the batch's other
+                                           -- files (see alumni_batches.filename_key_hash) —
+                                           -- a warning surfaced to staff, never a hard block
+    redacted_text         TEXT,            -- PII-stripped document text (pass 1 output);
+                                           -- NULL if extraction never got this far
+    pii_redactions        INT DEFAULT 0,   -- spans removed by pass 1 (audit trail)
+    extracted_profile     JSONB,           -- pass 2 LLM output; NULL if extraction_error is set
+    extraction_error      TEXT,            -- non-NULL = something went wrong for this file
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ─────────────────────────────────────────────
@@ -167,6 +208,10 @@ CREATE TABLE alumni_profiles (
     intake                        VARCHAR(50) NOT NULL,
     degree_level                  VARCHAR(50) NOT NULL,
     alumni_previous_major         VARCHAR(255) NOT NULL,
+    alumni_previous_degree_level  VARCHAR(20) DEFAULT NULL,  -- bachelors | masters | phd | NULL;
+                                                    -- level of the PREVIOUS degree this
+                                                    -- major/CGPA came from — NOT the OUTCOME
+                                                    -- degree_level column above
     alumni_cgpa                   FLOAT NOT NULL,
     alumni_ielts_score            FLOAT DEFAULT NULL,
     alumni_moi_accepted           BOOLEAN DEFAULT FALSE,

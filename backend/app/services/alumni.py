@@ -1,20 +1,34 @@
 """Alumni pipeline: bulk upload -> review -> outcome -> storage split.
 
-Flow (roadmap Sprint 5):
-1. bulk_upload: per file — extract text, PASS 1 deterministic PII strip (in
-   memory; the raw file/text is never persisted), PASS 2 LLM structured
-   extraction over the REDACTED text, stage everything for review.
-2. review: staff corrects the pre-filled profile in the Review Modal; text
-   fields are scanned for PII and refused on a hit.
-3. outcome: staff maps the accepted university/course/intake. This finalizes:
+Flow (roadmap Sprint 5, redesigned so one real student = one review):
+1. bulk_upload: one call mints ONE batch_id; per file — extract text, PASS 1
+   deterministic PII strip (in memory; the raw file/text is never
+   persisted), PASS 2 LLM structured extraction over the REDACTED text.
+   EVERY file gets a staging row, success or failure — nothing silently
+   disappears.
+2. Reading a batch (list_pending/list_stored/get_batch) runs PASS 3 — merges
+   every successfully-extracted document's profile into ONE profile at read
+   time (app/services/alumni_merge.py). Nothing merged is persisted until a
+   human confirms it.
+3. review: staff corrects the pre-filled MERGED profile in the Review Modal;
+   text fields are scanned for PII and refused on a hit.
+4. add_documents: a batch accepts more files at ANY review_status, including
+   'stored' — appending to an already-reviewed/stored batch reopens it to
+   'pending_review' WITHOUT clearing confirmed_profile/alumni_id, so a
+   document discovered late amends the existing record instead of
+   duplicating it.
+5. outcome: staff maps the accepted university/course/intake. This finalizes:
    the success story is AI-written from the CONFIRMED, ANONYMIZED profile —
    never from the documents — then the storage split runs: the full row goes
-   to Postgres alumni_profiles; ONLY alumni_id + the story embedding go to
+   to Postgres alumni_profiles (UPDATE if this batch was already stored
+   once — an amend — else INSERT); ONLY alumni_id + the story embedding go to
    the Pinecone alumni index (CLAUDE.md: no GPA/IELTS/budget in vector
-   metadata, ever). A failed upsert marks the row pinecone_status='orphaned'.
+   metadata, ever). A failed upsert marks the row pinecone_status='orphaned';
+   a successful one (fresh or amend) marks it 'synced'.
 """
 
 import asyncio
+import hashlib
 import json
 from datetime import datetime
 from typing import Any
@@ -32,27 +46,33 @@ from app.services.alumni_extraction import (
     extract_document_text,
     extract_profile,
 )
+from app.services.alumni_merge import (
+    BundleConflict,
+    DocumentProfile,
+    FieldConflict,
+    merge_documents,
+)
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
-from app.services.pii import redact_pii, scan_pii
+from app.services.pii import extract_email_key, redact_filename, redact_pii, scan_pii
 
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 
 
-class UploadNotFoundError(Exception):
-    def __init__(self, upload_id: str) -> None:
-        super().__init__(f"alumni upload {upload_id!r} does not exist")
+class BatchNotFoundError(Exception):
+    def __init__(self, batch_id: str) -> None:
+        super().__init__(f"alumni batch {batch_id!r} does not exist")
 
 
 class NotReviewedError(Exception):
-    def __init__(self, upload_id: str) -> None:
+    def __init__(self, batch_id: str) -> None:
         super().__init__(
-            f"alumni upload {upload_id!r} has no confirmed profile yet — review it first"
+            f"alumni batch {batch_id!r} has no confirmed profile yet — review it first"
         )
 
 
 class AlreadyStoredError(Exception):
-    def __init__(self, upload_id: str, alumni_id: str) -> None:
-        super().__init__(f"alumni upload {upload_id!r} is already stored as {alumni_id!r}")
+    def __init__(self, batch_id: str, alumni_id: str) -> None:
+        super().__init__(f"alumni batch {batch_id!r} is already stored as {alumni_id!r}")
 
 
 class PiiInInputError(Exception):
@@ -88,33 +108,41 @@ class OutcomeRequest(BaseModel):
     degree_level: str = Field(min_length=1, max_length=50)
 
 
-class StagedUpload(BaseModel):
+class BatchDocumentStatus(BaseModel):
+    """One uploaded file's row — always present, whether extraction succeeded or not."""
+
     upload_id: str
     original_filename: str
     pii_redactions: int
-    extracted_profile: dict[str, Any]
     extraction_error: str | None
-    confirmed_profile: dict[str, Any] | None = None
-    review_status: str
-    alumni_id: str | None = None
+    extracted_profile: dict[str, Any] | None  # None iff extraction_error is set
+    filename_key_mismatch: bool
     created_at: datetime
 
 
-class BulkUploadItem(BaseModel):
-    original_filename: str
-    upload_id: str | None = None  # None = the file was rejected outright
-    pii_redactions: int = 0
-    extraction_error: str | None = None
-    rejected_reason: str | None = None
+class StagedBatch(BaseModel):
+    """One batch = one review, merged fresh from its documents on every read."""
+
+    batch_id: str
+    documents: list[BatchDocumentStatus]
+    merged_profile: dict[str, Any]
+    field_conflicts: list[FieldConflict]
+    bundle_conflict: BundleConflict | None
+    confirmed_profile: dict[str, Any] | None = None
+    review_status: str
+    alumni_id: str | None = None
+    existing_outcome: OutcomeRequest | None = None  # set when amending a stored batch
+    created_at: datetime
 
 
 class BulkUploadResult(BaseModel):
-    items: list[BulkUploadItem]
+    batch_id: str
+    documents: list[BatchDocumentStatus]
 
 
 class StoredAlumni(BaseModel):
     alumni_id: str
-    upload_id: str
+    batch_id: str
     master_university_id: str
     enrolled_course: str
     intake: str
@@ -142,49 +170,107 @@ Rules:
 - Plain factual tone; no marketing language."""
 
 
+_INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
+
+_SELECT_BATCH_STATUS = text("""
+    SELECT batch_id, review_status, confirmed_profile, filename_key_hash,
+           alumni_id, created_at, reviewed_at, stored_at
+    FROM alumni_batches WHERE batch_id = :batch_id
+    """)
+
+_SELECT_PENDING_BATCHES = text("""
+    SELECT batch_id, review_status, confirmed_profile, alumni_id, created_at
+    FROM alumni_batches
+    WHERE review_status <> 'stored'
+    ORDER BY created_at, batch_id
+    """)
+
+_SELECT_STORED_BATCHES = text("""
+    SELECT batch_id, review_status, confirmed_profile, alumni_id, created_at
+    FROM alumni_batches
+    WHERE review_status = 'stored'
+    ORDER BY stored_at DESC
+    LIMIT :limit
+    """)
+
+_SET_BATCH_FILENAME_KEY_HASH = text("""
+    UPDATE alumni_batches SET filename_key_hash = :filename_key_hash
+    WHERE batch_id = :batch_id
+    """)
+
+_REOPEN_BATCH_FOR_REVIEW = text("""
+    UPDATE alumni_batches SET review_status = 'pending_review'
+    WHERE batch_id = :batch_id AND review_status <> 'pending_review'
+    """)
+
+_SELECT_NEXT_DOC_INDEX = text("""
+    SELECT COALESCE(MAX(doc_index), -1) + 1 AS next_index
+    FROM alumni_staging WHERE batch_id = :batch_id
+    """)
+
 _INSERT_STAGING = text("""
     INSERT INTO alumni_staging
-        (upload_id, original_filename, redacted_text, pii_redactions,
-         extracted_profile, extraction_error)
+        (upload_id, batch_id, doc_index, original_filename, filename_key_mismatch,
+         redacted_text, pii_redactions, extracted_profile, extraction_error)
     VALUES
-        (:upload_id, :original_filename, :redacted_text, :pii_redactions,
-         CAST(:extracted_profile AS JSONB), :extraction_error)
+        (:upload_id, :batch_id, :doc_index, :original_filename, :filename_key_mismatch,
+         :redacted_text, :pii_redactions, CAST(:extracted_profile AS JSONB), :extraction_error)
+    RETURNING created_at
     """)
 
-_SELECT_STAGING_LIST = text("""
-    SELECT upload_id, original_filename, pii_redactions, extracted_profile,
-           extraction_error, confirmed_profile, review_status, alumni_id, created_at
-    FROM alumni_staging
-    WHERE review_status <> 'stored'
-    ORDER BY created_at, upload_id
+_SELECT_DOCS_FOR_BATCH = text("""
+    SELECT upload_id, batch_id, original_filename, pii_redactions, extracted_profile,
+           extraction_error, filename_key_mismatch, doc_index, created_at
+    FROM alumni_staging WHERE batch_id = :batch_id
+    ORDER BY doc_index
     """)
 
-_SELECT_STAGING_ONE = text("""
-    SELECT upload_id, original_filename, pii_redactions, extracted_profile,
-           extraction_error, confirmed_profile, review_status, alumni_id, created_at
-    FROM alumni_staging
-    WHERE upload_id = :upload_id
+_SELECT_PENDING_DOCS = text("""
+    SELECT s.upload_id, s.batch_id, s.original_filename, s.pii_redactions,
+           s.extracted_profile, s.extraction_error, s.filename_key_mismatch,
+           s.doc_index, s.created_at
+    FROM alumni_staging s
+    JOIN alumni_batches b ON b.batch_id = s.batch_id
+    WHERE b.review_status <> 'stored'
+    ORDER BY s.batch_id, s.doc_index
+    """)
+
+_SELECT_STORED_DOCS = text("""
+    SELECT s.upload_id, s.batch_id, s.original_filename, s.pii_redactions,
+           s.extracted_profile, s.extraction_error, s.filename_key_mismatch,
+           s.doc_index, s.created_at
+    FROM alumni_staging s
+    JOIN alumni_batches b ON b.batch_id = s.batch_id
+    WHERE b.review_status = 'stored'
+    ORDER BY s.batch_id, s.doc_index
     """)
 
 _SAVE_REVIEW = text("""
-    UPDATE alumni_staging
+    UPDATE alumni_batches
     SET confirmed_profile = CAST(:confirmed_profile AS JSONB),
         review_status = 'reviewed', reviewed_at = CURRENT_TIMESTAMP
-    WHERE upload_id = :upload_id AND review_status <> 'stored'
-    RETURNING upload_id
+    WHERE batch_id = :batch_id AND review_status <> 'stored'
+    RETURNING batch_id
+    """)
+
+_SELECT_ALUMNI_OUTCOME = text("""
+    SELECT master_university_id, enrolled_course, intake, degree_level
+    FROM alumni_profiles WHERE alumni_id = :alumni_id
     """)
 
 _INSERT_ALUMNI = text("""
     INSERT INTO alumni_profiles (
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
-        alumni_previous_major, alumni_cgpa, alumni_ielts_score, alumni_moi_accepted,
+        alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
+        alumni_ielts_score, alumni_moi_accepted,
         alumni_work_experience_years, alumni_publications_count, alumni_study_gap_years,
         alumni_tuition_budget_paid, alumni_got_scholarship, alumni_scholarship_amount,
         alumni_original_pref_countries, alumni_visa_rejection_history,
         raw_success_story_text
     ) VALUES (
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
-        :alumni_previous_major, :alumni_cgpa, :alumni_ielts_score, :alumni_moi_accepted,
+        :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
+        :alumni_ielts_score, :alumni_moi_accepted,
         :alumni_work_experience_years, :alumni_publications_count, :alumni_study_gap_years,
         :alumni_tuition_budget_paid, :alumni_got_scholarship, :alumni_scholarship_amount,
         CAST(:alumni_original_pref_countries AS TEXT[]),
@@ -193,14 +279,42 @@ _INSERT_ALUMNI = text("""
     )
     """)
 
-_MARK_STAGING_STORED = text("""
-    UPDATE alumni_staging
+_UPDATE_ALUMNI = text("""
+    UPDATE alumni_profiles SET
+        master_university_id = :master_university_id,
+        enrolled_course = :enrolled_course,
+        intake = :intake,
+        degree_level = :degree_level,
+        alumni_previous_major = :alumni_previous_major,
+        alumni_previous_degree_level = :alumni_previous_degree_level,
+        alumni_cgpa = :alumni_cgpa,
+        alumni_ielts_score = :alumni_ielts_score,
+        alumni_moi_accepted = :alumni_moi_accepted,
+        alumni_work_experience_years = :alumni_work_experience_years,
+        alumni_publications_count = :alumni_publications_count,
+        alumni_study_gap_years = :alumni_study_gap_years,
+        alumni_tuition_budget_paid = :alumni_tuition_budget_paid,
+        alumni_got_scholarship = :alumni_got_scholarship,
+        alumni_scholarship_amount = :alumni_scholarship_amount,
+        alumni_original_pref_countries = CAST(:alumni_original_pref_countries AS TEXT[]),
+        alumni_visa_rejection_history = CAST(:alumni_visa_rejection_history AS TEXT[]),
+        raw_success_story_text = :raw_success_story_text
+    WHERE alumni_id = :alumni_id
+    """)
+
+_MARK_BATCH_STORED = text("""
+    UPDATE alumni_batches
     SET review_status = 'stored', alumni_id = :alumni_id, stored_at = CURRENT_TIMESTAMP
-    WHERE upload_id = :upload_id
+    WHERE batch_id = :batch_id
     """)
 
 _MARK_ALUMNI_ORPHANED = text("""
     UPDATE alumni_profiles SET pinecone_status = 'orphaned'
+    WHERE alumni_id = :alumni_id
+    """)
+
+_MARK_ALUMNI_SYNCED = text("""
+    UPDATE alumni_profiles SET pinecone_status = 'synced'
     WHERE alumni_id = :alumni_id
     """)
 
@@ -211,96 +325,244 @@ def _parse_json(raw: Any) -> dict[str, Any] | None:
     return json.loads(raw) if isinstance(raw, str) else dict(raw)
 
 
-def _staged_upload(row: Any) -> StagedUpload:
-    return StagedUpload(
+def _batch_document_status(row: Any) -> BatchDocumentStatus:
+    return BatchDocumentStatus(
         upload_id=row.upload_id,
         original_filename=row.original_filename,
         pii_redactions=row.pii_redactions,
-        extracted_profile=_parse_json(row.extracted_profile) or {},
         extraction_error=row.extraction_error,
-        confirmed_profile=_parse_json(row.confirmed_profile),
-        review_status=row.review_status,
-        alumni_id=row.alumni_id,
+        extracted_profile=_parse_json(row.extracted_profile),
+        filename_key_mismatch=row.filename_key_mismatch,
         created_at=row.created_at,
     )
+
+
+async def _existing_outcome(engine: AsyncEngine, alumni_id: str | None) -> OutcomeRequest | None:
+    """Prefill for the amend flow: the outcome this batch was already stored under."""
+    if alumni_id is None:
+        return None
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_ALUMNI_OUTCOME, {"alumni_id": alumni_id})).first()
+    if row is None:
+        return None
+    return OutcomeRequest(
+        master_university_id=row.master_university_id,
+        enrolled_course=row.enrolled_course,
+        intake=row.intake,
+        degree_level=row.degree_level,
+    )
+
+
+async def _build_staged_batch(
+    engine: AsyncEngine, batch_row: Any, doc_rows: list[Any]
+) -> StagedBatch:
+    """PASS 3: merge every successfully-extracted document's profile, fresh on
+    every read — nothing merged is persisted until a human confirms it."""
+    documents = [_batch_document_status(r) for r in doc_rows]
+    succeeded = [
+        DocumentProfile(
+            upload_id=r.upload_id,
+            original_filename=r.original_filename,
+            profile=ExtractedAlumniProfile(**(_parse_json(r.extracted_profile) or {})),
+        )
+        for r in doc_rows
+        if r.extraction_error is None and r.extracted_profile is not None
+    ]
+    merged = merge_documents(succeeded)
+    existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
+    return StagedBatch(
+        batch_id=batch_row.batch_id,
+        documents=documents,
+        merged_profile=merged.profile.model_dump(),
+        field_conflicts=merged.conflicts,
+        bundle_conflict=merged.bundle_conflict,
+        confirmed_profile=_parse_json(batch_row.confirmed_profile),
+        review_status=batch_row.review_status,
+        alumni_id=batch_row.alumni_id,
+        existing_outcome=existing_outcome,
+        created_at=batch_row.created_at,
+    )
+
+
+async def _batch_status_row(engine: AsyncEngine, batch_id: str) -> Any:
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_BATCH_STATUS, {"batch_id": batch_id})).first()
+    if row is None:
+        raise BatchNotFoundError(batch_id)
+    return row
+
+
+async def _stage_documents(
+    engine: AsyncEngine,
+    settings: Settings,
+    batch_id: str,
+    files: list[tuple[str, bytes]],
+    start_index: int,
+    filename_key_hash: str | None,
+) -> tuple[list[BatchDocumentStatus], str | None]:
+    """Pass 1 + pass 2 per file. EVERY outcome — oversized, unsupported type,
+    text-extraction failure, LLM failure, or success — produces exactly one
+    row; nothing is silently dropped. Returns the staged documents and the
+    batch's filename_key_hash after this call (established by the first file
+    with a detectable email in its filename, if any)."""
+    llm = get_structured_llm(settings)
+    documents: list[BatchDocumentStatus] = []
+    for offset, (filename, data) in enumerate(files):
+        upload_id = f"upl-{uuid4().hex[:12]}"
+        redacted_text: str | None = None
+        pii_redactions = 0
+        extracted: ExtractedAlumniProfile | None = None
+        extraction_error: str | None = None
+
+        if len(data) > MAX_DOCUMENT_BYTES:
+            extraction_error = f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}"
+        else:
+            try:
+                raw_text = await asyncio.to_thread(extract_document_text, filename, data)
+            except Exception as exc:
+                extraction_error = str(exc)
+            else:
+                # PASS 1 — deterministic PII strip, before the LLM sees anything.
+                # Only the redacted text survives past this line.
+                redaction = redact_pii(raw_text)
+                del raw_text
+                redacted_text, pii_redactions = redaction.text, redaction.redactions
+                # PASS 2 — structured extraction over the redacted text. A
+                # failure is recorded on the row; review can proceed from a
+                # blank/partial merge.
+                try:
+                    extracted = await extract_profile(llm, redacted_text)
+                except LLMRateLimitError as exc:
+                    extraction_error = str(exc)
+
+        key = extract_email_key(filename)
+        mismatch = False
+        if key is not None:
+            key_hash = hashlib.sha256(key.encode()).hexdigest()
+            if filename_key_hash is None:
+                filename_key_hash = key_hash
+            elif key_hash != filename_key_hash:
+                mismatch = True
+
+        async with engine.begin() as conn:
+            row = (
+                await conn.execute(
+                    _INSERT_STAGING,
+                    {
+                        "upload_id": upload_id,
+                        "batch_id": batch_id,
+                        "doc_index": start_index + offset,
+                        "original_filename": redact_filename(filename),
+                        "filename_key_mismatch": mismatch,
+                        "redacted_text": redacted_text,
+                        "pii_redactions": pii_redactions,
+                        "extracted_profile": extracted.model_dump_json() if extracted else None,
+                        "extraction_error": extraction_error,
+                    },
+                )
+            ).one()
+        documents.append(
+            BatchDocumentStatus(
+                upload_id=upload_id,
+                original_filename=redact_filename(filename),
+                pii_redactions=pii_redactions,
+                extraction_error=extraction_error,
+                extracted_profile=extracted.model_dump() if extracted else None,
+                filename_key_mismatch=mismatch,
+                created_at=row.created_at,
+            )
+        )
+    return documents, filename_key_hash
 
 
 async def bulk_upload(
     engine: AsyncEngine, settings: Settings, files: list[tuple[str, bytes]]
 ) -> BulkUploadResult:
-    """Pass 1 + pass 2 per file; every outcome is reported, none aborts the batch."""
-    llm = get_structured_llm(settings)
-    items: list[BulkUploadItem] = []
-    for filename, data in files:
-        if len(data) > MAX_DOCUMENT_BYTES:
-            items.append(
-                BulkUploadItem(
-                    original_filename=filename,
-                    rejected_reason=f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}",
-                )
-            )
-            continue
-        try:
-            raw_text = await asyncio.to_thread(extract_document_text, filename, data)
-        except Exception as exc:
-            items.append(BulkUploadItem(original_filename=filename, rejected_reason=str(exc)))
-            continue
-
-        # PASS 1 — deterministic PII strip, before the LLM sees anything.
-        # Only the redacted text survives past this line.
-        redaction = redact_pii(raw_text)
-        del raw_text
-
-        # PASS 2 — structured extraction over the redacted text. A failure is
-        # recorded on the staging row; review can proceed from a blank form.
-        extraction_error: str | None = None
-        extracted = ExtractedAlumniProfile()
-        try:
-            extracted = await extract_profile(llm, redaction.text)
-        except LLMRateLimitError as exc:
-            extraction_error = str(exc)
-
-        upload_id = f"upl-{uuid4().hex[:12]}"
+    """One call = one new batch (one review per real student)."""
+    batch_id = f"bat-{uuid4().hex[:12]}"
+    async with engine.begin() as conn:
+        await conn.execute(_INSERT_BATCH, {"batch_id": batch_id})
+    documents, filename_key_hash = await _stage_documents(
+        engine, settings, batch_id, files, start_index=0, filename_key_hash=None
+    )
+    if filename_key_hash is not None:
         async with engine.begin() as conn:
             await conn.execute(
-                _INSERT_STAGING,
-                {
-                    "upload_id": upload_id,
-                    "original_filename": filename,
-                    "redacted_text": redaction.text,
-                    "pii_redactions": redaction.redactions,
-                    "extracted_profile": extracted.model_dump_json(),
-                    "extraction_error": extraction_error,
-                },
+                _SET_BATCH_FILENAME_KEY_HASH,
+                {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
             )
-        items.append(
-            BulkUploadItem(
-                original_filename=filename,
-                upload_id=upload_id,
-                pii_redactions=redaction.redactions,
-                extraction_error=extraction_error,
-            )
+    return BulkUploadResult(batch_id=batch_id, documents=documents)
+
+
+async def add_documents(
+    engine: AsyncEngine, settings: Settings, batch_id: str, files: list[tuple[str, bytes]]
+) -> StagedBatch:
+    """Append late files to a batch at ANY review stage. Reopens a
+    reviewed/stored batch to 'pending_review' without touching
+    confirmed_profile/alumni_id, so a document discovered after storage
+    amends the existing record on the next outcome call instead of
+    duplicating it."""
+    status_row = await _batch_status_row(engine, batch_id)
+    if status_row.review_status != "pending_review":
+        async with engine.begin() as conn:
+            await conn.execute(_REOPEN_BATCH_FOR_REVIEW, {"batch_id": batch_id})
+
+    async with engine.connect() as conn:
+        next_index = (
+            (await conn.execute(_SELECT_NEXT_DOC_INDEX, {"batch_id": batch_id})).one().next_index
         )
-    return BulkUploadResult(items=items)
+
+    _, filename_key_hash = await _stage_documents(
+        engine,
+        settings,
+        batch_id,
+        files,
+        start_index=next_index,
+        filename_key_hash=status_row.filename_key_hash,
+    )
+    if filename_key_hash != status_row.filename_key_hash:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _SET_BATCH_FILENAME_KEY_HASH,
+                {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
+            )
+    return await get_batch(engine, batch_id)
 
 
-async def list_pending(engine: AsyncEngine) -> list[StagedUpload]:
+async def list_pending(engine: AsyncEngine) -> list[StagedBatch]:
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_STAGING_LIST)).all()
-    return [_staged_upload(row) for row in rows]
+        batch_rows = (await conn.execute(_SELECT_PENDING_BATCHES)).all()
+        doc_rows = (await conn.execute(_SELECT_PENDING_DOCS)).all()
+    docs_by_batch: dict[str, list[Any]] = {}
+    for row in doc_rows:
+        docs_by_batch.setdefault(row.batch_id, []).append(row)
+    return [
+        await _build_staged_batch(engine, row, docs_by_batch.get(row.batch_id, []))
+        for row in batch_rows
+    ]
 
 
-async def get_upload(engine: AsyncEngine, upload_id: str) -> StagedUpload:
+async def list_stored(engine: AsyncEngine, limit: int = 20) -> list[StagedBatch]:
     async with engine.connect() as conn:
-        row = (await conn.execute(_SELECT_STAGING_ONE, {"upload_id": upload_id})).first()
-    if row is None:
-        raise UploadNotFoundError(upload_id)
-    return _staged_upload(row)
+        batch_rows = (await conn.execute(_SELECT_STORED_BATCHES, {"limit": limit})).all()
+        doc_rows = (await conn.execute(_SELECT_STORED_DOCS)).all()
+    docs_by_batch: dict[str, list[Any]] = {}
+    for row in doc_rows:
+        docs_by_batch.setdefault(row.batch_id, []).append(row)
+    return [
+        await _build_staged_batch(engine, row, docs_by_batch.get(row.batch_id, []))
+        for row in batch_rows
+    ]
 
 
-async def save_review(
-    engine: AsyncEngine, upload_id: str, profile: ConfirmedProfile
-) -> StagedUpload:
+async def get_batch(engine: AsyncEngine, batch_id: str) -> StagedBatch:
+    batch_row = await _batch_status_row(engine, batch_id)
+    async with engine.connect() as conn:
+        doc_rows = (await conn.execute(_SELECT_DOCS_FOR_BATCH, {"batch_id": batch_id})).all()
+    return await _build_staged_batch(engine, batch_row, doc_rows)
+
+
+async def save_review(engine: AsyncEngine, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
     """Store the staff-confirmed profile. Free-text fields must be PII-clean."""
     text_fields = " ".join(
         [
@@ -317,12 +579,12 @@ async def save_review(
         row = (
             await conn.execute(
                 _SAVE_REVIEW,
-                {"upload_id": upload_id, "confirmed_profile": profile.model_dump_json()},
+                {"batch_id": batch_id, "confirmed_profile": profile.model_dump_json()},
             )
         ).first()
     if row is None:
-        raise UploadNotFoundError(upload_id)
-    return await get_upload(engine, upload_id)
+        raise BatchNotFoundError(batch_id)
+    return await get_batch(engine, batch_id)
 
 
 def _story_user_prompt(profile: ConfirmedProfile, outcome: OutcomeRequest) -> str:
@@ -377,30 +639,36 @@ def _upsert_story_embedding_sync(settings: Settings, alumni_id: str, story: str)
 
 
 async def map_outcome(
-    engine: AsyncEngine, settings: Settings, upload_id: str, outcome: OutcomeRequest
+    engine: AsyncEngine, settings: Settings, batch_id: str, outcome: OutcomeRequest
 ) -> StoredAlumni:
-    """Finalize: story from the confirmed profile, then the storage split."""
-    upload = await get_upload(engine, upload_id)
-    if upload.review_status == "stored" and upload.alumni_id:
-        raise AlreadyStoredError(upload_id, upload.alumni_id)
-    if upload.confirmed_profile is None:
-        raise NotReviewedError(upload_id)
+    """Finalize: story from the confirmed profile, then the storage split.
+
+    If this batch already has an alumni_id (a document was added after it was
+    first stored, reopening it for review), this AMENDS the existing
+    alumni_profiles row and re-upserts the SAME Pinecone vector id instead of
+    inserting a duplicate."""
+    batch = await get_batch(engine, batch_id)
+    if batch.review_status == "stored" and batch.alumni_id:
+        raise AlreadyStoredError(batch_id, batch.alumni_id)
+    if batch.confirmed_profile is None:
+        raise NotReviewedError(batch_id)
     if not await universities.university_exists(engine, outcome.master_university_id):
         raise universities.UniversityNotFoundError(outcome.master_university_id)
 
-    profile = ConfirmedProfile(**upload.confirmed_profile)
+    profile = ConfirmedProfile(**batch.confirmed_profile)
     llm = get_structured_llm(settings)
     story = await generate_success_story(llm, profile, outcome)
 
-    alumni_id = f"alm-{uuid4().hex[:12]}"
+    is_amend = batch.alumni_id is not None
+    alumni_id = batch.alumni_id if is_amend else f"alm-{uuid4().hex[:12]}"
+    params = (
+        profile.model_dump()
+        | outcome.model_dump()
+        | {"alumni_id": alumni_id, "raw_success_story_text": story}
+    )
     async with engine.begin() as conn:
-        await conn.execute(
-            _INSERT_ALUMNI,
-            profile.model_dump()
-            | outcome.model_dump()
-            | {"alumni_id": alumni_id, "raw_success_story_text": story},
-        )
-        await conn.execute(_MARK_STAGING_STORED, {"upload_id": upload_id, "alumni_id": alumni_id})
+        await conn.execute(_UPDATE_ALUMNI if is_amend else _INSERT_ALUMNI, params)
+        await conn.execute(_MARK_BATCH_STORED, {"batch_id": batch_id, "alumni_id": alumni_id})
 
     embedding_synced = True
     try:
@@ -409,10 +677,13 @@ async def map_outcome(
         embedding_synced = False
         async with engine.begin() as conn:
             await conn.execute(_MARK_ALUMNI_ORPHANED, {"alumni_id": alumni_id})
+    else:
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_ALUMNI_SYNCED, {"alumni_id": alumni_id})
 
     return StoredAlumni(
         alumni_id=alumni_id,
-        upload_id=upload_id,
+        batch_id=batch_id,
         master_university_id=outcome.master_university_id,
         enrolled_course=outcome.enrolled_course,
         intake=outcome.intake,

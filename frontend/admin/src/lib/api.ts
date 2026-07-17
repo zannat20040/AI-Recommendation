@@ -111,6 +111,7 @@ export type ScrapeSelection = {
 
 export const AlumniProfileSchema = z.object({
   alumni_previous_major: z.string().nullable(),
+  alumni_previous_degree_level: z.enum(["bachelors", "masters", "phd"]).nullable(),
   alumni_cgpa: z.number().nullable(),
   alumni_ielts_score: z.number().nullable(),
   alumni_moi_accepted: z.boolean().nullable(),
@@ -125,35 +126,81 @@ export const AlumniProfileSchema = z.object({
 });
 export type AlumniProfile = z.infer<typeof AlumniProfileSchema>;
 
-export const StagedUploadSchema = z.object({
+export const BatchDocumentStatusSchema = z.object({
   upload_id: z.string(),
   original_filename: z.string(),
   pii_redactions: z.number(),
-  extracted_profile: AlumniProfileSchema.partial().passthrough(),
   extraction_error: z.string().nullable(),
+  extracted_profile: AlumniProfileSchema.partial().passthrough().nullable(),
+  filename_key_mismatch: z.boolean(),
+  created_at: z.string(),
+});
+export type BatchDocumentStatus = z.infer<typeof BatchDocumentStatusSchema>;
+
+const DocumentRefSchema = z.object({
+  upload_id: z.string(),
+  original_filename: z.string(),
+});
+
+const ConflictOptionSchema = z.object({
+  value: z.unknown(),
+  sources: z.array(DocumentRefSchema),
+});
+
+export const FieldConflictSchema = z.object({
+  field: z.string(),
+  blocking: z.boolean(),
+  chosen_value: z.unknown(),
+  options: z.array(ConflictOptionSchema),
+});
+export type FieldConflict = z.infer<typeof FieldConflictSchema>;
+
+const BundleCandidateSchema = z.object({
+  upload_id: z.string(),
+  original_filename: z.string(),
+  alumni_previous_major: z.string().nullable(),
+  alumni_previous_degree_level: z.string().nullable(),
+  alumni_cgpa: z.number().nullable(),
+  rank: z.number(),
+});
+
+export const BundleConflictSchema = z.object({
+  blocking: z.boolean(),
+  chosen: BundleCandidateSchema,
+  candidates: z.array(BundleCandidateSchema),
+});
+export type BundleConflict = z.infer<typeof BundleConflictSchema>;
+
+export const OutcomeRequestSchema = z.object({
+  master_university_id: z.string(),
+  enrolled_course: z.string(),
+  intake: z.string(),
+  degree_level: z.string(),
+});
+
+export const StagedBatchSchema = z.object({
+  batch_id: z.string(),
+  documents: z.array(BatchDocumentStatusSchema),
+  merged_profile: AlumniProfileSchema.partial().passthrough(),
+  field_conflicts: z.array(FieldConflictSchema),
+  bundle_conflict: BundleConflictSchema.nullable(),
   confirmed_profile: AlumniProfileSchema.partial().passthrough().nullable(),
   review_status: z.string(),
   alumni_id: z.string().nullable(),
+  existing_outcome: OutcomeRequestSchema.nullable(),
   created_at: z.string(),
 });
-export type StagedUpload = z.infer<typeof StagedUploadSchema>;
+export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 
 export const BulkUploadResultSchema = z.object({
-  items: z.array(
-    z.object({
-      original_filename: z.string(),
-      upload_id: z.string().nullable(),
-      pii_redactions: z.number(),
-      extraction_error: z.string().nullable(),
-      rejected_reason: z.string().nullable(),
-    }),
-  ),
+  batch_id: z.string(),
+  documents: z.array(BatchDocumentStatusSchema),
 });
 export type BulkUploadResult = z.infer<typeof BulkUploadResultSchema>;
 
 export const StoredAlumniSchema = z.object({
   alumni_id: z.string(),
-  upload_id: z.string(),
+  batch_id: z.string(),
   master_university_id: z.string(),
   enrolled_course: z.string(),
   intake: z.string(),
@@ -321,31 +368,35 @@ export const api = {
     ),
 
   // ── alumni pipeline ──
-  alumniBulkUpload: async (files: File[]): Promise<BulkUploadResult> => {
+  alumniBulkUpload: (files: File[]): Promise<BulkUploadResult> => {
     const form = new FormData();
     for (const file of files) form.append("files", file);
-    const response = await fetch(`${API_URL}/alumni/bulk-upload`, {
+    return request(BulkUploadResultSchema, "/alumni/bulk-upload", {
       method: "POST",
       body: form, // browser sets the multipart boundary
     });
-    const body: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new Error(
-        body !== null && typeof body === "object" && "detail" in body
-          ? String((body as { detail: unknown }).detail)
-          : `${response.status} ${response.statusText}`,
-      );
-    }
-    return BulkUploadResultSchema.parse(body);
   },
-  alumniPending: () => request(z.array(StagedUploadSchema), "/alumni/pending"),
-  alumniReview: (uploadId: string, profile: AlumniProfile) =>
-    request(StagedUploadSchema, `/alumni/${uploadId}/review`, {
+  alumniAddDocuments: (batchId: string, files: File[]): Promise<StagedBatch> => {
+    const form = new FormData();
+    for (const file of files) form.append("files", file);
+    return request(StagedBatchSchema, `/alumni/${batchId}/documents`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  alumniPending: () => request(z.array(StagedBatchSchema), "/alumni/pending"),
+  alumniStored: (limit?: number) =>
+    request(
+      z.array(StagedBatchSchema),
+      `/alumni/stored${limit !== undefined ? `?limit=${limit}` : ""}`,
+    ),
+  alumniReview: (batchId: string, profile: AlumniProfile) =>
+    request(StagedBatchSchema, `/alumni/${batchId}/review`, {
       method: "POST",
       body: JSON.stringify(profile),
     }),
-  alumniOutcome: (uploadId: string, outcome: OutcomePayload) =>
-    request(StoredAlumniSchema, `/alumni/${uploadId}/outcome`, {
+  alumniOutcome: (batchId: string, outcome: OutcomePayload) =>
+    request(StoredAlumniSchema, `/alumni/${batchId}/outcome`, {
       method: "POST",
       body: JSON.stringify(outcome),
     }),

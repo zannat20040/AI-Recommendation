@@ -3,15 +3,15 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile, status
 from app.services import alumni as alumni_service
 from app.services.alumni import (
     AlreadyStoredError,
+    BatchNotFoundError,
     BulkUploadResult,
     ConfirmedProfile,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
-    StagedUpload,
+    StagedBatch,
     StoredAlumni,
     StoryGenerationError,
-    UploadNotFoundError,
 )
 from app.services.universities import UniversityNotFoundError
 
@@ -20,53 +20,79 @@ router = APIRouter(prefix="/alumni", tags=["alumni"])
 
 @router.post("/bulk-upload", response_model=BulkUploadResult, status_code=status.HTTP_201_CREATED)
 async def bulk_upload(request: Request, files: list[UploadFile]) -> BulkUploadResult:
-    """Batch upload of alumni documents (.pdf/.txt/.docx). Each file is PII-stripped
-    deterministically BEFORE the LLM extraction pass; raw content is never stored."""
+    """One call = one new batch (one review per real student). Each file is
+    PII-stripped deterministically BEFORE the LLM extraction pass; raw content
+    is never stored. Every file gets a row, success or failure."""
     payload = [(file.filename or "upload", await file.read()) for file in files]
     return await alumni_service.bulk_upload(
         request.app.state.clients.engine, request.app.state.settings, payload
     )
 
 
-@router.get("/pending", response_model=list[StagedUpload])
-async def list_pending(request: Request) -> list[StagedUpload]:
-    """Uploads awaiting review or outcome mapping (stored ones drop off)."""
+# NOTE: /pending and /stored must stay declared before /{batch_id} — route
+# matching is registration-order-based, and a dynamic path declared first
+# would swallow both literal paths.
+@router.get("/pending", response_model=list[StagedBatch])
+async def list_pending(request: Request) -> list[StagedBatch]:
+    """Batches awaiting review or outcome mapping (stored ones drop off)."""
     return await alumni_service.list_pending(request.app.state.clients.engine)
 
 
-@router.get("/{upload_id}", response_model=StagedUpload)
-async def get_upload(request: Request, upload_id: str) -> StagedUpload:
+@router.get("/stored", response_model=list[StagedBatch])
+async def list_stored(request: Request, limit: int = 20) -> list[StagedBatch]:
+    """Recently-stored batches — lets staff find one to amend via /documents
+    after a document is discovered missing post-storage."""
+    return await alumni_service.list_stored(request.app.state.clients.engine, limit)
+
+
+@router.get("/{batch_id}", response_model=StagedBatch)
+async def get_batch(request: Request, batch_id: str) -> StagedBatch:
     try:
-        return await alumni_service.get_upload(request.app.state.clients.engine, upload_id)
-    except UploadNotFoundError as exc:
+        return await alumni_service.get_batch(request.app.state.clients.engine, batch_id)
+    except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.post("/{upload_id}/review", response_model=StagedUpload)
-async def review(request: Request, upload_id: str, profile: ConfirmedProfile) -> StagedUpload:
+@router.post(
+    "/{batch_id}/documents", response_model=StagedBatch, status_code=status.HTTP_201_CREATED
+)
+async def add_documents(request: Request, batch_id: str, files: list[UploadFile]) -> StagedBatch:
+    """Append late files to a batch at any review stage — including after
+    it's been reviewed or stored, which reopens it for amendment rather than
+    creating a duplicate record."""
+    payload = [(file.filename or "upload", await file.read()) for file in files]
+    try:
+        return await alumni_service.add_documents(
+            request.app.state.clients.engine, request.app.state.settings, batch_id, payload
+        )
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/{batch_id}/review", response_model=StagedBatch)
+async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
     """Review Modal confirmation: the staff-corrected profile becomes canonical."""
     try:
-        return await alumni_service.save_review(
-            request.app.state.clients.engine, upload_id, profile
-        )
-    except UploadNotFoundError as exc:
+        return await alumni_service.save_review(request.app.state.clients.engine, batch_id, profile)
+    except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except PiiInInputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/{upload_id}/outcome", response_model=StoredAlumni)
-async def outcome(request: Request, upload_id: str, payload: OutcomeRequest) -> StoredAlumni:
+@router.post("/{batch_id}/outcome", response_model=StoredAlumni)
+async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> StoredAlumni:
     """Outcome mapping — finalizes the record: AI story from the confirmed
-    profile, full row to Postgres, alumni_id + embedding only to Pinecone."""
+    profile, full row to Postgres (amended in place if this batch was already
+    stored once), alumni_id + embedding only to Pinecone."""
     try:
         return await alumni_service.map_outcome(
             request.app.state.clients.engine,
             request.app.state.settings,
-            upload_id,
+            batch_id,
             payload,
         )
-    except UploadNotFoundError as exc:
+    except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

@@ -1,0 +1,199 @@
+"""Pass 3 of the alumni pipeline: merge N per-document extracted profiles into
+ONE profile for a single Review Modal — one batch (one real student) = one
+review, not one file = one review.
+
+Pure function, no I/O. Callers pass only the documents whose pass-2 extraction
+succeeded, in document order (doc_index ascending) — this module has no notion
+of extraction_error.
+
+Two merge rules:
+- Optional fields coalesce to the first non-null value found, in document
+  order; a conflict (more than one distinct non-null value) is reported but
+  never blocks — the picked value is still returned.
+- Required fields (alumni_tuition_budget_paid, and the
+  {alumni_previous_major, alumni_previous_degree_level, alumni_cgpa} bundle)
+  are withheld entirely on a conflict — ConfirmedProfile's existing
+  required-field validation then forces staff to make an explicit choice
+  rather than silently trusting a guessed default for something that feeds
+  hard-filter matching downstream.
+"""
+
+from typing import Any
+
+from pydantic import BaseModel
+
+from app.services.alumni_extraction import ExtractedAlumniProfile
+
+_DEGREE_RANK: dict[str, int] = {"bachelors": 1, "masters": 2, "phd": 3}
+
+_OPTIONAL_SCALAR_FIELDS = (
+    "alumni_ielts_score",
+    "alumni_moi_accepted",
+    "alumni_work_experience_years",
+    "alumni_publications_count",
+    "alumni_study_gap_years",
+    "alumni_got_scholarship",
+    "alumni_scholarship_amount",
+)
+_REQUIRED_SCALAR_FIELDS = ("alumni_tuition_budget_paid",)
+_LIST_UNION_FIELDS = ("alumni_original_pref_countries", "alumni_visa_rejection_history")
+
+
+class DocumentProfile(BaseModel):
+    upload_id: str
+    original_filename: str
+    profile: ExtractedAlumniProfile
+
+
+class DocumentRef(BaseModel):
+    upload_id: str
+    original_filename: str
+
+
+class ConflictOption(BaseModel):
+    value: Any
+    sources: list[DocumentRef]  # every document that stated this exact value
+
+
+class FieldConflict(BaseModel):
+    field: str
+    blocking: bool  # required field -> chosen_value is withheld (None)
+    chosen_value: Any
+    options: list[ConflictOption]  # len >= 2 distinct values, first-appearance order
+
+
+class BundleCandidate(BaseModel):
+    upload_id: str
+    original_filename: str
+    alumni_previous_major: str | None
+    alumni_previous_degree_level: str | None
+    alumni_cgpa: float | None
+    rank: int  # 0 if degree_level unstated, else _DEGREE_RANK[level]
+
+
+class BundleConflict(BaseModel):
+    blocking: bool  # True when >=2 candidates tie at the top rank
+    chosen: BundleCandidate
+    candidates: list[BundleCandidate]
+
+
+class MergedProfile(BaseModel):
+    profile: ExtractedAlumniProfile
+    conflicts: list[FieldConflict]
+    bundle_conflict: BundleConflict | None = None
+
+
+def merge_documents(documents: list[DocumentProfile]) -> MergedProfile:
+    merged: dict[str, Any] = {}
+    conflicts: list[FieldConflict] = []
+
+    for field in _OPTIONAL_SCALAR_FIELDS:
+        chosen, conflict = _merge_scalar(field, documents, blocking=False)
+        merged[field] = chosen
+        if conflict is not None:
+            conflicts.append(conflict)
+
+    for field in _REQUIRED_SCALAR_FIELDS:
+        chosen, conflict = _merge_scalar(field, documents, blocking=True)
+        merged[field] = chosen
+        if conflict is not None:
+            conflicts.append(conflict)
+
+    bundle = _merge_bundle(documents)
+    merged["alumni_previous_major"] = bundle.chosen.alumni_previous_major
+    merged["alumni_previous_degree_level"] = bundle.chosen.alumni_previous_degree_level
+    merged["alumni_cgpa"] = bundle.chosen.alumni_cgpa
+    bundle_conflict = bundle if len(bundle.candidates) > 1 else None
+
+    for field in _LIST_UNION_FIELDS:
+        merged[field] = _merge_list(field, documents)
+
+    return MergedProfile(
+        profile=ExtractedAlumniProfile(**merged),
+        conflicts=conflicts,
+        bundle_conflict=bundle_conflict,
+    )
+
+
+def _merge_scalar(
+    field: str, documents: list[DocumentProfile], *, blocking: bool
+) -> tuple[Any, FieldConflict | None]:
+    chosen: Any = None
+    options: list[ConflictOption] = []
+    for doc in documents:
+        value = getattr(doc.profile, field)
+        if value is None:
+            continue
+        if chosen is None:
+            chosen = value
+        ref = DocumentRef(upload_id=doc.upload_id, original_filename=doc.original_filename)
+        match = next((opt for opt in options if opt.value == value), None)
+        if match is not None:
+            match.sources.append(ref)
+        else:
+            options.append(ConflictOption(value=value, sources=[ref]))
+    if len(options) <= 1:
+        return chosen, None
+    if blocking:
+        chosen = None
+    return chosen, FieldConflict(
+        field=field, blocking=blocking, chosen_value=chosen, options=options
+    )
+
+
+def _merge_bundle(documents: list[DocumentProfile]) -> BundleConflict:
+    candidates = [
+        BundleCandidate(
+            upload_id=doc.upload_id,
+            original_filename=doc.original_filename,
+            alumni_previous_major=doc.profile.alumni_previous_major,
+            alumni_previous_degree_level=doc.profile.alumni_previous_degree_level,
+            alumni_cgpa=doc.profile.alumni_cgpa,
+            rank=_DEGREE_RANK.get(doc.profile.alumni_previous_degree_level or "", 0),
+        )
+        for doc in documents
+        if doc.profile.alumni_previous_major is not None
+        or doc.profile.alumni_previous_degree_level is not None
+        or doc.profile.alumni_cgpa is not None
+    ]
+    if not candidates:
+        empty = BundleCandidate(
+            upload_id="",
+            original_filename="",
+            alumni_previous_major=None,
+            alumni_previous_degree_level=None,
+            alumni_cgpa=None,
+            rank=0,
+        )
+        return BundleConflict(blocking=False, chosen=empty, candidates=[])
+
+    with_level = [c for c in candidates if c.alumni_previous_degree_level is not None]
+    if with_level:
+        top_rank = max(c.rank for c in with_level)
+        top_ranked = [c for c in with_level if c.rank == top_rank]
+        if len(top_ranked) > 1:
+            withheld = BundleCandidate(
+                upload_id="",
+                original_filename="",
+                alumni_previous_major=None,
+                alumni_previous_degree_level=None,
+                alumni_cgpa=None,
+                rank=top_rank,
+            )
+            return BundleConflict(blocking=True, chosen=withheld, candidates=candidates)
+        chosen = top_ranked[0]
+    else:
+        chosen = next((c for c in candidates if c.alumni_previous_major is not None), candidates[0])
+    return BundleConflict(blocking=False, chosen=chosen, candidates=candidates)
+
+
+def _merge_list(field: str, documents: list[DocumentProfile]) -> list[str]:
+    seen_lower: set[str] = set()
+    result: list[str] = []
+    for doc in documents:
+        for value in getattr(doc.profile, field):
+            key = value.lower()
+            if key not in seen_lower:
+                seen_lower.add(key)
+                result.append(value)
+    return result

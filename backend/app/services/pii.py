@@ -110,3 +110,18 @@ def scan_pii(text: str) -> list[str]:
     findings.extend(match.group(0) for match in _PERSONAL_URL.finditer(text))
     findings.extend(match.group(0) for match in _PHONE.finditer(text))
     return findings
+
+
+def redact_filename(filename: str) -> str:
+    """CRM exports sometimes embed the student's email in the filename itself
+    (e.g. 'jane.doe@example.com_CV.docx') — original_filename is stored as-is
+    otherwise, so it must go through the same email/phone patterns as document
+    text before persisting."""
+    return _PHONE.sub(REDACTED_PHONE, _EMAIL.sub(REDACTED_EMAIL, filename))
+
+
+def extract_email_key(text: str) -> str | None:
+    """The first email address found in text, lowercased — used in memory only,
+    before redaction, as a batch-consistency fingerprint (never persisted raw)."""
+    match = _EMAIL.search(text)
+    return match.group(0).lower() if match else None

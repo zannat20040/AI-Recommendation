@@ -1,6 +1,6 @@
 """Pass-1 PII stripping — the hard requirement: no name/email/phone survives."""
 
-from app.services.pii import redact_pii, scan_pii
+from app.services.pii import extract_email_key, redact_filename, redact_pii, scan_pii
 
 RESUME = """Rahim Uddin Chowdhury
 Email: rahim.chowdhury93@gmail.com
@@ -77,3 +77,23 @@ def test_scan_pii_finds_email_phone_url() -> None:
 
 def test_scan_pii_is_quiet_on_clean_profile_text() -> None:
     assert scan_pii("Computer Science, CGPA 3.4, IELTS 6.5, budget 14000 GBP") == []
+
+
+def test_redact_filename_strips_embedded_email_but_keeps_the_rest() -> None:
+    result = redact_filename("jane.doe@example.com_CV.docx")
+
+    assert "jane.doe@example.com" not in result
+    assert "[EMAIL]" in result
+    assert result.endswith("_CV.docx")
+
+
+def test_redact_filename_is_unchanged_when_nothing_to_redact() -> None:
+    assert redact_filename("transcript.pdf") == "transcript.pdf"
+
+
+def test_extract_email_key_finds_and_lowercases_the_first_email() -> None:
+    assert extract_email_key("Jane.DOE@Example.COM_CV.docx") == "jane.doe@example.com"
+
+
+def test_extract_email_key_is_none_without_an_email() -> None:
+    assert extract_email_key("transcript.pdf") is None
