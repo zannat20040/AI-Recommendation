@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
+    ocr_enabled: bool = True  # local Tesseract fallback for scanned/image-only PDFs
+    tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
     pdf_storage_dir: str = "storage/pdfs"
     admin_cors_origins: str = "http://localhost:3000"  # comma-separated browser origins
 

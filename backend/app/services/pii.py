@@ -15,20 +15,27 @@ What it catches, deterministically:
   layouts like "D.O.B  12 March 1998" with no colon)
 - relationship-indicator name pairs: "<Name> D/O <Name>" / "S/O" / "W/O" /
   "daughter of" / "son of" / "wife of" — both names are redacted, not just
-  the one that happens to also be the document's header name
+  the one that happens to also be the document's header name; a standalone
+  line where the connector itself starts the line ("D/O Abdul Karim", no
+  applicant name repeated on that line) also catches the one name present
 - a recommender/referee's own name in a signature block (a closing
   salutation like "Sincerely," followed by their name on the next line)
 - the document's header name (a resume's first line is almost always the
   candidate's name) — and then EVERY later occurrence of that detected name,
   in any casing, including each name token on its own AND no-space variants
   (PDF text extraction sometimes drops the space between visually-separated
-  words — a known positioning/kerning artifact, not just a hypothetical)
+  words — a known positioning/kerning artifact, not just a hypothetical).
+  Skipped when that first line is a certificate/transcript title ("CERTIFICATE
+  OF ACHIEVEMENT") — shaped exactly like a name, but isn't one.
+- a certificate/transcript recipient's name stated inline in a sentence
+  ("This is to certify that <Name>", "<document> awarded to <Name>") rather
+  than as its own header or signature line
 
-Every name detected by ANY of the above (header, relation-pair, signature)
-goes through the same full scrub: exact phrase, individual tokens (>=3
-chars), adjacent-pair concatenation, and full concatenation — this is the
-NER-lite step; a spaCy NER pass can be added behind the same function
-without changing callers.
+Every name detected by ANY of the above (header, relation-pair, signature,
+certificate-sentence) goes through the same full scrub: exact phrase,
+individual tokens (>=3 chars), adjacent-pair concatenation, and full
+concatenation — this is the NER-lite step; a spaCy NER pass can be added
+behind the same function without changing callers.
 
 Detection is deliberately split from redaction (detect_names() vs.
 redact_pii()) so a CALLER can share names across an entire batch: a
@@ -92,6 +99,17 @@ _DOB_NO_SEP = re.compile(
     re.IGNORECASE,
 )
 
+# a certificate/transcript title line ("CERTIFICATE OF ACHIEVEMENT",
+# "TRANSCRIPT OF RECORDS") is often shaped exactly like a name (2-4
+# capitalized tokens) -- checked BEFORE the header-name heuristic so a
+# document's own title is never mistaken for the candidate's name.
+_DOCUMENT_TITLE_LINE = re.compile(
+    r"\b(certificate|transcript|diploma|degree|mark\s*sheet|grade\s+report|"
+    r"academic\s+record|statement\s+of\s+(?:results?|marks?|grades?)|"
+    r"provisional\s+(?:certificate|statement))\b",
+    re.IGNORECASE,
+)
+
 # a resume header name / signature name: 2-4 capitalized alphabetic tokens.
 # Tokens are joined by space/tab ONLY (never \s, which also matches
 # newlines) -- _RELATION_NAME_PAIR runs over the whole multi-line text with
@@ -117,6 +135,15 @@ _NAME_TOKEN_MIN_CHARS = 3  # skip initials like "M." when scrubbing name tokens
 # case-insensitivity to just the connector with an inline (?i:...) group.
 _RELATION_CONNECTOR = r"(?i:D/O|S/O|W/O|daughter\s+of|son\s+of|wife\s+of|husband\s+of)"
 _RELATION_NAME_PAIR = re.compile(rf"({_NAME_SHAPE})\s*{_RELATION_CONNECTOR}\s*({_NAME_SHAPE})")
+# a certificate/permit line sometimes states the relation on its OWN line,
+# without repeating the applicant's name that a header/signature signal
+# already anchors elsewhere (e.g. a standalone "D/O Abdul Karim" line) --
+# _RELATION_NAME_PAIR above requires a name BEFORE the connector, so it
+# never fires for this shape; anchor on the connector starting the line
+# instead, capturing only the one name that follows it.
+_RELATION_CONNECTOR_LINE_START = re.compile(
+    rf"^\s*{_RELATION_CONNECTOR}\s+({_NAME_SHAPE})", re.MULTILINE
+)
 
 # a recommender/referee typically signs their own name right after a
 # closing salutation -- this is the standard letter-closing convention.
@@ -129,6 +156,17 @@ _TITLED_NAME_LINE = re.compile(
     rf"^\s*(?:Dr\.?|Mr\.?|Mrs\.?|Ms\.?|Prof\.?|Professor)?\s*({_NAME_SHAPE})\s*$"
 )
 
+# a certificate/transcript typically states the recipient's name inline in
+# a sentence rather than as its own header or signature line -- "This is to
+# certify that <Name>", "<document> is awarded to <Name>", etc. Case-
+# insensitivity is scoped to the connector phrase only, same reasoning as
+# _RELATION_CONNECTOR: applying it to the whole pattern would defeat
+# _NAME_SHAPE's [A-Z] signal.
+_CERTIFICATE_NAME_CONNECTOR = r"(?i:certify\s+that|awarded\s+to|presented\s+to|granted\s+to)"
+_CERTIFICATE_NAME_PHRASE = re.compile(
+    rf"{_CERTIFICATE_NAME_CONNECTOR}\s+(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?)?\s*({_NAME_SHAPE})"
+)
+
 
 class RedactionResult(BaseModel):
     text: str
@@ -136,22 +174,39 @@ class RedactionResult(BaseModel):
 
 
 def _detect_header_name(text: str) -> str | None:
-    """The first non-empty line of a resume/SOP is almost always the name."""
+    """The first non-empty line of a resume/SOP is almost always the name --
+    UNLESS it's a certificate/transcript title line ("CERTIFICATE OF
+    ACHIEVEMENT"), which is shaped exactly like a name (short, capitalized)
+    but isn't one."""
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
+        if _DOCUMENT_TITLE_LINE.search(stripped):
+            return None
         return stripped if _HEADER_NAME.match(stripped) else None
     return None
 
 
 def _detect_relation_names(text: str) -> list[str]:
-    """Every name flanking a D/O-style relationship indicator, both sides."""
+    """Every name flanking a D/O-style relationship indicator, both sides
+    when a name precedes it on the same line, or just the one name that
+    follows when the connector itself starts the line (a standalone
+    "D/O Abdul Karim" line that doesn't repeat the applicant's own name)."""
     names: list[str] = []
     for match in _RELATION_NAME_PAIR.finditer(text):
         names.append(match.group(1).strip())
         names.append(match.group(2).strip())
+    for match in _RELATION_CONNECTOR_LINE_START.finditer(text):
+        names.append(match.group(1).strip())
     return names
+
+
+def _detect_certificate_names(text: str) -> list[str]:
+    """A certificate/transcript recipient's name stated inline in a
+    sentence ("certify that X", "awarded to X") rather than as a header or
+    signature line."""
+    return [match.group(1).strip() for match in _CERTIFICATE_NAME_PHRASE.finditer(text)]
 
 
 def _detect_signature_name(text: str) -> str | None:
@@ -198,6 +253,7 @@ def detect_names(text: str) -> list[str]:
     signature_name = _detect_signature_name(text)
     if signature_name:
         names.append(signature_name)
+    names.extend(_detect_certificate_names(text))
     return names
 
 

@@ -11,6 +11,12 @@ venv/
 .env
 .env.local
 
+# Google Cloud service account keys — never commit these; recommended to
+# store OUTSIDE this repo entirely, this is a defensive backstop only
+*service-account*.json
+*-key.json
+gcp-*.json
+
 # Node (frontend apps)
 node_modules/
 .next/

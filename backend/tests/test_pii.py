@@ -283,3 +283,66 @@ def test_extra_names_does_not_duplicate_redaction_counts_for_a_name_also_found_l
 
     assert without_extra.text == with_extra.text
     assert without_extra.redactions == with_extra.redactions
+
+
+# ── certificate/transcript OCR text: title-line false positive, inline
+# "certify that"/"awarded to" names, and standalone "D/O <Name>" lines --
+# found running the real Tesseract OCR fallback against a synthetic scanned
+# certificate in this session; the exact text produced by that run ──
+
+SCANNED_CERTIFICATE_TEXT = (
+    "CERTIFICATE OF ACHIEVEMENT\n"
+    "This is to certify that Rashed Karim\n"
+    "has been awarded MSc Data Science\n"
+    "with CGPA 3.85/4.00\n"
+    "\n"
+    "D/O Abdul Karim\n"
+)
+
+
+def test_certificate_title_line_is_not_treated_as_a_header_name() -> None:
+    result = redact_pii("CERTIFICATE OF ACHIEVEMENT\nThis is to certify that Rashed Karim\n")
+
+    assert "CERTIFICATE OF ACHIEVEMENT" in result.text
+
+
+def test_transcript_title_line_is_also_not_treated_as_a_header_name() -> None:
+    result = redact_pii("TRANSCRIPT OF RECORDS\nAwarded to Rashed Karim\n")
+
+    assert "TRANSCRIPT OF RECORDS" in result.text
+    assert "Rashed Karim" not in result.text
+
+
+def test_certify_that_phrase_redacts_the_recipient_name() -> None:
+    result = redact_pii("This is to certify that Rashed Karim\nhas completed the course.\n")
+
+    assert "Rashed Karim" not in result.text
+    assert "This is to certify that [NAME]" in result.text
+
+
+def test_awarded_to_phrase_redacts_the_recipient_name() -> None:
+    result = redact_pii("This certificate is awarded to Rashed Karim for excellence.\n")
+
+    assert "Rashed Karim" not in result.text
+    assert "awarded to [NAME]" in result.text
+
+
+def test_standalone_do_line_with_no_preceding_name_redacts_the_guardian_name() -> None:
+    result = redact_pii("D/O Abdul Karim\n")
+
+    assert "Abdul Karim" not in result.text
+    assert "D/O [NAME]" in result.text
+
+
+def test_full_scanned_certificate_text_from_ocr_session_is_correctly_redacted() -> None:
+    """The exact text the real Tesseract OCR fallback produced for a
+    synthetic scanned certificate in this session -- title survives, both
+    the certificate-sentence name and the standalone D/O name are caught,
+    the degree fact and CGPA survive."""
+    result = redact_pii(SCANNED_CERTIFICATE_TEXT)
+
+    assert "CERTIFICATE OF ACHIEVEMENT" in result.text
+    assert "Rashed Karim" not in result.text
+    assert "Abdul Karim" not in result.text
+    assert "MSc Data Science" in result.text
+    assert "3.85" in result.text

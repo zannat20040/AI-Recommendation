@@ -1,0 +1,97 @@
+"""Local Tesseract OCR fallback for scanned/image-only PDFs."""
+
+import os
+import shutil
+
+import pytest
+
+from app.core.config import Settings
+from app.services.ocr import OcrError, TesseractPdfOcr, get_pdf_ocr, is_near_empty
+
+_configured_cmd = Settings().tesseract_cmd
+TESSERACT_INSTALLED = shutil.which("tesseract") is not None or (
+    bool(_configured_cmd) and os.path.isfile(_configured_cmd)
+)
+
+
+def test_is_near_empty_true_for_truly_empty() -> None:
+    assert is_near_empty("") is True
+
+
+def test_is_near_empty_true_below_the_threshold() -> None:
+    assert is_near_empty("Page 3") is True  # a stray page-number artifact
+
+
+def test_is_near_empty_false_for_real_content() -> None:
+    text = "Bachelor of Science in Computer Science, awarded with First Class Honours."
+    assert is_near_empty(text) is False
+
+
+def test_get_pdf_ocr_returns_none_when_disabled() -> None:
+    settings = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test", ocr_enabled=False)
+    assert get_pdf_ocr(settings) is None
+
+
+def test_get_pdf_ocr_returns_a_client_when_enabled() -> None:
+    settings = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test", ocr_enabled=True)
+    assert isinstance(get_pdf_ocr(settings), TesseractPdfOcr)
+
+
+def test_constructing_tesseract_pdf_ocr_does_not_touch_the_binary_yet() -> None:
+    """Lazy by design: a missing/broken tesseract install must not break
+    every document in a batch, only the specific one(s) that actually need
+    OCR."""
+    ocr = TesseractPdfOcr("/definitely/does/not/exist/tesseract.exe")
+    assert ocr._verified is False  # never touched until extract_text() is called
+
+
+def test_extract_text_fails_on_an_unrenderable_pdf_before_touching_the_binary() -> None:
+    """The PDF-open check is cheap and local; it must run BEFORE shelling
+    out to tesseract, so a garbage PDF fails with a clear rendering error,
+    not a confusing tesseract error."""
+    ocr = TesseractPdfOcr("/definitely/does/not/exist/tesseract.exe")
+
+    with pytest.raises(OcrError, match="could not open PDF for rendering"):
+        ocr.extract_text(b"this is not a pdf")
+
+    assert ocr._verified is False  # still never touched
+
+
+def test_extract_text_reports_a_clear_error_for_a_missing_binary() -> None:
+    import fitz
+
+    pdf = fitz.open()
+    pdf.new_page()
+    data = pdf.tobytes()
+    pdf.close()
+
+    ocr = TesseractPdfOcr("/definitely/does/not/exist/tesseract.exe")
+
+    with pytest.raises(OcrError, match="tesseract binary not found or not runnable"):
+        ocr.extract_text(data)
+
+
+@pytest.mark.skipif(not TESSERACT_INSTALLED, reason="tesseract binary not installed on this machine")
+def test_extract_text_runs_real_tesseract_on_a_rendered_page() -> None:
+    """No mocking -- renders real text to an image (mirroring a scanned
+    document with no text layer) and runs it through the actual tesseract
+    binary."""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Bachelor of Science in Computer Science", fontsize=24)
+    # re-render the page as a flat image so there's no text layer for
+    # pypdf-style extraction to find -- matches how a scanned PDF looks
+    pixmap = page.get_pixmap(dpi=150)
+    image_doc = fitz.open()
+    image_page = image_doc.new_page(width=pixmap.width, height=pixmap.height)
+    image_page.insert_image(image_page.rect, pixmap=pixmap)
+    data = image_doc.tobytes()
+    image_doc.close()
+    doc.close()
+
+    result = TesseractPdfOcr(_configured_cmd).extract_text(data)
+
+    assert "bachelor" in result.lower()
+    assert "computer science" in result.lower()

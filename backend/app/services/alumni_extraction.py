@@ -10,6 +10,7 @@ import io
 from pydantic import BaseModel, Field
 
 from app.services.llm import StructuredLLM
+from app.services.ocr import PdfOcr, is_near_empty
 from app.services.pdf_sections import extract_pdf_text
 
 MAX_EXTRACTION_CHARS = 60_000
@@ -26,6 +27,15 @@ class UnsupportedDocumentError(Exception):
 class DocxExtractionError(Exception):
     def __init__(self, detail: str) -> None:
         super().__init__(f"could not extract text from DOCX: {detail}")
+
+
+class OcrNotConfiguredError(Exception):
+    def __init__(self, filename: str) -> None:
+        super().__init__(
+            f"{filename!r} has no extractable text (likely a scanned image) and OCR is "
+            "disabled — install Tesseract-OCR and set OCR_ENABLED=true to enable OCR for "
+            "scanned documents"
+        )
 
 
 class ExtractedAlumniProfile(BaseModel):
@@ -109,11 +119,22 @@ def extract_docx_text(data: bytes) -> str:
     return "\n".join(part for part in parts if part.strip())
 
 
-def extract_document_text(filename: str, data: bytes) -> str:
-    """Raw bytes -> text. Supports .pdf, .txt, and .docx; anything else is rejected."""
+def extract_document_text(filename: str, data: bytes, pdf_ocr: PdfOcr | None) -> str:
+    """Raw bytes -> text. Supports .pdf, .txt, and .docx; anything else is
+    rejected. A PDF that extracts to empty/near-empty text — the proven
+    signature of a scanned image with no embedded text layer, not a
+    filename-based guess — falls back to OCR on the same bytes via pdf_ocr.
+    pdf_ocr is None when OCR is disabled; that PDF then fails loudly
+    (OcrNotConfiguredError) rather than silently staying empty with no
+    explanation."""
     lowered = filename.lower()
     if lowered.endswith(".pdf"):
-        return extract_pdf_text(data)
+        text = extract_pdf_text(data)
+        if is_near_empty(text):
+            if pdf_ocr is None:
+                raise OcrNotConfiguredError(filename)
+            return pdf_ocr.extract_text(data)
+        return text
     if lowered.endswith(".txt"):
         return data.decode("utf-8", errors="replace")
     if lowered.endswith(".docx"):

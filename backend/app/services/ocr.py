@@ -1,0 +1,116 @@
+"""Local Tesseract OCR fallback for scanned/image-only PDFs.
+
+extract_pdf_text() (app/services/pdf_sections.py) returns an empty string
+for a PDF page with no embedded text layer — pypdf's extract_text() only
+reads text-drawing operators in the content stream; it never inspects a
+page's raster image, so a scanned/photographed document produces zero
+characters with NO exception raised (proven directly: a synthetic
+zero-text-object PDF page returns "" from pypdf, matching exactly what's
+observed for real scanned passport/certificate/permit PDFs).
+
+This module renders each page of such a PDF to an image (PyMuPDF) and runs
+Tesseract (via pytesseract) on it instead. Tesseract runs locally — no
+document image or byte ever leaves this server, unlike a cloud OCR API.
+OCR output goes through the EXACT SAME redact_pii() pass as every other
+text source before any LLM call — nothing here is exempt from that rule,
+and a scanned passport/certificate's OCR'd text is, if anything, MORE
+PII-dense than a typed resume. This module only ever returns plain text;
+the caller (app/services/alumni_extraction.py's extract_document_text) is
+responsible for funneling it into the same pipeline as PDF/TXT/DOCX text.
+
+Requires the Tesseract-OCR system binary to be installed separately —
+pytesseract is only a thin wrapper that shells out to it. See the Windows
+install command in the project docs/README. Settings.tesseract_cmd (env
+var TESSERACT_CMD) points pytesseract at the binary when it isn't on PATH;
+Settings.ocr_enabled (env var OCR_ENABLED) is a hard on/off switch for
+environments without Tesseract installed at all — get_pdf_ocr() then
+returns None, and callers must decide how to surface that (alumni_
+extraction.py raises OcrNotConfiguredError so staff see an explicit,
+actionable reason instead of a silently-empty document).
+"""
+
+import io
+from typing import Protocol
+
+from app.core.config import Settings
+
+# below this character count, a PDF's extracted text is treated as "no
+# real content" and triggers the OCR fallback — some scanned pages carry a
+# tiny sliver of real text (a page number, a watermark) even with no
+# meaningful content, so exact-zero alone would miss those.
+NEAR_EMPTY_CHARS = 20
+
+_RENDER_DPI = 200  # good OCR accuracy without producing huge images
+
+
+class OcrError(Exception):
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"OCR via Tesseract failed: {detail}")
+
+
+class PdfOcr(Protocol):
+    def extract_text(self, data: bytes) -> str: ...
+
+
+def is_near_empty(text: str) -> bool:
+    return len(text.strip()) < NEAR_EMPTY_CHARS
+
+
+class TesseractPdfOcr:
+    """Renders each PDF page to a PNG (PyMuPDF) and runs pytesseract's
+    image_to_string on it. The tesseract binary is verified lazily, on
+    first actual use, and reused after that — a missing/broken install
+    then only breaks the specific document(s) that genuinely need OCR,
+    never a batch's other files that have real extractable text already."""
+
+    def __init__(self, tesseract_cmd: str = "") -> None:
+        self._tesseract_cmd = tesseract_cmd
+        self._verified = False
+
+    def _verify_binary_once(self) -> None:
+        if self._verified:
+            return
+        import pytesseract  # deferred: only needed on this path
+
+        if self._tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = self._tesseract_cmd
+        try:
+            pytesseract.get_tesseract_version()
+        except Exception as exc:
+            raise OcrError(f"tesseract binary not found or not runnable: {exc}") from exc
+        self._verified = True
+
+    def extract_text(self, data: bytes) -> str:
+        import fitz  # PyMuPDF — deferred, only needed on this path
+        import pytesseract
+        from PIL import Image
+
+        # cheap, local, no subprocess -- fail on an unrenderable PDF before
+        # ever shelling out to tesseract
+        try:
+            pdf = fitz.open(stream=data, filetype="pdf")
+        except Exception as exc:
+            raise OcrError(f"could not open PDF for rendering: {exc}") from exc
+
+        self._verify_binary_once()
+        pages: list[str] = []
+        try:
+            for page in pdf:
+                pixmap = page.get_pixmap(dpi=_RENDER_DPI)
+                image = Image.open(io.BytesIO(pixmap.tobytes("png")))
+                try:
+                    pages.append(pytesseract.image_to_string(image))
+                except Exception as exc:
+                    raise OcrError(f"tesseract call failed: {exc}") from exc
+        finally:
+            pdf.close()
+
+        return "\n\n".join(page_text for page_text in pages if page_text.strip())
+
+
+def get_pdf_ocr(settings: Settings) -> PdfOcr | None:
+    """None means OCR is disabled (Settings.ocr_enabled=False) — callers
+    must decide how to surface that rather than silently doing nothing."""
+    if not settings.ocr_enabled:
+        return None
+    return TesseractPdfOcr(settings.tesseract_cmd)

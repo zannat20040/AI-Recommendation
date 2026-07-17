@@ -53,6 +53,7 @@ from app.services.alumni_merge import (
     merge_documents,
 )
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
+from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
     dedupe_names,
     detect_names,
@@ -422,8 +423,11 @@ async def _stage_documents(
     (established by the first file with a detectable email in its
     filename, if any).
 
-    Stage 1 extracts raw text for every file in this call, without
-    redacting any of them yet. Stage 2 collects every name detect_names()
+    Stage 1 extracts raw text for every file in this call (falling back to
+    local Tesseract OCR — app/services/ocr.py — for a PDF that extracts
+    to empty/near-empty text, the proven signature of a scanned image with
+    no embedded text layer), without redacting any of them yet. Stage 2
+    collects every name detect_names()
     finds ANYWHERE across those files into one shared list — this is what
     catches a name that's anchored (header/signature/D-O pattern) in one
     document but only appears unanchored, mid-paragraph, in a sibling
@@ -442,6 +446,7 @@ async def _stage_documents(
     calls would mean storing raw PII in a new column, which defeats the
     point of this module."""
     # ── stage 1: extract raw text for every file; nothing redacted yet ──
+    pdf_ocr = get_pdf_ocr(settings)  # None -> a scanned PDF fails loudly, not silently
     raw_texts: list[str | None] = []
     text_extraction_errors: list[str | None] = []
     for filename, data in files:
@@ -452,7 +457,9 @@ async def _stage_documents(
             )
             continue
         try:
-            raw_texts.append(await asyncio.to_thread(extract_document_text, filename, data))
+            raw_texts.append(
+                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr)
+            )
             text_extraction_errors.append(None)
         except Exception as exc:
             raw_texts.append(None)
