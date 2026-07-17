@@ -97,3 +97,120 @@ def test_extract_email_key_finds_and_lowercases_the_first_email() -> None:
 
 def test_extract_email_key_is_none_without_an_email() -> None:
     assert extract_email_key("transcript.pdf") is None
+
+
+# ── third-party names: recommender signature blocks, D/O relation pairs ──
+
+
+def test_recommender_name_in_a_signature_block_is_redacted() -> None:
+    letter = """To Whom It May Concern,
+
+I am writing to recommend Shab Noor for admission to your graduate program.
+
+Sincerely,
+Dr. Jonathan Reyes
+Professor of Computer Science
+Gloucestershire University
+"""
+    result = redact_pii(letter)
+
+    assert "Jonathan Reyes" not in result.text
+    assert "Dr. [NAME]" in result.text
+    assert "Professor of Computer Science" in result.text  # unrelated text untouched
+
+
+def test_relation_indicator_redacts_both_names_without_garbling_other_lines() -> None:
+    doc = """Nationality: Bangladeshi
+Shab Noor D/O Abdul Karim
+Permit Number: RP-88213445
+Date of Birth: 12-03-1998
+"""
+    result = redact_pii(doc)
+
+    assert "Shab Noor" not in result.text
+    assert "Abdul Karim" not in result.text
+    assert "[NAME] D/O [NAME]" in result.text
+    # lines before/after the D/O line must survive intact, not get merged in
+    assert "Nationality: Bangladeshi" in result.text
+    assert "Permit Number: RP-88213445" in result.text
+    assert "Date of Birth: [REDACTED]" in result.text
+
+
+def test_relation_indicator_does_not_swallow_surrounding_lowercase_words() -> None:
+    """Real production data: 'this is to certify that Mrs. Shab Noor D/O
+    Mr. Javaid Iqbal whom DOB 30 Dec 1995...' -- the connector match must
+    stay case-insensitive without making the whole pattern case-insensitive,
+    or [A-Z] inside the name-shape starts matching lowercase letters too and
+    swallows 'that'/'whom' into the captured name."""
+    doc = (
+        "This is to certify that Mrs. Shab Noor D/O Mr. Javaid Iqbal whom "
+        "DOB 30 Dec 1995 and CNIC 1234567890123 was working as a Manager.\n"
+    )
+
+    result = redact_pii(doc)
+
+    assert "that [NAME] D/O [NAME] whom" in result.text
+    assert "Shab Noor" not in result.text
+    assert "Javaid Iqbal" not in result.text
+    assert "30 Dec 1995" not in result.text
+    assert "This is to certify that" in result.text  # sentence prose untouched
+
+
+def test_relation_indicator_handles_son_of_and_wife_of_variants() -> None:
+    result = redact_pii("Abdul Karim S/O Rafiq Ahmed\n")
+    assert "Abdul Karim" not in result.text
+    assert "Rafiq Ahmed" not in result.text
+
+    result = redact_pii("Farida Begum W/O Kamal Hossain\n")
+    assert "Farida Begum" not in result.text
+    assert "Kamal Hossain" not in result.text
+
+
+# ── DOB label matching: with and without a colon separator ──
+
+
+def test_dob_label_without_colon_separator_is_redacted() -> None:
+    doc = "Applicant Name: Shab Noor\nD.O.B  12 March 1998\nCourse: MSc Data Science\n"
+
+    result = redact_pii(doc)
+
+    assert "12 March 1998" not in result.text
+    assert "D.O.B  [REDACTED]" in result.text
+    assert "Course: MSc Data Science" in result.text
+
+
+def test_dob_label_with_periods_and_colon_is_redacted() -> None:
+    result = redact_pii("D.O.B: 12/03/1998\n")
+
+    assert "12/03/1998" not in result.text
+    assert "[REDACTED]" in result.text
+
+
+def test_dob_numeric_dash_format_without_colon_is_redacted() -> None:
+    result = redact_pii("Date of Birth 1998-03-12\n")
+
+    assert "1998-03-12" not in result.text
+
+
+# ── no-space variant of an already-detected name ──
+
+
+def test_no_space_concatenated_name_variant_is_redacted() -> None:
+    doc = """Shab Noor
+
+Computer Science graduate, CGPA 3.60/4.00.
+Reference code issued to ShabNoor for the scholarship portal login.
+"""
+    result = redact_pii(doc)
+
+    assert "ShabNoor" not in result.text
+    assert "Reference code issued to [NAME] for" in result.text
+
+
+def test_no_space_variant_for_a_three_token_name() -> None:
+    doc = "Rahim Uddin Chowdhury\n\nSee also: RahimUddinChowdhury and UddinChowdhury below.\n"
+
+    result = redact_pii(doc)
+
+    assert "RahimUddinChowdhury" not in result.text
+    assert "UddinChowdhury" not in result.text
