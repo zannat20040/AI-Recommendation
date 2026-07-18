@@ -684,20 +684,11 @@ function ReviewModal({
                 value={outcome.intake}
                 onChange={(v) => setOutcome((prev) => ({ ...prev, intake: v }))}
               />
-              <label className="block text-sm">
-                <span className="mb-1 block text-ink-muted">Degree level *</span>
-                <select
-                  value={outcome.degree_level}
-                  onChange={(e) =>
-                    setOutcome((prev) => ({ ...prev, degree_level: e.target.value }))
-                  }
-                  className="w-full rounded-badge border border-line bg-surface px-2 py-1.5"
-                >
-                  <option value="bachelors">bachelors</option>
-                  <option value="masters">masters</option>
-                  <option value="phd">phd</option>
-                </select>
-              </label>
+              <LabeledInput
+                label="Degree level *"
+                value={outcome.degree_level}
+                onChange={(v) => setOutcome((prev) => ({ ...prev, degree_level: v }))}
+              />
             </div>
             <p className="text-xs text-ink-muted">
               Confirming writes the full profile to Postgres, generates the anonymized success
