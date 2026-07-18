@@ -202,37 +202,6 @@ export const STEPS: Record<StepId, Step> = {
 
 export const FIRST_STEP: StepId = "previous_major";
 
-// Tokens that mean "none" when present as a WHOLE WORD anywhere in the
-// response ("no rejection", "not rejected", "never rejected", "haven't had
-// any"). Checked as whole tokens, never substrings -- a plain
-// input.includes("no") would misfire on a real country name like "Norway"
-// or "Mongolia", which this field (visa_rejection_history/
-// preferred_countries) legitimately expects as answers.
-const NEGATION_TOKENS = new Set([
-  "no",
-  "none",
-  "not",
-  "never",
-  "nope",
-  "nil",
-  "nada",
-  "nothing",
-  "n/a",
-  "na",
-  "haven't",
-  "hasn't",
-  "hadn't",
-]);
-
-// Checked on the WHOLE input before comma-splitting -- otherwise "no" (or
-// "no rejection") ends up stored as a literal tag value.
-export function isNegativeTagResponse(input: string): boolean {
-  const normalized = input.trim().toLowerCase();
-  if (!normalized) return false;
-  const tokens = normalized.split(/[^a-z0-9'/]+/).filter(Boolean);
-  return tokens.some((token) => NEGATION_TOKENS.has(token));
-}
-
 export function nextStepId(current: StepId, answers: Answers): StepId | "submit" {
   switch (current) {
     case "previous_major":

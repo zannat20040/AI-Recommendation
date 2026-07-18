@@ -1,10 +1,10 @@
 import { useState } from "preact/hooks";
 import { submitProfile, type WidgetSubmissionResponse } from "./api";
+import { validateCountryList } from "./countries";
 import {
   buildPayload,
   FIRST_STEP,
   getNumberStepAttr,
-  isNegativeTagResponse,
   nextStepId,
   STEPS,
   type Answers,
@@ -129,6 +129,16 @@ export function App() {
       setInputError(`Must be at most ${step.max}.`);
       return;
     }
+    if (stepId === "cgpa" && answers.cgpa_scale !== undefined) {
+      // Mirrors the backend's own check_minimum_threshold() range check --
+      // catching it here, immediately, instead of only after the whole
+      // flow is submitted (matching how the decimal-step fix already
+      // gives immediate feedback rather than a late rejection).
+      if (num < 0 || num > answers.cgpa_scale) {
+        setInputError(`${num} is out of range for a ${answers.cgpa_scale} scale.`);
+        return;
+      }
+    }
     advance(String(num), step.commit(num, answers));
   }
 
@@ -156,15 +166,21 @@ export function App() {
     event.preventDefault();
     if (step.kind !== "tags") return;
     const trimmed = tagDraft.trim();
-    if (isNegativeTagResponse(trimmed)) {
-      advance("No", step.commit([], answers));
+    if (!trimmed) {
+      advance("(skipped)", step.commit([], answers));
       return;
     }
-    const values = trimmed
-      .split(",")
-      .map((v) => v.trim())
-      .filter(Boolean);
-    advance(values.length ? values.join(", ") : "(skipped)", step.commit(values, answers));
+    const result = validateCountryList(trimmed);
+    if (!result.ok) {
+      const quoted = result.invalidTokens.map((t) => `"${t}"`).join(", ");
+      const noun = result.invalidTokens.length > 1 ? "countries" : "a country";
+      setInputError(
+        `We couldn't recognize ${quoted} as ${noun}. Enter real country names ` +
+          "(comma-separated), or tap Skip.",
+      );
+      return;
+    }
+    advance(result.names.join(", "), step.commit(result.names, answers));
   }
 
   return (
