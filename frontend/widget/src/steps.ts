@@ -111,7 +111,7 @@ export const STEPS: Record<StepId, Step> = {
   },
   budget_annual_gbp: {
     kind: "number",
-    prompt: "What's your annual budget in GBP? (optional)",
+    prompt: "What's your annual budget in GBP? (optional -- leave blank or tap Skip if you don't have one)",
     optional: true,
     min: 0,
     commit: (value, a) => ({ ...a, budget_annual_gbp: value }),
@@ -202,6 +202,18 @@ export const STEPS: Record<StepId, Step> = {
 
 export const FIRST_STEP: StepId = "previous_major";
 
+// Whole-input (not per-tag) responses that mean "none", checked before
+// comma-splitting -- otherwise "no" ends up stored as a literal tag value.
+export const NEGATIVE_TAG_RESPONSES = new Set([
+  "no",
+  "none",
+  "n/a",
+  "na",
+  "nil",
+  "nope",
+  "not applicable",
+]);
+
 export function nextStepId(current: StepId, answers: Answers): StepId | "submit" {
   switch (current) {
     case "previous_major":
@@ -243,6 +255,17 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "visa_rejection_history":
       return "submit";
   }
+}
+
+// HTML <input type="number"> defaults its step to 1 when unset, silently
+// rejecting decimals (e.g. 3.97, 5.6) with a native "nearest valid values"
+// error. cgpa needs real decimal precision; english_test_score needs IELTS's
+// well-known 0.5 banding specifically -- everything else is left maximally
+// permissive rather than guessing at a domain-specific increment.
+export function getNumberStepAttr(id: StepId, answers: Answers): number | "any" {
+  if (id === "cgpa") return 0.01;
+  if (id === "english_test_score" && answers.english_test?.test_type === "ielts") return 0.5;
+  return "any";
 }
 
 export function buildPayload(answers: Answers): StudentProfilePayload {

@@ -3,6 +3,8 @@ import { submitProfile, type WidgetSubmissionResponse } from "./api";
 import {
   buildPayload,
   FIRST_STEP,
+  getNumberStepAttr,
+  NEGATIVE_TAG_RESPONSES,
   nextStepId,
   STEPS,
   type Answers,
@@ -92,8 +94,19 @@ export function App() {
   function handleNumberSubmit(event: Event) {
     event.preventDefault();
     if (step.kind !== "number") return;
+    if (inputValue.trim() === "") {
+      // Leaving an optional number blank and hitting Send/Enter is the
+      // first thing most people try -- it should behave exactly like the
+      // Skip button, not demand a number.
+      if (step.optional) {
+        handleSkip();
+        return;
+      }
+      setInputError("Please enter a number.");
+      return;
+    }
     const num = Number(inputValue);
-    if (Number.isNaN(num) || inputValue.trim() === "") {
+    if (Number.isNaN(num)) {
       setInputError("Please enter a number.");
       return;
     }
@@ -131,7 +144,12 @@ export function App() {
   function handleTagsSubmit(event: Event) {
     event.preventDefault();
     if (step.kind !== "tags") return;
-    const values = tagDraft
+    const trimmed = tagDraft.trim();
+    if (NEGATIVE_TAG_RESPONSES.has(trimmed.toLowerCase())) {
+      advance("No", step.commit([], answers));
+      return;
+    }
+    const values = trimmed
       .split(",")
       .map((v) => v.trim())
       .filter(Boolean);
@@ -201,6 +219,7 @@ export function App() {
               <input
                 autofocus
                 type="number"
+                step={getNumberStepAttr(stepId, answers)}
                 value={inputValue}
                 onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
                 placeholder="Type a number..."
