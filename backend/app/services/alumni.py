@@ -107,9 +107,10 @@ class StoryGenerationError(Exception):
 
 class ConfirmedProfile(ExtractedAlumniProfile):
     """The Review Modal's output — same fields, but the NOT NULL columns are
-    required. alumni_previous_degree_completion_year stays optional here (as
-    it is on ExtractedAlumniProfile) — unlike CGPA/major, nothing downstream
-    hard-filters on it."""
+    required. alumni_previous_degree_completion_year, alumni_nationality, and
+    alumni_current_residence_country all stay optional here (as they are on
+    ExtractedAlumniProfile) — unlike CGPA/major, nothing downstream
+    hard-filters on any of them."""
 
     alumni_previous_major: str = Field(min_length=1, max_length=255)
     alumni_cgpa: float
@@ -328,7 +329,7 @@ _INSERT_ALUMNI = text("""
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
         alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
         alumni_previous_degree_completion_year, alumni_ielts_score, alumni_moi_accepted,
-        alumni_english_requirement_waived,
+        alumni_english_requirement_waived, alumni_nationality, alumni_current_residence_country,
         alumni_work_experience_years, alumni_publications_count,
         alumni_got_scholarship, alumni_scholarship_amount,
         alumni_original_pref_countries, alumni_visa_rejection_history,
@@ -337,7 +338,7 @@ _INSERT_ALUMNI = text("""
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
         :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
         :alumni_previous_degree_completion_year, :alumni_ielts_score, :alumni_moi_accepted,
-        :alumni_english_requirement_waived,
+        :alumni_english_requirement_waived, :alumni_nationality, :alumni_current_residence_country,
         :alumni_work_experience_years, :alumni_publications_count,
         :alumni_got_scholarship, :alumni_scholarship_amount,
         CAST(:alumni_original_pref_countries AS TEXT[]),
@@ -359,6 +360,8 @@ _UPDATE_ALUMNI = text("""
         alumni_ielts_score = :alumni_ielts_score,
         alumni_moi_accepted = :alumni_moi_accepted,
         alumni_english_requirement_waived = :alumni_english_requirement_waived,
+        alumni_nationality = :alumni_nationality,
+        alumni_current_residence_country = :alumni_current_residence_country,
         alumni_work_experience_years = :alumni_work_experience_years,
         alumni_publications_count = :alumni_publications_count,
         alumni_got_scholarship = :alumni_got_scholarship,

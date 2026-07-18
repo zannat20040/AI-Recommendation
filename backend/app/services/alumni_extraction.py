@@ -107,6 +107,29 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_scholarship_amount: int | None = Field(
         default=None, description="Scholarship amount in GBP, if stated"
     )
+    alumni_nationality: str | None = Field(
+        default=None,
+        description=(
+            "The applicant's nationality/country of origin, typically stated on a "
+            "passport. This is DIFFERENT from alumni_current_residence_country (where "
+            "they currently live, which may be a different country) and from "
+            "alumni_original_pref_countries (where they wanted to STUDY, not where "
+            "they're from). Report only when a document explicitly states nationality "
+            "or citizenship — never infer it from a visa, address, or study preference."
+        ),
+    )
+    alumni_current_residence_country: str | None = Field(
+        default=None,
+        description=(
+            "The country the applicant CURRENTLY physically resides in, typically "
+            "found on visa documents, a CV's address, or an employment/experience "
+            "letter. This is DIFFERENT from alumni_nationality (their country of "
+            "origin, which may be a different country) and from "
+            "alumni_original_pref_countries (where they wanted to study). Report only "
+            "when a document explicitly states current residence or a current address "
+            "— never infer it from nationality or study preference."
+        ),
+    )
     alumni_original_pref_countries: list[str] = Field(
         default_factory=list, description="Countries the applicant originally preferred"
     )
@@ -160,6 +183,15 @@ Rules:
   country/institution of prior education), independent of whether an MOI
   letter exists. Only set either to true when a document explicitly says
   so — never infer either just because IELTS is absent.
+- There are THREE distinct country-related facts — never conflate them or
+  infer one from another: alumni_nationality (country of origin/passport
+  nationality), alumni_current_residence_country (the country the
+  applicant physically lives in RIGHT NOW, from a visa/CV/employment
+  letter), and alumni_original_pref_countries (countries the applicant
+  wanted to STUDY in — a preference, not a fact about where they are or
+  are from). A person's nationality, current residence, and study
+  preference are commonly three DIFFERENT countries — report each only
+  when a document explicitly states that specific fact.
 - document_type is classified from the document's actual content and
   structure, never guessed from the filename."""
 

@@ -22,6 +22,7 @@ from app.services.alumni_merge import (
     _SourcedBool,
     _SourcedFloat,
     _SourcedInt,
+    _SourcedString,
     merge_documents,
 )
 
@@ -39,6 +40,7 @@ def _doc(
 _EMPTY_SOURCED_FLOAT = _SourcedFloat()
 _EMPTY_SOURCED_INT = _SourcedInt()
 _EMPTY_SOURCED_BOOL = _SourcedBool()
+_EMPTY_SOURCED_STRING = _SourcedString()
 
 
 def _ai_result(
@@ -47,6 +49,8 @@ def _ai_result(
     alumni_ielts_score: _SourcedFloat | None = None,
     alumni_moi_accepted: _SourcedBool | None = None,
     alumni_english_requirement_waived: _SourcedBool | None = None,
+    alumni_nationality: _SourcedString | None = None,
+    alumni_current_residence_country: _SourcedString | None = None,
     alumni_work_experience_years: _SourcedInt | None = None,
     alumni_publications_count: _SourcedInt | None = None,
     alumni_got_scholarship: _SourcedBool | None = None,
@@ -57,6 +61,8 @@ def _ai_result(
         alumni_ielts_score=alumni_ielts_score or _EMPTY_SOURCED_FLOAT,
         alumni_moi_accepted=alumni_moi_accepted or _EMPTY_SOURCED_BOOL,
         alumni_english_requirement_waived=alumni_english_requirement_waived or _EMPTY_SOURCED_BOOL,
+        alumni_nationality=alumni_nationality or _EMPTY_SOURCED_STRING,
+        alumni_current_residence_country=alumni_current_residence_country or _EMPTY_SOURCED_STRING,
         alumni_work_experience_years=alumni_work_experience_years or _EMPTY_SOURCED_INT,
         alumni_publications_count=alumni_publications_count or _EMPTY_SOURCED_INT,
         alumni_got_scholarship=alumni_got_scholarship or _EMPTY_SOURCED_BOOL,
@@ -356,6 +362,10 @@ def test_ai_merge_result_schema_accepts_the_shape_the_llm_must_return() -> None:
         alumni_ielts_score=_SourcedFloat(value=6.5, source_upload_ids=["upl-1"]),
         alumni_moi_accepted=_SourcedBool(value=True, source_upload_ids=["upl-1"]),
         alumni_english_requirement_waived=_SourcedBool(value=False, source_upload_ids=[]),
+        alumni_nationality=_SourcedString(value="Bangladeshi", source_upload_ids=["upl-1"]),
+        alumni_current_residence_country=_SourcedString(
+            value="United Arab Emirates", source_upload_ids=["upl-1"]
+        ),
         alumni_work_experience_years=_SourcedInt(value=2, source_upload_ids=["upl-1"]),
         alumni_publications_count=_SourcedInt(value=0, source_upload_ids=[]),
         alumni_got_scholarship=_SourcedBool(value=False, source_upload_ids=["upl-1"]),
@@ -387,9 +397,52 @@ def test_moi_accepted_and_english_requirement_waived_are_independent_facts() -> 
     assert result.field_sources["alumni_english_requirement_waived"].sources == []
 
 
+def test_nationality_residence_and_pref_countries_are_three_independent_facts() -> None:
+    """A passport nationality, a current physical residence, and a study
+    preference are commonly three DIFFERENT countries -- each must be
+    sourced independently, never conflated with the others."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            alumni_nationality=_SourcedString(
+                value="Bangladeshi", source_upload_ids=["upl-1"], conflicting=False
+            ),
+            alumni_current_residence_country=_SourcedString(
+                value="United Arab Emirates", source_upload_ids=["upl-2"], conflicting=False
+            ),
+        )
+    )
+    docs = [
+        _doc("upl-1", "passport.pdf", document_type="other"),
+        _doc(
+            "upl-2",
+            "experience_letter.pdf",
+            document_type="other",
+            alumni_original_pref_countries=["United Kingdom"],
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_nationality == "Bangladeshi"
+    assert result.profile.alumni_current_residence_country == "United Arab Emirates"
+    assert result.profile.alumni_original_pref_countries == ["United Kingdom"]
+    assert result.field_sources["alumni_nationality"].sources == [
+        DocumentRef(upload_id="upl-1", original_filename="passport.pdf")
+    ]
+    assert result.field_sources["alumni_current_residence_country"].sources == [
+        DocumentRef(upload_id="upl-2", original_filename="experience_letter.pdf")
+    ]
+
+
 @pytest.mark.parametrize(
     "field",
-    ["alumni_ielts_score", "alumni_work_experience_years", "alumni_english_requirement_waived"],
+    [
+        "alumni_ielts_score",
+        "alumni_work_experience_years",
+        "alumni_english_requirement_waived",
+        "alumni_nationality",
+        "alumni_current_residence_country",
+    ],
 )
 def test_untouched_independent_fields_default_to_empty_source(field: str) -> None:
     llm = _FakeMergeLLM(_ai_result())

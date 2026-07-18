@@ -275,6 +275,14 @@ CREATE TABLE alumni_profiles (
     alumni_publications_count     INT DEFAULT 0,
     alumni_got_scholarship        BOOLEAN DEFAULT FALSE,
     alumni_scholarship_amount     INT DEFAULT 0,
+    alumni_nationality             VARCHAR(100),  -- country of origin / passport nationality
+    alumni_current_residence_country VARCHAR(100),  -- where the applicant physically lives
+                                                    -- RIGHT NOW (visa/CV/employment letter) —
+                                                    -- nationality, current residence, and
+                                                    -- alumni_original_pref_countries (below,
+                                                    -- a STUDY preference) are three DIFFERENT
+                                                    -- country facts, commonly three different
+                                                    -- countries — never conflated
     alumni_original_pref_countries TEXT[],
     alumni_visa_rejection_history  TEXT[],
     raw_success_story_text         TEXT NOT NULL,   -- AI-written from the CONFIRMED anonymized

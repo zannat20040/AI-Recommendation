@@ -362,6 +362,8 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_ielts_score: null,
   alumni_moi_accepted: false,
   alumni_english_requirement_waived: false,
+  alumni_nationality: null,
+  alumni_current_residence_country: null,
   alumni_work_experience_years: 0,
   alumni_publications_count: 0,
   alumni_got_scholarship: false,
@@ -558,6 +560,20 @@ function ReviewModal({
                 step="0.5"
                 onChange={(v) => set("alumni_ielts_score", v)}
                 source={batch.field_sources.alumni_ielts_score}
+              />
+              <LabeledInput
+                label="Nationality"
+                value={profile.alumni_nationality ?? ""}
+                onChange={(v) => set("alumni_nationality", v || null)}
+                placeholder="Country of origin / passport nationality"
+                source={batch.field_sources.alumni_nationality}
+              />
+              <LabeledInput
+                label="Current residence country"
+                value={profile.alumni_current_residence_country ?? ""}
+                onChange={(v) => set("alumni_current_residence_country", v || null)}
+                placeholder="Where the applicant currently lives"
+                source={batch.field_sources.alumni_current_residence_country}
               />
               <LabeledNumber
                 label="Work experience (years)"

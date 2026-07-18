@@ -54,6 +54,8 @@ _INDEPENDENT_SCALAR_FIELDS = (
     "alumni_ielts_score",
     "alumni_moi_accepted",
     "alumni_english_requirement_waived",
+    "alumni_nationality",
+    "alumni_current_residence_country",
     "alumni_work_experience_years",
     "alumni_publications_count",
     "alumni_got_scholarship",
@@ -124,11 +126,19 @@ class _SourcedBool(BaseModel):
     conflicting: bool = False
 
 
+class _SourcedString(BaseModel):
+    value: str | None = None
+    source_upload_ids: list[str] = Field(default_factory=list)
+    conflicting: bool = False
+
+
 class _AiMergeResult(BaseModel):
     bundle: _BundleResult
     alumni_ielts_score: _SourcedFloat
     alumni_moi_accepted: _SourcedBool
     alumni_english_requirement_waived: _SourcedBool
+    alumni_nationality: _SourcedString
+    alumni_current_residence_country: _SourcedString
     alumni_work_experience_years: _SourcedInt
     alumni_publications_count: _SourcedInt
     alumni_got_scholarship: _SourcedBool
@@ -150,14 +160,24 @@ Authority rules:
   any sop/cv/recommendation_letter/other document for these four fields.
 - sop, cv, and recommendation_letter documents are SUPPLEMENTARY: trust them
   fully for fields no certificate/transcript covers (IELTS, MOI acceptance,
-  English-requirement waiver, work experience, publications, scholarship),
-  but treat them as LOWER-TRUST than a certificate/transcript specifically
-  for the degree-fact bundle when they disagree with one.
+  English-requirement waiver, nationality, current residence country, work
+  experience, publications, scholarship), but treat them as LOWER-TRUST
+  than a certificate/transcript specifically for the degree-fact bundle
+  when they disagree with one.
 
 alumni_moi_accepted and alumni_english_requirement_waived are DIFFERENT
 facts, not two sources for the same one — resolve them independently, each
 according to its own sources. A document stating one says nothing about
 the other.
+
+alumni_nationality, alumni_current_residence_country, and the (separately
+deterministically-merged) alumni_original_pref_countries are THREE
+DIFFERENT country facts about the same person — a passport nationality, a
+current physical residence, and a study preference are commonly three
+different countries. Resolve alumni_nationality and
+alumni_current_residence_country independently, each from its own
+sources; never infer one from the other or from a document's mention of
+preferred study countries.
 
 Rules for every field:
 - Always pick a best single value. NEVER return a withheld/blocked value,
@@ -248,6 +268,8 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
         "alumni_ielts_score": ai_result.alumni_ielts_score.value,
         "alumni_moi_accepted": ai_result.alumni_moi_accepted.value,
         "alumni_english_requirement_waived": ai_result.alumni_english_requirement_waived.value,
+        "alumni_nationality": ai_result.alumni_nationality.value,
+        "alumni_current_residence_country": ai_result.alumni_current_residence_country.value,
         "alumni_work_experience_years": ai_result.alumni_work_experience_years.value,
         "alumni_publications_count": ai_result.alumni_publications_count.value,
         "alumni_got_scholarship": ai_result.alumni_got_scholarship.value,

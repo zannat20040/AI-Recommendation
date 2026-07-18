@@ -42,6 +42,7 @@ from app.services.alumni_merge import (
     _SourcedBool,
     _SourcedFloat,
     _SourcedInt,
+    _SourcedString,
 )
 from app.services.llm import LLMRateLimitError
 
@@ -158,6 +159,8 @@ _DEFAULT_MERGE_RESULT = _AiMergeResult(
     alumni_ielts_score=_SourcedFloat(),
     alumni_moi_accepted=_SourcedBool(),
     alumni_english_requirement_waived=_SourcedBool(),
+    alumni_nationality=_SourcedString(),
+    alumni_current_residence_country=_SourcedString(),
     alumni_work_experience_years=_SourcedInt(),
     alumni_publications_count=_SourcedInt(),
     alumni_got_scholarship=_SourcedBool(),
@@ -551,6 +554,8 @@ def test_run_and_persist_merge_saves_the_merged_profile_on_success(
             alumni_ielts_score=_SourcedFloat(),
             alumni_moi_accepted=_SourcedBool(),
             alumni_english_requirement_waived=_SourcedBool(),
+            alumni_nationality=_SourcedString(),
+            alumni_current_residence_country=_SourcedString(),
             alumni_work_experience_years=_SourcedInt(),
             alumni_publications_count=_SourcedInt(),
             alumni_got_scholarship=_SourcedBool(),
