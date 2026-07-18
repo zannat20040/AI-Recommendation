@@ -111,6 +111,30 @@ export default function AlumniPage() {
     }
   }
 
+  async function deleteProfile(batch: StagedBatch) {
+    if (!batch.alumni_id) return;
+    if (
+      !window.confirm(
+        `Permanently delete alumni profile ${batch.alumni_id}? This hard-deletes the ` +
+          "Pinecone vector and the Postgres row and cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.alumniDeleteProfile(batch.alumni_id);
+      setMessage(
+        `Alumni profile ${result.alumni_id} deleted ` +
+          `(${result.batches_unlinked} batch(es) unlinked).`,
+      );
+      setRecentlyStored((prev) => prev?.filter((b) => b.batch_id !== batch.batch_id) ?? prev);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl font-semibold text-primary">Alumni pipeline</h1>
@@ -200,6 +224,7 @@ export default function AlumniPage() {
             onAddDocuments={addDocuments}
             onDiscard={() => {}}
             onRemerge={remergeBatch}
+            onDelete={deleteProfile}
             showActionButton={false}
           />
         )}
@@ -227,6 +252,7 @@ function BatchTable({
   onAddDocuments,
   onDiscard,
   onRemerge,
+  onDelete,
   showActionButton,
 }: {
   batches: StagedBatch[];
@@ -234,6 +260,7 @@ function BatchTable({
   onAddDocuments: (batch: StagedBatch, fileList: FileList | null) => void;
   onDiscard: (batch: StagedBatch) => void;
   onRemerge: (batch: StagedBatch) => void;
+  onDelete?: (batch: StagedBatch) => void;
   showActionButton: boolean;
 }) {
   return (
@@ -320,6 +347,15 @@ function BatchTable({
                       className="rounded-badge border border-status-amber-line px-2 py-1 text-xs font-medium text-status-amber hover:bg-status-amber-bg"
                     >
                       Retry merge
+                    </button>
+                  )}
+                  {onDelete && batch.alumni_id && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(batch)}
+                      className="rounded-badge border border-status-red-line px-2 py-1 text-xs font-medium text-status-red hover:bg-status-red-bg"
+                    >
+                      Delete
                     </button>
                   )}
                   <input

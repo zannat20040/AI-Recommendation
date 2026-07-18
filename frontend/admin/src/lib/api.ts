@@ -188,6 +188,14 @@ export const DiscardedBatchSchema = z.object({
 });
 export type DiscardedBatch = z.infer<typeof DiscardedBatchSchema>;
 
+export const DeleteAlumniProfileReportSchema = z.object({
+  alumni_id: z.string(),
+  batches_unlinked: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type DeleteAlumniProfileReport = z.infer<typeof DeleteAlumniProfileReportSchema>;
+
 export const StoredAlumniSchema = z.object({
   alumni_id: z.string(),
   batch_id: z.string(),
@@ -398,6 +406,12 @@ export const api = {
   // Discard — hard delete of a batch never mapped to an outcome
   alumniDiscardBatch: (batchId: string) =>
     request(DiscardedBatchSchema, `/alumni/batch/${batchId}`, {
+      method: "DELETE",
+    }),
+  // Delete Alumni Profile — immediate hard delete (right-to-erasure),
+  // Pinecone-first; referencing batches are unlinked, not cascaded
+  alumniDeleteProfile: (alumniId: string) =>
+    request(DeleteAlumniProfileReportSchema, `/alumni/${alumniId}`, {
       method: "DELETE",
     }),
 };
