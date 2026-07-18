@@ -46,6 +46,7 @@ def _ai_result(
     bundle: _BundleResult | None = None,
     alumni_ielts_score: _SourcedFloat | None = None,
     alumni_moi_accepted: _SourcedBool | None = None,
+    alumni_english_requirement_waived: _SourcedBool | None = None,
     alumni_work_experience_years: _SourcedInt | None = None,
     alumni_publications_count: _SourcedInt | None = None,
     alumni_got_scholarship: _SourcedBool | None = None,
@@ -55,6 +56,7 @@ def _ai_result(
         bundle=bundle or _BundleResult(),
         alumni_ielts_score=alumni_ielts_score or _EMPTY_SOURCED_FLOAT,
         alumni_moi_accepted=alumni_moi_accepted or _EMPTY_SOURCED_BOOL,
+        alumni_english_requirement_waived=alumni_english_requirement_waived or _EMPTY_SOURCED_BOOL,
         alumni_work_experience_years=alumni_work_experience_years or _EMPTY_SOURCED_INT,
         alumni_publications_count=alumni_publications_count or _EMPTY_SOURCED_INT,
         alumni_got_scholarship=alumni_got_scholarship or _EMPTY_SOURCED_BOOL,
@@ -353,6 +355,7 @@ def test_ai_merge_result_schema_accepts_the_shape_the_llm_must_return() -> None:
         ),
         alumni_ielts_score=_SourcedFloat(value=6.5, source_upload_ids=["upl-1"]),
         alumni_moi_accepted=_SourcedBool(value=True, source_upload_ids=["upl-1"]),
+        alumni_english_requirement_waived=_SourcedBool(value=False, source_upload_ids=[]),
         alumni_work_experience_years=_SourcedInt(value=2, source_upload_ids=["upl-1"]),
         alumni_publications_count=_SourcedInt(value=0, source_upload_ids=[]),
         alumni_got_scholarship=_SourcedBool(value=False, source_upload_ids=["upl-1"]),
@@ -361,7 +364,33 @@ def test_ai_merge_result_schema_accepts_the_shape_the_llm_must_return() -> None:
     assert result.bundle.alumni_cgpa == 3.7
 
 
-@pytest.mark.parametrize("field", ["alumni_ielts_score", "alumni_work_experience_years"])
+def test_moi_accepted_and_english_requirement_waived_are_independent_facts() -> None:
+    """A document stating one says nothing about the other -- they must be
+    resolved (and sourced) completely independently, never conflated."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            alumni_moi_accepted=_SourcedBool(
+                value=True, source_upload_ids=["upl-1"], conflicting=False
+            ),
+            alumni_english_requirement_waived=_SourcedBool(
+                value=False, source_upload_ids=[], conflicting=False
+            ),
+        )
+    )
+    docs = [_doc("upl-1", "recommendation.pdf", document_type="recommendation_letter")]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_moi_accepted is True
+    assert result.profile.alumni_english_requirement_waived is False
+    assert result.field_sources["alumni_moi_accepted"].sources != []
+    assert result.field_sources["alumni_english_requirement_waived"].sources == []
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["alumni_ielts_score", "alumni_work_experience_years", "alumni_english_requirement_waived"],
+)
 def test_untouched_independent_fields_default_to_empty_source(field: str) -> None:
     llm = _FakeMergeLLM(_ai_result())
     docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]

@@ -262,7 +262,15 @@ CREATE TABLE alumni_profiles (
                                                     -- stated — part of the same bundle as those
                                                     -- three fields, see above
     alumni_ielts_score            FLOAT DEFAULT NULL,
-    alumni_moi_accepted           BOOLEAN DEFAULT FALSE,
+    alumni_moi_accepted           BOOLEAN DEFAULT FALSE,  -- a specific Medium-of-Instruction
+                                                    -- LETTER was submitted and accepted
+    alumni_english_requirement_waived BOOLEAN DEFAULT FALSE,  -- a DIFFERENT, independent fact:
+                                                    -- the English-proficiency requirement was
+                                                    -- waived some other way (e.g. the
+                                                    -- applicant's country/institution of prior
+                                                    -- education), whether or not an MOI letter
+                                                    -- also exists — never conflate with
+                                                    -- alumni_moi_accepted above
     alumni_work_experience_years  INT DEFAULT 0,
     alumni_publications_count     INT DEFAULT 0,
     alumni_got_scholarship        BOOLEAN DEFAULT FALSE,

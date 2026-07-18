@@ -116,6 +116,7 @@ class ConfirmedProfile(ExtractedAlumniProfile):
     alumni_work_experience_years: int = 0
     alumni_publications_count: int = 0
     alumni_moi_accepted: bool = False
+    alumni_english_requirement_waived: bool = False
     alumni_got_scholarship: bool = False
     alumni_scholarship_amount: int = 0
 
@@ -198,7 +199,8 @@ Rules:
 - NEVER invent or include a name, email, phone number, or any identifier —
   refer to the person only as "the student".
 - Mention the concrete facts that make the precedent useful: previous major,
-  CGPA, English proficiency (or MOI), work experience, scholarship,
+  CGPA, English proficiency (IELTS, MOI acceptance, or a waived requirement),
+  work experience, scholarship,
   visa-rejection history, and the accepted university, course and intake.
 - Plain factual tone; no marketing language."""
 
@@ -326,6 +328,7 @@ _INSERT_ALUMNI = text("""
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
         alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
         alumni_previous_degree_completion_year, alumni_ielts_score, alumni_moi_accepted,
+        alumni_english_requirement_waived,
         alumni_work_experience_years, alumni_publications_count,
         alumni_got_scholarship, alumni_scholarship_amount,
         alumni_original_pref_countries, alumni_visa_rejection_history,
@@ -334,6 +337,7 @@ _INSERT_ALUMNI = text("""
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
         :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
         :alumni_previous_degree_completion_year, :alumni_ielts_score, :alumni_moi_accepted,
+        :alumni_english_requirement_waived,
         :alumni_work_experience_years, :alumni_publications_count,
         :alumni_got_scholarship, :alumni_scholarship_amount,
         CAST(:alumni_original_pref_countries AS TEXT[]),
@@ -354,6 +358,7 @@ _UPDATE_ALUMNI = text("""
         alumni_previous_degree_completion_year = :alumni_previous_degree_completion_year,
         alumni_ielts_score = :alumni_ielts_score,
         alumni_moi_accepted = :alumni_moi_accepted,
+        alumni_english_requirement_waived = :alumni_english_requirement_waived,
         alumni_work_experience_years = :alumni_work_experience_years,
         alumni_publications_count = :alumni_publications_count,
         alumni_got_scholarship = :alumni_got_scholarship,

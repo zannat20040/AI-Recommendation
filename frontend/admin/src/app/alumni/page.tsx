@@ -361,6 +361,7 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_previous_degree_completion_year: null,
   alumni_ielts_score: null,
   alumni_moi_accepted: false,
+  alumni_english_requirement_waived: false,
   alumni_work_experience_years: 0,
   alumni_publications_count: 0,
   alumni_got_scholarship: false,
@@ -577,7 +578,7 @@ function ReviewModal({
                 source={batch.field_sources.alumni_scholarship_amount}
               />
             </div>
-            <div className="flex gap-6 text-sm">
+            <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -586,6 +587,15 @@ function ReviewModal({
                 />
                 MOI accepted
                 <FieldSourceTag source={batch.field_sources.alumni_moi_accepted} />
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={profile.alumni_english_requirement_waived ?? false}
+                  onChange={(e) => set("alumni_english_requirement_waived", e.target.checked)}
+                />
+                Waived — prior English-medium education
+                <FieldSourceTag source={batch.field_sources.alumni_english_requirement_waived} />
               </label>
               <label className="flex items-center gap-2">
                 <input

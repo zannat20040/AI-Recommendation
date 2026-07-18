@@ -72,6 +72,20 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_moi_accepted: bool | None = Field(
         default=None, description="Whether a Medium of Instruction letter was used/accepted"
     )
+    alumni_english_requirement_waived: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the English-proficiency requirement itself was waived — a broader "
+            "exemption based on the applicant's country/institution of prior education, "
+            "NOT the same thing as alumni_moi_accepted. alumni_moi_accepted means a "
+            "specific Medium-of-Instruction LETTER was submitted and accepted as evidence; "
+            "this field means the requirement was waived without necessarily involving "
+            "that letter (e.g. a document states the requirement was waived, or that no "
+            "English test was required, because the applicant's prior education was "
+            "itself in English medium). Report true/false only when a document explicitly "
+            "states one of these; do not infer it just because IELTS/MOI are unmentioned."
+        ),
+    )
     alumni_work_experience_years: int | None = Field(
         default=None, description="Total full-time work experience in whole years"
     )
@@ -138,6 +152,14 @@ Rules:
 - Lists (preferred countries, visa rejections) are empty when not mentioned.
 - alumni_previous_degree_completion_year is the YEAR only — never infer a
   month or day even if a full date is stated.
+- alumni_moi_accepted and alumni_english_requirement_waived are DIFFERENT
+  facts, not two ways to say the same thing: alumni_moi_accepted means a
+  specific Medium-of-Instruction letter was submitted and accepted;
+  alumni_english_requirement_waived means the English-proficiency
+  requirement was waived some other way (e.g. because of the applicant's
+  country/institution of prior education), independent of whether an MOI
+  letter exists. Only set either to true when a document explicitly says
+  so — never infer either just because IELTS is absent.
 - document_type is classified from the document's actual content and
   structure, never guessed from the filename."""
 
