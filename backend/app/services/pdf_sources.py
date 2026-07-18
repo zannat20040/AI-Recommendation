@@ -52,6 +52,7 @@ class PdfRemovedEntry(BaseModel):
     pdf_id: str
     original_filename: str
     status: str
+    chunks_superseded: int = 0  # still-staging chunks retired with the PDF
 
 
 class PdfRestoredEntry(BaseModel):
