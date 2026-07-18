@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.main import app
 from app.services import alumni
 from app.services.alumni import (
+    STORY_SYSTEM_PROMPT,
     AlreadyStoredError,
     BatchDocumentStatus,
     BatchNotFoundError,
@@ -1148,6 +1149,15 @@ def _patch_outcome(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, exists: bool 
     monkeypatch.setattr("app.services.alumni.Pinecone", _FakeAlumniPinecone)
 
 
+def test_story_system_prompt_states_nationality_is_neutral_not_a_challenge() -> None:
+    lowered = STORY_SYSTEM_PROMPT.lower()
+    assert "nationality" in lowered
+    assert "neutral" in lowered
+    assert "never" in lowered and (
+        "challenge" in lowered or "obstacle" in lowered or "barrier" in lowered
+    )
+
+
 def test_outcome_story_comes_from_confirmed_profile_never_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1166,6 +1176,20 @@ def test_outcome_story_comes_from_confirmed_profile_never_documents(
     assert "Anonymized application documents" not in story_call["user"]
     assert "redacted_text" not in story_call["user"]
     assert stored.success_story == llm.story
+
+
+def test_outcome_story_prompt_includes_nationality_when_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _FakeLLM()
+    _patch_outcome(monkeypatch, llm)
+    confirmed = CONFIRMED.model_copy(update={"alumni_nationality": "Bangladeshi"})
+    engine = _outcome_engine(_batch_row(confirmed=confirmed.model_dump()))
+
+    asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+
+    story_call = next(c for c in llm.calls if c["schema"] == "GeneratedStory")
+    assert '"alumni_nationality": "Bangladeshi"' in story_call["user"]
 
 
 def test_outcome_storage_split_vector_metadata_is_alumni_id_only(

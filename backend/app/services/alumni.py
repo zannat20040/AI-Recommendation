@@ -201,8 +201,12 @@ Rules:
   refer to the person only as "the student".
 - Mention the concrete facts that make the precedent useful: previous major,
   CGPA, English proficiency (IELTS, MOI acceptance, or a waived requirement),
-  work experience, scholarship,
+  nationality, work experience, scholarship,
   visa-rejection history, and the accepted university, course and intake.
+- State nationality as a plain factual detail, in the same neutral tone as
+  the accepted university or course — e.g. "a Bangladeshi student accepted
+  into...". NEVER frame it as a challenge, obstacle, or barrier the student
+  overcame; it is descriptive context, not a narrative device.
 - Plain factual tone; no marketing language."""
 
 
