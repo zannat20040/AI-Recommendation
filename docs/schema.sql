@@ -20,6 +20,13 @@ CREATE TABLE university_metadata (
     max_study_gap_years                     INT DEFAULT 0,
     available_intakes                       TEXT[],
     available_degrees                       TEXT[],
+    country                                 VARCHAR(100),  -- nullable: not yet captured by the
+                                                    -- manual create form or the scrape delta-check
+                                                    -- flow (ExtractedUniversityMetadata) -- whether
+                                                    -- either flow should start populating this is
+                                                    -- an open question, not yet decided. Existing
+                                                    -- rows are backfilled by hand, not by a migration
+                                                    -- data statement.
     last_updated                            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

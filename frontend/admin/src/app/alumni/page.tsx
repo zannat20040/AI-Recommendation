@@ -673,6 +673,16 @@ function ReviewModal({
                 ))}
               </select>
             </label>
+            <div className="text-sm">
+              <span className="mb-1 block text-ink-muted">Country</span>
+              <div className="rounded-badge border border-line bg-surface px-2 py-1.5 text-ink-muted">
+                {outcome.master_university_id
+                  ? universities.find(
+                      (u) => u.master_university_id === outcome.master_university_id,
+                    )?.country ?? "Not on file"
+                  : "— select a university —"}
+              </div>
+            </div>
             <LabeledInput
               label="Enrolled course *"
               value={outcome.enrolled_course}

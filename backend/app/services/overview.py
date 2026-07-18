@@ -38,6 +38,7 @@ class StagedDeltaInfo(BaseModel):
 class UniversitySummary(BaseModel):
     master_university_id: str
     university_name: str
+    country: str | None = None
     last_updated: datetime
     active_urls: int = 0
     removed_urls: int = 0
@@ -81,7 +82,7 @@ class UniversityDetail(BaseModel):
 
 
 _SELECT_ALL_UNIVERSITIES = text("""
-    SELECT master_university_id, university_name, last_updated
+    SELECT master_university_id, university_name, country, last_updated
     FROM university_metadata
     ORDER BY university_name
     """)
@@ -207,6 +208,7 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             UniversitySummary(
                 master_university_id=university_id,
                 university_name=row.university_name,
+                country=row.country,
                 last_updated=row.last_updated,
                 active_urls=urls.active_urls if urls else 0,
                 removed_urls=urls.removed_urls if urls else 0,

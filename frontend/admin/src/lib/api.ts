@@ -14,6 +14,7 @@ export const ChunkCountsSchema = z.object({
 export const UniversitySummarySchema = z.object({
   master_university_id: z.string(),
   university_name: z.string(),
+  country: z.string().nullable(),
   last_updated: z.string(),
   active_urls: z.number(),
   removed_urls: z.number(),
