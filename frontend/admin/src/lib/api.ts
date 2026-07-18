@@ -257,13 +257,14 @@ export type UniversityCreated = z.infer<typeof UniversityCreatedSchema>;
 export const api = {
   listUniversities: () =>
     request(z.array(UniversitySummarySchema), "/universities"),
-  createUniversity: (universityName: string, masterUniversityId?: string) =>
+  createUniversity: (universityName: string, masterUniversityId?: string, country?: string) =>
     request(UniversityCreatedSchema, "/universities", {
       method: "POST",
       body: JSON.stringify({
         university_name: universityName,
         // omit -> the backend generates a uni-<hex> id
         master_university_id: masterUniversityId || null,
+        country: country || null,
       }),
     }),
   getUniversity: (id: string) =>

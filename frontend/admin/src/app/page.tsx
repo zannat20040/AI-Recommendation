@@ -19,6 +19,12 @@ const CreateUniversityForm = z.object({
     .regex(/^[a-z0-9][a-z0-9-]*$/i, "Id may only contain letters, digits and dashes")
     .optional()
     .or(z.literal("")),
+  country: z
+    .string()
+    .trim()
+    .max(100, "Country must be 100 characters or fewer")
+    .optional()
+    .or(z.literal("")),
 });
 
 export default function UniversitiesPage() {
@@ -246,6 +252,7 @@ function CreateUniversityCard({
 }) {
   const [name, setName] = useState("");
   const [id, setId] = useState("");
+  const [country, setCountry] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
 
@@ -254,6 +261,7 @@ function CreateUniversityCard({
     const parsed = CreateUniversityForm.safeParse({
       university_name: name,
       master_university_id: id,
+      country,
     });
     if (!parsed.success) {
       const errors: Record<string, string> = {};
@@ -269,9 +277,11 @@ function CreateUniversityCard({
       const created = await api.createUniversity(
         parsed.data.university_name,
         parsed.data.master_university_id || undefined,
+        parsed.data.country || undefined,
       );
       setName("");
       setId("");
+      setCountry("");
       await onCreated(created.university_name, created.master_university_id);
     } catch (exc) {
       onError(
@@ -318,6 +328,20 @@ function CreateUniversityCard({
             <span className="text-xs text-status-red">
               {fieldErrors.master_university_id}
             </span>
+          )}
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+            Country (optional)
+          </span>
+          <input
+            value={country}
+            onChange={(e) => setCountry(e.target.value)}
+            placeholder="United Kingdom"
+            className="w-56 rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+          />
+          {fieldErrors.country && (
+            <span className="text-xs text-status-red">{fieldErrors.country}</span>
           )}
         </label>
         <button

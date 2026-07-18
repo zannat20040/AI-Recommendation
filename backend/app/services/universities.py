@@ -34,6 +34,7 @@ class UniversityCreate(BaseModel):
     max_study_gap_years: int = 0
     available_intakes: list[str] = Field(default_factory=list)
     available_degrees: list[str] = Field(default_factory=list)
+    country: str | None = Field(default=None, max_length=100)
 
 
 class UniversityRead(UniversityCreate):
@@ -48,14 +49,14 @@ _INSERT_UNIVERSITY = text("""
         min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
         average_tuition_fee_annual_gbp, average_living_cost_annual_gbp,
         scholarship_available, max_study_gap_years,
-        available_intakes, available_degrees
+        available_intakes, available_degrees, country
     ) VALUES (
         :master_university_id, :university_name,
         :min_ielts_required, :min_pte_required, :min_ielts_equivalent_required,
         :min_cgpa_required, :moi_allowed, :ielts_equivalent_allowed,
         :average_tuition_fee_annual_gbp, :average_living_cost_annual_gbp,
         :scholarship_available, :max_study_gap_years,
-        CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[])
+        CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[]), :country
     )
     RETURNING last_updated
     """)
