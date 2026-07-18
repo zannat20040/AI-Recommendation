@@ -243,7 +243,9 @@ CREATE TABLE alumni_profiles (
     enrolled_course               VARCHAR(255) NOT NULL,
     intake                        VARCHAR(50) NOT NULL,
     degree_level                  VARCHAR(50) NOT NULL,
-    alumni_previous_major         VARCHAR(255) NOT NULL,
+    alumni_previous_major         VARCHAR(255) DEFAULT NULL,  -- nullable: the Review Modal has
+                                                    -- no required fields — a profile is
+                                                    -- saveable with any field left empty
     alumni_previous_degree_level  VARCHAR(100) DEFAULT NULL,  -- free text as stated in the
                                                     -- documents (e.g. "Diploma",
                                                     -- "Postgraduate Certificate", "MSc") — not a
@@ -255,7 +257,8 @@ CREATE TABLE alumni_profiles (
                                                     -- resolves TOGETHER from one winning document
                                                     -- — never mixed across documents.
                                                     -- NOT the OUTCOME degree_level column above
-    alumni_cgpa                   FLOAT NOT NULL,
+    alumni_cgpa                   FLOAT DEFAULT NULL,  -- nullable, same reason as
+                                                    -- alumni_previous_major above
     alumni_previous_degree_completion_year INT DEFAULT NULL,  -- YEAR only (never a fabricated
                                                     -- month/day) the SAME previous degree
                                                     -- major/level/cgpa describe was completed, if

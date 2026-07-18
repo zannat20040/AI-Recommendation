@@ -106,14 +106,14 @@ class StoryGenerationError(Exception):
 
 
 class ConfirmedProfile(ExtractedAlumniProfile):
-    """The Review Modal's output — same fields, but the NOT NULL columns are
-    required. alumni_previous_degree_completion_year, alumni_nationality, and
-    alumni_current_residence_country all stay optional here (as they are on
-    ExtractedAlumniProfile) — unlike CGPA/major, nothing downstream
-    hard-filters on any of them."""
+    """The Review Modal's output. No field is required — alumni_previous_major
+    and alumni_cgpa were the last two with a required/non-null override
+    (alumni_profiles.alumni_previous_major/alumni_cgpa are now nullable to
+    match, see docs/schema.sql); every field can be left empty/null and the
+    profile is still saveable. Only the count/boolean fields keep a
+    zero/false default (matching the value a form always submits for them),
+    not because they're required."""
 
-    alumni_previous_major: str = Field(min_length=1, max_length=255)
-    alumni_cgpa: float
     alumni_work_experience_years: int = 0
     alumni_publications_count: int = 0
     alumni_moi_accepted: bool = False
@@ -789,10 +789,12 @@ async def discard_batch(engine: AsyncEngine, batch_id: str) -> DiscardedBatch:
 
 
 async def save_review(engine: AsyncEngine, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
-    """Store the staff-confirmed profile. Free-text fields must be PII-clean."""
+    """Store the staff-confirmed profile. Free-text fields must be PII-clean.
+    alumni_previous_major is optional now, so it's filtered out when unset
+    rather than joined in as None."""
     text_fields = " ".join(
         [
-            profile.alumni_previous_major,
+            *([profile.alumni_previous_major] if profile.alumni_previous_major else []),
             *profile.alumni_original_pref_countries,
             *profile.alumni_visa_rejection_history,
         ]

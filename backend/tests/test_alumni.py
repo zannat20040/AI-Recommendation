@@ -986,6 +986,34 @@ def test_save_review_stores_the_confirmed_profile() -> None:
     assert result.review_status == "reviewed"
 
 
+def test_confirmed_profile_has_no_required_fields() -> None:
+    """The Review Modal's required-field restriction was removed entirely --
+    every field, including alumni_previous_major and alumni_cgpa (the last
+    two that used to be required), can be left null."""
+    profile = ConfirmedProfile()
+
+    assert profile.alumni_previous_major is None
+    assert profile.alumni_cgpa is None
+
+
+def test_save_review_succeeds_with_an_entirely_empty_profile() -> None:
+    empty_profile = ConfirmedProfile()
+    engine = _FakeEngine(
+        {
+            alumni._SAVE_REVIEW: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(confirmed=empty_profile.model_dump())]
+            ),
+        }
+    )
+
+    result = asyncio.run(save_review(engine, "bat-abc123", empty_profile))  # type: ignore[arg-type]
+
+    saved = next(p for stmt, p in engine.log if stmt is alumni._SAVE_REVIEW)
+    assert json.loads(saved["confirmed_profile"])["alumni_previous_major"] is None
+    assert result.review_status == "reviewed"
+
+
 # ── discard_batch: hard delete for a batch never mapped to an outcome ──
 
 
@@ -1217,6 +1245,25 @@ def test_outcome_storage_split_vector_metadata_is_alumni_id_only(
     assert marked["alumni_id"] == stored.alumni_id
     synced = next(p for stmt, p in engine.log if stmt is alumni._MARK_ALUMNI_SYNCED)
     assert synced["alumni_id"] == stored.alumni_id
+
+
+def test_outcome_stores_successfully_with_a_null_major_and_cgpa(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The required-field restriction is gone at the storage layer too
+    (alumni_profiles.alumni_previous_major/alumni_cgpa are now nullable) --
+    an outcome can be mapped even when the reviewer left these empty."""
+    llm = _FakeLLM()
+    _patch_outcome(monkeypatch, llm)
+    empty_profile = ConfirmedProfile()
+    engine = _outcome_engine(_batch_row(confirmed=empty_profile.model_dump()))
+
+    stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+
+    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_ALUMNI)
+    assert insert["alumni_previous_major"] is None
+    assert insert["alumni_cgpa"] is None
+    assert stored.embedding_synced is True
 
 
 def test_outcome_persists_previous_degree_level(monkeypatch: pytest.MonkeyPatch) -> None:

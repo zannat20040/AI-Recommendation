@@ -529,7 +529,7 @@ function ReviewModal({
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <LabeledInput
-                label="Previous major *"
+                label="Previous major"
                 value={profile.alumni_previous_major ?? ""}
                 onChange={(v) => set("alumni_previous_major", v || null)}
                 source={batch.field_sources.alumni_previous_major}
@@ -542,7 +542,7 @@ function ReviewModal({
                 source={batch.field_sources.alumni_previous_degree_level}
               />
               <LabeledNumber
-                label="CGPA *"
+                label="CGPA"
                 value={profile.alumni_cgpa}
                 step="0.01"
                 onChange={(v) => set("alumni_cgpa", v)}
@@ -647,7 +647,7 @@ function ReviewModal({
             />
             <button
               type="button"
-              disabled={busy || !profile.alumni_previous_major || profile.alumni_cgpa === null}
+              disabled={busy}
               onClick={() => void confirmReview()}
               className="rounded-badge bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
             >
