@@ -4,7 +4,7 @@ import {
   buildPayload,
   FIRST_STEP,
   getNumberStepAttr,
-  NEGATIVE_TAG_RESPONSES,
+  isNegativeTagResponse,
   nextStepId,
   STEPS,
   type Answers,
@@ -26,8 +26,19 @@ const CATEGORY_BLURBS: Record<string, (r: WidgetSubmissionResponse) => string> =
         return "We'll look for programs offering a conditional admission pathway while you arrange an English test.";
     }
   },
-  C: () =>
-    "We'll check across all tuition brackets (high, moderate, and low/no-tuition) and destinations, since we don't have a fixed budget or country preference from you.",
+  C: (r) => {
+    const missingBudget = r.category_c?.missing_budget ?? false;
+    const missingCountry = r.category_c?.missing_country ?? false;
+    const missing =
+      missingBudget && missingCountry
+        ? "a fixed budget or country preference"
+        : missingBudget
+          ? "a fixed budget"
+          : missingCountry
+            ? "a country preference"
+            : "a fixed budget or country preference";
+    return `We'll check across all tuition brackets (high, moderate, and low/no-tuition) and destinations, since we don't have ${missing} from you.`;
+  },
   D: (r) =>
     `We noted a previous visa rejection for: ${r.category_d?.negative_filter_countries.join(", ")} -- we'll exclude those destinations from your matches.`,
 };
@@ -145,7 +156,7 @@ export function App() {
     event.preventDefault();
     if (step.kind !== "tags") return;
     const trimmed = tagDraft.trim();
-    if (NEGATIVE_TAG_RESPONSES.has(trimmed.toLowerCase())) {
+    if (isNegativeTagResponse(trimmed)) {
       advance("No", step.commit([], answers));
       return;
     }
