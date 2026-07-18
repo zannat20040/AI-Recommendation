@@ -236,7 +236,7 @@ async def _removed_url_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         fees_chunks = [c.chunk_id for c in staged if c.source_url == "https://x.ac.uk/fees"]
 
-        removed = await whitelist.flag_url_removed(engine, university_id, fees_id)
+        removed = await whitelist.flag_url_removed(engine, settings, university_id, fees_id)
         assert removed.chunks_superseded == len(fees_chunks)
 
         report = await _run_cutover_with_fake_pinecone(monkeypatch, engine, settings, university_id)
