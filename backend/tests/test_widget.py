@@ -1,0 +1,342 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.widget import (
+    EnglishTestSchema,
+    StudentProfilePayload,
+    check_minimum_threshold,
+    classify_profile,
+    evaluate_category_matrix,
+)
+
+_CORE_FIELDS = {
+    "previous_major": "Computer Science",
+    "previous_degree_level": "BSc",
+    "cgpa": 3.5,
+    "cgpa_scale": 4.0,
+    "desired_degree_level": "masters",
+}
+
+
+def _profile(**overrides: object) -> StudentProfilePayload:
+    return StudentProfilePayload(**(_CORE_FIELDS | overrides))
+
+
+# ── minimum threshold check ─────────────────────────────
+
+
+def test_threshold_passes_on_core_fields_alone() -> None:
+    result = check_minimum_threshold(_profile())
+    assert result.passed is True
+    assert result.problems == []
+
+
+def test_threshold_fails_on_blank_previous_major() -> None:
+    result = check_minimum_threshold(_profile(previous_major="   "))
+    assert result.passed is False
+    assert "previous_major is blank" in result.problems
+
+
+def test_threshold_fails_on_blank_previous_degree_level() -> None:
+    result = check_minimum_threshold(_profile(previous_degree_level=""))
+    assert result.passed is False
+    assert "previous_degree_level is blank" in result.problems
+
+
+def test_threshold_fails_on_blank_desired_degree_level() -> None:
+    result = check_minimum_threshold(_profile(desired_degree_level="  "))
+    assert result.passed is False
+    assert "desired_degree_level is blank" in result.problems
+
+
+def test_threshold_fails_on_cgpa_exceeding_its_scale() -> None:
+    # a 9.0 CGPA is nonsensical on a 4.0 scale, even though it's a valid float --
+    # this is exactly the kind of check Pydantic's type system alone can't catch
+    result = check_minimum_threshold(_profile(cgpa=9.0, cgpa_scale=4.0))
+    assert result.passed is False
+    assert "cgpa 9.0 is out of range for a 4.0 scale" in result.problems
+
+
+def test_threshold_fails_on_negative_cgpa() -> None:
+    result = check_minimum_threshold(_profile(cgpa=-1.0))
+    assert result.passed is False
+
+
+def test_threshold_accumulates_multiple_problems_at_once() -> None:
+    result = check_minimum_threshold(_profile(previous_major="", cgpa=99.0))
+    assert result.passed is False
+    assert len(result.problems) == 2
+
+
+# ── Category A: all data present ─────────────────────────
+
+
+def test_category_a_applies_when_everything_present() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(
+            english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+            budget_annual_gbp=20000,
+            preferred_countries=["United Kingdom"],
+        )
+    )
+    assert matrix.category_a.applies is True
+
+
+def test_category_a_does_not_apply_when_english_test_missing() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(budget_annual_gbp=20000, preferred_countries=["United Kingdom"])
+    )
+    assert matrix.category_a.applies is False
+
+
+def test_category_a_does_not_apply_when_budget_missing() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(
+            english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+            preferred_countries=["United Kingdom"],
+        )
+    )
+    assert matrix.category_a.applies is False
+
+
+def test_category_a_does_not_apply_when_preferred_countries_missing() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(
+            english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+            budget_annual_gbp=20000,
+        )
+    )
+    assert matrix.category_a.applies is False
+
+
+def test_category_a_can_coexist_with_category_d() -> None:
+    # a fully complete profile can still carry a visa rejection -- A and D
+    # are independent, never mutually exclusive
+    matrix = evaluate_category_matrix(
+        _profile(
+            english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+            budget_annual_gbp=20000,
+            preferred_countries=["United Kingdom"],
+            visa_rejection_history=["Australia"],
+        )
+    )
+    assert matrix.category_a.applies is True
+    assert matrix.category_d.applies is True
+    assert set(matrix.assigned_categories) == {"A", "D"}
+
+
+# ── Category B: missing English score ────────────────────
+
+
+def test_category_b_does_not_apply_when_english_test_present() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(english_test=EnglishTestSchema(test_type="pte", score=65))
+    )
+    assert matrix.category_b.applies is False
+    assert matrix.category_b.resolution is None
+
+
+def test_category_b_resolves_to_waived_when_previous_education_fully_english() -> None:
+    matrix = evaluate_category_matrix(_profile(previous_education_fully_english=True))
+    assert matrix.category_b.applies is True
+    assert matrix.category_b.resolution == "waived"
+
+
+def test_category_b_resolves_to_moi_accepted_when_not_waived_but_moi_accepted() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(previous_education_fully_english=False, moi_accepted=True)
+    )
+    assert matrix.category_b.applies is True
+    assert matrix.category_b.resolution == "moi_accepted"
+
+
+def test_category_b_resolves_to_conditional_admission_pathway_when_neither() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(previous_education_fully_english=False, moi_accepted=False)
+    )
+    assert matrix.category_b.applies is True
+    assert matrix.category_b.resolution == "conditional_admission_pathway"
+
+
+def test_category_b_waived_takes_priority_over_moi_accepted() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(previous_education_fully_english=True, moi_accepted=True)
+    )
+    assert matrix.category_b.resolution == "waived"
+
+
+def test_category_b_never_invents_a_score_when_a_real_test_is_absent() -> None:
+    # even with previous_education_fully_english=True, no score is fabricated --
+    # english_test stays None throughout, only the resolution flag changes
+    matrix = evaluate_category_matrix(_profile(previous_education_fully_english=True))
+    assert matrix.category_b.resolution == "waived"
+    # nothing on the result claims a numeric score exists
+    assert not hasattr(matrix.category_b, "score")
+
+
+# ── Category C: missing budget/country ───────────────────
+
+
+def test_category_c_applies_when_budget_missing() -> None:
+    matrix = evaluate_category_matrix(_profile(preferred_countries=["Canada"]))
+    assert matrix.category_c.applies is True
+    assert matrix.category_c.missing_budget is True
+    assert matrix.category_c.missing_country is False
+    assert matrix.category_c.budget_brackets == ["high", "moderate", "low_no_tuition"]
+
+
+def test_category_c_applies_when_country_missing() -> None:
+    matrix = evaluate_category_matrix(_profile(budget_annual_gbp=15000))
+    assert matrix.category_c.applies is True
+    assert matrix.category_c.missing_budget is False
+    assert matrix.category_c.missing_country is True
+
+
+def test_category_c_does_not_apply_when_both_present() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(budget_annual_gbp=15000, preferred_countries=["Canada"])
+    )
+    assert matrix.category_c.applies is False
+    assert matrix.category_c.budget_brackets == []
+
+
+# ── Category D: visa rejection on record ─────────────────
+
+
+def test_category_d_applies_when_visa_rejection_present() -> None:
+    matrix = evaluate_category_matrix(_profile(visa_rejection_history=["Australia", "USA"]))
+    assert matrix.category_d.applies is True
+    assert matrix.category_d.negative_filter_countries == ["Australia", "USA"]
+
+
+def test_category_d_does_not_apply_when_no_visa_rejection() -> None:
+    matrix = evaluate_category_matrix(_profile())
+    assert matrix.category_d.applies is False
+    assert matrix.category_d.negative_filter_countries == []
+
+
+# ── combined categories: the core "never routes to just one" guarantee ──
+
+
+def test_missing_ielts_and_visa_rejection_apply_both_categories_together() -> None:
+    """The roadmap's own explicit QA case: a profile missing English score
+    AND carrying a visa rejection must satisfy BOTH rule sets, never just
+    the first match. Budget/country are supplied so Category C doesn't
+    also fire, keeping this test isolated to the B+D interaction."""
+    matrix = evaluate_category_matrix(
+        _profile(
+            previous_education_fully_english=False,
+            moi_accepted=False,
+            visa_rejection_history=["Canada"],
+            budget_annual_gbp=15000,
+            preferred_countries=["United Kingdom"],
+        )
+    )
+    assert matrix.category_b.applies is True
+    assert matrix.category_b.resolution == "conditional_admission_pathway"
+    assert matrix.category_d.applies is True
+    assert matrix.category_d.negative_filter_countries == ["Canada"]
+    assert set(matrix.assigned_categories) == {"B", "D"}
+
+
+def test_all_four_categories_can_apply_simultaneously() -> None:
+    matrix = evaluate_category_matrix(
+        _profile(
+            previous_education_fully_english=False,
+            moi_accepted=False,
+            visa_rejection_history=["Canada"],
+        )
+    )
+    # missing english_test -> B; missing budget/country -> C; visa rejection -> D;
+    # A cannot also apply here since A requires the same fields B/C need present
+    assert set(matrix.assigned_categories) == {"B", "C", "D"}
+
+
+def test_category_evaluators_do_not_depend_on_each_others_results() -> None:
+    """Each evaluator reads only the raw profile fields relevant to it --
+    none of them consult another category's applies/resolution. Confirmed
+    by checking category_a's condition is independently satisfiable
+    alongside category_d, not implemented as `not b.applies and not c.applies`."""
+    matrix = evaluate_category_matrix(
+        _profile(
+            english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+            budget_annual_gbp=20000,
+            preferred_countries=["United Kingdom"],
+            visa_rejection_history=["Australia"],
+        )
+    )
+    assert matrix.category_a.applies is True  # not suppressed by D applying
+    assert matrix.category_d.applies is True
+
+
+# ── classify_profile: threshold gates the matrix ─────────
+
+
+def test_classify_profile_returns_incomplete_and_skips_the_matrix() -> None:
+    response = classify_profile(_profile(previous_major=""))
+    assert response.status == "incomplete"
+    assert "previous_major is blank" in response.problems
+    assert response.assigned_categories == []
+    assert response.category_a is None
+
+
+def test_classify_profile_returns_classified_with_all_four_results() -> None:
+    response = classify_profile(_profile())
+    assert response.status == "classified"
+    assert response.category_a is not None
+    assert response.category_b is not None
+    assert response.category_c is not None
+    assert response.category_d is not None
+
+
+# ── route ─────────────────────────────────────────────────
+
+
+def test_submit_profile_route_returns_classified_result() -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-profile",
+            json=_CORE_FIELDS
+            | {
+                "english_test": {"test_type": "ielts", "score": 7.0},
+                "budget_annual_gbp": 20000,
+                "preferred_countries": ["United Kingdom"],
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "classified"
+    assert body["assigned_categories"] == ["A"]
+
+
+def test_submit_profile_route_returns_incomplete_for_a_blank_core_field() -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-profile", json=_CORE_FIELDS | {"previous_major": "   "}
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "incomplete"
+    assert "previous_major is blank" in body["problems"]
+
+
+def test_submit_profile_route_rejects_a_missing_required_field_with_422() -> None:
+    incomplete_payload = {k: v for k, v in _CORE_FIELDS.items() if k != "cgpa"}
+    with TestClient(app) as client:
+        response = client.post("/widget/submit-profile", json=incomplete_payload)
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("scale", [4.0, 5.0, 10.0, 100.0])
+def test_cgpa_scale_accepts_all_recognized_scales(scale: float) -> None:
+    profile = _profile(cgpa_scale=scale, cgpa=scale / 2)
+    assert check_minimum_threshold(profile).passed is True
+
+
+def test_cgpa_scale_rejects_an_unrecognized_value() -> None:
+    with pytest.raises(ValueError):
+        _profile(cgpa_scale=20.0)

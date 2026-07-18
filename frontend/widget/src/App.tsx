@@ -1,0 +1,258 @@
+import { useState } from "preact/hooks";
+import { submitProfile, type WidgetSubmissionResponse } from "./api";
+import {
+  buildPayload,
+  FIRST_STEP,
+  nextStepId,
+  STEPS,
+  type Answers,
+  type StepId,
+} from "./steps";
+
+type Message = { from: "bot" | "user"; text: string };
+type Phase = "chatting" | "submitting" | "result" | "error";
+
+const CATEGORY_BLURBS: Record<string, (r: WidgetSubmissionResponse) => string> = {
+  A: () => "Your profile is complete -- we'll search for the best-matching universities directly.",
+  B: (r) => {
+    switch (r.category_b?.resolution) {
+      case "waived":
+        return "Your English requirement is waived, based on your previous education.";
+      case "moi_accepted":
+        return "Your Medium of Instruction letter will be used to satisfy the English requirement.";
+      default:
+        return "We'll look for programs offering a conditional admission pathway while you arrange an English test.";
+    }
+  },
+  C: () =>
+    "We'll check across all tuition brackets (high, moderate, and low/no-tuition) and destinations, since we don't have a fixed budget or country preference from you.",
+  D: (r) =>
+    `We noted a previous visa rejection for: ${r.category_d?.negative_filter_countries.join(", ")} -- we'll exclude those destinations from your matches.`,
+};
+
+export function App() {
+  const [stepId, setStepId] = useState<StepId>(FIRST_STEP);
+  const [answers, setAnswers] = useState<Answers>({});
+  const [messages, setMessages] = useState<Message[]>([
+    { from: "bot", text: STEPS[FIRST_STEP].prompt },
+  ]);
+  const [inputValue, setInputValue] = useState("");
+  const [tagDraft, setTagDraft] = useState("");
+  const [phase, setPhase] = useState<Phase>("chatting");
+  const [inputError, setInputError] = useState<string | null>(null);
+  const [result, setResult] = useState<WidgetSubmissionResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const step = STEPS[stepId];
+
+  function advance(displayText: string, patch: Answers) {
+    const merged = { ...answers, ...patch };
+    setAnswers(merged);
+    setInputValue("");
+    setTagDraft("");
+    setInputError(null);
+
+    const next = nextStepId(stepId, merged);
+    if (next === "submit") {
+      setMessages((prev) => [...prev, { from: "user", text: displayText }]);
+      setPhase("submitting");
+      void doSubmit(merged);
+      return;
+    }
+    setMessages((prev) => [
+      ...prev,
+      { from: "user", text: displayText },
+      { from: "bot", text: STEPS[next].prompt },
+    ]);
+    setStepId(next);
+  }
+
+  async function doSubmit(finalAnswers: Answers) {
+    try {
+      const response = await submitProfile(buildPayload(finalAnswers));
+      setResult(response);
+      setPhase("result");
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+      setPhase("error");
+    }
+  }
+
+  function handleTextSubmit(event: Event) {
+    event.preventDefault();
+    if (step.kind !== "text") return;
+    const trimmed = inputValue.trim();
+    if (!step.optional && !trimmed) {
+      setInputError("This is required.");
+      return;
+    }
+    advance(trimmed || "(skipped)", step.commit(trimmed, answers));
+  }
+
+  function handleNumberSubmit(event: Event) {
+    event.preventDefault();
+    if (step.kind !== "number") return;
+    const num = Number(inputValue);
+    if (Number.isNaN(num) || inputValue.trim() === "") {
+      setInputError("Please enter a number.");
+      return;
+    }
+    if (step.min !== undefined && num < step.min) {
+      setInputError(`Must be at least ${step.min}.`);
+      return;
+    }
+    if (step.max !== undefined && num > step.max) {
+      setInputError(`Must be at most ${step.max}.`);
+      return;
+    }
+    advance(String(num), step.commit(num, answers));
+  }
+
+  function handleSkip() {
+    if (step.kind === "text") {
+      advance("(skipped)", step.commit("", answers));
+    } else if (step.kind === "number") {
+      advance("(skipped)", step.skip ? step.skip(answers) : step.commit(0, answers));
+    } else if (step.kind === "tags") {
+      advance("(skipped)", step.commit([], answers));
+    }
+  }
+
+  function handleYesNo(value: boolean) {
+    if (step.kind !== "yesno") return;
+    advance(value ? "Yes" : "No", step.commit(value, answers));
+  }
+
+  function handleSelect(value: string, label: string) {
+    if (step.kind !== "select") return;
+    advance(label, step.commit(value, answers));
+  }
+
+  function handleTagsSubmit(event: Event) {
+    event.preventDefault();
+    if (step.kind !== "tags") return;
+    const values = tagDraft
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean);
+    advance(values.length ? values.join(", ") : "(skipped)", step.commit(values, answers));
+  }
+
+  return (
+    <div class="sgw-widget">
+      <div class="sgw-transcript">
+        {messages.map((m, i) => (
+          <div key={i} class={`sgw-bubble sgw-bubble-${m.from}`}>
+            {m.text}
+          </div>
+        ))}
+        {phase === "submitting" && <div class="sgw-bubble sgw-bubble-bot">One moment...</div>}
+        {phase === "error" && (
+          <div class="sgw-bubble sgw-bubble-bot sgw-bubble-error">
+            Something went wrong: {error}
+          </div>
+        )}
+        {phase === "result" && result && (
+          <div class="sgw-bubble sgw-bubble-bot">
+            {result.status === "incomplete" ? (
+              <>
+                <p>We need a bit more before we can match you:</p>
+                <ul>
+                  {result.problems.map((p, i) => (
+                    <li key={i}>{p}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>
+                <p>Thanks! Here's what we found:</p>
+                <ul>
+                  {result.assigned_categories.map((c) => (
+                    <li key={c}>{CATEGORY_BLURBS[c](result)}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {phase === "chatting" && (
+        <div class="sgw-input-area">
+          {step.kind === "text" && (
+            <form onSubmit={handleTextSubmit}>
+              <input
+                autofocus
+                value={inputValue}
+                onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
+                placeholder="Type your answer..."
+              />
+              <button type="submit">Send</button>
+              {step.optional && (
+                <button type="button" onClick={handleSkip}>
+                  Skip
+                </button>
+              )}
+            </form>
+          )}
+
+          {step.kind === "number" && (
+            <form onSubmit={handleNumberSubmit}>
+              <input
+                autofocus
+                type="number"
+                value={inputValue}
+                onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
+                placeholder="Type a number..."
+              />
+              <button type="submit">Send</button>
+              {step.optional && (
+                <button type="button" onClick={handleSkip}>
+                  Skip
+                </button>
+              )}
+            </form>
+          )}
+
+          {step.kind === "tags" && (
+            <form onSubmit={handleTagsSubmit}>
+              <input
+                autofocus
+                value={tagDraft}
+                onInput={(e) => setTagDraft((e.target as HTMLInputElement).value)}
+                placeholder="e.g. United Kingdom, Canada"
+              />
+              <button type="submit">Send</button>
+              <button type="button" onClick={handleSkip}>
+                Skip
+              </button>
+            </form>
+          )}
+
+          {step.kind === "yesno" && (
+            <div class="sgw-choice-row">
+              <button type="button" onClick={() => handleYesNo(true)}>
+                Yes
+              </button>
+              <button type="button" onClick={() => handleYesNo(false)}>
+                No
+              </button>
+            </div>
+          )}
+
+          {step.kind === "select" && (
+            <div class="sgw-choice-row">
+              {step.options.map((opt) => (
+                <button key={opt.value} type="button" onClick={() => handleSelect(opt.value, opt.label)}>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {inputError && <p class="sgw-input-error">{inputError}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
