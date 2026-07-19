@@ -50,6 +50,7 @@ export const WIDGET_STYLES = `
 }
 .sgw-input-area form {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .sgw-input-area input {

@@ -8,6 +8,7 @@ export type Answers = Partial<StudentProfilePayload> & {
 };
 
 export type StepId =
+  | "name"
   | "previous_major"
   | "previous_degree_level"
   | "cgpa_scale"
@@ -25,7 +26,8 @@ export type StepId =
   | "work_experience_years"
   | "work_experience_field"
   | "work_experience_publications"
-  | "visa_rejection_history";
+  | "visa_rejection_history"
+  | "contact_info";
 
 type TextStep = {
   kind: "text";
@@ -72,9 +74,24 @@ type TagsStep = {
   commit: (value: string[], answers: Answers) => Answers;
 };
 
-export type Step = TextStep | NumberStep | YesNoStep | SelectStep | TagsStep;
+// Asks for email + phone TOGETHER as one conversational question, answered
+// as one action -- not two sequential steps -- since they're collected for
+// the same reason (delivering results) and framed as a single ask.
+type ContactStep = {
+  kind: "contact";
+  prompt: string;
+  commit: (email: string, phone: string, answers: Answers) => Answers;
+};
+
+export type Step = TextStep | NumberStep | YesNoStep | SelectStep | TagsStep | ContactStep;
 
 export const STEPS: Record<StepId, Step> = {
+  name: {
+    kind: "text",
+    prompt: "Hi! What's your name?",
+    maxLength: 255,
+    commit: (value, a) => ({ ...a, name: value }),
+  },
   previous_major: {
     kind: "text",
     prompt: "What was your previous major or field of study?",
@@ -210,12 +227,21 @@ export const STEPS: Record<StepId, Step> = {
     optional: true,
     commit: (value, a) => ({ ...a, visa_rejection_history: value }),
   },
+  contact_info: {
+    kind: "contact",
+    prompt:
+      "Great, we've got everything we need! To send you your personalized university " +
+      "matches, what's the best email and phone number to reach you at?",
+    commit: (email, phone, a) => ({ ...a, email, phone }),
+  },
 };
 
-export const FIRST_STEP: StepId = "previous_major";
+export const FIRST_STEP: StepId = "name";
 
 export function nextStepId(current: StepId, answers: Answers): StepId | "submit" {
   switch (current) {
+    case "name":
+      return "previous_major";
     case "previous_major":
       return "previous_degree_level";
     case "previous_degree_level":
@@ -253,6 +279,8 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "work_experience_publications":
       return "visa_rejection_history";
     case "visa_rejection_history":
+      return "contact_info";
+    case "contact_info":
       return "submit";
   }
 }
@@ -270,6 +298,9 @@ export function getNumberStepAttr(id: StepId, answers: Answers): number | "any" 
 
 export function buildPayload(answers: Answers): StudentProfilePayload {
   return {
+    name: answers.name ?? "",
+    email: answers.email ?? "",
+    phone: answers.phone ?? "",
     previous_major: answers.previous_major ?? "",
     previous_degree_level: answers.previous_degree_level ?? "",
     cgpa: answers.cgpa ?? 0,

@@ -13,7 +13,7 @@ classification Stage 2 would consume.
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class EnglishTestSchema(BaseModel):
@@ -45,7 +45,32 @@ class StudentProfilePayload(BaseModel):
     length but not "at least one Unicode letter" without a regex library
     this project doesn't otherwise depend on, so that lives in
     check_minimum_threshold() below, alongside the existing blank/cgpa-
-    range checks it already does."""
+    range checks it already does.
+
+    name/email/phone are required contact info -- collected so results
+    can actually be delivered (roadmap.md Sprint 9: PDF report + SendGrid
+    dispatch), not because they matter to Stage 1 classification at all;
+    no category evaluator ever reads them. Unlike the alumni pipeline,
+    which deterministically STRIPS names/emails/phones before anything is
+    stored (app/services/pii.py), this is the live student deliberately
+    giving their own contact info so the system can reach them back --
+    the opposite privacy shape, not an oversight. Nothing here persists
+    it yet (classify_profile() is pure, no DB/Mongo write) -- whoever
+    builds Sprint 9's session logging should be aware this PII would then
+    land in Mongo verbatim, unlike alumni records."""
+
+    name: str = Field(max_length=255)
+    email: EmailStr
+    phone: str = Field(max_length=30)
+
+    @field_validator("phone")
+    @classmethod
+    def _validate_phone(cls, value: str) -> str:
+        if any(ch.isalpha() for ch in value):
+            raise ValueError("phone must not contain letters")
+        if sum(ch.isdigit() for ch in value) < 7:
+            raise ValueError("phone must contain at least 7 digits")
+        return value
 
     # required core academic fields
     previous_major: str = Field(max_length=255)
@@ -109,6 +134,7 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     Runs BEFORE the category matrix -- an incomplete or nonsensical core
     profile never reaches classification."""
     problems: list[str] = []
+    _check_free_text(problems, "name", profile.name, require_letter=True)
     _check_free_text(problems, "previous_major", profile.previous_major, require_letter=True)
     _check_free_text(
         problems, "previous_degree_level", profile.previous_degree_level, require_letter=True
@@ -119,9 +145,7 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     if not (0 <= profile.cgpa <= profile.cgpa_scale):
         problems.append(f"cgpa {profile.cgpa} is out of range for a {profile.cgpa_scale} scale")
     _check_free_text(problems, "desired_course", profile.desired_course, require_letter=True)
-    _check_free_text(
-        problems, "intake_preference", profile.intake_preference, require_letter=False
-    )
+    _check_free_text(problems, "intake_preference", profile.intake_preference, require_letter=False)
     if profile.work_experience is not None:
         _check_free_text(
             problems, "work_experience.field", profile.work_experience.field, require_letter=True

@@ -51,6 +51,8 @@ export function App() {
   ]);
   const [inputValue, setInputValue] = useState("");
   const [tagDraft, setTagDraft] = useState("");
+  const [emailValue, setEmailValue] = useState("");
+  const [phoneValue, setPhoneValue] = useState("");
   const [phase, setPhase] = useState<Phase>("chatting");
   const [inputError, setInputError] = useState<string | null>(null);
   const [result, setResult] = useState<WidgetSubmissionResponse | null>(null);
@@ -63,6 +65,8 @@ export function App() {
     setAnswers(merged);
     setInputValue("");
     setTagDraft("");
+    setEmailValue("");
+    setPhoneValue("");
     setInputError(null);
 
     const next = nextStepId(stepId, merged);
@@ -191,6 +195,25 @@ export function App() {
     advance(result.names.join(", "), step.commit(result.names, answers));
   }
 
+  function handleContactSubmit(event: Event) {
+    event.preventDefault();
+    if (step.kind !== "contact") return;
+    const email = emailValue.trim();
+    const phone = phoneValue.trim();
+    // Lightweight sanity checks -- the backend (EmailStr + a phone
+    // field_validator) is the real source of truth; this just avoids an
+    // obviously-wrong round trip before advancing.
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setInputError("Please enter a valid email address.");
+      return;
+    }
+    if (/[a-zA-Z]/.test(phone) || phone.replace(/\D/g, "").length < 7) {
+      setInputError("Please enter a valid phone number (at least 7 digits, no letters).");
+      return;
+    }
+    advance(`${email}, ${phone}`, step.commit(email, phone, answers));
+  }
+
   return (
     <div class="sgw-widget">
       <div class="sgw-transcript">
@@ -303,6 +326,25 @@ export function App() {
                 </button>
               ))}
             </div>
+          )}
+
+          {step.kind === "contact" && (
+            <form onSubmit={handleContactSubmit}>
+              <input
+                autofocus
+                type="email"
+                value={emailValue}
+                onInput={(e) => setEmailValue((e.target as HTMLInputElement).value)}
+                placeholder="Email address"
+              />
+              <input
+                type="tel"
+                value={phoneValue}
+                onInput={(e) => setPhoneValue((e.target as HTMLInputElement).value)}
+                placeholder="Phone number"
+              />
+              <button type="submit">Send</button>
+            </form>
           )}
 
           {inputError && <p class="sgw-input-error">{inputError}</p>}

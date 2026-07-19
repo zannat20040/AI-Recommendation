@@ -12,6 +12,9 @@ from app.services.widget import (
 )
 
 _CORE_FIELDS = {
+    "name": "Jane Doe",
+    "email": "jane@example.com",
+    "phone": "+1 234 567 8900",
     "previous_major": "Computer Science",
     "previous_degree_level": "BSc",
     "cgpa": 3.5,
@@ -162,6 +165,75 @@ def test_submit_profile_route_rejects_an_over_long_field_with_422() -> None:
         response = client.post(
             "/widget/submit-profile", json=_CORE_FIELDS | {"previous_major": "x" * 256}
         )
+    assert response.status_code == 422
+
+
+# ── contact info: name/email/phone (delivery, not classification) ──
+
+
+def test_contact_fields_do_not_affect_any_category() -> None:
+    # swapping name/email/phone must never change assigned_categories --
+    # they're delivery info, structurally inert to Stage 1 classification
+    a = evaluate_category_matrix(_profile())
+    b = evaluate_category_matrix(
+        _profile(name="A Different Person", email="other@example.org", phone="+44 7000 000000")
+    )
+    assert a.assigned_categories == b.assigned_categories
+
+
+def test_threshold_fails_on_all_digit_name() -> None:
+    result = check_minimum_threshold(_profile(name="12345"))
+    assert result.passed is False
+    assert "name must contain at least one letter" in result.problems
+
+
+def test_threshold_accepts_non_latin_script_name() -> None:
+    result = check_minimum_threshold(_profile(name="জেন ডো"))
+    assert result.passed is True
+
+
+def test_email_rejects_an_invalid_address() -> None:
+    with pytest.raises(ValueError):
+        _profile(email="not-an-email")
+
+
+def test_email_accepts_a_valid_address() -> None:
+    profile = _profile(email="student@university.ac.uk")
+    assert profile.email == "student@university.ac.uk"
+
+
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "12345",  # only 5 digits, below the 7-digit floor
+        "call me maybe",  # contains letters
+        "",
+    ],
+)
+def test_phone_rejects_implausible_values(phone: str) -> None:
+    with pytest.raises(ValueError):
+        _profile(phone=phone)
+
+
+@pytest.mark.parametrize(
+    "phone",
+    ["+1 234 567 8900", "01234567890", "+880-1234-567890", "(123) 456-7890"],
+)
+def test_phone_accepts_plausible_formats(phone: str) -> None:
+    profile = _profile(phone=phone)
+    assert profile.phone == phone
+
+
+def test_name_max_length_is_255() -> None:
+    with pytest.raises(ValueError):
+        _profile(name="x" * 256)
+    _profile(name="x" * 255)  # does not raise
+
+
+def test_submit_profile_route_rejects_a_missing_contact_field_with_422() -> None:
+    incomplete_payload = {k: v for k, v in _CORE_FIELDS.items() if k != "email"}
+    with TestClient(app) as client:
+        response = client.post("/widget/submit-profile", json=incomplete_payload)
     assert response.status_code == 422
 
 

@@ -17,6 +17,9 @@ export const CGPA_SCALES = [4, 5, 10, 100] as const;
 export type CgpaScale = (typeof CGPA_SCALES)[number];
 
 export type StudentProfilePayload = {
+  name: string;
+  email: string;
+  phone: string;
   previous_major: string;
   previous_degree_level: string;
   cgpa: number;
