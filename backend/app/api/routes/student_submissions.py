@@ -1,0 +1,104 @@
+"""CRM-facing, shared-verification, and admin read routes for the student
+document-upload pipeline (Phase 1). All three routers here share the SAME
+static-secret gate (app.core.auth.require_shared_secret) -- deliberately
+NOT a real multi-tenant auth system, see that module's docstring.
+POST /widget/submit-documents (the public upload endpoint) lives in
+widget.py instead, since it must NOT be behind this gate.
+
+CRITICAL: the shared secret these routes require must only ever be sent
+server-to-server. Any future embedding widget that wants to call these
+routes MUST proxy the request through its own backend -- never call them
+directly from browser-side JS.
+"""
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
+
+from app.core.auth import require_shared_secret
+from app.services import student_submissions as service
+from app.services.student_submissions import (
+    DocumentNotFoundError,
+    SubmissionDetail,
+    SubmissionNotFoundError,
+    SubmissionSummary,
+)
+
+crm_router = APIRouter(prefix="/crm", tags=["crm"], dependencies=[Depends(require_shared_secret)])
+submissions_router = APIRouter(
+    prefix="/submissions", tags=["submissions"], dependencies=[Depends(require_shared_secret)]
+)
+admin_submissions_router = APIRouter(
+    prefix="/admin", tags=["admin-submissions"], dependencies=[Depends(require_shared_secret)]
+)
+
+
+@crm_router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
+async def crm_get_submission(request: Request, submission_id: str) -> SubmissionDetail:
+    """Personal info + raw document metadata + AI response + extracted
+    info, joined in one call, for external CRM developers to build their
+    own UI against."""
+    try:
+        return await service.get_submission(request.app.state.clients.engine, submission_id)
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@crm_router.get("/submissions/{submission_id}/documents/{document_id}")
+async def crm_get_document(request: Request, submission_id: str, document_id: str) -> Response:
+    """Streams the actual file bytes -- kept separate from the metadata
+    call above so a submission listing never has to inline binary data."""
+    try:
+        data, filename, media_type = await service.get_submission_document_bytes(
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            submission_id,
+            document_id,
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+class VerifyRequest(BaseModel):
+    counsellor_verified: bool
+
+
+class VerifyResponse(BaseModel):
+    submission_id: str
+    counsellor_verified: bool
+
+
+@submissions_router.patch("/{submission_id}/verify", response_model=VerifyResponse)
+async def verify_submission(
+    request: Request, submission_id: str, payload: VerifyRequest
+) -> VerifyResponse:
+    """Shared between the CRM and the admin panel -- same route, same
+    gate, so neither has to duplicate this logic."""
+    try:
+        await service.set_counsellor_verified(
+            request.app.state.clients.engine, submission_id, payload.counsellor_verified
+        )
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return VerifyResponse(
+        submission_id=submission_id, counsellor_verified=payload.counsellor_verified
+    )
+
+
+@admin_submissions_router.get("/submissions", response_model=list[SubmissionSummary])
+async def admin_list_submissions(request: Request) -> list[SubmissionSummary]:
+    """Includes a query-time `stale` flag (unverified AND older than 60
+    days) -- no auto-delete, this just surfaces it for review."""
+    return await service.list_submissions(request.app.state.clients.engine)
+
+
+@admin_submissions_router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
+async def admin_get_submission(request: Request, submission_id: str) -> SubmissionDetail:
+    try:
+        return await service.get_submission(request.app.state.clients.engine, submission_id)
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

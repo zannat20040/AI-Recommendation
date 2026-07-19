@@ -302,3 +302,95 @@ CREATE TABLE alumni_profiles (
                                                     -- embedding upsert failed and needs a retry
     created_at                     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ─────────────────────────────────────────────
+-- Student document-upload pipeline, Phase 1 (widget "upload documents"
+-- path — see docs/roadmap.md's Sprint 6/§9.8 design notes). These are
+-- LIVE prospective students, not historical alumni. Unlike alumni_profiles
+-- (which never stores raw documents), student_submission_documents below
+-- DOES keep the raw files — a deliberate, flagged divergence: this is a
+-- student's own materials kept for counsellor review, not a third
+-- party's historical record.
+-- ─────────────────────────────────────────────
+CREATE TABLE student_submissions (
+    submission_id                  VARCHAR(50) PRIMARY KEY,
+
+    -- document-derived (Pass 2/3 extraction+merge, reused as-is from the
+    -- alumni pipeline — app/services/alumni_extraction.py,
+    -- app/services/alumni_merge.py). Nullable: a document that doesn't
+    -- state a field, or a failed extraction, leaves it unknown rather
+    -- than fabricated.
+    previous_major                 VARCHAR(255),
+    previous_degree_level          VARCHAR(100),
+    cgpa                            FLOAT,
+    english_test_type               VARCHAR(20),  -- Phase 1 is always 'ielts' or NULL --
+                                                    -- alumni extraction only ever asks for
+                                                    -- alumni_ielts_score, no PTE/TOEFL distinction
+    english_test_score               FLOAT,
+    work_experience_years             FLOAT,
+    publications_count                 INT,
+    visa_rejection_history               TEXT[],
+
+    -- manually filled by the student — can never come from a document
+    cgpa_scale                           FLOAT DEFAULT 4.0,  -- Phase 1 addition: Pass 2/3
+                                                    -- extraction has no scale concept at all
+                                                    -- (alumni_cgpa has never tracked one either) —
+                                                    -- required so the range check doesn't guess
+    desired_degree_level                  VARCHAR(100),  -- Phase 1 addition: never document-
+                                                    -- derivable (a transcript states the PAST
+                                                    -- degree, never the one being applied for)
+    desired_course                          VARCHAR(255),
+    budget_annual_gbp                        FLOAT,
+    preferred_countries                        TEXT[],
+    intake_preference                           VARCHAR(50),
+
+    -- AI response — Phase 2, NOT populated by this migration/sprint
+    ai_reasoning                                 TEXT,
+    ai_model_used                                 VARCHAR(100),
+
+    counsellor_verified                            BOOLEAN DEFAULT FALSE,
+    created_at                                      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Phase 2: one row per AI-recommended university, once that step exists.
+-- Deliberately empty after this migration/sprint — see roadmap.md §9.8.
+-- A join table (not student_submissions.recommended_ids TEXT[]) so a
+-- later-deleted university doesn't leave a silently dangling reference in
+-- what's meant to become Stage 2 training data.
+CREATE TABLE student_submission_recommendations (
+    id                    SERIAL PRIMARY KEY,
+    submission_id         VARCHAR(50) REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    rank                  INT NOT NULL,
+    UNIQUE (submission_id, master_university_id)
+);
+
+-- Counsellor-facing PII, 1:1 with student_submissions
+CREATE TABLE student_submission_contacts (
+    submission_id       VARCHAR(50) PRIMARY KEY REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
+    name                 VARCHAR(255) NOT NULL,
+    email                 VARCHAR(255) NOT NULL,
+    phone                  VARCHAR(30) NOT NULL,
+    consent_to_contact      BOOLEAN DEFAULT FALSE,  -- true raises counsellor follow-up
+                                                    -- priority; false does NOT block storage or
+                                                    -- contact, just lower priority — explicit
+                                                    -- decision, never a storage gate
+    created_at               TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Raw uploaded documents, 1:many. Reuses the SAME storage abstraction as
+-- university_pdf_sources (local:// dev, spaces:// prod —
+-- app/services/pdf_sources.py's save_pdf/load_pdf_bytes).
+CREATE TABLE student_submission_documents (
+    document_id         VARCHAR(50) PRIMARY KEY,
+    submission_id        VARCHAR(50) REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
+    original_filename     TEXT NOT NULL,
+    storage_path           TEXT NOT NULL,
+    document_type            VARCHAR(30),  -- certificate | transcript | sop | cv |
+                                                    -- recommendation_letter | other | NULL
+                                                    -- (extraction failed for this file, so it
+                                                    -- was never classified)
+    extraction_error          TEXT,  -- non-NULL = Pass 2 failed for this specific file; the
+                                                    -- file is still kept for a human to read
+    uploaded_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

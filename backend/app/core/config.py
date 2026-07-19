@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
     pdf_storage_dir: str = "storage/pdfs"
     admin_cors_origins: str = "http://localhost:3000"  # comma-separated browser origins
+    crm_shared_secret: str = (
+        ""  # static server-to-server secret gating /crm, /submissions/*/verify,
+    )
+    # and /admin/submissions* -- must NEVER be sent to a browser; see app/core/auth.py
 
 
 @lru_cache

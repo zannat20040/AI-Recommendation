@@ -1,0 +1,178 @@
+import asyncio
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.student_submissions import (
+    NoDocumentsError,
+    SubmissionDetail,
+    SubmissionNotFoundError,
+    SubmitDocumentsMetadata,
+    SubmitDocumentsResponse,
+    submit_documents,
+)
+from app.services.widget import WidgetSubmissionResponse
+
+_METADATA_FIELDS = {
+    "name": "Jane Doe",
+    "email": "jane@example.com",
+    "phone": "+1 234 567 8900",
+    "desired_degree_level": "masters",
+}
+
+
+def _metadata(**overrides: object) -> SubmitDocumentsMetadata:
+    return SubmitDocumentsMetadata(**(_METADATA_FIELDS | overrides))
+
+
+# ── SubmitDocumentsMetadata: reuses widget.py's validation, doesn't
+# reinvent it ──────────────────────────────────────────────
+
+
+def test_metadata_reuses_phone_validation() -> None:
+    with pytest.raises(ValueError):
+        _metadata(phone="call me maybe")
+
+
+def test_metadata_reuses_email_validation() -> None:
+    with pytest.raises(ValueError):
+        _metadata(email="not-an-email")
+
+
+def test_metadata_defaults_consent_to_false() -> None:
+    assert _metadata().consent_to_contact is False
+
+
+def test_metadata_cgpa_scale_rejects_an_unrecognized_value() -> None:
+    with pytest.raises(ValueError):
+        _metadata(cgpa_scale=20.0)
+
+
+def test_metadata_desired_degree_level_max_length_is_100() -> None:
+    with pytest.raises(ValueError):
+        _metadata(desired_degree_level="x" * 101)
+
+
+# ── submit_documents(): the one check that never touches the DB/LLM ──
+
+
+def test_submit_documents_raises_when_no_files() -> None:
+    with pytest.raises(NoDocumentsError):
+        asyncio.run(
+            submit_documents(engine=None, settings=None, files=[], metadata=_metadata())  # type: ignore[arg-type]
+        )
+
+
+# ── auth gating: crm/submissions/admin routers all share the same gate ──
+
+
+def test_crm_route_returns_503_when_secret_not_configured() -> None:
+    with TestClient(app) as client:
+        response = client.get("/crm/submissions/sub-x")
+    assert response.status_code == 503
+
+
+def test_crm_route_returns_401_when_header_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/crm/submissions/sub-x")
+    assert response.status_code == 401
+
+
+def test_crm_route_returns_401_when_secret_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/crm/submissions/sub-x", headers={"X-Shared-Secret": "wrong-guess"})
+    assert response.status_code == 401
+
+
+def test_crm_route_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_submission(engine: object, submission_id: str) -> SubmissionDetail:
+        raise SubmissionNotFoundError(submission_id)  # still exercises the auth gate passing
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr("app.services.student_submissions.get_submission", fake_get_submission)
+        response = client.get("/crm/submissions/sub-x", headers={"X-Shared-Secret": "top-secret"})
+    assert response.status_code == 404  # not 401 -- proves the secret gate passed
+
+
+def test_verify_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.patch(
+            "/submissions/sub-x/verify",
+            json={"counsellor_verified": True},
+            headers={"X-Shared-Secret": "wrong"},
+        )
+    assert response.status_code == 401
+
+
+def test_admin_submissions_route_shares_the_same_secret_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/submissions")
+    assert response.status_code == 401
+
+
+# ── /widget/submit-documents: public, no secret gate, but exercises
+# multipart + JSON-metadata parsing ──────────────────────────
+
+
+def test_submit_documents_route_is_not_behind_the_secret_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_submit_documents(
+        engine: object, settings: object, files: list[tuple[str, bytes]], metadata: object
+    ) -> SubmitDocumentsResponse:
+        captured["files"] = files
+        captured["metadata"] = metadata
+        return SubmitDocumentsResponse(
+            submission_id="sub-x",
+            classification=WidgetSubmissionResponse(status="classified", assigned_categories=["A"]),
+        )
+
+    monkeypatch.setattr("app.api.routes.widget.submit_documents_service", fake_submit_documents)
+    with TestClient(app) as client:
+        # deliberately NOT configuring/sending a shared secret -- must still work
+        response = client.post(
+            "/widget/submit-documents",
+            files=[("files", ("transcript.txt", b"some text", "text/plain"))],
+            data={"metadata": _metadata().model_dump_json()},
+        )
+    assert response.status_code == 200
+    assert response.json()["submission_id"] == "sub-x"
+    assert captured["files"] == [("transcript.txt", b"some text")]
+    assert captured["metadata"].name == "Jane Doe"
+
+
+def test_submit_documents_route_rejects_invalid_metadata_json() -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-documents",
+            files=[("files", ("transcript.txt", b"some text", "text/plain"))],
+            data={"metadata": "{not valid json"},
+        )
+    assert response.status_code == 422
+
+
+def test_submit_documents_route_maps_no_documents_error_to_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_submit_documents(*args: object, **kwargs: object) -> SubmitDocumentsResponse:
+        raise NoDocumentsError()
+
+    monkeypatch.setattr("app.api.routes.widget.submit_documents_service", fake_submit_documents)
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-documents",
+            files=[("files", ("transcript.txt", b"some text", "text/plain"))],
+            data={"metadata": _metadata().model_dump_json()},
+        )
+    assert response.status_code == 422

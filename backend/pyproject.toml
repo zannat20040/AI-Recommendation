@@ -47,6 +47,12 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's File(...)/Form(...)/Depends(...)/Query(...) are MEANT to be used
+# as parameter defaults -- that's the framework's own required idiom, not the
+# mutable-default-argument bug B008 exists to catch.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
+
 [tool.ruff.lint.per-file-ignores]
 # migration files embed verbatim SQL from docs/schema.sql — don't rewrap it
 "migrations/versions/*" = ["E501"]

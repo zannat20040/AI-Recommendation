@@ -15,6 +15,21 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+CgpaScale = Literal[4.0, 5.0, 10.0, 100.0]  # shared with student_submissions.py
+
+
+def validate_phone_format(value: str) -> str:
+    """Shared with app/services/student_submissions.py's own contact model
+    -- deliberately permissive on formatting (spaces/dashes/parens/+ all
+    allowed) rather than pulling in a full international-dialing-plan
+    library, since nothing in this codebase does telephony, just collects
+    a plausible contact number."""
+    if any(ch.isalpha() for ch in value):
+        raise ValueError("phone must not contain letters")
+    if sum(ch.isdigit() for ch in value) < 7:
+        raise ValueError("phone must contain at least 7 digits")
+    return value
+
 
 class EnglishTestSchema(BaseModel):
     test_type: Literal["ielts", "pte", "toefl", "other"]
@@ -66,18 +81,14 @@ class StudentProfilePayload(BaseModel):
     @field_validator("phone")
     @classmethod
     def _validate_phone(cls, value: str) -> str:
-        if any(ch.isalpha() for ch in value):
-            raise ValueError("phone must not contain letters")
-        if sum(ch.isdigit() for ch in value) < 7:
-            raise ValueError("phone must contain at least 7 digits")
-        return value
+        return validate_phone_format(value)
 
     # required core academic fields
     previous_major: str = Field(max_length=255)
     previous_degree_level: str = Field(max_length=100)  # free text (Diploma/BSc/MSc/...),
     # not a closed enum -- matches alumni_previous_degree_level's convention elsewhere
     cgpa: float
-    cgpa_scale: Literal[4.0, 5.0, 10.0, 100.0] = 4.0
+    cgpa_scale: CgpaScale = 4.0
     desired_degree_level: str = Field(max_length=100)
 
     # optional preference / circumstance fields

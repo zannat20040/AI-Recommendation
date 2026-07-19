@@ -1,0 +1,508 @@
+"""Student document-upload pipeline, Phase 1 (roadmap.md Sprint 6 widget
+"upload documents" path -- see this session's design-report notes,
+docs/roadmap.md Sprint 6/9.8).
+
+Reuses the alumni pipeline's Pass 2 (extract_profile) and Pass 3
+(merge_documents) AS-IS, adapted for a synchronous single-submission flow:
+no staff-review batch/state-machine, no async retry -- extraction+merge
+happens in one request, then Stage 1 classification (classify_profile,
+unchanged) runs on the assembled profile.
+
+Phase 2 (AI-grounded university recommendations,
+student_submission_recommendations) is NOT implemented here -- this
+module always leaves that table empty; nothing here computes
+ai_reasoning/ai_model_used either.
+
+Data is ALWAYS persisted regardless of consent or classification outcome
+(explicit decision) -- consent_to_contact only affects counsellor
+follow-up priority, never storage. Raw documents ARE kept, unlike the
+alumni pipeline's "never store raw documents" policy: this is a live
+student's own materials for counsellor review, not a stripped-forever
+third-party historical record.
+"""
+
+import asyncio
+import mimetypes
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services.alumni import MAX_DOCUMENT_BYTES
+from app.services.alumni_extraction import (
+    ExtractedAlumniProfile,
+    extract_document_text,
+    extract_profile,
+)
+from app.services.alumni_merge import DocumentProfile, merge_documents
+from app.services.llm import LLMRateLimitError, get_structured_llm
+from app.services.ocr import get_pdf_ocr
+from app.services.pdf_sources import load_pdf_bytes
+from app.services.pii import dedupe_names, detect_names, redact_pii
+from app.services.widget import (
+    CgpaScale,
+    EnglishTestSchema,
+    StudentProfilePayload,
+    WidgetSubmissionResponse,
+    WorkExperienceSchema,
+    classify_profile,
+    validate_phone_format,
+)
+
+
+class NoDocumentsError(Exception):
+    def __init__(self) -> None:
+        super().__init__("at least one document must be uploaded")
+
+
+class SubmissionNotFoundError(Exception):
+    def __init__(self, submission_id: str) -> None:
+        super().__init__(f"submission {submission_id!r} does not exist")
+        self.submission_id = submission_id
+
+
+class DocumentNotFoundError(Exception):
+    def __init__(self, document_id: str) -> None:
+        super().__init__(f"document {document_id!r} does not exist for this submission")
+        self.document_id = document_id
+
+
+# ── request/response models ──────────────────────────────
+
+
+class SubmitDocumentsMetadata(BaseModel):
+    """The manually-filled portion of the request -- contact info (never
+    extracted, already collected by the widget's own contact step) plus
+    preference fields that can never come from a document. cgpa_scale and
+    desired_degree_level are Phase 1 additions beyond the original
+    document-derived/manual split: Pass 2/3 extraction has no notion of
+    CGPA scale at all (alumni_cgpa never tracked one either), and
+    desired_degree_level can never be document-derivable -- a transcript
+    states the PAST degree, never the one being applied for."""
+
+    name: str = Field(max_length=255)
+    email: EmailStr
+    phone: str = Field(max_length=30)
+    consent_to_contact: bool = False
+
+    cgpa_scale: CgpaScale = 4.0
+    desired_degree_level: str = Field(max_length=100)
+    desired_course: str | None = Field(default=None, max_length=255)
+    budget_annual_gbp: float | None = Field(default=None, ge=0)
+    preferred_countries: list[str] = Field(default_factory=list)
+    intake_preference: str | None = Field(default=None, max_length=50)
+
+    @field_validator("phone")
+    @classmethod
+    def _validate_phone(cls, value: str) -> str:
+        return validate_phone_format(value)
+
+
+class SubmitDocumentsResponse(BaseModel):
+    submission_id: str
+    classification: WidgetSubmissionResponse
+    document_errors: dict[str, str] = Field(default_factory=dict)  # filename -> error, if any
+
+
+class SubmissionDocumentInfo(BaseModel):
+    document_id: str
+    original_filename: str
+    document_type: str | None
+    extraction_error: str | None
+    uploaded_at: datetime
+
+
+class SubmissionDetail(BaseModel):
+    """CRM/admin read model -- personal info + raw document metadata + AI
+    response + extracted info, joined from all four tables. Phase 1:
+    ai_reasoning/ai_model_used/recommended_university_ids are always
+    null/empty."""
+
+    submission_id: str
+    previous_major: str | None
+    previous_degree_level: str | None
+    cgpa: float | None
+    english_test_type: str | None
+    english_test_score: float | None
+    work_experience_years: float | None
+    publications_count: int | None
+    visa_rejection_history: list[str]
+    cgpa_scale: float
+    desired_degree_level: str | None
+    desired_course: str | None
+    budget_annual_gbp: float | None
+    preferred_countries: list[str]
+    intake_preference: str | None
+    ai_reasoning: str | None
+    ai_model_used: str | None
+    recommended_university_ids: list[str]
+    counsellor_verified: bool
+    created_at: datetime
+    name: str
+    email: str
+    phone: str
+    consent_to_contact: bool
+    documents: list[SubmissionDocumentInfo]
+
+
+class SubmissionSummary(BaseModel):
+    """Admin list view. `stale` is computed at query time (unverified AND
+    older than 60 days) -- never a stored column, so it can't drift out
+    of date the way a cached boolean would."""
+
+    submission_id: str
+    name: str
+    email: str
+    counsellor_verified: bool
+    consent_to_contact: bool
+    created_at: datetime
+    stale: bool
+
+
+# ── storage (reuses pdf_sources.load_pdf_bytes for reads; writes are
+# independent of save_pdf since that validates PDF-only magic bytes,
+# too restrictive for docx/txt student uploads) ──
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+async def _save_document_bytes(settings: Settings, storage_path: str, data: bytes) -> None:
+    path = Path(settings.pdf_storage_dir) / storage_path.removeprefix("local://")
+    await asyncio.to_thread(_write_bytes, path, data)
+
+
+# ── SQL ───────────────────────────────────────────────────
+
+_INSERT_SUBMISSION = text("""
+    INSERT INTO student_submissions (
+        submission_id, previous_major, previous_degree_level, cgpa,
+        english_test_type, english_test_score, work_experience_years, publications_count,
+        visa_rejection_history, cgpa_scale, desired_degree_level, desired_course,
+        budget_annual_gbp, preferred_countries, intake_preference
+    ) VALUES (
+        :submission_id, :previous_major, :previous_degree_level, :cgpa,
+        :english_test_type, :english_test_score, :work_experience_years, :publications_count,
+        CAST(:visa_rejection_history AS TEXT[]), :cgpa_scale, :desired_degree_level,
+        :desired_course, :budget_annual_gbp, CAST(:preferred_countries AS TEXT[]),
+        :intake_preference
+    )
+    """)
+
+_INSERT_CONTACT = text("""
+    INSERT INTO student_submission_contacts
+        (submission_id, name, email, phone, consent_to_contact)
+    VALUES (:submission_id, :name, :email, :phone, :consent_to_contact)
+    """)
+
+_INSERT_DOCUMENT = text("""
+    INSERT INTO student_submission_documents
+        (document_id, submission_id, original_filename, storage_path,
+         document_type, extraction_error)
+    VALUES
+        (:document_id, :submission_id, :original_filename, :storage_path,
+         :document_type, :extraction_error)
+    """)
+
+_SELECT_SUBMISSION = text("""
+    SELECT s.*, c.name, c.email, c.phone, c.consent_to_contact
+    FROM student_submissions s
+    JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+    WHERE s.submission_id = :submission_id
+    """)
+
+_SELECT_DOCUMENTS_FOR_SUBMISSION = text("""
+    SELECT document_id, original_filename, document_type, extraction_error, uploaded_at
+    FROM student_submission_documents
+    WHERE submission_id = :submission_id
+    ORDER BY uploaded_at
+    """)
+
+_SELECT_RECOMMENDATIONS_FOR_SUBMISSION = text("""
+    SELECT master_university_id FROM student_submission_recommendations
+    WHERE submission_id = :submission_id
+    ORDER BY rank
+    """)
+
+_SELECT_SUBMISSIONS_LIST = text("""
+    SELECT s.submission_id, c.name, c.email, s.counsellor_verified, c.consent_to_contact,
+           s.created_at,
+           (NOT s.counsellor_verified AND s.created_at < NOW() - INTERVAL '60 days') AS stale
+    FROM student_submissions s
+    JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+    ORDER BY s.created_at DESC
+    """)
+
+_SELECT_DOCUMENT_FOR_DOWNLOAD = text("""
+    SELECT storage_path, original_filename FROM student_submission_documents
+    WHERE submission_id = :submission_id AND document_id = :document_id
+    """)
+
+_UPDATE_COUNSELLOR_VERIFIED = text("""
+    UPDATE student_submissions SET counsellor_verified = :counsellor_verified
+    WHERE submission_id = :submission_id
+    RETURNING submission_id
+    """)
+
+
+# ── pipeline ──────────────────────────────────────────────
+
+
+async def submit_documents(
+    engine: AsyncEngine,
+    settings: Settings,
+    files: list[tuple[str, bytes]],
+    metadata: SubmitDocumentsMetadata,
+) -> SubmitDocumentsResponse:
+    if not files:
+        raise NoDocumentsError()
+
+    submission_id = f"sub-{uuid4().hex[:12]}"
+
+    # ── stage 1: extract raw text for every file (mirrors
+    # alumni.py's _stage_documents, minus the staging-table/batch state) ──
+    pdf_ocr = get_pdf_ocr(settings)
+    raw_texts: list[str | None] = []
+    text_errors: list[str | None] = []
+    for filename, data in files:
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raw_texts.append(None)
+            text_errors.append(f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}")
+            continue
+        try:
+            raw_texts.append(
+                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr)
+            )
+            text_errors.append(None)
+        except Exception as exc:
+            raw_texts.append(None)
+            text_errors.append(str(exc))
+
+    # ── stage 2: names shared across this call's files, detected BEFORE
+    # redacting any single one of them ──
+    shared_names = dedupe_names(
+        [name for raw in raw_texts if raw is not None for name in detect_names(raw)]
+    )
+
+    # ── stage 3: redact each document against its own signals + the
+    # shared list, then Pass 2 structured extraction ──
+    llm = get_structured_llm(settings)
+    document_records: list[dict[str, Any]] = []
+    document_profiles: list[DocumentProfile] = []
+    document_errors: dict[str, str] = {}
+
+    for (filename, data), raw_text, text_error in zip(files, raw_texts, text_errors, strict=True):
+        document_id = f"doc-{uuid4().hex[:12]}"
+        extraction_error = text_error
+        document_type: str | None = None
+
+        if raw_text is not None:
+            redaction = redact_pii(raw_text, extra_names=shared_names)
+            try:
+                extracted = await extract_profile(llm, redaction.text)
+                document_type = extracted.document_type
+                document_profiles.append(
+                    DocumentProfile(
+                        upload_id=document_id, original_filename=filename, profile=extracted
+                    )
+                )
+            except LLMRateLimitError as exc:
+                extraction_error = str(exc)
+
+        if extraction_error is not None:
+            document_errors[filename] = extraction_error
+
+        # ID-only storage path, never the raw filename -- avoids path
+        # traversal from a hostile filename entirely, by construction
+        # (matches app/services/pdf_sources.py's own pattern).
+        storage_path = f"local://student-submissions/{document_id}"
+        await _save_document_bytes(settings, storage_path, data)
+        document_records.append(
+            {
+                "document_id": document_id,
+                "original_filename": filename,
+                "storage_path": storage_path,
+                "document_type": document_type,
+                "extraction_error": extraction_error,
+            }
+        )
+
+    # ── Pass 3: AI merge over successfully-extracted documents ──
+    merge_error: str | None = None
+    try:
+        merged = await merge_documents(llm, document_profiles)
+    except Exception as exc:
+        merged = None
+        merge_error = str(exc)
+
+    profile = merged.profile if merged is not None else ExtractedAlumniProfile()
+
+    core_problems: list[str] = []
+    if not profile.alumni_previous_major:
+        core_problems.append("previous_major could not be determined from your documents")
+    if not profile.alumni_previous_degree_level:
+        core_problems.append("previous_degree_level could not be determined from your documents")
+    if profile.alumni_cgpa is None:
+        core_problems.append("cgpa could not be determined from your documents")
+    if merge_error is not None:
+        core_problems.append(f"document processing failed: {merge_error}")
+
+    if core_problems:
+        classification = WidgetSubmissionResponse(status="incomplete", problems=core_problems)
+    else:
+        assert profile.alumni_previous_major is not None
+        assert profile.alumni_previous_degree_level is not None
+        assert profile.alumni_cgpa is not None
+        english_test = (
+            EnglishTestSchema(test_type="ielts", score=profile.alumni_ielts_score)
+            if profile.alumni_ielts_score is not None
+            else None
+        )
+        work_experience = (
+            WorkExperienceSchema(
+                years=profile.alumni_work_experience_years or 0,
+                publications_count=profile.alumni_publications_count or 0,
+            )
+            if (profile.alumni_work_experience_years or 0) > 0
+            else None
+        )
+        student_payload = StudentProfilePayload(
+            name=metadata.name,
+            email=metadata.email,
+            phone=metadata.phone,
+            previous_major=profile.alumni_previous_major,
+            previous_degree_level=profile.alumni_previous_degree_level,
+            cgpa=profile.alumni_cgpa,
+            cgpa_scale=metadata.cgpa_scale,
+            desired_degree_level=metadata.desired_degree_level,
+            desired_course=metadata.desired_course,
+            preferred_countries=metadata.preferred_countries,
+            budget_annual_gbp=metadata.budget_annual_gbp,
+            intake_preference=metadata.intake_preference,
+            english_test=english_test,
+            # approximate mapping -- alumni_english_requirement_waived means
+            # "the requirement was waived", not literally "prior education
+            # was in English"; the two concepts are related but not
+            # identical. Flagged, not silently assumed equivalent.
+            previous_education_fully_english=bool(profile.alumni_english_requirement_waived),
+            moi_accepted=bool(profile.alumni_moi_accepted),
+            visa_rejection_history=profile.alumni_visa_rejection_history,
+            work_experience=work_experience,
+        )
+        classification = classify_profile(student_payload)
+
+    # ── persist: ALWAYS, regardless of classification outcome or consent
+    # (explicit decision -- consent only affects counsellor priority) ──
+    async with engine.begin() as conn:
+        await conn.execute(
+            _INSERT_SUBMISSION,
+            {
+                "submission_id": submission_id,
+                "previous_major": profile.alumni_previous_major,
+                "previous_degree_level": profile.alumni_previous_degree_level,
+                "cgpa": profile.alumni_cgpa,
+                "english_test_type": "ielts" if profile.alumni_ielts_score is not None else None,
+                "english_test_score": profile.alumni_ielts_score,
+                "work_experience_years": profile.alumni_work_experience_years,
+                "publications_count": profile.alumni_publications_count,
+                "visa_rejection_history": profile.alumni_visa_rejection_history,
+                "cgpa_scale": metadata.cgpa_scale,
+                "desired_degree_level": metadata.desired_degree_level,
+                "desired_course": metadata.desired_course,
+                "budget_annual_gbp": metadata.budget_annual_gbp,
+                "preferred_countries": metadata.preferred_countries,
+                "intake_preference": metadata.intake_preference,
+            },
+        )
+        await conn.execute(
+            _INSERT_CONTACT,
+            {
+                "submission_id": submission_id,
+                "name": metadata.name,
+                "email": metadata.email,
+                "phone": metadata.phone,
+                "consent_to_contact": metadata.consent_to_contact,
+            },
+        )
+        for record in document_records:
+            await conn.execute(_INSERT_DOCUMENT, {"submission_id": submission_id, **record})
+
+    return SubmitDocumentsResponse(
+        submission_id=submission_id,
+        classification=classification,
+        document_errors=document_errors,
+    )
+
+
+# ── CRM / admin reads ─────────────────────────────────────
+
+
+async def get_submission(engine: AsyncEngine, submission_id: str) -> SubmissionDetail:
+    async with engine.connect() as conn:
+        row = (
+            (await conn.execute(_SELECT_SUBMISSION, {"submission_id": submission_id}))
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise SubmissionNotFoundError(submission_id)
+        doc_rows = (
+            await conn.execute(_SELECT_DOCUMENTS_FOR_SUBMISSION, {"submission_id": submission_id})
+        ).all()
+        rec_rows = (
+            await conn.execute(
+                _SELECT_RECOMMENDATIONS_FOR_SUBMISSION, {"submission_id": submission_id}
+            )
+        ).all()
+
+    data = dict(row)
+    return SubmissionDetail(
+        **data,
+        recommended_university_ids=[r.master_university_id for r in rec_rows],
+        documents=[SubmissionDocumentInfo(**dict(d._mapping)) for d in doc_rows],
+    )
+
+
+async def list_submissions(engine: AsyncEngine) -> list[SubmissionSummary]:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SELECT_SUBMISSIONS_LIST)).all()
+    return [SubmissionSummary(**dict(r._mapping)) for r in rows]
+
+
+async def get_submission_document_bytes(
+    engine: AsyncEngine, settings: Settings, submission_id: str, document_id: str
+) -> tuple[bytes, str, str]:
+    """Returns (bytes, original_filename, guessed_media_type)."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                _SELECT_DOCUMENT_FOR_DOWNLOAD,
+                {"submission_id": submission_id, "document_id": document_id},
+            )
+        ).first()
+    if row is None:
+        raise DocumentNotFoundError(document_id)
+    data = await load_pdf_bytes(settings, row.storage_path)
+    media_type = mimetypes.guess_type(row.original_filename)[0] or "application/octet-stream"
+    return data, row.original_filename, media_type
+
+
+async def set_counsellor_verified(
+    engine: AsyncEngine, submission_id: str, counsellor_verified: bool
+) -> None:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _UPDATE_COUNSELLOR_VERIFIED,
+                {"submission_id": submission_id, "counsellor_verified": counsellor_verified},
+            )
+        ).first()
+    if row is None:
+        raise SubmissionNotFoundError(submission_id)
