@@ -349,6 +349,8 @@ Append-only. Never queried for filtering — if you find yourself wanting to fil
 - **Data/AI:** Final reasoning call — single precedent → AI writes a justification; top-5 → AI reasons through and ranks all 5. Full chunk/story context goes into this call, not just metadata.
 - **QA:** Test the threshold boundary explicitly (74% vs 76% alumni match) — confirm the fallback path triggers correctly on either side.
 
+**Open question, deliberately deferred (see §9.8):** should the alumni-precedent hard filter also weigh nationality/current-residence-country? `alumni_nationality`/`alumni_current_residence_country` already exist on `alumni_profiles`; the student widget (Sprint 6) does not currently collect the equivalent fields. Not decided one way or the other — revisit here if this sprint's design wants it, don't assume it was silently dropped.
+
 **Definition of Done:** given a student profile with a known strong alumni precedent, the system returns that pathway without ever touching the university-wide index; given one with no precedent, it correctly falls back and ranks 5 results.
 
 ---
@@ -459,6 +461,9 @@ Resist any implementation shortcut that routes a profile to "the first matching 
 
 **9.7 — Whitelist/PDF-section removal is a flag, not a delete, by default.**
 Only the dedicated Purge action performs a hard delete. If a removal action in your implementation ever directly touches `university_chunks` or Pinecone, that's a sign the flag/purge separation has been short-circuited — go back and fix the call path instead of the symptom.
+
+**9.8 — `alumni_nationality`/`alumni_current_residence_country` exist; the widget doesn't collect the equivalent yet, on purpose (for now).**
+`alumni_profiles` gained `alumni_nationality` and `alumni_current_residence_country` columns after this document's original schema draft (§4.1), to support potential nationality-aware alumni-precedent matching — e.g. visa-approval-rate variance by nationality/residence, a real signal independent of academic profile. The student widget's `StudentProfilePayload` (Sprint 6) deliberately does **not** collect equivalent fields yet: this was assessed and explicitly deferred, not overlooked. Sprint 7's combined hard filter (above) only lists country/budget/IELTS-CGPA/negative-filters as dimensions — nothing nationality-related — so there's currently no consumer for it on the student side. If Stage 2's alumni-precedent search ends up wanting to compare a live student's nationality/residence against alumni outcomes, adding the two widget fields would be a natural, low-friction extension — the schema precedent and naming convention already exist on the alumni side. Don't add them speculatively before that design decision is made; don't re-litigate the naming if it is.
 
 ---
 
