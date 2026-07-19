@@ -258,7 +258,10 @@ export function App() {
               </>
             ) : (
               <>
-                <p>Thanks! Here's what we found:</p>
+                <p>
+                  Thanks! We've classified your profile. Full university matching is coming in
+                  a future update -- for now, here's your category summary:
+                </p>
                 <ul>
                   {result.assigned_categories.map((c) => (
                     <li key={c}>{CATEGORY_BLURBS[c](result)}</li>
