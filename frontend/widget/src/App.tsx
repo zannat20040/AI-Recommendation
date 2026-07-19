@@ -27,17 +27,34 @@ const CATEGORY_BLURBS: Record<string, (r: WidgetSubmissionResponse) => string> =
     }
   },
   C: (r) => {
-    const missingBudget = r.category_c?.missing_budget ?? false;
-    const missingCountry = r.category_c?.missing_country ?? false;
-    const missing =
-      missingBudget && missingCountry
-        ? "a fixed budget or country preference"
-        : missingBudget
-          ? "a fixed budget"
-          : missingCountry
-            ? "a country preference"
-            : "a fixed budget or country preference";
-    return `We'll check across all tuition brackets (high, moderate, and low/no-tuition) and destinations, since we don't have ${missing} from you.`;
+    const c = r.category_c;
+    const missingBudget = c?.missing_budget ?? false;
+    const missingCountry = c?.missing_country ?? false;
+    const budget = c?.provided_budget_annual_gbp;
+    const budgetText = budget != null ? `£${budget.toLocaleString()}/year` : "your budget";
+    const countriesText = (c?.provided_countries ?? []).join(", ");
+
+    if (missingBudget && missingCountry) {
+      return (
+        "We don't have a fixed budget or country preference from you, so we'll check " +
+        "across all tuition brackets (high, moderate, and low/no-tuition) and destinations."
+      );
+    }
+    if (missingBudget) {
+      return (
+        `We've noted your interest in ${countriesText} -- we'll check across all ` +
+        "tuition brackets (high, moderate, and low/no-tuition) there, since we don't " +
+        "have a fixed budget from you."
+      );
+    }
+    if (missingCountry) {
+      return (
+        `We've noted your budget of ${budgetText} -- we'll check across all ` +
+        "destinations within that range, since we don't have a country preference from you."
+      );
+    }
+    // unreachable in practice: category_c.applies implies at least one is missing
+    return "We'll check across all tuition brackets and destinations.";
   },
   D: (r) =>
     `We noted a previous visa rejection for: ${r.category_d?.negative_filter_countries.join(", ")} -- we'll exclude those destinations from your matches.`,

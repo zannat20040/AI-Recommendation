@@ -352,6 +352,10 @@ def test_category_c_applies_when_budget_missing() -> None:
     assert matrix.category_c.missing_budget is True
     assert matrix.category_c.missing_country is False
     assert matrix.category_c.budget_brackets == ["high", "moderate", "low_no_tuition"]
+    # budget is genuinely unknown -- provided_budget_annual_gbp stays None,
+    # but the known country IS echoed back
+    assert matrix.category_c.provided_budget_annual_gbp is None
+    assert matrix.category_c.provided_countries == ["Canada"]
 
 
 def test_category_c_applies_when_country_missing() -> None:
@@ -359,6 +363,12 @@ def test_category_c_applies_when_country_missing() -> None:
     assert matrix.category_c.applies is True
     assert matrix.category_c.missing_budget is False
     assert matrix.category_c.missing_country is True
+    # the known budget IS echoed back, and -- since budget is NOT the
+    # missing signal here -- no 3-bracket search is needed even though C
+    # applies (country is the only thing missing)
+    assert matrix.category_c.provided_budget_annual_gbp == 15000
+    assert matrix.category_c.provided_countries == []
+    assert matrix.category_c.budget_brackets == []
 
 
 def test_category_c_does_not_apply_when_both_present() -> None:
@@ -367,6 +377,18 @@ def test_category_c_does_not_apply_when_both_present() -> None:
     )
     assert matrix.category_c.applies is False
     assert matrix.category_c.budget_brackets == []
+    assert matrix.category_c.provided_budget_annual_gbp == 15000
+    assert matrix.category_c.provided_countries == ["Canada"]
+
+
+def test_category_c_budget_brackets_only_fire_on_missing_budget_not_missing_country() -> None:
+    # both missing -> still just the one 3-bracket flag, not doubled up
+    both_missing = evaluate_category_matrix(_profile())
+    assert both_missing.category_c.budget_brackets == ["high", "moderate", "low_no_tuition"]
+
+    # only country missing, budget known -> no 3-bracket search needed
+    only_country_missing = evaluate_category_matrix(_profile(budget_annual_gbp=15000))
+    assert only_country_missing.category_c.budget_brackets == []
 
 
 # ── Category D: visa rejection on record ─────────────────

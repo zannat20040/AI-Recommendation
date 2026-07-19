@@ -49,6 +49,8 @@ const CategoryCResultSchema = z.object({
   applies: z.boolean(),
   missing_budget: z.boolean(),
   missing_country: z.boolean(),
+  provided_budget_annual_gbp: z.number().nullable(),
+  provided_countries: z.array(z.string()),
   budget_brackets: z.array(z.enum(["high", "moderate", "low_no_tuition"])),
 });
 

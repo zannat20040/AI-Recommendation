@@ -177,12 +177,23 @@ class CategoryBResult(BaseModel):
 
 class CategoryCResult(BaseModel):
     """Fires when budget and/or preferred study country is missing --
-    either signal alone makes a single-shot hard filter meaningless, so
-    Stage 2 should try all three tuition brackets instead of one."""
+    either signal alone makes a single-shot hard filter meaningless.
+    Echoes back whichever of the two WAS actually provided (mirroring
+    CategoryDResult's pattern of carrying real data, not just booleans) so
+    a consumer never has to separately track the raw submission to know
+    what's already known. budget_brackets keys specifically on
+    missing_budget, not on applies -- a known budget doesn't need a
+    3-bracket search regardless of whether country is also missing; Stage
+    2 would search the single bracket the known budget actually falls
+    into."""
 
     applies: bool
     missing_budget: bool
     missing_country: bool
+    provided_budget_annual_gbp: float | None = None  # the actual value when missing_budget is False
+    provided_countries: list[str] = Field(
+        default_factory=list
+    )  # the actual list when missing_country is False
     budget_brackets: list[Literal["high", "moderate", "low_no_tuition"]] = Field(
         default_factory=list
     )
@@ -234,7 +245,9 @@ def _evaluate_category_c(profile: StudentProfilePayload) -> CategoryCResult:
         applies=applies,
         missing_budget=missing_budget,
         missing_country=missing_country,
-        budget_brackets=["high", "moderate", "low_no_tuition"] if applies else [],
+        provided_budget_annual_gbp=profile.budget_annual_gbp,
+        provided_countries=list(profile.preferred_countries),
+        budget_brackets=["high", "moderate", "low_no_tuition"] if missing_budget else [],
     )
 
 
