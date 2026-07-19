@@ -99,6 +99,14 @@ export function App() {
       setInputError("This is required.");
       return;
     }
+    // Mirrors the backend's check_minimum_threshold() letter rule --
+    // catches garbage (all-digit/symbol input) immediately rather than
+    // only after the whole flow is submitted. \p{L} matches a letter in
+    // any script, not just A-Z.
+    if (trimmed && !step.skipLetterCheck && !/\p{L}/u.test(trimmed)) {
+      setInputError("Please include at least one letter.");
+      return;
+    }
     advance(trimmed || "(skipped)", step.commit(trimmed, answers));
   }
 
@@ -228,6 +236,7 @@ export function App() {
             <form onSubmit={handleTextSubmit}>
               <input
                 autofocus
+                maxLength={step.maxLength}
                 value={inputValue}
                 onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
                 placeholder="Type your answer..."

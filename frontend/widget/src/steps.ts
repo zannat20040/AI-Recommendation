@@ -31,6 +31,11 @@ type TextStep = {
   kind: "text";
   prompt: string;
   optional?: boolean;
+  maxLength: number;
+  // intake_preference only: a bare year like "2026" is a legitimate, if
+  // incomplete, answer -- not garbage -- so it's exempt from the
+  // must-contain-a-letter rule every other free-text field gets.
+  skipLetterCheck?: boolean;
   commit: (value: string, answers: Answers) => Answers;
 };
 
@@ -73,11 +78,13 @@ export const STEPS: Record<StepId, Step> = {
   previous_major: {
     kind: "text",
     prompt: "What was your previous major or field of study?",
+    maxLength: 255,
     commit: (value, a) => ({ ...a, previous_major: value }),
   },
   previous_degree_level: {
     kind: "text",
     prompt: "What degree level was that (e.g. BSc, Diploma, MSc)?",
+    maxLength: 100,
     commit: (value, a) => ({ ...a, previous_degree_level: value }),
   },
   cgpa_scale: {
@@ -95,12 +102,14 @@ export const STEPS: Record<StepId, Step> = {
   desired_degree_level: {
     kind: "text",
     prompt: "What degree level are you hoping to study next (e.g. Masters, PhD)?",
+    maxLength: 100,
     commit: (value, a) => ({ ...a, desired_degree_level: value }),
   },
   desired_course: {
     kind: "text",
     prompt: "Any specific course or program in mind? (optional)",
     optional: true,
+    maxLength: 255,
     commit: (value, a) => ({ ...a, desired_course: value || null }),
   },
   preferred_countries: {
@@ -121,6 +130,8 @@ export const STEPS: Record<StepId, Step> = {
     kind: "text",
     prompt: "Any preferred intake (e.g. September 2026)? (optional)",
     optional: true,
+    maxLength: 50,
+    skipLetterCheck: true, // a bare year like "2026" is a legitimate answer here
     commit: (value, a) => ({ ...a, intake_preference: value || null }),
   },
   has_english_test: {
@@ -175,6 +186,7 @@ export const STEPS: Record<StepId, Step> = {
     kind: "text",
     prompt: "What field was that work experience in? (optional)",
     optional: true,
+    maxLength: 100,
     commit: (value, a) => ({
       ...a,
       work_experience: a.work_experience ? { ...a.work_experience, field: value || null } : a.work_experience,

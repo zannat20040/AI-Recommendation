@@ -23,7 +23,7 @@ class EnglishTestSchema(BaseModel):
 
 class WorkExperienceSchema(BaseModel):
     years: float = Field(ge=0)
-    field: str | None = None
+    field: str | None = Field(default=None, max_length=100)
     publications_count: int = Field(default=0, ge=0)
 
 
@@ -32,21 +32,34 @@ class StudentProfilePayload(BaseModel):
     question sequence. Core academic fields are required; everything else
     is an optional preference/circumstance field -- Categories B/C/D exist
     specifically to handle those when missing, not to reject on them (see
-    evaluate_category_matrix below)."""
+    evaluate_category_matrix below).
+
+    Free-text max_length values mirror existing precedent elsewhere in
+    this codebase rather than inventing new numbers: 255 matches
+    alumni_previous_major/enrolled_course, 100 matches
+    alumni_previous_degree_level (deliberately widened from 50 earlier in
+    this project specifically because degree-level free text like
+    "Postgraduate Certificate" didn't fit), 50 matches the outcome step's
+    intake column. Content sanity beyond length (blank-after-strip, "must
+    contain a letter") is NOT expressed here -- Pydantic can enforce
+    length but not "at least one Unicode letter" without a regex library
+    this project doesn't otherwise depend on, so that lives in
+    check_minimum_threshold() below, alongside the existing blank/cgpa-
+    range checks it already does."""
 
     # required core academic fields
-    previous_major: str
-    previous_degree_level: str  # free text (Diploma/BSc/MSc/...), not a closed enum --
-    # matches alumni_previous_degree_level's convention elsewhere in this codebase
+    previous_major: str = Field(max_length=255)
+    previous_degree_level: str = Field(max_length=100)  # free text (Diploma/BSc/MSc/...),
+    # not a closed enum -- matches alumni_previous_degree_level's convention elsewhere
     cgpa: float
     cgpa_scale: Literal[4.0, 5.0, 10.0, 100.0] = 4.0
-    desired_degree_level: str
+    desired_degree_level: str = Field(max_length=100)
 
     # optional preference / circumstance fields
-    desired_course: str | None = None
+    desired_course: str | None = Field(default=None, max_length=255)
     preferred_countries: list[str] = Field(default_factory=list)
     budget_annual_gbp: float | None = Field(default=None, ge=0)
-    intake_preference: str | None = None
+    intake_preference: str | None = Field(default=None, max_length=50)
     english_test: EnglishTestSchema | None = None
     previous_education_fully_english: bool = False  # self-declared waiver signal;
     # only consulted by Category B when english_test is None -- never overrides
@@ -63,6 +76,32 @@ class ThresholdCheckResult(BaseModel):
     problems: list[str] = Field(default_factory=list)
 
 
+def _contains_letter(value: str) -> bool:
+    # str.isalpha() is Unicode-aware per character -- this correctly accepts
+    # any script (Bengali, Arabic, Chinese, ...), not just A-Z, since nothing
+    # here should assume English-alphabet-only input.
+    return any(ch.isalpha() for ch in value)
+
+
+def _check_free_text(
+    problems: list[str], field_name: str, value: str | None, *, require_letter: bool
+) -> None:
+    """Shared rule for every free-text field: None means "not provided" and
+    is always fine (these are optional except the three required fields,
+    which are checked separately above); a PROVIDED value must be non-blank
+    after stripping, and -- except for intake_preference, where a bare year
+    like "2026" is a legitimate if incomplete answer -- must contain at
+    least one letter, catching garbage/nonsense Pydantic's type system
+    alone can't (a whitespace-only or all-digit string is still a valid
+    non-None `str`)."""
+    if value is None:
+        return
+    if not value.strip():
+        problems.append(f"{field_name} is blank")
+    elif require_letter and not _contains_letter(value):
+        problems.append(f"{field_name} must contain at least one letter")
+
+
 def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckResult:
     """Sanity-checks the core academic fields in ways Pydantic's type
     system alone can't: a whitespace-only string is still a valid `str`,
@@ -70,14 +109,23 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     Runs BEFORE the category matrix -- an incomplete or nonsensical core
     profile never reaches classification."""
     problems: list[str] = []
-    if not profile.previous_major.strip():
-        problems.append("previous_major is blank")
-    if not profile.previous_degree_level.strip():
-        problems.append("previous_degree_level is blank")
-    if not profile.desired_degree_level.strip():
-        problems.append("desired_degree_level is blank")
+    _check_free_text(problems, "previous_major", profile.previous_major, require_letter=True)
+    _check_free_text(
+        problems, "previous_degree_level", profile.previous_degree_level, require_letter=True
+    )
+    _check_free_text(
+        problems, "desired_degree_level", profile.desired_degree_level, require_letter=True
+    )
     if not (0 <= profile.cgpa <= profile.cgpa_scale):
         problems.append(f"cgpa {profile.cgpa} is out of range for a {profile.cgpa_scale} scale")
+    _check_free_text(problems, "desired_course", profile.desired_course, require_letter=True)
+    _check_free_text(
+        problems, "intake_preference", profile.intake_preference, require_letter=False
+    )
+    if profile.work_experience is not None:
+        _check_free_text(
+            problems, "work_experience.field", profile.work_experience.field, require_letter=True
+        )
     return ThresholdCheckResult(passed=not problems, problems=problems)
 
 

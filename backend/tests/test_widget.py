@@ -5,6 +5,7 @@ from app.main import app
 from app.services.widget import (
     EnglishTestSchema,
     StudentProfilePayload,
+    WorkExperienceSchema,
     check_minimum_threshold,
     classify_profile,
     evaluate_category_matrix,
@@ -67,6 +68,101 @@ def test_threshold_accumulates_multiple_problems_at_once() -> None:
     result = check_minimum_threshold(_profile(previous_major="", cgpa=99.0))
     assert result.passed is False
     assert len(result.problems) == 2
+
+
+# ── free-text content rule: must contain a letter (except intake_preference) ──
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("previous_major", "12345"),
+        ("previous_degree_level", "999"),
+        ("desired_degree_level", "000"),
+        ("desired_course", "42"),
+    ],
+)
+def test_threshold_fails_on_all_digit_free_text(field: str, value: str) -> None:
+    result = check_minimum_threshold(_profile(**{field: value}))
+    assert result.passed is False
+    assert f"{field} must contain at least one letter" in result.problems
+
+
+def test_threshold_fails_on_all_digit_work_experience_field() -> None:
+    profile = _profile(work_experience=WorkExperienceSchema(years=2, field="12345"))
+    result = check_minimum_threshold(profile)
+    assert result.passed is False
+    assert "work_experience.field must contain at least one letter" in result.problems
+
+
+def test_threshold_accepts_non_latin_script_free_text() -> None:
+    # str.isalpha() must recognize letters in any script, not just A-Z
+    result = check_minimum_threshold(_profile(previous_major="কম্পিউটার বিজ্ঞান"))
+    assert result.passed is True
+
+
+def test_threshold_exempts_intake_preference_from_the_letter_rule() -> None:
+    # a bare year is a legitimate, if incomplete, answer -- not garbage
+    result = check_minimum_threshold(_profile(intake_preference="2026"))
+    assert result.passed is True
+
+
+def test_threshold_still_flags_a_blank_intake_preference_when_provided() -> None:
+    result = check_minimum_threshold(_profile(intake_preference="   "))
+    assert result.passed is False
+    assert "intake_preference is blank" in result.problems
+
+
+def test_threshold_ignores_optional_free_text_fields_left_unset() -> None:
+    result = check_minimum_threshold(_profile())
+    assert result.passed is True
+
+
+# ── max-length caps (Pydantic Field constraints, enforced at the wire) ──
+
+
+@pytest.mark.parametrize(
+    "field,limit",
+    [
+        ("previous_major", 255),
+        ("previous_degree_level", 100),
+        ("desired_degree_level", 100),
+        ("desired_course", 255),
+        ("intake_preference", 50),
+    ],
+)
+def test_max_length_rejects_a_too_long_value(field: str, limit: int) -> None:
+    with pytest.raises(ValueError):
+        _profile(**{field: "x" * (limit + 1)})
+
+
+@pytest.mark.parametrize(
+    "field,limit",
+    [
+        ("previous_major", 255),
+        ("previous_degree_level", 100),
+        ("desired_degree_level", 100),
+        ("desired_course", 255),
+        ("intake_preference", 50),
+    ],
+)
+def test_max_length_accepts_a_value_at_the_limit(field: str, limit: int) -> None:
+    profile = _profile(**{field: "x" * limit})
+    assert getattr(profile, field) == "x" * limit
+
+
+def test_work_experience_field_max_length_is_100() -> None:
+    with pytest.raises(ValueError):
+        WorkExperienceSchema(years=1, field="x" * 101)
+    WorkExperienceSchema(years=1, field="x" * 100)  # does not raise
+
+
+def test_submit_profile_route_rejects_an_over_long_field_with_422() -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-profile", json=_CORE_FIELDS | {"previous_major": "x" * 256}
+        )
+    assert response.status_code == 422
 
 
 # ── Category A: all data present ─────────────────────────
