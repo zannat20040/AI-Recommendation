@@ -39,7 +39,7 @@ from app.services.alumni_extraction import (
     extract_document_text,
     extract_profile,
 )
-from app.services.alumni_merge import DocumentProfile, merge_documents
+from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_documents
 from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pdf_sources import load_pdf_bytes
@@ -103,9 +103,79 @@ class SubmitDocumentsMetadata(BaseModel):
         return validate_phone_format(value)
 
 
+class FieldSourceInfo(BaseModel):
+    """Simplified for the student-facing review screen -- just the
+    filename(s) a value came from and whether sources disagreed, not the
+    admin review-modal's internal upload_id (a student has no use for
+    that). Mirrors alumni_merge.FieldSource, keyed by the WIDGET field
+    name (see _FIELD_SOURCE_MAP), not the alumni_-prefixed one."""
+
+    filenames: list[str] = Field(default_factory=list)
+    conflicting: bool = False
+
+
+class ExtractedFieldsResponse(BaseModel):
+    """What Pass 2/3 actually found in the uploaded documents, before the
+    student reviews/corrects it on the widget's review screen. A field
+    left None means no document stated it -- the student fills it in
+    manually there rather than the submission being blocked on it."""
+
+    previous_major: str | None = None
+    previous_degree_level: str | None = None
+    cgpa: float | None = None
+    english_test: EnglishTestSchema | None = None  # IELTS-only, same
+    # limitation as the classification mapping below
+    work_experience_years: float | None = None
+    publications_count: int | None = None
+    visa_rejection_history: list[str] = Field(default_factory=list)
+    # approximate mapping -- alumni_english_requirement_waived means "the
+    # requirement was waived", not literally "prior education was in
+    # English"; related, not identical (see StudentProfilePayload's own
+    # previous_education_fully_english docstring). Surfaced as an editable,
+    # sourced checkbox on the review screen rather than trusted blindly.
+    previous_education_fully_english: bool | None = None
+    moi_accepted: bool | None = None
+
+
+# extracted_fields' key -> the alumni_-prefixed field DocumentProfile/
+# MergedProfile.field_sources actually uses; only the fields the review
+# screen shows source tags for need an entry here.
+_FIELD_SOURCE_MAP = {
+    "previous_major": "alumni_previous_major",
+    "previous_degree_level": "alumni_previous_degree_level",
+    "cgpa": "alumni_cgpa",
+    "english_test": "alumni_ielts_score",
+    "work_experience_years": "alumni_work_experience_years",
+    "publications_count": "alumni_publications_count",
+    "visa_rejection_history": "alumni_visa_rejection_history",
+    "previous_education_fully_english": "alumni_english_requirement_waived",
+    "moi_accepted": "alumni_moi_accepted",
+}
+
+
+def _build_field_sources(merged: MergedProfile | None) -> dict[str, FieldSourceInfo]:
+    if merged is None:
+        return {}
+    result: dict[str, FieldSourceInfo] = {}
+    for widget_field, alumni_field in _FIELD_SOURCE_MAP.items():
+        source = merged.field_sources.get(alumni_field)
+        if source is None or not source.sources:
+            continue
+        result[widget_field] = FieldSourceInfo(
+            filenames=[s.original_filename for s in source.sources],
+            conflicting=source.conflicting,
+        )
+    return result
+
+
 class SubmitDocumentsResponse(BaseModel):
     submission_id: str
-    classification: WidgetSubmissionResponse
+    classification: WidgetSubmissionResponse  # a DRAFT, computed from the raw
+    # extraction -- the widget's upload-flow UI never shows this directly;
+    # it re-runs classification from the review screen's finalized values
+    # via review_submission() instead
+    extracted_fields: ExtractedFieldsResponse
+    field_sources: dict[str, FieldSourceInfo] = Field(default_factory=dict)
     document_errors: dict[str, str] = Field(default_factory=dict)  # filename -> error, if any
 
 
@@ -132,6 +202,8 @@ class SubmissionDetail(BaseModel):
     work_experience_years: float | None
     publications_count: int | None
     visa_rejection_history: list[str]
+    previous_education_fully_english: bool | None
+    moi_accepted: bool | None
     cgpa_scale: float
     desired_degree_level: str | None
     desired_course: str | None
@@ -164,6 +236,40 @@ class SubmissionSummary(BaseModel):
     stale: bool
 
 
+class ReviewSubmissionRequest(BaseModel):
+    """The widget's document-upload review screen, finalized: the
+    document-derived fields the student may have corrected (previous_major,
+    previous_degree_level, cgpa, english_test, work_experience,
+    visa_rejection_history, previous_education_fully_english,
+    moi_accepted), the preference fields that were always meant to be
+    manual (budget_annual_gbp, preferred_countries, intake_preference),
+    and cgpa_scale/desired_degree_level -- which, like the preference
+    fields, can never come from a document (see SubmitDocumentsMetadata's
+    own docstring) and so are collected HERE instead of before upload, not
+    at submit_documents() time.
+
+    previous_education_fully_english/moi_accepted default to False when
+    omitted -- matching StudentProfilePayload's own defaults for the chat
+    flow -- but the review screen always sends an explicit value (checked
+    or not), pre-filled from Pass 2/3 extraction when a document stated
+    it."""
+
+    previous_major: str = Field(max_length=255)
+    previous_degree_level: str = Field(max_length=100)
+    cgpa: float
+    cgpa_scale: CgpaScale = 4.0
+    desired_degree_level: str = Field(max_length=100)
+    desired_course: str | None = Field(default=None, max_length=255)
+    english_test: EnglishTestSchema | None = None
+    previous_education_fully_english: bool = False
+    moi_accepted: bool = False
+    work_experience: WorkExperienceSchema | None = None
+    visa_rejection_history: list[str] = Field(default_factory=list)
+    budget_annual_gbp: float | None = Field(default=None, ge=0)
+    preferred_countries: list[str] = Field(default_factory=list)
+    intake_preference: str | None = Field(default=None, max_length=50)
+
+
 # ── storage (reuses pdf_sources.load_pdf_bytes for reads; writes are
 # independent of save_pdf since that validates PDF-only magic bytes,
 # too restrictive for docx/txt student uploads) ──
@@ -185,12 +291,14 @@ _INSERT_SUBMISSION = text("""
     INSERT INTO student_submissions (
         submission_id, previous_major, previous_degree_level, cgpa,
         english_test_type, english_test_score, work_experience_years, publications_count,
-        visa_rejection_history, cgpa_scale, desired_degree_level, desired_course,
+        visa_rejection_history, previous_education_fully_english, moi_accepted,
+        cgpa_scale, desired_degree_level, desired_course,
         budget_annual_gbp, preferred_countries, intake_preference
     ) VALUES (
         :submission_id, :previous_major, :previous_degree_level, :cgpa,
         :english_test_type, :english_test_score, :work_experience_years, :publications_count,
-        CAST(:visa_rejection_history AS TEXT[]), :cgpa_scale, :desired_degree_level,
+        CAST(:visa_rejection_history AS TEXT[]), :previous_education_fully_english,
+        :moi_accepted, :cgpa_scale, :desired_degree_level,
         :desired_course, :budget_annual_gbp, CAST(:preferred_countries AS TEXT[]),
         :intake_preference
     )
@@ -209,6 +317,33 @@ _INSERT_DOCUMENT = text("""
     VALUES
         (:document_id, :submission_id, :original_filename, :storage_path,
          :document_type, :extraction_error)
+    """)
+
+_SELECT_CONTACT_FOR_REVIEW = text("""
+    SELECT name, email, phone FROM student_submission_contacts
+    WHERE submission_id = :submission_id
+    """)
+
+_UPDATE_SUBMISSION_REVIEW = text("""
+    UPDATE student_submissions SET
+        previous_major = :previous_major,
+        previous_degree_level = :previous_degree_level,
+        cgpa = :cgpa,
+        english_test_type = :english_test_type,
+        english_test_score = :english_test_score,
+        work_experience_years = :work_experience_years,
+        publications_count = :publications_count,
+        visa_rejection_history = CAST(:visa_rejection_history AS TEXT[]),
+        previous_education_fully_english = :previous_education_fully_english,
+        moi_accepted = :moi_accepted,
+        cgpa_scale = :cgpa_scale,
+        desired_degree_level = :desired_degree_level,
+        desired_course = :desired_course,
+        budget_annual_gbp = :budget_annual_gbp,
+        preferred_countries = CAST(:preferred_countries AS TEXT[]),
+        intake_preference = :intake_preference
+    WHERE submission_id = :submission_id
+    RETURNING submission_id
     """)
 
 _SELECT_SUBMISSION = text("""
@@ -344,6 +479,34 @@ async def submit_documents(
 
     profile = merged.profile if merged is not None else ExtractedAlumniProfile()
 
+    # ── what Pass 2/3 actually found, independent of whether it's enough
+    # to classify -- the review screen shows this regardless ──
+    english_test = (
+        EnglishTestSchema(test_type="ielts", score=profile.alumni_ielts_score)
+        if profile.alumni_ielts_score is not None
+        else None
+    )
+    work_experience = (
+        WorkExperienceSchema(
+            years=profile.alumni_work_experience_years or 0,
+            publications_count=profile.alumni_publications_count or 0,
+        )
+        if (profile.alumni_work_experience_years or 0) > 0
+        else None
+    )
+    extracted_fields = ExtractedFieldsResponse(
+        previous_major=profile.alumni_previous_major,
+        previous_degree_level=profile.alumni_previous_degree_level,
+        cgpa=profile.alumni_cgpa,
+        english_test=english_test,
+        work_experience_years=profile.alumni_work_experience_years,
+        publications_count=profile.alumni_publications_count,
+        visa_rejection_history=profile.alumni_visa_rejection_history,
+        previous_education_fully_english=profile.alumni_english_requirement_waived,
+        moi_accepted=profile.alumni_moi_accepted,
+    )
+    field_sources = _build_field_sources(merged)
+
     core_problems: list[str] = []
     if not profile.alumni_previous_major:
         core_problems.append("previous_major could not be determined from your documents")
@@ -360,19 +523,6 @@ async def submit_documents(
         assert profile.alumni_previous_major is not None
         assert profile.alumni_previous_degree_level is not None
         assert profile.alumni_cgpa is not None
-        english_test = (
-            EnglishTestSchema(test_type="ielts", score=profile.alumni_ielts_score)
-            if profile.alumni_ielts_score is not None
-            else None
-        )
-        work_experience = (
-            WorkExperienceSchema(
-                years=profile.alumni_work_experience_years or 0,
-                publications_count=profile.alumni_publications_count or 0,
-            )
-            if (profile.alumni_work_experience_years or 0) > 0
-            else None
-        )
         student_payload = StudentProfilePayload(
             name=metadata.name,
             email=metadata.email,
@@ -413,6 +563,8 @@ async def submit_documents(
                 "work_experience_years": profile.alumni_work_experience_years,
                 "publications_count": profile.alumni_publications_count,
                 "visa_rejection_history": profile.alumni_visa_rejection_history,
+                "previous_education_fully_english": profile.alumni_english_requirement_waived,
+                "moi_accepted": profile.alumni_moi_accepted,
                 "cgpa_scale": metadata.cgpa_scale,
                 "desired_degree_level": metadata.desired_degree_level,
                 "desired_course": metadata.desired_course,
@@ -437,8 +589,79 @@ async def submit_documents(
     return SubmitDocumentsResponse(
         submission_id=submission_id,
         classification=classification,
+        extracted_fields=extracted_fields,
+        field_sources=field_sources,
         document_errors=document_errors,
     )
+
+
+async def review_submission(
+    engine: AsyncEngine, submission_id: str, review: ReviewSubmissionRequest
+) -> WidgetSubmissionResponse:
+    """The document-upload review screen's finalize step: the student's
+    corrected/completed values overwrite the row submit_documents()
+    persisted from the raw extraction, and classify_profile() re-runs on
+    them. Public, unauthenticated -- the same browser session continuing
+    its own just-created submission, not a CRM/admin action (contrast
+    with set_counsellor_verified below, which IS behind the shared-secret
+    gate)."""
+    async with engine.connect() as conn:
+        contact = (
+            await conn.execute(_SELECT_CONTACT_FOR_REVIEW, {"submission_id": submission_id})
+        ).first()
+    if contact is None:
+        raise SubmissionNotFoundError(submission_id)
+
+    classification = classify_profile(
+        StudentProfilePayload(
+            name=contact.name,
+            email=contact.email,
+            phone=contact.phone,
+            previous_major=review.previous_major,
+            previous_degree_level=review.previous_degree_level,
+            cgpa=review.cgpa,
+            cgpa_scale=review.cgpa_scale,
+            desired_degree_level=review.desired_degree_level,
+            desired_course=review.desired_course,
+            preferred_countries=review.preferred_countries,
+            budget_annual_gbp=review.budget_annual_gbp,
+            intake_preference=review.intake_preference,
+            english_test=review.english_test,
+            previous_education_fully_english=review.previous_education_fully_english,
+            moi_accepted=review.moi_accepted,
+            visa_rejection_history=review.visa_rejection_history,
+            work_experience=review.work_experience,
+        )
+    )
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            _UPDATE_SUBMISSION_REVIEW,
+            {
+                "submission_id": submission_id,
+                "previous_major": review.previous_major,
+                "previous_degree_level": review.previous_degree_level,
+                "cgpa": review.cgpa,
+                "english_test_type": review.english_test.test_type if review.english_test else None,
+                "english_test_score": review.english_test.score if review.english_test else None,
+                "work_experience_years": (
+                    review.work_experience.years if review.work_experience else None
+                ),
+                "publications_count": (
+                    review.work_experience.publications_count if review.work_experience else None
+                ),
+                "visa_rejection_history": review.visa_rejection_history,
+                "previous_education_fully_english": review.previous_education_fully_english,
+                "moi_accepted": review.moi_accepted,
+                "cgpa_scale": review.cgpa_scale,
+                "desired_degree_level": review.desired_degree_level,
+                "desired_course": review.desired_course,
+                "budget_annual_gbp": review.budget_annual_gbp,
+                "preferred_countries": review.preferred_countries,
+                "intake_preference": review.intake_preference,
+            },
+        )
+    return classification
 
 
 # ── CRM / admin reads ─────────────────────────────────────

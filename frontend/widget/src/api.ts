@@ -70,6 +70,79 @@ export const WidgetSubmissionResponseSchema = z.object({
 });
 export type WidgetSubmissionResponse = z.infer<typeof WidgetSubmissionResponseSchema>;
 
+// ── document-upload flow (Phase 1 backend: submit-documents + the
+// review-screen finalize step) ──────────────────────────────
+
+// What the widget sends when a student picks "Upload your documents" --
+// contact info + consent, plus the preference/manual fields that are
+// always just placeholders here (blank/default) since the review screen
+// is where a student actually fills them in; see student_submissions.py's
+// SubmitDocumentsMetadata docstring for why cgpa_scale/desired_degree_level
+// live here at all despite being manual-only fields.
+export type SubmitDocumentsMetadata = {
+  name: string;
+  email: string;
+  phone: string;
+  consent_to_contact: boolean;
+  cgpa_scale: CgpaScale;
+  desired_degree_level: string;
+  desired_course?: string | null;
+  budget_annual_gbp?: number | null;
+  preferred_countries: string[];
+  intake_preference?: string | null;
+};
+
+const FieldSourceInfoSchema = z.object({
+  filenames: z.array(z.string()),
+  conflicting: z.boolean(),
+});
+export type FieldSourceInfo = z.infer<typeof FieldSourceInfoSchema>;
+
+const ExtractedFieldsResponseSchema = z.object({
+  previous_major: z.string().nullable(),
+  previous_degree_level: z.string().nullable(),
+  cgpa: z.number().nullable(),
+  english_test: EnglishTestSchema.nullable(),
+  work_experience_years: z.number().nullable(),
+  publications_count: z.number().nullable(),
+  visa_rejection_history: z.array(z.string()),
+  // approximate mapping from the extraction's "requirement waived" fact
+  // onto this self-declaration concept -- see the backend's
+  // ExtractedFieldsResponse docstring. null means no document stated it.
+  previous_education_fully_english: z.boolean().nullable(),
+  moi_accepted: z.boolean().nullable(),
+});
+export type ExtractedFieldsResponse = z.infer<typeof ExtractedFieldsResponseSchema>;
+
+export const SubmitDocumentsResponseSchema = z.object({
+  submission_id: z.string(),
+  classification: WidgetSubmissionResponseSchema,
+  extracted_fields: ExtractedFieldsResponseSchema,
+  field_sources: z.record(z.string(), FieldSourceInfoSchema),
+  document_errors: z.record(z.string(), z.string()),
+});
+export type SubmitDocumentsResponse = z.infer<typeof SubmitDocumentsResponseSchema>;
+
+// The review screen's finalized values -- document-derived fields the
+// student may have corrected, plus every preference/manual field. No
+// name/email/phone (fixed at upload time, not editable here).
+export type ReviewSubmissionRequest = {
+  previous_major: string;
+  previous_degree_level: string;
+  cgpa: number;
+  cgpa_scale: CgpaScale;
+  desired_degree_level: string;
+  desired_course?: string | null;
+  english_test?: EnglishTest | null;
+  previous_education_fully_english: boolean;
+  moi_accepted: boolean;
+  work_experience?: WorkExperience | null;
+  visa_rejection_history: string[];
+  budget_annual_gbp?: number | null;
+  preferred_countries: string[];
+  intake_preference?: string | null;
+};
+
 // The embedding page sets this (data-api-url on the mount element) since the
 // widget ships as a CDN script with no build-time knowledge of where it'll
 // be deployed -- see main.tsx.
@@ -90,6 +163,41 @@ export async function submitProfile(
   const body = await response.text();
   if (!response.ok) {
     throw new Error(`submit-profile failed (${response.status}): ${body}`);
+  }
+  return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
+}
+
+export async function submitDocuments(
+  files: File[],
+  metadata: SubmitDocumentsMetadata,
+): Promise<SubmitDocumentsResponse> {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  form.append("metadata", JSON.stringify(metadata));
+
+  const response = await fetch(`${apiUrl}/widget/submit-documents`, {
+    method: "POST",
+    body: form,
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`submit-documents failed (${response.status}): ${body}`);
+  }
+  return SubmitDocumentsResponseSchema.parse(JSON.parse(body));
+}
+
+export async function reviewSubmission(
+  submissionId: string,
+  payload: ReviewSubmissionRequest,
+): Promise<WidgetSubmissionResponse> {
+  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/review`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`review failed (${response.status}): ${body}`);
   }
   return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
 }

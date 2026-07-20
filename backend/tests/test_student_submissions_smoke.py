@@ -17,15 +17,19 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.services.alumni_extraction import DocumentExtraction, ExtractedAlumniProfile
-from app.services.alumni_merge import MergedProfile
+from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
 from app.services.student_submissions import (
+    ReviewSubmissionRequest,
+    SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     get_submission,
     get_submission_document_bytes,
     list_submissions,
+    review_submission,
     set_counsellor_verified,
     submit_documents,
 )
+from app.services.widget import EnglishTestSchema, WorkExperienceSchema
 
 pytestmark = pytest.mark.smoke
 
@@ -38,6 +42,8 @@ _DOC_A = DocumentExtraction(
     alumni_work_experience_years=2,
     alumni_publications_count=1,
     alumni_visa_rejection_history=["Australia"],
+    alumni_moi_accepted=True,  # a document states this; alumni_english_requirement_waived
+    # is deliberately left unset (None) to also exercise the "nothing extracted" path
 )
 
 
@@ -49,8 +55,24 @@ async def _scenario() -> None:
         return _DOC_A
 
     async def fake_merge_documents(llm: object, documents: list[object]) -> MergedProfile:
+        source = FieldSource(
+            sources=[
+                DocumentRef(upload_id=d.upload_id, original_filename=d.original_filename)
+                for d in documents
+            ]
+        )
         return MergedProfile(
-            profile=ExtractedAlumniProfile(**_DOC_A.model_dump()), field_sources={}
+            profile=ExtractedAlumniProfile(**_DOC_A.model_dump()),
+            field_sources={
+                "alumni_previous_major": source,
+                "alumni_previous_degree_level": source,
+                "alumni_cgpa": source,
+                "alumni_ielts_score": source,
+                "alumni_work_experience_years": source,
+                "alumni_publications_count": source,
+                "alumni_visa_rejection_history": source,
+                "alumni_moi_accepted": source,
+            },
         )
 
     import app.services.student_submissions as module
@@ -78,6 +100,16 @@ async def _scenario() -> None:
 
         assert response.classification.status == "classified"
         assert response.document_errors == {}
+        assert response.extracted_fields.previous_major == "Computer Science"
+        assert response.extracted_fields.cgpa == 3.7
+        assert response.field_sources["previous_major"].filenames == ["transcript.txt"]
+        assert response.field_sources["previous_major"].conflicting is False
+        # the previously-dropped signal: extraction found a real MOI
+        # acceptance, and it's now surfaced (not just used-then-discarded)
+        assert response.extracted_fields.moi_accepted is True
+        assert response.extracted_fields.previous_education_fully_english is None
+        assert response.field_sources["moi_accepted"].filenames == ["transcript.txt"]
+        assert "previous_education_fully_english" not in response.field_sources  # nothing stated it
 
         # ── real Postgres round trip: joins, cascades, recommendations
         # table stays empty (Phase 2 not built) ──
@@ -87,6 +119,8 @@ async def _scenario() -> None:
         assert detail.english_test_type == "ielts"
         assert detail.english_test_score == 7.0
         assert detail.visa_rejection_history == ["Australia"]
+        assert detail.moi_accepted is True  # persisted from the raw extraction
+        assert detail.previous_education_fully_english is None
         assert detail.name == "Jane Doe"
         assert detail.consent_to_contact is True
         assert detail.counsellor_verified is False
@@ -101,6 +135,42 @@ async def _scenario() -> None:
         )
         assert data == b"some transcript text"
         assert filename == "transcript.txt"
+
+        # ── review screen finalize: student corrects the cgpa and fills
+        # in the preference fields that were always meant to be manual ──
+        review_result = await review_submission(
+            engine,
+            submission_id,
+            ReviewSubmissionRequest(
+                previous_major="Computer Science",
+                previous_degree_level="BSc",
+                cgpa=3.9,  # corrected from the raw-extracted 3.7
+                cgpa_scale=4.0,
+                desired_degree_level="masters",
+                english_test=EnglishTestSchema(test_type="ielts", score=7.0),
+                # student overrides the extracted signal on the review
+                # screen -- proves the FINAL edited value is what's used/
+                # persisted, not the raw extraction and not a hardcoded
+                # default
+                previous_education_fully_english=True,
+                moi_accepted=False,
+                work_experience=WorkExperienceSchema(years=2, publications_count=1),
+                visa_rejection_history=["Australia"],
+                budget_annual_gbp=20000,
+                preferred_countries=["United Kingdom"],
+                intake_preference="fall 2027",
+            ),
+        )
+        assert review_result.status == "classified"
+        assert "A" in review_result.assigned_categories  # now complete: test+budget+country all set
+
+        reviewed = await get_submission(engine, submission_id)
+        assert reviewed.cgpa == 3.9
+        assert reviewed.budget_annual_gbp == 20000
+        assert reviewed.preferred_countries == ["United Kingdom"]
+        assert reviewed.intake_preference == "fall 2027"
+        assert reviewed.previous_education_fully_english is True  # student's edited value
+        assert reviewed.moi_accepted is False  # overridden from the extracted True
 
         # ── verify + list, including the staleness computation ──
         await set_counsellor_verified(engine, submission_id, True)
@@ -162,6 +232,28 @@ def test_stale_flag_fires_for_an_old_unverified_submission() -> None:
                     text("DELETE FROM student_submissions WHERE submission_id = :id"),
                     {"id": submission_id},
                 )
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_review_submission_raises_not_found_for_unknown_id() -> None:
+    async def scenario() -> None:
+        settings = get_settings()
+        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        try:
+            with pytest.raises(SubmissionNotFoundError):
+                await review_submission(
+                    engine,
+                    "sub-does-not-exist",
+                    ReviewSubmissionRequest(
+                        previous_major="X",
+                        previous_degree_level="BSc",
+                        cgpa=3.0,
+                        desired_degree_level="masters",
+                    ),
+                )
+        finally:
             await engine.dispose()
 
     asyncio.run(scenario())

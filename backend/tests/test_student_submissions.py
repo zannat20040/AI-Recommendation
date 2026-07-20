@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.student_submissions import (
+    ExtractedFieldsResponse,
     NoDocumentsError,
+    ReviewSubmissionRequest,
     SubmissionDetail,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
@@ -136,6 +138,7 @@ def test_submit_documents_route_is_not_behind_the_secret_gate(
         return SubmitDocumentsResponse(
             submission_id="sub-x",
             classification=WidgetSubmissionResponse(status="classified", assigned_categories=["A"]),
+            extracted_fields=ExtractedFieldsResponse(),
         )
 
     monkeypatch.setattr("app.api.routes.widget.submit_documents_service", fake_submit_documents)
@@ -174,5 +177,55 @@ def test_submit_documents_route_maps_no_documents_error_to_422(
             "/widget/submit-documents",
             files=[("files", ("transcript.txt", b"some text", "text/plain"))],
             data={"metadata": _metadata().model_dump_json()},
+        )
+    assert response.status_code == 422
+
+
+# ── PATCH /widget/submissions/{id}/review: also public, no secret gate --
+# the review screen's finalize step ──────────────────────────
+
+
+def _review_payload(**overrides: object) -> dict[str, object]:
+    return {
+        "previous_major": "Computer Science",
+        "previous_degree_level": "BSc",
+        "cgpa": 3.7,
+        "cgpa_scale": 4.0,
+        "desired_degree_level": "masters",
+        **overrides,
+    }
+
+
+def test_review_route_is_not_behind_the_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_review_submission(
+        engine: object, submission_id: str, review: ReviewSubmissionRequest
+    ) -> WidgetSubmissionResponse:
+        return WidgetSubmissionResponse(status="classified", assigned_categories=["A"])
+
+    monkeypatch.setattr("app.api.routes.widget.review_submission_service", fake_review_submission)
+    with TestClient(app) as client:
+        # deliberately NOT configuring/sending a shared secret -- must still work
+        response = client.patch("/widget/submissions/sub-x/review", json=_review_payload())
+    assert response.status_code == 200
+    assert response.json()["status"] == "classified"
+
+
+def test_review_route_maps_submission_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_review_submission(
+        engine: object, submission_id: str, review: ReviewSubmissionRequest
+    ) -> WidgetSubmissionResponse:
+        raise SubmissionNotFoundError(submission_id)
+
+    monkeypatch.setattr("app.api.routes.widget.review_submission_service", fake_review_submission)
+    with TestClient(app) as client:
+        response = client.patch("/widget/submissions/sub-x/review", json=_review_payload())
+    assert response.status_code == 404
+
+
+def test_review_route_rejects_invalid_body() -> None:
+    with TestClient(app) as client:
+        response = client.patch(
+            "/widget/submissions/sub-x/review",
+            json=_review_payload(cgpa_scale=20.0),
         )
     assert response.status_code == 422

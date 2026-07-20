@@ -3,9 +3,12 @@ from pydantic import ValidationError
 
 from app.services.student_submissions import (
     NoDocumentsError,
+    ReviewSubmissionRequest,
+    SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
 )
+from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service
 from app.services.widget import StudentProfilePayload, WidgetSubmissionResponse, classify_profile
 
@@ -56,3 +59,22 @@ async def submit_documents(
         )
     except NoDocumentsError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.patch("/submissions/{submission_id}/review", response_model=WidgetSubmissionResponse)
+async def review_submission(
+    request: Request, submission_id: str, payload: ReviewSubmissionRequest
+) -> WidgetSubmissionResponse:
+    """Finalizes the document-upload review screen: the student's
+    corrected/completed values overwrite submit_documents()'s raw
+    extraction and get reclassified. Public, unauthenticated -- same
+    trust boundary as submit-documents itself (the same browser session
+    continuing its own just-created submission). NOT the same route as
+    /submissions/{id}/verify in student_submissions.py, which IS behind
+    the CRM/admin shared-secret gate."""
+    try:
+        return await review_submission_service(
+            request.app.state.clients.engine, submission_id, payload
+        )
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

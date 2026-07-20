@@ -289,10 +289,16 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
 // rejecting decimals (e.g. 3.97, 5.6) with a native "nearest valid values"
 // error. cgpa needs real decimal precision; english_test_score needs IELTS's
 // well-known 0.5 banding specifically -- everything else is left maximally
-// permissive rather than guessing at a domain-specific increment.
+// permissive rather than guessing at a domain-specific increment. Exported
+// so the document-upload review screen's inputs (UploadFlow.tsx) can reuse
+// the exact same increments instead of re-deciding them.
+export const CGPA_STEP = 0.01;
+export const IELTS_SCORE_STEP = 0.5;
+
 export function getNumberStepAttr(id: StepId, answers: Answers): number | "any" {
-  if (id === "cgpa") return 0.01;
-  if (id === "english_test_score" && answers.english_test?.test_type === "ielts") return 0.5;
+  if (id === "cgpa") return CGPA_STEP;
+  if (id === "english_test_score" && answers.english_test?.test_type === "ielts")
+    return IELTS_SCORE_STEP;
   return "any";
 }
 

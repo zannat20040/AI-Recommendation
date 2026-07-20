@@ -330,6 +330,14 @@ CREATE TABLE student_submissions (
     work_experience_years             FLOAT,
     publications_count                 INT,
     visa_rejection_history               TEXT[],
+    previous_education_fully_english      BOOLEAN,  -- approximate mapping from
+                                                    -- alumni_english_requirement_waived (an
+                                                    -- extraction fact, "the requirement was
+                                                    -- waived") onto this self-declaration
+                                                    -- concept ("prior education was in
+                                                    -- English") -- related, not identical;
+                                                    -- reviewable/editable, not blindly trusted
+    moi_accepted                            BOOLEAN,  -- from alumni_moi_accepted
 
     -- manually filled by the student — can never come from a document
     cgpa_scale                           FLOAT DEFAULT 4.0,  -- Phase 1 addition: Pass 2/3
