@@ -251,7 +251,13 @@ export function ChatFlow() {
               <input
                 autofocus
                 value={tagDraft}
-                onInput={(e) => setTagDraft((e.target as HTMLInputElement).value)}
+                onInput={(e) => {
+                  setTagDraft((e.target as HTMLInputElement).value);
+                  // clear a stale error the moment this changes -- otherwise a
+                  // corrected value (e.g. "uk" after "xyzzy") keeps showing the
+                  // error from the PRIOR value until the next Send re-validates it
+                  setInputError(null);
+                }}
                 placeholder="e.g. United Kingdom, Canada"
               />
               <button type="submit">Send</button>

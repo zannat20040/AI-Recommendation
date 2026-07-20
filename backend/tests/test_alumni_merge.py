@@ -128,6 +128,10 @@ def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
 
 
 def test_bundle_conflicting_flag_applies_to_every_bundle_field_identically() -> None:
+    # conflicting is computed from the documents' own raw values (see
+    # test_conflicting_flag_is_computed_from_raw_values_not_the_ai below),
+    # so the two same-tier certificates must genuinely disagree here -- the
+    # AI's own conflicting=True is set for realism but is not what drives it.
     llm = _FakeMergeLLM(
         _ai_result(
             bundle=_BundleResult(
@@ -140,8 +144,20 @@ def test_bundle_conflicting_flag_applies_to_every_bundle_field_identically() -> 
         )
     )
     docs = [
-        _doc("upl-1", "certificate-a.pdf", document_type="certificate"),
-        _doc("upl-2", "certificate-b.pdf", document_type="certificate"),
+        _doc(
+            "upl-1",
+            "certificate-a.pdf",
+            document_type="certificate",
+            alumni_previous_major="Computer Science",
+            alumni_cgpa=3.7,
+        ),
+        _doc(
+            "upl-2",
+            "certificate-b.pdf",
+            document_type="certificate",
+            alumni_previous_major="Electrical Engineering",
+            alumni_cgpa=3.2,
+        ),
     ]
 
     result = asyncio.run(merge_documents(llm, docs))
@@ -155,6 +171,82 @@ def test_bundle_conflicting_flag_applies_to_every_bundle_field_identically() -> 
         source = result.field_sources[field]
         assert source.conflicting is True
         assert {ref.upload_id for ref in source.sources} == {"upl-1", "upl-2"}
+
+
+# ── conflicting is computed from raw values, never trusted from the AI ──
+
+
+def test_conflicting_flag_is_computed_from_raw_values_not_the_ai() -> None:
+    """Regression test: duplicate uploads of the same file (or any two
+    documents that genuinely state the SAME value) must never be flagged
+    as conflicting, even when the AI's own self-reported conflicting flag
+    is (wrongly) True. Comparing simple value equality doesn't need a
+    model call, and a cheap/free-tier model has been observed getting
+    this wrong -- reporting conflicting=true merely because 2+ documents
+    state a field, regardless of whether the values actually agree."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
+                alumni_previous_major="Computer Science",
+                alumni_previous_degree_level="Bachelors",
+                alumni_cgpa=3.7,
+                source_upload_ids=["upl-1", "upl-2"],
+                conflicting=True,  # the AI (wrongly) claims a conflict
+            ),
+            alumni_work_experience_years=_SourcedInt(
+                value=2, source_upload_ids=["upl-1", "upl-2"], conflicting=True
+            ),
+        )
+    )
+    docs = [
+        _doc(
+            "upl-1",
+            "transcript.pdf",
+            document_type="transcript",
+            alumni_previous_major="Computer Science",
+            alumni_cgpa=3.7,
+            alumni_work_experience_years=2,
+        ),
+        _doc(
+            "upl-2",
+            "transcript-duplicate.pdf",  # a duplicate upload of the same document
+            document_type="transcript",
+            alumni_previous_major="Computer Science",
+            alumni_cgpa=3.7,
+            alumni_work_experience_years=2,
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_previous_major"].conflicting is False
+    assert result.field_sources["alumni_cgpa"].conflicting is False
+    assert result.field_sources["alumni_work_experience_years"].conflicting is False
+
+
+def test_bundle_conflicting_only_compares_the_authoritative_tier() -> None:
+    """A supplementary document (e.g. a CV) stating a different major than
+    the authoritative transcript is not a conflict -- only documents at
+    the SAME authority tier can genuinely disagree."""
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc(
+            "upl-1",
+            "transcript.pdf",
+            document_type="transcript",
+            alumni_previous_major="Computer Science",
+        ),
+        _doc(
+            "upl-2",
+            "cv.pdf",
+            document_type="cv",
+            alumni_previous_major="Something Else Entirely",
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_previous_major"].conflicting is False
 
 
 def test_bundle_with_no_document_stating_anything_is_empty_not_an_error() -> None:
@@ -196,6 +288,10 @@ def test_independent_scalar_gets_its_own_value_and_source() -> None:
 
 
 def test_independent_scalar_conflicting_flag_is_independent_of_the_bundle() -> None:
+    # conflicting is computed from raw values (see _bundle_conflicting/
+    # _scalar_conflicting), so the two docs must genuinely disagree on
+    # work_experience_years for that assertion to hold; the bundle field
+    # (cgpa) is only stated once, so it's never conflicting regardless.
     llm = _FakeMergeLLM(
         _ai_result(
             bundle=_BundleResult(alumni_cgpa=3.7, source_upload_ids=["upl-1"], conflicting=False),
@@ -205,8 +301,8 @@ def test_independent_scalar_conflicting_flag_is_independent_of_the_bundle() -> N
         )
     )
     docs = [
-        _doc("upl-1", "cv.pdf", document_type="cv"),
-        _doc("upl-2", "sop.pdf", document_type="sop"),
+        _doc("upl-1", "cv.pdf", document_type="cv", alumni_work_experience_years=2),
+        _doc("upl-2", "sop.pdf", document_type="sop", alumni_work_experience_years=5),
     ]
 
     result = asyncio.run(merge_documents(llm, docs))

@@ -102,6 +102,15 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
   function set<K extends keyof ReviewForm>(key: K, value: ReviewForm[K]) {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
+    // clear a stale error the moment this field changes -- otherwise a
+    // corrected value (e.g. "uk" after "xyzzy") keeps showing the error
+    // from the PRIOR value until the next Submit attempt re-validates it
+    setFormErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   }
 
   function handleFilesChosen(event: Event) {

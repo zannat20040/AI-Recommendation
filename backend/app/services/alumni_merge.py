@@ -231,6 +231,43 @@ def _merge_user_prompt(documents: list[DocumentProfile]) -> str:
     return f"Documents for this student:\n{json.dumps(payload, indent=2)}"
 
 
+_BUNDLE_AUTHORITATIVE_TYPES = frozenset({"certificate", "transcript"})
+
+
+def _has_genuine_conflict(values: list[Any]) -> bool:
+    """True only when 2+ of these (possibly-None) values are actually
+    present and not all equal. A field only one document stated, or where
+    every document that stated it agrees, is never a conflict -- in
+    particular, two documents (even duplicate uploads of the same file)
+    that state the SAME value are never conflicting."""
+    non_null = [v for v in values if v is not None]
+    return len(set(non_null)) > 1
+
+
+def _bundle_conflicting(documents: list[DocumentProfile]) -> bool:
+    """Computed here in plain code from each document's OWN Pass-2 values
+    -- never trusted from the AI's self-reported bundle.conflicting,
+    since comparing simple equality doesn't need a model call, and the
+    free-tier model this project uses has been observed setting
+    conflicting=true merely because 2+ documents state a field, even when
+    their actual values agree (e.g. duplicate uploads of the same file).
+    Only compares within the SAME authority tier per MERGE_SYSTEM_PROMPT:
+    if any certificate/transcript exists, only those are compared: a
+    supplementary document's differing value is never a "conflict"."""
+    tier = [d for d in documents if d.profile.document_type in _BUNDLE_AUTHORITATIVE_TYPES]
+    tier = tier or documents
+    return any(
+        _has_genuine_conflict([getattr(d.profile, field) for d in tier]) for field in _BUNDLE_FIELDS
+    )
+
+
+def _scalar_conflicting(field: str, documents: list[DocumentProfile]) -> bool:
+    """Same reasoning as _bundle_conflicting -- these fields have no
+    authority tiers (every document type is trusted equally), so this
+    compares raw values across ALL documents."""
+    return _has_genuine_conflict([getattr(d.profile, field) for d in documents])
+
+
 def _refs_for(upload_ids: list[str], by_upload_id: dict[str, DocumentProfile]) -> list[DocumentRef]:
     """Drop any upload_id the AI referenced that isn't actually in this
     batch's document set -- a hallucinated reference is a model mistake,
@@ -278,14 +315,14 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
 
     bundle_source = FieldSource(
         sources=_refs_for(bundle.source_upload_ids, by_upload_id),
-        conflicting=bundle.conflicting,
+        conflicting=_bundle_conflicting(documents),
     )
     field_sources: dict[str, FieldSource] = {field: bundle_source for field in _BUNDLE_FIELDS}
     for field in _INDEPENDENT_SCALAR_FIELDS:
         sourced = getattr(ai_result, field)
         field_sources[field] = FieldSource(
             sources=_refs_for(sourced.source_upload_ids, by_upload_id),
-            conflicting=sourced.conflicting,
+            conflicting=_scalar_conflicting(field, documents),
         )
 
     for field in _LIST_UNION_FIELDS:
