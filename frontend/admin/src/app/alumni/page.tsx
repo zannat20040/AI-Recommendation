@@ -394,6 +394,7 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_previous_major: null,
   alumni_previous_degree_level: null,
   alumni_cgpa: null,
+  alumni_grade_descriptor: null,
   alumni_previous_degree_completion_year: null,
   alumni_ielts_score: null,
   alumni_moi_accepted: false,
@@ -583,6 +584,13 @@ function ReviewModal({
                 step="0.01"
                 onChange={(v) => set("alumni_cgpa", v)}
                 source={batch.field_sources.alumni_cgpa}
+              />
+              <LabeledInput
+                label="Grade descriptor"
+                value={profile.alumni_grade_descriptor ?? ""}
+                onChange={(v) => set("alumni_grade_descriptor", v || null)}
+                placeholder="e.g. First Class Honours, Distinction"
+                source={batch.field_sources.alumni_grade_descriptor}
               />
               <LabeledNumber
                 label="Previous degree completion year"

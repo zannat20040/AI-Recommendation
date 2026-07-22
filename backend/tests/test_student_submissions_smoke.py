@@ -237,6 +237,107 @@ def test_stale_flag_fires_for_an_old_unverified_submission() -> None:
     asyncio.run(scenario())
 
 
+_DOC_QUALITATIVE_ONLY = DocumentExtraction(
+    document_type="certificate",
+    alumni_previous_major="Electrical Engineering",
+    alumni_previous_degree_level="BSc (Honours)",
+    alumni_cgpa=None,  # no numeric grade at all
+    alumni_grade_descriptor="First Class Honours",
+)
+
+
+def test_submit_documents_with_qualitative_grade_only() -> None:
+    """A document stating ONLY a qualitative grade (no numeric CGPA) must
+    not be blocked as incomplete -- grade_descriptor satisfies the grade
+    requirement on its own, end to end through real Postgres."""
+
+    async def scenario() -> None:
+        settings = get_settings()
+        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+
+        async def fake_extract_profile(llm: object, redacted_text: str) -> DocumentExtraction:
+            return _DOC_QUALITATIVE_ONLY
+
+        async def fake_merge_documents(llm: object, documents: list[object]) -> MergedProfile:
+            source = FieldSource(
+                sources=[
+                    DocumentRef(upload_id=d.upload_id, original_filename=d.original_filename)
+                    for d in documents
+                ]
+            )
+            return MergedProfile(
+                profile=ExtractedAlumniProfile(**_DOC_QUALITATIVE_ONLY.model_dump()),
+                field_sources={
+                    "alumni_previous_major": source,
+                    "alumni_previous_degree_level": source,
+                    "alumni_grade_descriptor": source,
+                },
+            )
+
+        import app.services.student_submissions as module
+
+        original_extract = module.extract_profile
+        original_merge = module.merge_documents
+        module.extract_profile = fake_extract_profile
+        module.merge_documents = fake_merge_documents
+
+        submission_id: str | None = None
+        try:
+            metadata = SubmitDocumentsMetadata(
+                name="Jane Doe",
+                email="jane@example.com",
+                phone="+1 234 567 8900",
+                desired_degree_level="masters",
+            )
+            response = await submit_documents(
+                engine, settings, [("certificate.txt", b"some certificate text")], metadata
+            )
+            submission_id = response.submission_id
+
+            assert response.classification.status == "classified"  # NOT blocked
+            assert response.extracted_fields.cgpa is None
+            assert response.extracted_fields.grade_descriptor == "First Class Honours"
+            assert response.field_sources["grade_descriptor"].filenames == ["certificate.txt"]
+
+            detail = await get_submission(engine, submission_id)
+            assert detail.cgpa is None
+            assert detail.grade_descriptor == "First Class Honours"
+
+            # review screen: student edits the grade descriptor, still no
+            # numeric cgpa -- must still classify successfully
+            review_result = await review_submission(
+                engine,
+                submission_id,
+                ReviewSubmissionRequest(
+                    previous_major="Electrical Engineering",
+                    previous_degree_level="BSc (Honours)",
+                    cgpa=None,
+                    grade_descriptor="First Class",
+                    desired_degree_level="masters",
+                ),
+            )
+            assert review_result.status == "classified"
+
+            reviewed = await get_submission(engine, submission_id)
+            assert reviewed.cgpa is None
+            assert reviewed.grade_descriptor == "First Class"
+        finally:
+            module.extract_profile = original_extract
+            module.merge_documents = original_merge
+            if submission_id is not None:
+                async with engine.begin() as conn:
+                    await conn.execute(
+                        text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                        {"id": submission_id},
+                    )
+                storage_dir = Path(settings.pdf_storage_dir) / "student-submissions"
+                for child in storage_dir.glob("doc-*"):
+                    child.unlink(missing_ok=True)
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_review_submission_raises_not_found_for_unknown_id() -> None:
     async def scenario() -> None:
         settings = get_settings()

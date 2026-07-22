@@ -20,10 +20,13 @@ entirely to review-submission time (ConfirmedProfile's required fields);
 this pass is purely "give the reviewer the best starting point."
 
 The degree-fact bundle (alumni_previous_major, alumni_previous_degree_level,
-alumni_cgpa, alumni_previous_degree_completion_year) is resolved TOGETHER,
-from one winning document (or a single tied set of agreeing documents) — the
-AI is explicitly instructed never to mix e.g. major from one certificate with
-CGPA from a different one, even if both are certificates.
+alumni_cgpa, alumni_grade_descriptor, alumni_previous_degree_completion_year)
+is resolved TOGETHER, from one winning document (or a single tied set of
+agreeing documents) — the AI is explicitly instructed never to mix e.g. major
+from one certificate with CGPA from a different one, even if both are
+certificates. alumni_grade_descriptor is a QUALITATIVE grade/class (e.g.
+"First Class Honours", "Distinction") captured alongside — not instead of —
+alumni_cgpa: a document can state either, both, or neither.
 
 Callers (app/services/alumni.py) run this ONCE per batch, right after every
 document in a bulk_upload/add_documents call finishes Pass-2 extraction, and
@@ -48,6 +51,7 @@ _BUNDLE_FIELDS = (
     "alumni_previous_major",
     "alumni_previous_degree_level",
     "alumni_cgpa",
+    "alumni_grade_descriptor",
     "alumni_previous_degree_completion_year",
 )
 _INDEPENDENT_SCALAR_FIELDS = (
@@ -96,15 +100,16 @@ class _BundleResult(BaseModel):
     alumni_previous_major: str | None = None
     alumni_previous_degree_level: str | None = None
     alumni_cgpa: float | None = None
+    alumni_grade_descriptor: str | None = None
     alumni_previous_degree_completion_year: int | None = None
     source_upload_ids: list[str] = Field(
         default_factory=list,
-        description="upload_id(s) this quartet was taken from; empty if no document stated it",
+        description="upload_id(s) this bundle was taken from; empty if no document stated it",
     )
     conflicting: bool = Field(
         default=False,
         description="true only when documents at the SAME authority tier state genuinely "
-        "different values for major/degree_level/cgpa/completion_year",
+        "different values for major/degree_level/cgpa/grade_descriptor/completion_year",
     )
 
 
@@ -156,8 +161,9 @@ recommendation_letter, or other.
 Authority rules:
 - certificate and transcript documents are AUTHORITATIVE for the degree-fact
   bundle: alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
-  and alumni_previous_degree_completion_year. Prefer their stated values over
-  any sop/cv/recommendation_letter/other document for these four fields.
+  alumni_grade_descriptor, and alumni_previous_degree_completion_year. Prefer
+  their stated values over any sop/cv/recommendation_letter/other document
+  for these five fields.
 - sop, cv, and recommendation_letter documents are SUPPLEMENTARY: trust them
   fully for fields no certificate/transcript covers (IELTS, MOI acceptance,
   English-requirement waiver, nationality, current residence country, work
@@ -301,6 +307,7 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
         "alumni_previous_major": bundle.alumni_previous_major,
         "alumni_previous_degree_level": bundle.alumni_previous_degree_level,
         "alumni_cgpa": bundle.alumni_cgpa,
+        "alumni_grade_descriptor": bundle.alumni_grade_descriptor,
         "alumni_previous_degree_completion_year": bundle.alumni_previous_degree_completion_year,
         "alumni_ielts_score": ai_result.alumni_ielts_score.value,
         "alumni_moi_accepted": ai_result.alumni_moi_accepted.value,

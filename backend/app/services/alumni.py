@@ -332,6 +332,7 @@ _INSERT_ALUMNI = text("""
     INSERT INTO alumni_profiles (
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
         alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
+        alumni_grade_descriptor,
         alumni_previous_degree_completion_year, alumni_ielts_score, alumni_moi_accepted,
         alumni_english_requirement_waived, alumni_nationality, alumni_current_residence_country,
         alumni_work_experience_years, alumni_publications_count,
@@ -341,6 +342,7 @@ _INSERT_ALUMNI = text("""
     ) VALUES (
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
         :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
+        :alumni_grade_descriptor,
         :alumni_previous_degree_completion_year, :alumni_ielts_score, :alumni_moi_accepted,
         :alumni_english_requirement_waived, :alumni_nationality, :alumni_current_residence_country,
         :alumni_work_experience_years, :alumni_publications_count,
@@ -360,6 +362,7 @@ _UPDATE_ALUMNI = text("""
         alumni_previous_major = :alumni_previous_major,
         alumni_previous_degree_level = :alumni_previous_degree_level,
         alumni_cgpa = :alumni_cgpa,
+        alumni_grade_descriptor = :alumni_grade_descriptor,
         alumni_previous_degree_completion_year = :alumni_previous_degree_completion_year,
         alumni_ielts_score = :alumni_ielts_score,
         alumni_moi_accepted = :alumni_moi_accepted,
@@ -433,6 +436,7 @@ _EMPTY_FIELD_SOURCES: dict[str, FieldSource] = {
         "alumni_previous_major",
         "alumni_previous_degree_level",
         "alumni_cgpa",
+        "alumni_grade_descriptor",
         "alumni_previous_degree_completion_year",
         "alumni_ielts_score",
         "alumni_moi_accepted",

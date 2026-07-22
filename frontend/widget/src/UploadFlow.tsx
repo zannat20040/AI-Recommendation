@@ -41,6 +41,7 @@ type ReviewForm = {
   previous_degree_level: string;
   cgpa_scale: CgpaScale;
   cgpa: string;
+  grade_descriptor: string;
   desired_degree_level: string;
   desired_course: string;
   has_english_test: boolean;
@@ -62,6 +63,7 @@ function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
     previous_degree_level: extracted.previous_degree_level ?? "",
     cgpa_scale: 4,
     cgpa: extracted.cgpa != null ? String(extracted.cgpa) : "",
+    grade_descriptor: extracted.grade_descriptor ?? "",
     desired_degree_level: "",
     desired_course: "",
     has_english_test: extracted.english_test != null,
@@ -192,11 +194,24 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
     // "2026" is legitimate) -- matching steps.ts's skipLetterCheck; no
     // check needed here at all.
 
-    const cgpaNum = Number(form.cgpa);
-    if (form.cgpa.trim() === "" || Number.isNaN(cgpaNum)) {
-      errors.cgpa = "Please enter a number.";
-    } else if (cgpaNum < 0 || cgpaNum > form.cgpa_scale) {
-      errors.cgpa = `Must be between 0 and ${form.cgpa_scale}.`;
+    // cgpa is optional: a qualitative-only grading system (UK Honours
+    // classes, Masters Distinction/Merit/Pass) has no numeric CGPA at all --
+    // grade_descriptor below satisfies the requirement just as well. Both
+    // can also be filled in together.
+    let cgpaNum: number | null = null;
+    if (form.cgpa.trim() !== "") {
+      cgpaNum = Number(form.cgpa);
+      if (Number.isNaN(cgpaNum)) {
+        errors.cgpa = "Please enter a number.";
+      } else if (cgpaNum < 0 || cgpaNum > form.cgpa_scale) {
+        errors.cgpa = `Must be between 0 and ${form.cgpa_scale}.`;
+      }
+    }
+    if (form.cgpa.trim() === "" && !form.grade_descriptor.trim()) {
+      errors.cgpa = "Enter a CGPA/GPA, or a grade descriptor below, or both.";
+    }
+    if (form.grade_descriptor.trim() && !/\p{L}/u.test(form.grade_descriptor)) {
+      errors.grade_descriptor = "Must include a letter, or leave it blank.";
     }
 
     let englishScoreNum: number | null = null;
@@ -260,6 +275,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       previous_major: form.previous_major.trim(),
       previous_degree_level: form.previous_degree_level.trim(),
       cgpa: cgpaNum,
+      grade_descriptor: form.grade_descriptor.trim() || null,
       cgpa_scale: form.cgpa_scale,
       desired_degree_level: form.desired_degree_level.trim(),
       desired_course: form.desired_course.trim() || null,
@@ -429,7 +445,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             </label>
 
             <label>
-              CGPA/GPA <SourceTag source={fieldSources.cgpa} />
+              CGPA/GPA (optional if you have a grade descriptor instead){" "}
+              <SourceTag source={fieldSources.cgpa} />
               <input
                 type="number"
                 step={CGPA_STEP}
@@ -437,6 +454,20 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                 onInput={(e) => set("cgpa", (e.target as HTMLInputElement).value)}
               />
               {formErrors.cgpa && <p class="sgw-input-error">{formErrors.cgpa}</p>}
+            </label>
+
+            <label>
+              Grade descriptor (optional if you have a CGPA/GPA instead){" "}
+              <SourceTag source={fieldSources.grade_descriptor} />
+              <input
+                maxLength={255}
+                value={form.grade_descriptor}
+                onInput={(e) => set("grade_descriptor", (e.target as HTMLInputElement).value)}
+                placeholder="e.g. First Class Honours, Distinction"
+              />
+              {formErrors.grade_descriptor && (
+                <p class="sgw-input-error">{formErrors.grade_descriptor}</p>
+              )}
             </label>
 
             <label>

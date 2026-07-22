@@ -258,19 +258,26 @@ CREATE TABLE alumni_profiles (
                                                     -- "Postgraduate Certificate", "MSc") — not a
                                                     -- fixed vocabulary. Part of the degree-fact
                                                     -- "bundle" (with alumni_previous_major,
-                                                    -- alumni_cgpa, alumni_previous_degree_
-                                                    -- completion_year below) the pass-3 AI merge
+                                                    -- alumni_cgpa, alumni_grade_descriptor,
+                                                    -- alumni_previous_degree_completion_year
+                                                    -- below) the pass-3 AI merge
                                                     -- (app/services/alumni_merge.py) always
                                                     -- resolves TOGETHER from one winning document
                                                     -- — never mixed across documents.
                                                     -- NOT the OUTCOME degree_level column above
     alumni_cgpa                   FLOAT DEFAULT NULL,  -- nullable, same reason as
                                                     -- alumni_previous_major above
+    alumni_grade_descriptor       VARCHAR(255) DEFAULT NULL,  -- QUALITATIVE grade/class for the
+                                                    -- SAME degree alumni_cgpa describes (e.g.
+                                                    -- "First Class Honours", "Distinction") —
+                                                    -- captured independently of alumni_cgpa, not
+                                                    -- instead of it: a document can state either,
+                                                    -- both, or neither. Part of the same bundle.
     alumni_previous_degree_completion_year INT DEFAULT NULL,  -- YEAR only (never a fabricated
                                                     -- month/day) the SAME previous degree
-                                                    -- major/level/cgpa describe was completed, if
-                                                    -- stated — part of the same bundle as those
-                                                    -- three fields, see above
+                                                    -- major/level/cgpa/grade_descriptor describe
+                                                    -- was completed, if stated — part of the same
+                                                    -- bundle as those fields, see above
     alumni_ielts_score            FLOAT DEFAULT NULL,
     alumni_moi_accepted           BOOLEAN DEFAULT FALSE,  -- a specific Medium-of-Instruction
                                                     -- LETTER was submitted and accepted
@@ -323,6 +330,12 @@ CREATE TABLE student_submissions (
     previous_major                 VARCHAR(255),
     previous_degree_level          VARCHAR(100),
     cgpa                            FLOAT,
+    grade_descriptor                VARCHAR(255),  -- QUALITATIVE grade for the SAME
+                                                    -- degree cgpa describes (e.g. "First Class
+                                                    -- Honours", "Distinction") -- independent of
+                                                    -- cgpa, not a fallback used only when it's
+                                                    -- absent. check_minimum_threshold() requires
+                                                    -- cgpa OR grade_descriptor, never both.
     english_test_type               VARCHAR(20),  -- Phase 1 is always 'ielts' or NULL --
                                                     -- alumni extraction only ever asks for
                                                     -- alumni_ielts_score, no PTE/TOEFL distinction

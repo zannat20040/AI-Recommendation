@@ -73,6 +73,48 @@ def test_threshold_accumulates_multiple_problems_at_once() -> None:
     assert len(result.problems) == 2
 
 
+# ── cgpa/grade_descriptor: either satisfies the grade requirement ──
+
+
+def test_threshold_fails_when_both_cgpa_and_grade_descriptor_are_absent() -> None:
+    result = check_minimum_threshold(_profile(cgpa=None))
+    assert result.passed is False
+    assert "either a CGPA/GPA or a grade descriptor is required" in result.problems
+
+
+def test_threshold_passes_with_only_grade_descriptor() -> None:
+    result = check_minimum_threshold(_profile(cgpa=None, grade_descriptor="First Class Honours"))
+    assert result.passed is True
+
+
+def test_threshold_passes_with_both_cgpa_and_grade_descriptor() -> None:
+    result = check_minimum_threshold(_profile(grade_descriptor="First Class"))
+    assert result.passed is True
+
+
+def test_threshold_still_range_checks_cgpa_when_grade_descriptor_is_also_given() -> None:
+    # grade_descriptor being present doesn't exempt a provided cgpa from
+    # its own range check -- the two are independent, not either-or once
+    # cgpa is actually given a value
+    result = check_minimum_threshold(
+        _profile(cgpa=9.0, cgpa_scale=4.0, grade_descriptor="First Class")
+    )
+    assert result.passed is False
+    assert "cgpa 9.0 is out of range for a 4.0 scale" in result.problems
+
+
+def test_threshold_fails_on_blank_grade_descriptor() -> None:
+    result = check_minimum_threshold(_profile(cgpa=None, grade_descriptor="   "))
+    assert result.passed is False
+    assert "grade_descriptor is blank" in result.problems
+
+
+def test_threshold_fails_on_grade_descriptor_with_no_letters() -> None:
+    result = check_minimum_threshold(_profile(cgpa=None, grade_descriptor="12345"))
+    assert result.passed is False
+    assert "grade_descriptor must contain at least one letter" in result.problems
+
+
 # ── free-text content rule: must contain a letter (except intake_preference) ──
 
 
@@ -514,11 +556,39 @@ def test_submit_profile_route_returns_incomplete_for_a_blank_core_field() -> Non
 
 
 def test_submit_profile_route_rejects_a_missing_required_field_with_422() -> None:
-    incomplete_payload = {k: v for k, v in _CORE_FIELDS.items() if k != "cgpa"}
+    # cgpa is NOT used here -- it's optional now (satisfied by
+    # grade_descriptor instead), so its absence is a 200/"incomplete", not
+    # a schema-validation 422. previous_major has no such substitute.
+    incomplete_payload = {k: v for k, v in _CORE_FIELDS.items() if k != "previous_major"}
     with TestClient(app) as client:
         response = client.post("/widget/submit-profile", json=incomplete_payload)
 
     assert response.status_code == 422
+
+
+def test_submit_profile_route_returns_incomplete_when_cgpa_and_grade_descriptor_both_missing() -> (
+    None
+):
+    payload = {k: v for k, v in _CORE_FIELDS.items() if k != "cgpa"}
+    with TestClient(app) as client:
+        response = client.post("/widget/submit-profile", json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "incomplete"
+    assert "either a CGPA/GPA or a grade descriptor is required" in body["problems"]
+
+
+def test_submit_profile_route_classifies_with_grade_descriptor_instead_of_cgpa() -> None:
+    payload = {k: v for k, v in _CORE_FIELDS.items() if k != "cgpa"} | {
+        "grade_descriptor": "First Class Honours"
+    }
+    with TestClient(app) as client:
+        response = client.post("/widget/submit-profile", json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "classified"
 
 
 @pytest.mark.parametrize("scale", [4.0, 5.0, 10.0, 100.0])

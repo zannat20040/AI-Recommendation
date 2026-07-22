@@ -213,6 +213,7 @@ def _patch_llm(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM) -> None:
 CONFIRMED = ConfirmedProfile(
     alumni_previous_major="Computer Science",
     alumni_cgpa=3.6,
+    alumni_grade_descriptor="First Class",
     alumni_ielts_score=6.5,
     alumni_work_experience_years=2,
     alumni_visa_rejection_history=["Canada"],
@@ -1232,6 +1233,7 @@ def test_outcome_storage_split_vector_metadata_is_alumni_id_only(
     # full row to Postgres, fresh insert (no prior alumni_id on this batch)
     insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_ALUMNI)
     assert insert["alumni_cgpa"] == 3.6
+    assert insert["alumni_grade_descriptor"] == "First Class"
     assert insert["raw_success_story_text"] == llm.story
     assert not any(stmt is alumni._UPDATE_ALUMNI for stmt, _ in engine.log)
     # only alumni_id + the story embedding to Pinecone — nothing else, ever

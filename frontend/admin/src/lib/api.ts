@@ -114,6 +114,7 @@ export const AlumniProfileSchema = z.object({
   alumni_previous_major: z.string().nullable(),
   alumni_previous_degree_level: z.string().nullable(),
   alumni_cgpa: z.number().nullable(),
+  alumni_grade_descriptor: z.string().nullable(),
   alumni_previous_degree_completion_year: z.number().nullable(),
   alumni_ielts_score: z.number().nullable(),
   alumni_moi_accepted: z.boolean().nullable(),

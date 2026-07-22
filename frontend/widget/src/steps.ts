@@ -1,18 +1,22 @@
 import type { CgpaScale, StudentProfilePayload } from "./api";
 import { CGPA_SCALES } from "./api";
 
-// Working draft accumulated as the student answers each step. hasEnglishTest
-// only drives branching -- it never appears in the submitted payload.
+// Working draft accumulated as the student answers each step. hasEnglishTest/
+// hasNumericGrade only drive branching -- they never appear in the submitted
+// payload.
 export type Answers = Partial<StudentProfilePayload> & {
   hasEnglishTest?: boolean;
+  hasNumericGrade?: boolean;
 };
 
 export type StepId =
   | "name"
   | "previous_major"
   | "previous_degree_level"
+  | "has_numeric_grade"
   | "cgpa_scale"
   | "cgpa"
+  | "grade_descriptor"
   | "desired_degree_level"
   | "desired_course"
   | "preferred_countries"
@@ -104,6 +108,11 @@ export const STEPS: Record<StepId, Step> = {
     maxLength: 100,
     commit: (value, a) => ({ ...a, previous_degree_level: value }),
   },
+  has_numeric_grade: {
+    kind: "yesno",
+    prompt: "Do you have a numeric CGPA/GPA?",
+    commit: (value, a) => ({ ...a, hasNumericGrade: value }),
+  },
   cgpa_scale: {
     kind: "select",
     prompt: "What scale is your CGPA/GPA on?",
@@ -115,6 +124,14 @@ export const STEPS: Record<StepId, Step> = {
     prompt: "What was your CGPA/GPA?",
     min: 0,
     commit: (value, a) => ({ ...a, cgpa: value }),
+  },
+  grade_descriptor: {
+    kind: "text",
+    prompt:
+      "What grade or class did you receive instead (e.g. First Class Honours, Distinction)? (optional)",
+    optional: true,
+    maxLength: 255,
+    commit: (value, a) => ({ ...a, grade_descriptor: value || null }),
   },
   desired_degree_level: {
     kind: "text",
@@ -245,10 +262,14 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "previous_major":
       return "previous_degree_level";
     case "previous_degree_level":
-      return "cgpa_scale";
+      return "has_numeric_grade";
+    case "has_numeric_grade":
+      return answers.hasNumericGrade ? "cgpa_scale" : "grade_descriptor";
     case "cgpa_scale":
       return "cgpa";
     case "cgpa":
+      return "desired_degree_level";
+    case "grade_descriptor":
       return "desired_degree_level";
     case "desired_degree_level":
       return "desired_course";
@@ -309,7 +330,12 @@ export function buildPayload(answers: Answers): StudentProfilePayload {
     phone: answers.phone ?? "",
     previous_major: answers.previous_major ?? "",
     previous_degree_level: answers.previous_degree_level ?? "",
-    cgpa: answers.cgpa ?? 0,
+    // no "?? 0" fallback -- a genuinely-missing cgpa (the "no" branch of
+    // has_numeric_grade) must reach the backend as null, not a fabricated
+    // 0.0, which check_minimum_threshold() would otherwise treat as a
+    // real (if terrible) CGPA rather than "not provided".
+    cgpa: answers.cgpa ?? null,
+    grade_descriptor: answers.grade_descriptor ?? null,
     cgpa_scale: answers.cgpa_scale ?? 4,
     desired_degree_level: answers.desired_degree_level ?? "",
     desired_course: answers.desired_course ?? null,

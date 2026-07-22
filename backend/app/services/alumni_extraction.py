@@ -66,6 +66,24 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_cgpa: float | None = Field(
         default=None, description="CGPA/GPA on the scale stated in the documents"
     )
+    alumni_grade_descriptor: str | None = Field(
+        default=None,
+        description=(
+            "A QUALITATIVE grade/class/division for the SAME previous degree "
+            "alumni_cgpa describes, e.g. 'First Class Honours', 'Second Class Upper "
+            "Division', 'Distinction', 'Merit', 'Pass'. Report it AS STATED -- do not "
+            "force it into a fixed set of levels. Extract this independently of "
+            "alumni_cgpa: report BOTH when a document states both a numeric grade and "
+            "a qualitative one (e.g. 'CGPA: 3.75 (First Class)'), and report this alone "
+            "when only a qualitative grade is stated, with no numeric CGPA/GPA. Do NOT "
+            "confuse this with alumni_previous_degree_level: a degree's TITLE can "
+            "itself contain the word 'Honours' (e.g. 'Bachelor of Science (Honours)' "
+            "is the qualification NAME, going into alumni_previous_degree_level) "
+            "without stating a grade at all -- only report alumni_grade_descriptor "
+            "when the document states the classification/outcome ACHIEVED (e.g. "
+            "'...awarded with First Class Honours', 'graduated with Distinction')."
+        ),
+    )
     alumni_ielts_score: float | None = Field(
         default=None, description="Overall IELTS band, if an IELTS result is stated"
     )
@@ -192,6 +210,30 @@ Rules:
   are from). A person's nationality, current residence, and study
   preference are commonly three DIFFERENT countries — report each only
   when a document explicitly states that specific fact.
+- alumni_previous_degree_level and alumni_grade_descriptor are DIFFERENT
+  facts, even though both can contain overlapping vocabulary like
+  "Honours" — never confuse a degree's TITLE with the GRADE/CLASSIFICATION
+  achieved within it:
+    - "Bachelor of Science (Honours) in Computer Science" states the
+      qualification's NAME/TITLE only → alumni_previous_degree_level =
+      "Bachelor of Science (Honours)" (or similar, as stated).
+      alumni_grade_descriptor stays null UNLESS the document separately
+      states what classification was actually achieved.
+    - "...awarded a Bachelor of Science (Honours), graduating with First
+      Class Honours" states BOTH: alumni_previous_degree_level =
+      "Bachelor of Science (Honours)" AND alumni_grade_descriptor =
+      "First Class Honours" (the achieved classification).
+    - "MSc Data Science — Distinction" → alumni_previous_degree_level =
+      "MSc", alumni_grade_descriptor = "Distinction". Masters degrees
+      commonly use Distinction/Merit/Pass, not numeric-derived classes.
+    - "CGPA: 3.75 (First Class)" → alumni_cgpa = 3.75 AND
+      alumni_grade_descriptor = "First Class" — report BOTH; a numeric
+      grade being present does not mean the qualitative one should be
+      dropped.
+    - A CV or SOP that lists a degree with no grade information of any
+      kind (numeric or qualitative) leaves BOTH alumni_cgpa and
+      alumni_grade_descriptor null — do not infer a grade merely because
+      a degree is mentioned.
 - document_type is classified from the document's actual content and
   structure, never guessed from the filename."""
 

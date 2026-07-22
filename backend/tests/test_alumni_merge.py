@@ -99,6 +99,7 @@ def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
                 alumni_previous_major="Computer Science",
                 alumni_previous_degree_level="Bachelors",
                 alumni_cgpa=3.7,
+                alumni_grade_descriptor="First Class Honours",
                 alumni_previous_degree_completion_year=2021,
                 source_upload_ids=["upl-1"],
                 conflicting=False,
@@ -112,11 +113,13 @@ def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
     assert result.profile.alumni_previous_major == "Computer Science"
     assert result.profile.alumni_previous_degree_level == "Bachelors"
     assert result.profile.alumni_cgpa == 3.7
+    assert result.profile.alumni_grade_descriptor == "First Class Honours"
     assert result.profile.alumni_previous_degree_completion_year == 2021
     bundle_fields = (
         "alumni_previous_major",
         "alumni_previous_degree_level",
         "alumni_cgpa",
+        "alumni_grade_descriptor",
         "alumni_previous_degree_completion_year",
     )
     for field in bundle_fields:
@@ -125,6 +128,66 @@ def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
             DocumentRef(upload_id="upl-1", original_filename="certificate.pdf")
         ]
         assert source.conflicting is False
+
+
+def test_grade_descriptor_is_captured_independently_of_cgpa() -> None:
+    """A document can state a numeric CGPA, a qualitative grade, both, or
+    neither -- grade_descriptor is never conditioned on cgpa's presence."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
+                alumni_cgpa=3.75,
+                alumni_grade_descriptor="First Class",  # both stated together
+                source_upload_ids=["upl-1"],
+            )
+        )
+    )
+    docs = [
+        _doc(
+            "upl-1",
+            "transcript.pdf",
+            document_type="transcript",
+            alumni_cgpa=3.75,
+            alumni_grade_descriptor="First Class",
+        )
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_cgpa == 3.75
+    assert result.profile.alumni_grade_descriptor == "First Class"
+
+
+def test_grade_descriptor_conflict_is_detected_within_the_bundle() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
+                alumni_grade_descriptor="Distinction",
+                source_upload_ids=["upl-1", "upl-2"],
+            )
+        )
+    )
+    docs = [
+        _doc(
+            "upl-1",
+            "transcript-a.pdf",
+            document_type="transcript",
+            alumni_grade_descriptor="Distinction",
+        ),
+        _doc(
+            "upl-2",
+            "transcript-b.pdf",
+            document_type="transcript",
+            alumni_grade_descriptor="Merit",
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_grade_descriptor"].conflicting is True
+    # the conflict is shared across the whole bundle, same as every other
+    # bundle field
+    assert result.field_sources["alumni_cgpa"].conflicting is True
 
 
 def test_bundle_conflicting_flag_applies_to_every_bundle_field_identically() -> None:

@@ -229,3 +229,27 @@ def test_review_route_rejects_invalid_body() -> None:
             json=_review_payload(cgpa_scale=20.0),
         )
     assert response.status_code == 422
+
+
+def test_review_route_accepts_a_payload_with_no_cgpa_but_a_grade_descriptor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_review_submission(
+        engine: object, submission_id: str, review: ReviewSubmissionRequest
+    ) -> WidgetSubmissionResponse:
+        captured["review"] = review
+        return WidgetSubmissionResponse(status="classified", assigned_categories=["A"])
+
+    monkeypatch.setattr("app.api.routes.widget.review_submission_service", fake_review_submission)
+    payload = {k: v for k, v in _review_payload().items() if k != "cgpa"} | {
+        "grade_descriptor": "First Class Honours"
+    }
+    with TestClient(app) as client:
+        response = client.patch("/widget/submissions/sub-x/review", json=payload)
+
+    assert response.status_code == 200
+    review = captured["review"]
+    assert review.cgpa is None
+    assert review.grade_descriptor == "First Class Honours"

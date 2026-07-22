@@ -123,6 +123,9 @@ class ExtractedFieldsResponse(BaseModel):
     previous_major: str | None = None
     previous_degree_level: str | None = None
     cgpa: float | None = None
+    grade_descriptor: str | None = None  # QUALITATIVE grade for the SAME
+    # degree cgpa describes -- independent of it, not a fallback only used
+    # when cgpa is absent (see StudentProfilePayload's own docstring)
     english_test: EnglishTestSchema | None = None  # IELTS-only, same
     # limitation as the classification mapping below
     work_experience_years: float | None = None
@@ -144,6 +147,7 @@ _FIELD_SOURCE_MAP = {
     "previous_major": "alumni_previous_major",
     "previous_degree_level": "alumni_previous_degree_level",
     "cgpa": "alumni_cgpa",
+    "grade_descriptor": "alumni_grade_descriptor",
     "english_test": "alumni_ielts_score",
     "work_experience_years": "alumni_work_experience_years",
     "publications_count": "alumni_publications_count",
@@ -197,6 +201,7 @@ class SubmissionDetail(BaseModel):
     previous_major: str | None
     previous_degree_level: str | None
     cgpa: float | None
+    grade_descriptor: str | None
     english_test_type: str | None
     english_test_score: float | None
     work_experience_years: float | None
@@ -239,14 +244,19 @@ class SubmissionSummary(BaseModel):
 class ReviewSubmissionRequest(BaseModel):
     """The widget's document-upload review screen, finalized: the
     document-derived fields the student may have corrected (previous_major,
-    previous_degree_level, cgpa, english_test, work_experience,
-    visa_rejection_history, previous_education_fully_english,
+    previous_degree_level, cgpa, grade_descriptor, english_test,
+    work_experience, visa_rejection_history, previous_education_fully_english,
     moi_accepted), the preference fields that were always meant to be
     manual (budget_annual_gbp, preferred_countries, intake_preference),
     and cgpa_scale/desired_degree_level -- which, like the preference
     fields, can never come from a document (see SubmitDocumentsMetadata's
     own docstring) and so are collected HERE instead of before upload, not
     at submit_documents() time.
+
+    cgpa is optional: a qualitative-only grading system (UK Honours
+    classes, Masters Distinction/Merit/Pass) has no numeric CGPA at all --
+    classify_profile()'s check_minimum_threshold() only requires cgpa OR
+    grade_descriptor, not both.
 
     previous_education_fully_english/moi_accepted default to False when
     omitted -- matching StudentProfilePayload's own defaults for the chat
@@ -256,7 +266,8 @@ class ReviewSubmissionRequest(BaseModel):
 
     previous_major: str = Field(max_length=255)
     previous_degree_level: str = Field(max_length=100)
-    cgpa: float
+    cgpa: float | None = None
+    grade_descriptor: str | None = Field(default=None, max_length=255)
     cgpa_scale: CgpaScale = 4.0
     desired_degree_level: str = Field(max_length=100)
     desired_course: str | None = Field(default=None, max_length=255)
@@ -289,13 +300,13 @@ async def _save_document_bytes(settings: Settings, storage_path: str, data: byte
 
 _INSERT_SUBMISSION = text("""
     INSERT INTO student_submissions (
-        submission_id, previous_major, previous_degree_level, cgpa,
+        submission_id, previous_major, previous_degree_level, cgpa, grade_descriptor,
         english_test_type, english_test_score, work_experience_years, publications_count,
         visa_rejection_history, previous_education_fully_english, moi_accepted,
         cgpa_scale, desired_degree_level, desired_course,
         budget_annual_gbp, preferred_countries, intake_preference
     ) VALUES (
-        :submission_id, :previous_major, :previous_degree_level, :cgpa,
+        :submission_id, :previous_major, :previous_degree_level, :cgpa, :grade_descriptor,
         :english_test_type, :english_test_score, :work_experience_years, :publications_count,
         CAST(:visa_rejection_history AS TEXT[]), :previous_education_fully_english,
         :moi_accepted, :cgpa_scale, :desired_degree_level,
@@ -329,6 +340,7 @@ _UPDATE_SUBMISSION_REVIEW = text("""
         previous_major = :previous_major,
         previous_degree_level = :previous_degree_level,
         cgpa = :cgpa,
+        grade_descriptor = :grade_descriptor,
         english_test_type = :english_test_type,
         english_test_score = :english_test_score,
         work_experience_years = :work_experience_years,
@@ -498,6 +510,7 @@ async def submit_documents(
         previous_major=profile.alumni_previous_major,
         previous_degree_level=profile.alumni_previous_degree_level,
         cgpa=profile.alumni_cgpa,
+        grade_descriptor=profile.alumni_grade_descriptor,
         english_test=english_test,
         work_experience_years=profile.alumni_work_experience_years,
         publications_count=profile.alumni_publications_count,
@@ -512,8 +525,11 @@ async def submit_documents(
         core_problems.append("previous_major could not be determined from your documents")
     if not profile.alumni_previous_degree_level:
         core_problems.append("previous_degree_level could not be determined from your documents")
-    if profile.alumni_cgpa is None:
-        core_problems.append("cgpa could not be determined from your documents")
+    if profile.alumni_cgpa is None and not profile.alumni_grade_descriptor:
+        core_problems.append(
+            "cgpa could not be determined from your documents "
+            "(no numeric CGPA/GPA or qualitative grade found)"
+        )
     if merge_error is not None:
         core_problems.append(f"document processing failed: {merge_error}")
 
@@ -522,7 +538,6 @@ async def submit_documents(
     else:
         assert profile.alumni_previous_major is not None
         assert profile.alumni_previous_degree_level is not None
-        assert profile.alumni_cgpa is not None
         student_payload = StudentProfilePayload(
             name=metadata.name,
             email=metadata.email,
@@ -530,6 +545,7 @@ async def submit_documents(
             previous_major=profile.alumni_previous_major,
             previous_degree_level=profile.alumni_previous_degree_level,
             cgpa=profile.alumni_cgpa,
+            grade_descriptor=profile.alumni_grade_descriptor,
             cgpa_scale=metadata.cgpa_scale,
             desired_degree_level=metadata.desired_degree_level,
             desired_course=metadata.desired_course,
@@ -558,6 +574,7 @@ async def submit_documents(
                 "previous_major": profile.alumni_previous_major,
                 "previous_degree_level": profile.alumni_previous_degree_level,
                 "cgpa": profile.alumni_cgpa,
+                "grade_descriptor": profile.alumni_grade_descriptor,
                 "english_test_type": "ielts" if profile.alumni_ielts_score is not None else None,
                 "english_test_score": profile.alumni_ielts_score,
                 "work_experience_years": profile.alumni_work_experience_years,
@@ -620,6 +637,7 @@ async def review_submission(
             previous_major=review.previous_major,
             previous_degree_level=review.previous_degree_level,
             cgpa=review.cgpa,
+            grade_descriptor=review.grade_descriptor,
             cgpa_scale=review.cgpa_scale,
             desired_degree_level=review.desired_degree_level,
             desired_course=review.desired_course,
@@ -642,6 +660,7 @@ async def review_submission(
                 "previous_major": review.previous_major,
                 "previous_degree_level": review.previous_degree_level,
                 "cgpa": review.cgpa,
+                "grade_descriptor": review.grade_descriptor,
                 "english_test_type": review.english_test.test_type if review.english_test else None,
                 "english_test_score": review.english_test.score if review.english_test else None,
                 "work_experience_years": (

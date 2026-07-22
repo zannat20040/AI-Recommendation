@@ -22,7 +22,11 @@ export type StudentProfilePayload = {
   phone: string;
   previous_major: string;
   previous_degree_level: string;
-  cgpa: number;
+  // optional: a qualitative-only grading system (UK Honours classes,
+  // Masters Distinction/Merit/Pass) has no numeric CGPA at all -- the
+  // backend requires cgpa OR grade_descriptor, not both.
+  cgpa: number | null;
+  grade_descriptor?: string | null;
   cgpa_scale: CgpaScale;
   desired_degree_level: string;
   desired_course?: string | null;
@@ -102,6 +106,9 @@ const ExtractedFieldsResponseSchema = z.object({
   previous_major: z.string().nullable(),
   previous_degree_level: z.string().nullable(),
   cgpa: z.number().nullable(),
+  // a QUALITATIVE grade for the SAME degree cgpa describes -- independent
+  // of it, not a fallback only used when cgpa is absent.
+  grade_descriptor: z.string().nullable(),
   english_test: EnglishTestSchema.nullable(),
   work_experience_years: z.number().nullable(),
   publications_count: z.number().nullable(),
@@ -129,7 +136,10 @@ export type SubmitDocumentsResponse = z.infer<typeof SubmitDocumentsResponseSche
 export type ReviewSubmissionRequest = {
   previous_major: string;
   previous_degree_level: string;
-  cgpa: number;
+  // optional: satisfied by grade_descriptor instead when a document (or
+  // the student) has no numeric CGPA/GPA at all.
+  cgpa: number | null;
+  grade_descriptor?: string | null;
   cgpa_scale: CgpaScale;
   desired_degree_level: string;
   desired_course?: string | null;

@@ -87,8 +87,16 @@ class StudentProfilePayload(BaseModel):
     previous_major: str = Field(max_length=255)
     previous_degree_level: str = Field(max_length=100)  # free text (Diploma/BSc/MSc/...),
     # not a closed enum -- matches alumni_previous_degree_level's convention elsewhere
-    cgpa: float
+    cgpa: float | None = None
     cgpa_scale: CgpaScale = 4.0
+    # a QUALITATIVE grade/class for the SAME degree cgpa describes (e.g. "First
+    # Class Honours", "Distinction") -- many grading systems (UK Honours
+    # classes, Masters Distinction/Merit/Pass) have no numeric CGPA at all.
+    # check_minimum_threshold() below treats "cgpa present OR grade_descriptor
+    # present" as satisfying the grade requirement; both can also be given
+    # together (mirrors alumni_grade_descriptor's own independence from
+    # alumni_cgpa in the extraction pipeline).
+    grade_descriptor: str | None = Field(default=None, max_length=255)
     desired_degree_level: str = Field(max_length=100)
 
     # optional preference / circumstance fields
@@ -142,8 +150,12 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     """Sanity-checks the core academic fields in ways Pydantic's type
     system alone can't: a whitespace-only string is still a valid `str`,
     and a cgpa of 9 is still a valid `float` even against a 4.0 scale.
-    Runs BEFORE the category matrix -- an incomplete or nonsensical core
-    profile never reaches classification."""
+    cgpa and grade_descriptor are each optional, but not BOTH -- a
+    qualitative-only grading system (UK Honours classes, Masters
+    Distinction/Merit/Pass) satisfies the grade requirement just as well
+    as a numeric one; only their joint absence is a problem. Runs BEFORE
+    the category matrix -- an incomplete or nonsensical core profile
+    never reaches classification."""
     problems: list[str] = []
     _check_free_text(problems, "name", profile.name, require_letter=True)
     _check_free_text(problems, "previous_major", profile.previous_major, require_letter=True)
@@ -153,8 +165,12 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     _check_free_text(
         problems, "desired_degree_level", profile.desired_degree_level, require_letter=True
     )
-    if not (0 <= profile.cgpa <= profile.cgpa_scale):
+    if profile.cgpa is None:
+        if not profile.grade_descriptor:
+            problems.append("either a CGPA/GPA or a grade descriptor is required")
+    elif not (0 <= profile.cgpa <= profile.cgpa_scale):
         problems.append(f"cgpa {profile.cgpa} is out of range for a {profile.cgpa_scale} scale")
+    _check_free_text(problems, "grade_descriptor", profile.grade_descriptor, require_letter=True)
     _check_free_text(problems, "desired_course", profile.desired_course, require_letter=True)
     _check_free_text(problems, "intake_preference", profile.intake_preference, require_letter=False)
     if profile.work_experience is not None:
