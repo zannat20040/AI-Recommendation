@@ -154,6 +154,12 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             ).one()
             assert live_metadata.average_tuition_fee_annual_gbp == 14000
     finally:
+        # smoke-test data hygiene: cascade removes this test's chunks + whitelist row
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                {"id": university_id},
+            )
         await engine.dispose()
 
 
