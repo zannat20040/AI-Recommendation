@@ -7,6 +7,7 @@ import {
   FIRST_STEP,
   getNumberStepAttr,
   nextStepId,
+  resolveNumberBound,
   STEPS,
   type Answers,
   type StepId,
@@ -105,12 +106,17 @@ export function ChatFlow() {
       setInputError("Please enter a number.");
       return;
     }
-    if (step.min !== undefined && num < step.min) {
-      setInputError(`Must be at least ${step.min}.`);
+    // resolved rather than read directly -- english_test_score's bounds
+    // depend on which test_type was picked in the previous step, not a
+    // fixed number like cgpa's or budget's
+    const minBound = resolveNumberBound(step.min, answers);
+    const maxBound = resolveNumberBound(step.max, answers);
+    if (minBound !== undefined && num < minBound) {
+      setInputError(`Must be at least ${minBound}.`);
       return;
     }
-    if (step.max !== undefined && num > step.max) {
-      setInputError(`Must be at most ${step.max}.`);
+    if (maxBound !== undefined && num > maxBound) {
+      setInputError(`Must be at most ${maxBound}.`);
       return;
     }
     if (stepId === "cgpa" && answers.cgpa_scale !== undefined) {

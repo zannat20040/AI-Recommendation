@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList } from "./countries";
-import { CGPA_STEP, IELTS_SCORE_STEP } from "./steps";
+import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
 
 type Phase = "files" | "contact" | "uploading" | "review" | "submitting" | "result" | "error";
 
@@ -214,11 +214,19 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       errors.grade_descriptor = "Must include a letter, or leave it blank.";
     }
 
+    // range depends on test_type -- IELTS 0-9, PTE 10-90, TOEFL 0-120,
+    // "other" a generous sanity ceiling only. Mirrors the backend's
+    // EnglishTestSchema validator and the chat flow's own check.
     let englishScoreNum: number | null = null;
     if (form.has_english_test) {
       englishScoreNum = Number(form.english_test_score);
-      if (form.english_test_score.trim() === "" || Number.isNaN(englishScoreNum) || englishScoreNum <= 0) {
-        errors.english_test_score = "Please enter a positive number.";
+      const range =
+        ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ?? ENGLISH_TEST_SCORE_RANGES.ielts;
+      if (form.english_test_score.trim() === "" || Number.isNaN(englishScoreNum)) {
+        errors.english_test_score = "Please enter a number.";
+      } else if (englishScoreNum < range.min || englishScoreNum > range.max) {
+        errors.english_test_score =
+          `Must be between ${range.min} and ${range.max} for ${form.english_test_type.toUpperCase()}.`;
       }
     }
 
@@ -524,6 +532,14 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                   <input
                     type="number"
                     step={form.english_test_type === "ielts" ? IELTS_SCORE_STEP : "any"}
+                    min={
+                      (ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ??
+                        ENGLISH_TEST_SCORE_RANGES.ielts).min
+                    }
+                    max={
+                      (ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ??
+                        ENGLISH_TEST_SCORE_RANGES.ielts).max
+                    }
                     value={form.english_test_score}
                     onInput={(e) => set("english_test_score", (e.target as HTMLInputElement).value)}
                   />

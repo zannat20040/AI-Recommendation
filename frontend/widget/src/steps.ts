@@ -45,12 +45,18 @@ type TextStep = {
   commit: (value: string, answers: Answers) => Answers;
 };
 
+// A plain number for a fixed bound (e.g. cgpa's min: 0), or a function when
+// the bound depends on an earlier answer (e.g. english_test_score's range
+// depends on which test_type was picked in the previous step) -- see
+// resolveNumberBound below.
+type NumberBound = number | ((answers: Answers) => number | undefined);
+
 type NumberStep = {
   kind: "number";
   prompt: string;
   optional?: boolean;
-  min?: number;
-  max?: number;
+  min?: NumberBound;
+  max?: NumberBound;
   commit: (value: number, answers: Answers) => Answers;
   // Only needed when "skipped" isn't equivalent to "answered 0" -- e.g. a
   // budget of 0 is a real (if unusual) value, not "not specified". Falls
@@ -88,6 +94,32 @@ type ContactStep = {
 };
 
 export type Step = TextStep | NumberStep | YesNoStep | SelectStep | TagsStep | ContactStep;
+
+// Resolves a NumberStep's min/max, which may depend on an earlier answer
+// (e.g. english_test_score's valid range depends on the test_type picked in
+// the previous step) rather than being a fixed bound.
+export function resolveNumberBound(bound: NumberBound | undefined, answers: Answers): number | undefined {
+  return typeof bound === "function" ? bound(answers) : bound;
+}
+
+// Each test_type has its own real scale -- never interchangeable. Mirrors
+// app/services/widget.py's EnglishTestSchema validator exactly: IELTS bands
+// 0-9 in 0.5 increments, PTE Academic 10-90 in whole points, TOEFL (iBT)
+// 0-120. "other" has no defined scale, so it's just a generous sanity
+// ceiling against obvious garbage, not a real range. Exported so
+// UploadFlow.tsx's review screen can enforce the identical ranges instead
+// of re-deciding them.
+export const ENGLISH_TEST_SCORE_RANGES: Record<string, { min: number; max: number }> = {
+  ielts: { min: 0, max: 9 },
+  pte: { min: 10, max: 90 },
+  toefl: { min: 0, max: 120 },
+  other: { min: 0, max: 999 },
+};
+
+function _englishTestScoreRange(answers: Answers): { min: number; max: number } {
+  const testType = answers.english_test?.test_type ?? "ielts";
+  return ENGLISH_TEST_SCORE_RANGES[testType] ?? ENGLISH_TEST_SCORE_RANGES.ielts;
+}
 
 export const STEPS: Record<StepId, Step> = {
   name: {
@@ -190,7 +222,8 @@ export const STEPS: Record<StepId, Step> = {
   english_test_score: {
     kind: "number",
     prompt: "What score did you get?",
-    min: 0,
+    min: (a) => _englishTestScoreRange(a).min,
+    max: (a) => _englishTestScoreRange(a).max,
     commit: (value, a) => ({
       ...a,
       english_test: a.english_test ? { ...a.english_test, score: value } : undefined,

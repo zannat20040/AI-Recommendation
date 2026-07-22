@@ -13,7 +13,7 @@ classification Stage 2 would consume.
 
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 CgpaScale = Literal[4.0, 5.0, 10.0, 100.0]  # shared with student_submissions.py
 
@@ -32,8 +32,32 @@ def validate_phone_format(value: str) -> str:
 
 
 class EnglishTestSchema(BaseModel):
+    """Each test_type has its own real scale, never interchangeable: IELTS
+    bands run 0-9 in 0.5 increments, PTE Academic runs 10-90 in whole
+    points, TOEFL (iBT -- the version essentially universal for
+    study-abroad admissions today) runs 0-120. "other" has no defined
+    scale at all, so it stays permissive -- just capped well below any
+    real test's range to catch obvious garbage (a typo, a pasted phone
+    number), not to pretend it validates an actual scoring system."""
+
     test_type: Literal["ielts", "pte", "toefl", "other"]
-    score: float = Field(gt=0)
+    score: float
+
+    @model_validator(mode="after")
+    def _validate_score_range(self) -> "EnglishTestSchema":
+        if self.test_type == "ielts":
+            if not (0 <= self.score <= 9) or abs(self.score * 2 - round(self.score * 2)) > 1e-9:
+                raise ValueError("IELTS score must be between 0 and 9, in 0.5 increments")
+        elif self.test_type == "pte":
+            if not (10 <= self.score <= 90) or abs(self.score - round(self.score)) > 1e-9:
+                raise ValueError("PTE score must be a whole number between 10 and 90")
+        elif self.test_type == "toefl":
+            if not (0 <= self.score <= 120):
+                raise ValueError("TOEFL score must be between 0 and 120")
+        else:  # "other"
+            if not (0 < self.score < 1000):
+                raise ValueError("score must be a plausible positive number")
+        return self
 
 
 class WorkExperienceSchema(BaseModel):

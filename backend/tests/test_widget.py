@@ -600,3 +600,60 @@ def test_cgpa_scale_accepts_all_recognized_scales(scale: float) -> None:
 def test_cgpa_scale_rejects_an_unrecognized_value() -> None:
     with pytest.raises(ValueError):
         _profile(cgpa_scale=20.0)
+
+
+# ── EnglishTestSchema: each test_type has its own real scale ──
+
+
+@pytest.mark.parametrize("score", [0, 4.5, 9])
+def test_ielts_score_accepts_the_full_valid_range_in_half_bands(score: float) -> None:
+    EnglishTestSchema(test_type="ielts", score=score)
+
+
+@pytest.mark.parametrize("score", [-1, 9.5, 49])
+def test_ielts_score_rejects_out_of_range_values(score: float) -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="ielts", score=score)
+
+
+def test_ielts_score_rejects_a_non_half_band_increment() -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="ielts", score=6.3)
+
+
+@pytest.mark.parametrize("score", [10, 65, 90])
+def test_pte_score_accepts_whole_numbers_in_range(score: float) -> None:
+    EnglishTestSchema(test_type="pte", score=score)
+
+
+@pytest.mark.parametrize("score", [9, 91, 5])
+def test_pte_score_rejects_out_of_range_values(score: float) -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="pte", score=score)
+
+
+def test_pte_score_rejects_a_non_whole_number() -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="pte", score=65.5)
+
+
+@pytest.mark.parametrize("score", [0, 100, 120])
+def test_toefl_score_accepts_the_full_valid_range(score: float) -> None:
+    EnglishTestSchema(test_type="toefl", score=score)
+
+
+@pytest.mark.parametrize("score", [-1, 121])
+def test_toefl_score_rejects_out_of_range_values(score: float) -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="toefl", score=score)
+
+
+@pytest.mark.parametrize("score", [1, 500, 999])
+def test_other_score_accepts_a_generous_but_bounded_range(score: float) -> None:
+    EnglishTestSchema(test_type="other", score=score)
+
+
+@pytest.mark.parametrize("score", [0, -5, 1000, 5000])
+def test_other_score_rejects_zero_negative_or_implausibly_large_values(score: float) -> None:
+    with pytest.raises(ValueError):
+        EnglishTestSchema(test_type="other", score=score)
