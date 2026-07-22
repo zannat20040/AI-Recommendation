@@ -245,9 +245,22 @@ def _has_genuine_conflict(values: list[Any]) -> bool:
     present and not all equal. A field only one document stated, or where
     every document that stated it agrees, is never a conflict -- in
     particular, two documents (even duplicate uploads of the same file)
-    that state the SAME value are never conflicting."""
+    that state the SAME value are never conflicting. String values are
+    compared case-insensitively and trimmed of surrounding whitespace --
+    "EDUCATIONAL TECHNOLOGY" and "Educational Technology" are the same
+    fact, just differently cased by OCR/rendering, not a genuine
+    disagreement between sources."""
     non_null = [v for v in values if v is not None]
-    return len(set(non_null)) > 1
+    normalized = {v.strip().lower() if isinstance(v, str) else v for v in non_null}
+    return len(normalized) > 1
+
+
+def _bundle_tier(documents: list[DocumentProfile]) -> list[DocumentProfile]:
+    """certificate/transcript documents are authoritative for the degree-
+    fact bundle per MERGE_SYSTEM_PROMPT; if none exist, every document is
+    considered instead."""
+    tier = [d for d in documents if d.profile.document_type in _BUNDLE_AUTHORITATIVE_TYPES]
+    return tier or documents
 
 
 def _bundle_conflicting(documents: list[DocumentProfile]) -> bool:
@@ -257,14 +270,31 @@ def _bundle_conflicting(documents: list[DocumentProfile]) -> bool:
     free-tier model this project uses has been observed setting
     conflicting=true merely because 2+ documents state a field, even when
     their actual values agree (e.g. duplicate uploads of the same file).
-    Only compares within the SAME authority tier per MERGE_SYSTEM_PROMPT:
-    if any certificate/transcript exists, only those are compared: a
-    supplementary document's differing value is never a "conflict"."""
-    tier = [d for d in documents if d.profile.document_type in _BUNDLE_AUTHORITATIVE_TYPES]
-    tier = tier or documents
+    Only compares within the SAME authority tier: a supplementary
+    document's differing value is never a "conflict"."""
+    tier = _bundle_tier(documents)
     return any(
         _has_genuine_conflict([getattr(d.profile, field) for d in tier]) for field in _BUNDLE_FIELDS
     )
+
+
+def _bundle_sources(documents: list[DocumentProfile]) -> list[DocumentRef]:
+    """Every document in the authoritative tier that stated at least one
+    bundle field -- computed from the documents themselves, not the AI's
+    self-reported bundle.source_upload_ids. A reviewer needs to see every
+    document that actually contributed to (or disagreed within) this
+    bundle, not just whichever one the AI happened to cite as the winning
+    value's source -- otherwise a conflicting=true flag can point at two
+    documents that actually agree, while the real disagreement comes from
+    a third document the source list never mentions."""
+    tier = _bundle_tier(documents)
+    contributing = [
+        d for d in tier if any(getattr(d.profile, field) is not None for field in _BUNDLE_FIELDS)
+    ]
+    return [
+        DocumentRef(upload_id=d.upload_id, original_filename=d.original_filename)
+        for d in contributing
+    ]
 
 
 def _scalar_conflicting(field: str, documents: list[DocumentProfile]) -> bool:
@@ -274,14 +304,13 @@ def _scalar_conflicting(field: str, documents: list[DocumentProfile]) -> bool:
     return _has_genuine_conflict([getattr(d.profile, field) for d in documents])
 
 
-def _refs_for(upload_ids: list[str], by_upload_id: dict[str, DocumentProfile]) -> list[DocumentRef]:
-    """Drop any upload_id the AI referenced that isn't actually in this
-    batch's document set -- a hallucinated reference is a model mistake,
-    not something that should break the whole batch view."""
+def _scalar_sources(field: str, documents: list[DocumentProfile]) -> list[DocumentRef]:
+    """Same reasoning as _bundle_sources -- every document that actually
+    stated a value for this field, not the AI's self-reported source."""
+    contributing = [d for d in documents if getattr(d.profile, field) is not None]
     return [
-        DocumentRef(upload_id=uid, original_filename=by_upload_id[uid].original_filename)
-        for uid in upload_ids
-        if uid in by_upload_id
+        DocumentRef(upload_id=d.upload_id, original_filename=d.original_filename)
+        for d in contributing
     ]
 
 
@@ -300,7 +329,6 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
         user=_merge_user_prompt(documents),
         schema=_AiMergeResult,
     )
-    by_upload_id = {doc.upload_id: doc for doc in documents}
 
     bundle = ai_result.bundle
     profile_fields: dict[str, Any] = {
@@ -321,14 +349,13 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
     }
 
     bundle_source = FieldSource(
-        sources=_refs_for(bundle.source_upload_ids, by_upload_id),
+        sources=_bundle_sources(documents),
         conflicting=_bundle_conflicting(documents),
     )
     field_sources: dict[str, FieldSource] = {field: bundle_source for field in _BUNDLE_FIELDS}
     for field in _INDEPENDENT_SCALAR_FIELDS:
-        sourced = getattr(ai_result, field)
         field_sources[field] = FieldSource(
-            sources=_refs_for(sourced.source_upload_ids, by_upload_id),
+            sources=_scalar_sources(field, documents),
             conflicting=_scalar_conflicting(field, documents),
         )
 

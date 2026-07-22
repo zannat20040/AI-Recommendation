@@ -93,6 +93,10 @@ class _NeverCalledLLM:
 
 
 def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
+    # sources are computed from the documents' OWN stated values (see
+    # test_sources_come_from_documents_not_the_ai_result below), so the
+    # real doc must actually state a bundle field for it to show up there
+    # -- the AI result's source_upload_ids is no longer consulted at all.
     llm = _FakeMergeLLM(
         _ai_result(
             bundle=_BundleResult(
@@ -106,7 +110,15 @@ def test_bundle_fields_come_from_the_ai_result_and_share_one_source() -> None:
             )
         )
     )
-    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+    docs = [
+        _doc(
+            "upl-1",
+            "certificate.pdf",
+            document_type="certificate",
+            alumni_previous_major="Computer Science",
+            alumni_cgpa=3.7,
+        )
+    ]
 
     result = asyncio.run(merge_documents(llm, docs))
 
@@ -312,6 +324,110 @@ def test_bundle_conflicting_only_compares_the_authoritative_tier() -> None:
     assert result.field_sources["alumni_previous_major"].conflicting is False
 
 
+def test_conflict_check_is_case_insensitive_and_trims_whitespace() -> None:
+    """ "EDUCATIONAL TECHNOLOGY" and "Educational Technology" are the same
+    fact, just differently cased (e.g. by OCR/rendering differences
+    between two scans of the same certificate) -- not a genuine
+    disagreement between sources."""
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc(
+            "upl-1",
+            "certificate-a.pdf",
+            document_type="certificate",
+            alumni_previous_major="EDUCATIONAL TECHNOLOGY",
+        ),
+        _doc(
+            "upl-2",
+            "certificate-b.pdf",
+            document_type="certificate",
+            alumni_previous_major="  Educational Technology  ",
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_previous_major"].conflicting is False
+
+
+def test_conflict_check_still_fires_on_genuinely_different_values_regardless_of_case() -> None:
+    """Case-insensitivity must not mask a real disagreement."""
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc(
+            "upl-1",
+            "certificate-a.pdf",
+            document_type="certificate",
+            alumni_previous_major="EDUCATIONAL TECHNOLOGY",
+        ),
+        _doc(
+            "upl-2",
+            "certificate-b.pdf",
+            document_type="certificate",
+            alumni_previous_major="electrical engineering",
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.field_sources["alumni_previous_major"].conflicting is True
+
+
+def test_bundle_sources_include_every_contributing_document_not_just_the_ai_pick() -> None:
+    """Regression test for the exact BENSON_RUTH scenario: two identical
+    certificates agree with each other, but a THIRD (differently-scanned)
+    certificate in the same authority tier states a genuinely different
+    completion year. conflicting=true is correct -- but sources must list
+    every document that actually contributed a bundle value, including
+    the one responsible for the disagreement, not just whichever two the
+    AI cited as its chosen value's source. Otherwise a reviewer sees
+    "certificate-a, certificate-b" for a conflict that's actually caused
+    by certificate-c, which never appears at all."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            bundle=_BundleResult(
+                alumni_previous_major="Educational Technology",
+                alumni_previous_degree_completion_year=2023,
+                # the AI only cites the duplicate pair as its source --
+                # NOT certificate-c, the actual disagreeing document
+                source_upload_ids=["upl-1", "upl-2"],
+                conflicting=True,
+            )
+        )
+    )
+    docs = [
+        _doc(
+            "upl-1",
+            "certificate-a.pdf",
+            document_type="certificate",
+            alumni_previous_major="EDUCATIONAL TECHNOLOGY",
+            alumni_previous_degree_completion_year=2023,
+        ),
+        _doc(
+            "upl-2",
+            "certificate-b.pdf",
+            document_type="certificate",
+            alumni_previous_major="EDUCATIONAL TECHNOLOGY",
+            alumni_previous_degree_completion_year=2023,
+        ),
+        _doc(
+            "upl-3",
+            "certificate-c.pdf",
+            document_type="certificate",
+            alumni_previous_major="Educational Technology",
+            alumni_previous_degree_completion_year=2025,  # the real disagreement
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    source = result.field_sources["alumni_previous_degree_level"]  # any bundle field -- shared
+    assert source.conflicting is True
+    assert {ref.upload_id for ref in source.sources} == {"upl-1", "upl-2", "upl-3"}
+    filenames = {ref.original_filename for ref in source.sources}
+    assert "certificate-c.pdf" in filenames  # the actual disagreeing document is visible
+
+
 def test_bundle_with_no_document_stating_anything_is_empty_not_an_error() -> None:
     llm = _FakeMergeLLM(_ai_result())
     docs = [_doc("upl-1", "recommendation.pdf", document_type="recommendation_letter")]
@@ -328,6 +444,8 @@ def test_bundle_with_no_document_stating_anything_is_empty_not_an_error() -> Non
 
 
 def test_independent_scalar_gets_its_own_value_and_source() -> None:
+    # sources come from the documents' own stated values now, not the AI's
+    # source_upload_ids -- upl-2 must actually state the ielts score.
     llm = _FakeMergeLLM(
         _ai_result(
             alumni_ielts_score=_SourcedFloat(
@@ -337,7 +455,7 @@ def test_independent_scalar_gets_its_own_value_and_source() -> None:
     )
     docs = [
         _doc("upl-1", "certificate.pdf", document_type="certificate"),
-        _doc("upl-2", "cv.pdf", document_type="cv"),
+        _doc("upl-2", "cv.pdf", document_type="cv", alumni_ielts_score=6.5),
     ]
 
     result = asyncio.run(merge_documents(llm, docs))
@@ -375,6 +493,8 @@ def test_independent_scalar_conflicting_flag_is_independent_of_the_bundle() -> N
 
 
 def test_boolean_scalar_false_is_a_real_value_not_missing() -> None:
+    # alumni_moi_accepted=False is a real STATED value, not "not stated" --
+    # it must still show up in sources despite being falsy.
     llm = _FakeMergeLLM(
         _ai_result(
             alumni_moi_accepted=_SourcedBool(
@@ -382,7 +502,7 @@ def test_boolean_scalar_false_is_a_real_value_not_missing() -> None:
             )
         )
     )
-    docs = [_doc("upl-1", "cv.pdf", document_type="cv")]
+    docs = [_doc("upl-1", "cv.pdf", document_type="cv", alumni_moi_accepted=False)]
 
     result = asyncio.run(merge_documents(llm, docs))
 
@@ -390,20 +510,25 @@ def test_boolean_scalar_false_is_a_real_value_not_missing() -> None:
     assert result.field_sources["alumni_moi_accepted"].sources != []
 
 
-# ── hallucinated upload_id references are dropped, not crashed on ──
+# ── sources come from the documents' own data, immune to a hallucinated
+# or otherwise-wrong AI-reported source_upload_ids ──
 
 
-def test_hallucinated_upload_id_is_dropped_from_sources() -> None:
+def test_sources_are_computed_from_documents_ignoring_ai_reported_upload_ids() -> None:
+    """The AI's bundle.source_upload_ids references a document that
+    doesn't exist in this batch at all -- since sources are now computed
+    from the real documents' own stated values, not from that list, a
+    hallucinated (or simply wrong) reference has no effect whatsoever."""
     llm = _FakeMergeLLM(
         _ai_result(
             bundle=_BundleResult(
                 alumni_cgpa=3.7,
-                source_upload_ids=["upl-1", "upl-does-not-exist"],
+                source_upload_ids=["upl-does-not-exist"],
                 conflicting=False,
             )
         )
     )
-    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate")]
+    docs = [_doc("upl-1", "certificate.pdf", document_type="certificate", alumni_cgpa=3.7)]
 
     result = asyncio.run(merge_documents(llm, docs))
 
@@ -546,7 +671,14 @@ def test_moi_accepted_and_english_requirement_waived_are_independent_facts() -> 
             ),
         )
     )
-    docs = [_doc("upl-1", "recommendation.pdf", document_type="recommendation_letter")]
+    docs = [
+        _doc(
+            "upl-1",
+            "recommendation.pdf",
+            document_type="recommendation_letter",
+            alumni_moi_accepted=True,
+        )
+    ]
 
     result = asyncio.run(merge_documents(llm, docs))
 
@@ -571,11 +703,12 @@ def test_nationality_residence_and_pref_countries_are_three_independent_facts() 
         )
     )
     docs = [
-        _doc("upl-1", "passport.pdf", document_type="other"),
+        _doc("upl-1", "passport.pdf", document_type="other", alumni_nationality="Bangladeshi"),
         _doc(
             "upl-2",
             "experience_letter.pdf",
             document_type="other",
+            alumni_current_residence_country="United Arab Emirates",
             alumni_original_pref_countries=["United Kingdom"],
         ),
     ]
