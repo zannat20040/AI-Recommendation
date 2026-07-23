@@ -129,11 +129,11 @@ def _patch_pipeline(
         delta: dict[str, Any],
         model_used: str,
         error: str | None = None,
-    ) -> int:
+    ) -> list[int]:
         calls["staged_delta"] = delta
         calls["model_used"] = model_used
         calls["store_error"] = error
-        return 42
+        return [42]
 
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
     monkeypatch.setattr("app.services.scraping.get_active_whitelist_urls", fake_whitelist)
@@ -169,7 +169,7 @@ def test_run_scrape_stages_chunks_and_delta(monkeypatch: pytest.MonkeyPatch) -> 
     assert calls["upserted"] == [1, 2]
     # delta stored separately, never applied to the live row
     assert report.delta_fields == ["average_tuition_fee_annual_gbp"]
-    assert report.staged_delta_id == 42
+    assert report.staged_delta_ids == [42]
     assert calls["staged_delta"] == {
         "average_tuition_fee_annual_gbp": {"current": 14000, "proposed": 15000}
     }
@@ -187,7 +187,7 @@ def test_run_scrape_with_no_delta_stores_nothing(monkeypatch: pytest.MonkeyPatch
     report = _run()
 
     assert report.delta_fields == []
-    assert report.staged_delta_id is None
+    assert report.staged_delta_ids == []
     assert calls["staged_delta"] is None
 
 
@@ -211,7 +211,7 @@ def test_run_scrape_with_no_sources_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
 
     assert report.pages_scraped == 0
     assert report.chunks_created == 0
-    assert report.staged_delta_id is None
+    assert report.staged_delta_ids == []
 
 
 _PDF_SECTION = ChunkSource(
@@ -419,7 +419,7 @@ def test_run_scrape_with_all_pages_failing_skips_chunks_and_delta(
     assert report.pages_failed == 2
     assert report.failed_urls == sorted(PAGES)
     assert report.chunks_created == 0
-    assert report.staged_delta_id is None
+    assert report.staged_delta_ids == []
     assert "extract_content" not in calls  # no content -> the LLM is never called
     assert calls["outcomes_cleared"] == []
 
@@ -453,7 +453,7 @@ def test_run_scrape_survives_llm_rate_limit_and_marks_failure(
     assert "429" in report.delta_check_error
     assert report.delta_fields == []
     # the failure is stored durably, not silently dropped
-    assert report.staged_delta_id == 42
+    assert report.staged_delta_ids == [42]
     assert calls["staged_delta"] == {}
     assert calls["store_error"] == report.delta_check_error
     # the staged chunks from the scrape survive for the retry

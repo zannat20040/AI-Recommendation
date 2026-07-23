@@ -750,7 +750,7 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
                 last_updated=datetime(2026, 7, 16),
                 active_urls=3,
                 chunks=ChunkCounts(staging=5, scraped=12, flagged=2, purge_failed=2),
-                has_unapplied_delta=True,
+                pending_field_count=1,
             )
         ]
 
@@ -766,7 +766,7 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
     # the purge-retry marker is visible on the summary, never only in a
     # one-time purge response
     assert body[0]["chunks"]["purge_failed"] == 2
-    assert body[0]["has_unapplied_delta"] is True
+    assert body[0]["pending_field_count"] == 1
 
 
 def test_get_university_detail_route(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -775,9 +775,7 @@ def test_get_university_detail_route(monkeypatch: pytest.MonkeyPatch) -> None:
             **UniversityCreate(university_name="University of X").model_dump()
             | {"master_university_id": university_id, "last_updated": datetime(2026, 7, 16)}
         )
-        return UniversityDetail(
-            metadata=metadata, whitelist=[], pdfs=[], chunks=ChunkCounts(), newest_delta=None
-        )
+        return UniversityDetail(metadata=metadata, whitelist=[], pdfs=[], chunks=ChunkCounts())
 
     monkeypatch.setattr("app.services.overview.get_university_detail", fake_detail)
 

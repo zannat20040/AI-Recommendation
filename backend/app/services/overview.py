@@ -6,6 +6,7 @@ admin needs: superseded (retired staging awaiting Purge) and orphaned
 (rows whose Pinecone vector is missing).
 """
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -26,12 +27,18 @@ class ChunkCounts(BaseModel):
     # failed and needs a retry; never silent, always visible on the university
 
 
-class StagedDeltaInfo(BaseModel):
+class PendingDeltaField(BaseModel):
+    """One field-row still awaiting an explicit keep/accept/edit decision --
+    either a real conflict (a live value the proposal disagrees with) or,
+    rarely, a first-time proposal that a race left unapplied. See
+    cutover._apply_staged_delta for what auto-applies at cutover vs. what
+    lands here."""
+
     id: int
-    proposed_changes: dict[str, Any]
+    field_name: str
+    current: Any
+    proposed: Any
     model_used: str | None
-    error: str | None
-    applied_at: datetime | None
     created_at: datetime
 
 
@@ -45,7 +52,7 @@ class UniversitySummary(BaseModel):
     urls_with_errors: int = 0
     active_pdfs: int = 0
     chunks: ChunkCounts = ChunkCounts()
-    has_unapplied_delta: bool = False
+    pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
 
 
@@ -78,7 +85,11 @@ class UniversityDetail(BaseModel):
     whitelist: list[WhitelistUrlRow]
     pdfs: list[PdfRow]
     chunks: ChunkCounts
-    newest_delta: StagedDeltaInfo | None
+    pending_delta_fields: list[PendingDeltaField] = []
+    # non-None = the MOST RECENT delta-check attempt for this university failed
+    # before extracting anything; clears itself once a later attempt succeeds
+    # (that attempt's field rows become the newest thing, not this marker)
+    latest_delta_check_error: str | None = None
 
 
 _SELECT_ALL_UNIVERSITIES = text("""
@@ -125,9 +136,20 @@ _CHUNK_COUNTS_FOR_ONE = text(f"""
     WHERE master_university_id = :master_university_id
     """)
 
-_NEWEST_DELTA_BY_UNIVERSITY = text("""
-    SELECT DISTINCT ON (master_university_id)
-           master_university_id, error, applied_at
+_PENDING_FIELD_COUNTS_BY_UNIVERSITY = text("""
+    SELECT master_university_id, COUNT(*) AS pending_count
+    FROM university_metadata_staging
+    WHERE field_name IS NOT NULL AND applied_at IS NULL AND superseded_at IS NULL
+    GROUP BY master_university_id
+    """)
+
+# The absolute newest row overall (any field, or the field_name-IS-NULL
+# marker for a run that failed before extracting anything) tells us whether
+# the MOST RECENT delta-check attempt is currently a failure. Once a later
+# successful run's field rows exist, this naturally reads as "not failed"
+# again -- the newest row is one of those, whose error is always NULL.
+_LATEST_STAGING_ROW_BY_UNIVERSITY = text("""
+    SELECT DISTINCT ON (master_university_id) master_university_id, error
     FROM university_metadata_staging
     ORDER BY master_university_id, id DESC
     """)
@@ -157,13 +179,25 @@ _SELECT_SECTION_ROWS = text("""
     ORDER BY pdf_id, section_index
     """)
 
-_SELECT_NEWEST_DELTA_FULL = text("""
-    SELECT id, proposed_changes, model_used, error, applied_at, created_at
+_SELECT_PENDING_DELTA_FIELDS = text("""
+    SELECT id, field_name, proposed_changes, model_used, created_at
+    FROM university_metadata_staging
+    WHERE master_university_id = :master_university_id
+      AND field_name IS NOT NULL AND applied_at IS NULL AND superseded_at IS NULL
+    ORDER BY id
+    """)
+
+_SELECT_LATEST_STAGING_ROW = text("""
+    SELECT error
     FROM university_metadata_staging
     WHERE master_university_id = :master_university_id
     ORDER BY id DESC
     LIMIT 1
     """)
+
+
+def _parse_change(raw: Any) -> dict[str, Any]:
+    return json.loads(raw) if isinstance(raw, str) else dict(raw)
 
 
 def _chunk_counts(row: Any) -> ChunkCounts:
@@ -192,9 +226,13 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             row.master_university_id: row
             for row in (await conn.execute(_CHUNK_COUNTS_BY_UNIVERSITY)).all()
         }
-        deltas = {
+        pending_counts = {
+            row.master_university_id: row.pending_count
+            for row in (await conn.execute(_PENDING_FIELD_COUNTS_BY_UNIVERSITY)).all()
+        }
+        latest_rows = {
             row.master_university_id: row
-            for row in (await conn.execute(_NEWEST_DELTA_BY_UNIVERSITY)).all()
+            for row in (await conn.execute(_LATEST_STAGING_ROW_BY_UNIVERSITY)).all()
         }
 
     summaries = []
@@ -203,7 +241,7 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
         urls = url_counts.get(university_id)
         pdfs = pdf_counts.get(university_id)
         chunks = chunk_counts.get(university_id)
-        delta = deltas.get(university_id)
+        latest = latest_rows.get(university_id)
         summaries.append(
             UniversitySummary(
                 master_university_id=university_id,
@@ -215,12 +253,8 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
                 urls_with_errors=urls.urls_with_errors if urls else 0,
                 active_pdfs=pdfs.active_pdfs if pdfs else 0,
                 chunks=_chunk_counts(chunks) if chunks else ChunkCounts(),
-                has_unapplied_delta=delta is not None
-                and delta.applied_at is None
-                and delta.error is None,
-                delta_check_failed=delta is not None
-                and delta.applied_at is None
-                and delta.error is not None,
+                pending_field_count=pending_counts.get(university_id, 0),
+                delta_check_failed=latest is not None and latest.error is not None,
             )
         )
     return summaries
@@ -240,7 +274,8 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
         pdf_rows = (await conn.execute(_SELECT_PDF_ROWS, params)).all()
         section_rows = (await conn.execute(_SELECT_SECTION_ROWS, params)).all()
         chunk_row = (await conn.execute(_CHUNK_COUNTS_FOR_ONE, params)).first()
-        delta_row = (await conn.execute(_SELECT_NEWEST_DELTA_FULL, params)).mappings().first()
+        pending_rows = (await conn.execute(_SELECT_PENDING_DELTA_FIELDS, params)).mappings().all()
+        latest_row = (await conn.execute(_SELECT_LATEST_STAGING_ROW, params)).mappings().first()
 
     sections_by_pdf: dict[str, list[PdfSectionRow]] = {}
     for row in section_rows:
@@ -254,17 +289,20 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
             )
         )
 
-    newest_delta = None
-    if delta_row is not None:
-        proposed = delta_row["proposed_changes"]
-        newest_delta = StagedDeltaInfo(
-            id=delta_row["id"],
-            proposed_changes=proposed if isinstance(proposed, dict) else {},
-            model_used=delta_row["model_used"],
-            error=delta_row["error"],
-            applied_at=delta_row["applied_at"],
-            created_at=delta_row["created_at"],
+    pending_delta_fields = []
+    for row in pending_rows:
+        change = _parse_change(row["proposed_changes"])
+        pending_delta_fields.append(
+            PendingDeltaField(
+                id=row["id"],
+                field_name=row["field_name"],
+                current=change.get("current"),
+                proposed=change.get("proposed"),
+                model_used=row["model_used"],
+                created_at=row["created_at"],
+            )
         )
+    latest_delta_check_error = latest_row["error"] if latest_row is not None else None
 
     return UniversityDetail(
         metadata=_metadata_read(metadata_row),
@@ -289,5 +327,6 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
             for row in pdf_rows
         ],
         chunks=_chunk_counts(chunk_row) if chunk_row else ChunkCounts(),
-        newest_delta=newest_delta,
+        pending_delta_fields=pending_delta_fields,
+        latest_delta_check_error=latest_delta_check_error,
     )

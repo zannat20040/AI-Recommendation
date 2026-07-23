@@ -1,10 +1,13 @@
-"""Cutover: promote staged chunks AND the staged metadata delta to live, atomically.
+"""Cutover: promote staged chunks to live, and auto-apply non-conflicting
+staged metadata fields alongside them, atomically.
 
 One Postgres transaction performs the whole promotion:
 - current 'scraped' chunks  -> 'flagged'  (retired, purgeable later)
 - current 'staging' chunks  -> 'scraped'  (the new live set)
-- the newest unapplied university_metadata_staging delta -> the live
-  university_metadata row (stamped applied_at in the same transaction)
+- every pending (unapplied, unsuperseded) university_metadata_staging field
+  whose proposed value doesn't conflict with the CURRENT live value -> the
+  live university_metadata row, each stamped its own applied_at in the same
+  transaction (see _apply_staged_delta)
 
 Status vocabulary is CLAUDE.md's: staging | scraped | flagged only.
 
@@ -12,20 +15,23 @@ Safety order: all UPDATEs run in ONE transaction that is held open while the
 same chunk status flip is applied to the Pinecone vector metadata and
 CONFIRMED by fetching the vectors back. Postgres commits only after Pinecone
 is confirmed; any failure reverts the Pinecone metadata to its pre-flip
-values and rolls the transaction back — chunks and the metadata row move
-together or not at all. The flip is retried up to CUTOVER_MAX_ATTEMPTS times;
-a failed cutover leaves both stores exactly as they were.
+values and rolls the transaction back — chunks and whatever metadata fields
+were about to apply move together or not at all. The flip is retried up to
+CUTOVER_MAX_ATTEMPTS times; a failed cutover leaves both stores exactly as
+they were.
 
 The flip is PER-SOURCE: only live chunks whose source (url / pdf section)
 has fresh staging chunks are retired — sources not in the pending batch keep
 their live content, which is what lets a selective scrape cut over on its
 own. A full scrape stages every source, making the flip university-wide as
-before. The completeness check gates the pending generation: no URL may be
-marked retry-needed, no staging chunk may be orphaned in Pinecone, the batch
-must be non-empty, and the newest staged delta must be applicable — its
-delta check succeeded and its recorded "current" values still match the live
-row. Human review of a staged delta happens BEFORE triggering cutover; a
-stale or failed delta blocks the cutover, it is never silently skipped.
+before. The completeness check gates the pending generation on CHUNK
+readiness only (no URL may be marked retry-needed, no staging chunk may be
+orphaned in Pinecone, the batch must be non-empty) — metadata field state
+never blocks chunk promotion. A field whose proposed value genuinely
+conflicts with a real live value is held back individually (not applied, not
+an error) for explicit admin resolution via resolve_pending_field
+(metadata_delta.py); every other field and the chunk flip proceed normally
+regardless.
 
 Crash recovery: when the enqueue endpoint takes over a stale lock left by a
 dead task (a previous run died mid-flip), the new run first reconciles
@@ -71,15 +77,6 @@ class PineconeFlipError(Exception):
     """The Pinecone metadata flip failed or could not be confirmed."""
 
 
-class DeltaConsistencyError(Exception):
-    """The staged metadata delta cannot be applied safely (stale/failed/malformed).
-
-    Raised inside the flip transaction as a last line of defence (the
-    completeness check reports the same conditions up front); it is not
-    retryable — the delta needs a re-scrape or review, not another attempt.
-    """
-
-
 class _FlipFailed(Exception):
     """Internal: the flip failed after Pinecone was touched — carries the ids to revert."""
 
@@ -90,8 +87,8 @@ class _FlipFailed(Exception):
 
 
 class CompletenessIssue(BaseModel):
-    # url_scrape_error | orphaned_chunks | nothing_staged
-    # | delta_check_failed | stale_delta | missing_vectors
+    # url_scrape_error | orphaned_chunks | nothing_staged | missing_vectors
+    # (metadata field state never blocks chunk cutover -- see module docstring)
     kind: str
     detail: str
 
@@ -103,7 +100,7 @@ class CutoverReport(BaseModel):
     promoted_chunks: int = 0  # staging -> scraped
     flagged_chunks: int = 0  # scraped -> flagged
     metadata_fields_applied: list[str] = []  # live university_metadata fields updated
-    applied_delta_id: int | None = None  # university_metadata_staging row that went live
+    metadata_fields_held_back: list[str] = []  # conflicting fields left pending for review
     consistency: "ConsistencyReport | None" = None  # set when a stale-lock takeover ran the check
     attempts: int = 0
     success: bool
@@ -115,7 +112,7 @@ class FlipOutcome:
     flagged: int
     promoted: int
     metadata_fields: list[str]
-    applied_delta_id: int | None
+    metadata_fields_held_back: list[str]
 
 
 class ConsistencyReport(BaseModel):
@@ -159,23 +156,24 @@ _COUNT_STAGING = text("""
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
-# only the NEWEST delta is ever a cutover candidate: applying an older delta
-# after a newer one would move the live row backwards
-_SELECT_NEWEST_DELTA = text("""
-    SELECT id, proposed_changes, error, applied_at
+# DISTINCT ON (field_name) defensively guarantees at most one candidate per
+# field even if some future gap ever left two unresolved rows for the same
+# field (steady state should never have this -- store_staged_delta/
+# resolve_pending_field/update_requirements all supersede the prior pending
+# row for a field before creating a new one).
+_SELECT_PENDING_FIELDS_FOR_UPDATE = text("""
+    SELECT DISTINCT ON (field_name) id, field_name, proposed_changes
     FROM university_metadata_staging
     WHERE master_university_id = :master_university_id
-    ORDER BY id DESC
-    LIMIT 1
+      AND field_name IS NOT NULL
+      AND applied_at IS NULL AND superseded_at IS NULL
+    ORDER BY field_name, id DESC
+    FOR UPDATE
     """)
 
-_SELECT_NEWEST_DELTA_FOR_UPDATE = text("""
-    SELECT id, proposed_changes, error, applied_at
-    FROM university_metadata_staging
-    WHERE master_university_id = :master_university_id
-    ORDER BY id DESC
-    LIMIT 1
-    FOR UPDATE
+_STAMP_FIELD_APPLIED = text("""
+    UPDATE university_metadata_staging SET applied_at = CURRENT_TIMESTAMP
+    WHERE id = :id
     """)
 
 _LIVE_METADATA_COLUMNS = """
@@ -185,20 +183,10 @@ _LIVE_METADATA_COLUMNS = """
     scholarship_available, max_study_gap_years
     """
 
-_SELECT_LIVE_METADATA = text(f"""
-    SELECT {_LIVE_METADATA_COLUMNS} FROM university_metadata
-    WHERE master_university_id = :master_university_id
-    """)
-
 _SELECT_LIVE_METADATA_FOR_UPDATE = text(f"""
     SELECT {_LIVE_METADATA_COLUMNS} FROM university_metadata
     WHERE master_university_id = :master_university_id
     FOR UPDATE
-    """)
-
-_STAMP_DELTA_APPLIED = text("""
-    UPDATE university_metadata_staging SET applied_at = CURRENT_TIMESTAMP
-    WHERE id = :delta_id
     """)
 
 # FOR UPDATE: hold the row locks for the whole flip so nothing can change the
@@ -242,21 +230,9 @@ def _metadata_update_statement(fields: list[str]) -> Any:
     )
 
 
-def _parse_proposed_changes(raw: Any) -> dict[str, dict[str, Any]]:
+def _parse_proposed_changes(raw: Any) -> dict[str, Any]:
+    """A single field-row's {"current": ..., "proposed": ...} object."""
     return json.loads(raw) if isinstance(raw, str) else dict(raw)
-
-
-def _delta_problems(
-    proposed: dict[str, dict[str, Any]], live: dict[str, Any]
-) -> tuple[list[str], list[str]]:
-    """(unknown fields, stale fields whose live value no longer matches the delta's 'current')."""
-    unknown = sorted(set(proposed) - ALLOWED_METADATA_FIELDS)
-    stale = sorted(
-        field
-        for field, change in proposed.items()
-        if field in ALLOWED_METADATA_FIELDS and live.get(field) != change.get("current")
-    )
-    return unknown, stale
 
 
 _SELECT_CHUNK_SYNC_STATE = text("""
@@ -288,8 +264,10 @@ async def check_completeness(
 
     Sources WITHOUT fresh staging chunks are fine — the per-source flip
     leaves their live content untouched. What blocks: a source that failed
-    its last scrape (needs retry or removal), orphaned staging vectors, an
-    empty batch, and an unapplicable metadata delta.
+    its last scrape (needs retry or removal), orphaned staging vectors, or an
+    empty batch. Metadata field state is deliberately NOT checked here — a
+    conflicting or failed-to-extract field never blocks chunk promotion, see
+    the module docstring and _apply_staged_delta.
     """
     issues: list[CompletenessIssue] = []
     params = {"master_university_id": master_university_id}
@@ -317,56 +295,6 @@ async def check_completeness(
                     detail="there are no staging chunks to promote",
                 )
             )
-        issues.extend(await _check_delta_applicable(conn, params))
-    return issues
-
-
-async def _check_delta_applicable(
-    conn: AsyncConnection, params: dict[str, str]
-) -> list[CompletenessIssue]:
-    """The newest staged delta must be cleanly applicable (or already applied/absent).
-
-    A failed delta check or a stale delta blocks the cutover up front — the
-    metadata flip is part of the same transaction as the chunk flip, so a
-    delta that cannot go live means the cutover cannot run at all.
-    """
-    row = (await conn.execute(_SELECT_NEWEST_DELTA, params)).mappings().first()
-    if row is None or row["applied_at"] is not None:
-        return []  # nothing staged, or the newest delta already went live
-    if row["error"] is not None:
-        return [
-            CompletenessIssue(
-                kind="delta_check_failed",
-                detail=(
-                    f"the newest staged delta (id {row['id']}) records a failed "
-                    "delta check — re-scrape before cutover"
-                ),
-            )
-        ]
-    proposed = _parse_proposed_changes(row["proposed_changes"])
-    if not proposed:
-        return []
-    live = (await conn.execute(_SELECT_LIVE_METADATA, params)).mappings().first()
-    unknown, stale = _delta_problems(proposed, dict(live or {}))
-    issues = []
-    if unknown:
-        issues.append(
-            CompletenessIssue(
-                kind="stale_delta",
-                detail=f"staged delta (id {row['id']}) proposes unknown fields: {unknown}",
-            )
-        )
-    if stale:
-        issues.append(
-            CompletenessIssue(
-                kind="stale_delta",
-                detail=(
-                    f"staged delta (id {row['id']}) is stale for {stale}: the live "
-                    "metadata changed since the delta was computed — re-scrape and "
-                    "re-review before cutover"
-                ),
-            )
-        )
     return issues
 
 
@@ -498,44 +426,53 @@ def _set_pinecone_status_sync(settings: Settings, statuses: dict[int, str], conf
 
 async def _apply_staged_delta(
     conn: AsyncConnection, master_university_id: str
-) -> tuple[list[str], int | None]:
-    """Apply the newest unapplied staged delta to the live row, inside the flip transaction.
+) -> tuple[list[str], list[str]]:
+    """Auto-apply every pending (unapplied, unsuperseded) staged field whose
+    proposed value doesn't conflict with the CURRENT live value, inside the
+    flip transaction.
 
-    Re-validates everything the completeness check reported on, because the
-    world may have changed between the check and the flip — a delta that is
-    no longer cleanly applicable raises DeltaConsistencyError and rolls the
-    whole cutover back, chunks included.
+    Per field, at apply time (not against a frozen snapshot):
+    - live value is NULL (first-time fill), or already equals proposed
+      -> apply immediately, stamp this field-row's own applied_at.
+    - live value is NOT NULL and differs from proposed (a real conflict)
+      -> leave this field-row pending. This does NOT raise, abort, or roll
+         back anything else — every other field and the chunk flip proceed
+         normally. The field stays actionable via resolve_pending_field.
+
+    Returns (fields applied, fields held back as conflicting).
     """
     params = {"master_university_id": master_university_id}
-    row = (await conn.execute(_SELECT_NEWEST_DELTA_FOR_UPDATE, params)).mappings().first()
-    if row is None or row["applied_at"] is not None:
-        return [], None
-    if row["error"] is not None:
-        raise DeltaConsistencyError(
-            f"the newest staged delta (id {row['id']}) records a failed delta check"
-        )
-    proposed = _parse_proposed_changes(row["proposed_changes"])
-    if not proposed:
-        return [], None
+    pending = (await conn.execute(_SELECT_PENDING_FIELDS_FOR_UPDATE, params)).mappings().all()
+    if not pending:
+        return [], []
 
     live = (await conn.execute(_SELECT_LIVE_METADATA_FOR_UPDATE, params)).mappings().first()
     if live is None:
-        raise DeltaConsistencyError(f"university {master_university_id!r} row is gone")
-    unknown, stale = _delta_problems(proposed, dict(live))
-    if unknown:
-        raise DeltaConsistencyError(f"staged delta proposes unknown fields: {unknown}")
-    if stale:
-        raise DeltaConsistencyError(
-            f"staged delta is stale for {stale}: live metadata changed since it was computed"
-        )
+        return [], []  # university row is gone -- nothing to apply against
 
-    fields = sorted(proposed)
-    await conn.execute(
-        _metadata_update_statement(fields),
-        {field: proposed[field]["proposed"] for field in fields} | params,
-    )
-    await conn.execute(_STAMP_DELTA_APPLIED, {"delta_id": row["id"]})
-    return fields, row["id"]
+    live = dict(live)
+    to_apply: dict[str, Any] = {}
+    apply_row_ids: list[int] = []
+    held_back: list[str] = []
+    for row in pending:
+        field = row["field_name"]
+        if field not in ALLOWED_METADATA_FIELDS:
+            continue  # defensive: a junk field name should never occur in practice
+        change = _parse_proposed_changes(row["proposed_changes"])
+        proposed = change["proposed"]
+        live_value = live.get(field)
+        if live_value is None or live_value == proposed:
+            to_apply[field] = proposed
+            apply_row_ids.append(row["id"])
+        else:
+            held_back.append(field)
+
+    if to_apply:
+        await conn.execute(_metadata_update_statement(sorted(to_apply)), to_apply | params)
+        for row_id in apply_row_ids:
+            await conn.execute(_STAMP_FIELD_APPLIED, {"id": row_id})
+
+    return sorted(to_apply), sorted(held_back)
 
 
 async def _flip_once(
@@ -555,7 +492,7 @@ async def _flip_once(
         to_flag = [row.chunk_id for row in rows if row.status == "scraped"]
         to_promote = [row.chunk_id for row in rows if row.status == "staging"]
 
-        metadata_fields, applied_delta_id = await _apply_staged_delta(conn, master_university_id)
+        metadata_fields, held_back_fields = await _apply_staged_delta(conn, master_university_id)
 
         if to_flag:
             await conn.execute(_FLIP_SCRAPED_TO_FLAGGED, {"chunk_ids": to_flag})
@@ -576,7 +513,7 @@ async def _flip_once(
         flagged=len(to_flag),
         promoted=len(to_promote),
         metadata_fields=metadata_fields,
-        applied_delta_id=applied_delta_id,
+        metadata_fields_held_back=held_back_fields,
     )
 
 
@@ -671,17 +608,6 @@ async def run_cutover(
                         "stale state and reconcile Pinecone automatically"
                     ),
                 )
-        except DeltaConsistencyError as exc:
-            # not retryable: the delta needs a re-scrape/review, not another attempt.
-            # The transaction rolled back, so chunks and metadata are untouched.
-            return CutoverReport(
-                master_university_id=master_university_id,
-                completeness_passed=True,
-                consistency=consistency,
-                attempts=attempt,
-                success=False,
-                error=f"metadata delta cannot be applied: {exc} — nothing was flipped",
-            )
         except Exception as exc:  # Postgres-side failure: nothing in Pinecone to revert
             last_error = str(exc)
         else:
@@ -691,7 +617,7 @@ async def run_cutover(
                 promoted_chunks=outcome.promoted,
                 flagged_chunks=outcome.flagged,
                 metadata_fields_applied=outcome.metadata_fields,
-                applied_delta_id=outcome.applied_delta_id,
+                metadata_fields_held_back=outcome.metadata_fields_held_back,
                 consistency=consistency,
                 attempts=attempt,
                 success=True,

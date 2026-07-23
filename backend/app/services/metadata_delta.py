@@ -1,13 +1,15 @@
 """Delta-check LLM call: extract university_metadata values from scraped content.
 
 The extraction runs against the current university_metadata row and produces a
-field-level delta {field: {"current": ..., "proposed": ...}}. The delta is
-stored in university_metadata_staging — the live row is NEVER updated here;
-applying the delta is the Sprint 3 cutover action.
+field-level delta {field: {"current": ..., "proposed": ...}}. Each field of the
+delta is stored as its OWN row in university_metadata_staging (one row per
+field, see migration c4d8f26b91a3) -- the live row is NEVER updated here;
+applying a field is either an automatic (no-conflict) cutover action or an
+explicit admin resolution via resolve_pending_field.
 """
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
@@ -53,6 +55,12 @@ class ExtractedUniversityMetadata(BaseModel):
     )
 
 
+# Phase 1 scope: available_intakes/available_degrees are deliberately NOT here
+# yet -- they stay manual-only (see UniversityRequirementsPatch) until a later
+# phase deliberately extends extraction to them.
+ALLOWED_METADATA_FIELDS = frozenset(ExtractedUniversityMetadata.model_fields)
+
+
 EXTRACTION_SYSTEM_PROMPT = """\
 You extract admission and cost metadata for a university from scraped website content.
 
@@ -93,11 +101,24 @@ def compute_metadata_delta(
     return delta
 
 
-_INSERT_STAGED_DELTA = text("""
+def _parse_change(raw: Any) -> dict[str, Any]:
+    return json.loads(raw) if isinstance(raw, str) else dict(raw)
+
+
+_INSERT_STAGED_FIELD = text("""
     INSERT INTO university_metadata_staging
-        (master_university_id, proposed_changes, model_used, error)
-    VALUES (:master_university_id, CAST(:proposed_changes AS JSONB), :model_used, :error)
+        (master_university_id, field_name, proposed_changes, model_used, error)
+    VALUES (:master_university_id, :field_name, CAST(:proposed_changes AS JSONB),
+            :model_used, :error)
     RETURNING id
+    """)
+
+# a newer proposal for a field always pre-empts an older, still-unresolved one
+_SUPERSEDE_PENDING_FIELDS = text("""
+    UPDATE university_metadata_staging SET superseded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+      AND field_name = ANY(:field_names)
+      AND applied_at IS NULL AND superseded_at IS NULL
     """)
 
 
@@ -107,35 +128,68 @@ async def store_staged_delta(
     delta: dict[str, dict[str, Any]],
     model_used: str,
     error: str | None = None,
-) -> int:
-    """Persist a delta-check outcome. error != None records a failed run (delta is {})."""
+) -> list[int]:
+    """Persist a delta-check outcome as one row per proposed field.
+
+    error != None records a whole-run failure (nothing was extracted): a
+    single field_name-IS-NULL row, since a failed extraction has no specific
+    field to attach to (`delta` is expected to be {} in this case). Otherwise,
+    one row is inserted per field in `delta`, after superseding any existing
+    pending (unapplied, unsuperseded) row for that same field -- a newer
+    proposal always pre-empts an older, unresolved one rather than stacking
+    up alongside it.
+    """
     async with engine.begin() as conn:
-        row = (
-            await conn.execute(
-                _INSERT_STAGED_DELTA,
-                {
-                    "master_university_id": master_university_id,
-                    "proposed_changes": json.dumps(delta),
-                    "model_used": model_used,
-                    "error": error,
-                },
-            )
-        ).one()
-    return int(row.id)
+        if error is not None:
+            row = (
+                await conn.execute(
+                    _INSERT_STAGED_FIELD,
+                    {
+                        "master_university_id": master_university_id,
+                        "field_name": None,
+                        "proposed_changes": json.dumps({}),
+                        "model_used": model_used,
+                        "error": error,
+                    },
+                )
+            ).one()
+            return [int(row.id)]
+
+        if not delta:
+            return []
+
+        fields = sorted(delta)
+        await conn.execute(
+            _SUPERSEDE_PENDING_FIELDS,
+            {"master_university_id": master_university_id, "field_names": fields},
+        )
+        ids: list[int] = []
+        for field in fields:
+            row = (
+                await conn.execute(
+                    _INSERT_STAGED_FIELD,
+                    {
+                        "master_university_id": master_university_id,
+                        "field_name": field,
+                        "proposed_changes": json.dumps(delta[field]),
+                        "model_used": model_used,
+                        "error": None,
+                    },
+                )
+            ).one()
+            ids.append(int(row.id))
+    return ids
 
 
-# ── field-level delta review ─────────────────────────────────
-# A review never mutates the LLM's row: it stores a NEW staging row with only
-# the accepted fields (values possibly edited). Cutover always applies the
-# newest unapplied delta, so the reviewed row becomes the cutover candidate
-# and the original stays for audit — no schema change, newest-wins does the
-# work. Rejecting every field stores an empty delta: cutover then applies
-# no metadata at all.
+# ── per-field resolution: keep-current / accept-proposed / edit-custom ──────
+# Unlike the old whole-delta review, this acts on ONE pending field-row and
+# applies live immediately -- there is no separate "apply at the next
+# cutover" step for a human decision.
 
 
 class DeltaNotFoundError(Exception):
-    def __init__(self, delta_id: int) -> None:
-        super().__init__(f"staged delta {delta_id} does not exist for this university")
+    def __init__(self, field_row_id: int) -> None:
+        super().__init__(f"pending field-row {field_row_id} does not exist for this university")
 
 
 class DeltaNotReviewableError(Exception):
@@ -148,102 +202,145 @@ class DeltaReviewValidationError(Exception):
         super().__init__(detail)
 
 
-class ReviewedDelta(BaseModel):
-    id: int
-    reviewed_from_id: int
-    proposed_changes: dict[str, dict[str, Any]]
-    model_used: str
+class ResolvedField(BaseModel):
+    field_row_id: int
+    field_name: str
+    action: Literal["keep", "accept", "edit"]
+    applied_value: Any = None  # the value now live; None for "keep" (nothing changed)
 
 
-_SELECT_NEWEST_DELTA_FOR_REVIEW = text("""
-    SELECT id, proposed_changes, model_used, error, applied_at
+_SELECT_FIELD_ROW_FOR_RESOLUTION = text("""
+    SELECT id, field_name, proposed_changes, applied_at, superseded_at
     FROM university_metadata_staging
-    WHERE master_university_id = :master_university_id
-    ORDER BY id DESC
-    LIMIT 1
+    WHERE id = :id AND master_university_id = :master_university_id
+    FOR UPDATE
+    """)
+
+_STAMP_FIELD_ROW_APPLIED = text("""
+    UPDATE university_metadata_staging SET applied_at = CURRENT_TIMESTAMP
+    WHERE id = :id
+    """)
+
+_SUPERSEDE_FIELD_ROW = text("""
+    UPDATE university_metadata_staging SET superseded_at = CURRENT_TIMESTAMP
+    WHERE id = :id
+    """)
+
+_INSERT_HUMAN_OVERRIDE = text("""
+    INSERT INTO university_metadata_staging
+        (master_university_id, field_name, proposed_changes, model_used, applied_at)
+    VALUES (:master_university_id, :field_name, CAST(:proposed_changes AS JSONB),
+            :model_used, CURRENT_TIMESTAMP)
+    RETURNING id
     """)
 
 
-async def review_delta(
+def _update_one_field_statement(field: str) -> Any:
+    """Dynamic single-column UPDATE; `field` MUST already be validated against
+    ALLOWED_METADATA_FIELDS by the caller before this is built."""
+    return text(
+        f"UPDATE university_metadata SET {field} = :value, last_updated = CURRENT_TIMESTAMP "
+        "WHERE master_university_id = :master_university_id"
+    )
+
+
+async def resolve_pending_field(
     engine: AsyncEngine,
     master_university_id: str,
-    delta_id: int,
-    accepted: dict[str, Any],
-) -> ReviewedDelta:
-    """Store the admin's field-level review of the newest staged delta.
+    field_row_id: int,
+    action: Literal["keep", "accept", "edit"],
+    edited_value: Any = None,
+) -> ResolvedField:
+    """Resolve one held-back (conflicting) field, live right away.
 
-    `accepted` maps field -> final proposed value (edited or as proposed);
-    any field of the original delta NOT present is rejected. Values are
-    type-coerced through ExtractedUniversityMetadata, so an edited "16000"
-    lands as an int and "true" as a bool — or 422s if it can't.
+    keep   -- mark the pending row superseded; the live value is untouched.
+    accept -- apply the row's own proposed value to the live row immediately,
+              stamping applied_at on this SAME row (the value going live
+              already matches what's on record as proposed, so nothing new
+              needs recording).
+    edit   -- apply an admin-supplied value instead of what was proposed. The
+              original row is superseded (its proposal was never actually
+              used) and a NEW row is inserted recording the human's actual
+              value, applied immediately -- this never mutates the original
+              row, so what the AI proposed and what a human actually decided
+              both stay in history.
     """
     async with engine.begin() as conn:
         row = (
             (
                 await conn.execute(
-                    _SELECT_NEWEST_DELTA_FOR_REVIEW,
-                    {"master_university_id": master_university_id},
+                    _SELECT_FIELD_ROW_FOR_RESOLUTION,
+                    {"id": field_row_id, "master_university_id": master_university_id},
                 )
             )
             .mappings()
             .first()
         )
         if row is None:
-            raise DeltaNotFoundError(delta_id)
-        if row["id"] != delta_id:
+            raise DeltaNotFoundError(field_row_id)
+        if row["field_name"] is None:
             raise DeltaNotReviewableError(
-                f"delta {delta_id} is not the newest staged delta (newest is "
-                f"{row['id']}) — only the newest delta is ever a cutover "
-                "candidate, so only it can be reviewed"
+                f"field-row {field_row_id} has no field_name -- it records a delta-check "
+                "failure or a fully-rejected review, not a pending field"
             )
         if row["applied_at"] is not None:
-            raise DeltaNotReviewableError(f"delta {delta_id} already went live via cutover")
-        if row["error"] is not None:
-            raise DeltaNotReviewableError(
-                f"delta {delta_id} records a failed delta check — re-scrape instead of reviewing"
-            )
+            raise DeltaNotReviewableError(f"field-row {field_row_id} already went live")
+        if row["superseded_at"] is not None:
+            raise DeltaNotReviewableError(f"field-row {field_row_id} was already superseded")
 
-        raw = row["proposed_changes"]
-        original: dict[str, dict[str, Any]] = json.loads(raw) if isinstance(raw, str) else raw
-        unknown = sorted(set(accepted) - set(original))
-        if unknown:
-            raise DeltaReviewValidationError(
-                f"fields {unknown} are not part of delta {delta_id} — a review can "
-                "only accept, edit or reject the fields the delta proposed"
-            )
-        if any(value is None for value in accepted.values()):
-            raise DeltaReviewValidationError(
-                "accepted fields need a value — omit a field to reject it"
-            )
-        try:
-            coerced = ExtractedUniversityMetadata(**accepted).model_dump()
-        except ValidationError as exc:
-            raise DeltaReviewValidationError(
-                "; ".join(
-                    f"{'.'.join(str(p) for p in issue['loc'])}: {issue['msg']}"
-                    for issue in exc.errors()
-                )
-            ) from exc
+        field = row["field_name"]
+        change = _parse_change(row["proposed_changes"])
 
-        reviewed_changes = {
-            field: {"current": original[field]["current"], "proposed": coerced[field]}
-            for field in accepted
-        }
-        model_used = f"admin-review of #{delta_id} via {row['model_used']}"[:100]
-        inserted = (
+        if action == "keep":
+            await conn.execute(_SUPERSEDE_FIELD_ROW, {"id": field_row_id})
+            return ResolvedField(field_row_id=field_row_id, field_name=field, action="keep")
+
+        if action == "accept":
+            value = change["proposed"]
             await conn.execute(
-                _INSERT_STAGED_DELTA,
-                {
-                    "master_university_id": master_university_id,
-                    "proposed_changes": json.dumps(reviewed_changes),
-                    "model_used": model_used,
-                    "error": None,
-                },
+                _update_one_field_statement(field),
+                {"value": value, "master_university_id": master_university_id},
             )
-        ).one()
-    return ReviewedDelta(
-        id=int(inserted.id),
-        reviewed_from_id=delta_id,
-        proposed_changes=reviewed_changes,
-        model_used=model_used,
-    )
+            await conn.execute(_STAMP_FIELD_ROW_APPLIED, {"id": field_row_id})
+            return ResolvedField(
+                field_row_id=field_row_id, field_name=field, action="accept", applied_value=value
+            )
+
+        if action == "edit":
+            if edited_value is None:
+                raise DeltaReviewValidationError(
+                    "edit requires a value -- use keep to leave the live value untouched, "
+                    "or the manual-edit card to explicitly clear a field to null"
+                )
+            try:
+                coerced = ExtractedUniversityMetadata(**{field: edited_value}).model_dump()[field]
+            except ValidationError as exc:
+                raise DeltaReviewValidationError(
+                    "; ".join(f"{field}: {issue['msg']}" for issue in exc.errors())
+                ) from exc
+            await conn.execute(
+                _update_one_field_statement(field),
+                {"value": coerced, "master_university_id": master_university_id},
+            )
+            await conn.execute(_SUPERSEDE_FIELD_ROW, {"id": field_row_id})
+            inserted = (
+                await conn.execute(
+                    _INSERT_HUMAN_OVERRIDE,
+                    {
+                        "master_university_id": master_university_id,
+                        "field_name": field,
+                        "proposed_changes": json.dumps(
+                            {"current": change["current"], "proposed": coerced}
+                        ),
+                        "model_used": f"admin override of field-row #{field_row_id}"[:100],
+                    },
+                )
+            ).one()
+            return ResolvedField(
+                field_row_id=int(inserted.id),
+                field_name=field,
+                action="edit",
+                applied_value=coerced,
+            )
+
+        raise ValueError(f"unknown action {action!r}")

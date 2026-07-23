@@ -21,7 +21,7 @@ export const UniversitySummarySchema = z.object({
   urls_with_errors: z.number(),
   active_pdfs: z.number(),
   chunks: ChunkCountsSchema,
-  has_unapplied_delta: z.boolean(),
+  pending_field_count: z.number(),
   delta_check_failed: z.boolean(),
 });
 export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
@@ -53,17 +53,25 @@ export const PdfRowSchema = z.object({
 });
 export type PdfRow = z.infer<typeof PdfRowSchema>;
 
-export const StagedDeltaSchema = z.object({
+// One pending field-row awaiting an explicit keep/accept/edit decision --
+// "new" (current === null) or "conflict" (a real live value being challenged).
+export const PendingDeltaFieldSchema = z.object({
   id: z.number(),
-  proposed_changes: z.record(
-    z.object({ current: z.unknown(), proposed: z.unknown() }),
-  ),
+  field_name: z.string(),
+  current: z.unknown(),
+  proposed: z.unknown(),
   model_used: z.string().nullable(),
-  error: z.string().nullable(),
-  applied_at: z.string().nullable(),
   created_at: z.string(),
 });
-export type StagedDelta = z.infer<typeof StagedDeltaSchema>;
+export type PendingDeltaField = z.infer<typeof PendingDeltaFieldSchema>;
+
+export const ResolvedFieldSchema = z.object({
+  field_row_id: z.number(),
+  field_name: z.string(),
+  action: z.enum(["keep", "accept", "edit"]),
+  applied_value: z.unknown().nullable(),
+});
+export type ResolvedField = z.infer<typeof ResolvedFieldSchema>;
 
 export const UniversityMetadataSchema = z
   .object({
@@ -92,7 +100,8 @@ export const UniversityDetailSchema = z.object({
   whitelist: z.array(WhitelistUrlRowSchema),
   pdfs: z.array(PdfRowSchema),
   chunks: ChunkCountsSchema,
-  newest_delta: StagedDeltaSchema.nullable(),
+  pending_delta_fields: z.array(PendingDeltaFieldSchema),
+  latest_delta_check_error: z.string().nullable(),
 });
 export type UniversityDetail = z.infer<typeof UniversityDetailSchema>;
 
@@ -309,16 +318,20 @@ export const api = {
       method: "POST",
       ...(selection ? { body: JSON.stringify(selection) } : {}),
     }),
-  // Cutover (promotes staged chunks + metadata delta)
+  // Cutover (promotes staged chunks + auto-applies non-conflicting metadata fields)
   cutover: (id: string) =>
     request(AnyReport, `/universities/${id}/cutover`, { method: "POST" }),
-  // Field-level delta review: accepted = field -> final value (edited or as
-  // proposed); omitted fields are rejected. Stores a new staging row that the
-  // next cutover applies; the original delta stays for audit.
-  reviewDelta: (id: string, deltaId: number, accepted: Record<string, unknown>) =>
-    request(AnyReport, `/universities/${id}/delta/${deltaId}/review`, {
+  // Resolve one pending field-row -- live immediately, not deferred to a
+  // future cutover. `value` is required (and only used) for "edit".
+  resolveDeltaField: (
+    id: string,
+    fieldId: number,
+    action: "keep" | "accept" | "edit",
+    value?: unknown,
+  ) =>
+    request(ResolvedFieldSchema, `/universities/${id}/delta/${fieldId}/review`, {
       method: "POST",
-      body: JSON.stringify({ accepted }),
+      body: JSON.stringify({ action, value: value ?? null }),
     }),
   // Delete Entity — Pinecone-first cascade
   deleteUniversity: (id: string) =>

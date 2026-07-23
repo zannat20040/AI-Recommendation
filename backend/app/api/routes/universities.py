@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -31,7 +31,7 @@ from app.services.metadata_delta import (
     DeltaNotFoundError,
     DeltaNotReviewableError,
     DeltaReviewValidationError,
-    ReviewedDelta,
+    ResolvedField,
 )
 from app.services.overview import UniversityDetail, UniversitySummary
 from app.services.universities import (
@@ -419,28 +419,34 @@ async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueu
     )
 
 
-class DeltaReviewRequest(BaseModel):
-    """Field -> final proposed value. Fields of the delta not present are rejected."""
+class ResolveFieldRequest(BaseModel):
+    """keep -- leave the live value untouched. accept -- apply the row's own
+    proposed value. edit -- apply `value` instead (required for this action
+    only)."""
 
-    accepted: dict[str, Any]
+    action: Literal["keep", "accept", "edit"]
+    value: Any = None
 
 
 @router.post(
-    "/{university_id}/delta/{delta_id}/review",
-    response_model=ReviewedDelta,
+    "/{university_id}/delta/{field_id}/review",
+    response_model=ResolvedField,
     status_code=status.HTTP_201_CREATED,
 )
 async def review_delta(
-    request: Request, university_id: str, delta_id: int, payload: DeltaReviewRequest
-) -> ReviewedDelta:
-    """Field-level review of the newest staged delta: accept, edit, or reject.
-
-    Stores a NEW staging row with only the accepted (possibly edited) fields —
-    the next cutover applies that row; the original stays for audit.
+    request: Request, university_id: str, field_id: int, payload: ResolveFieldRequest
+) -> ResolvedField:
+    """Resolve one pending metadata field-row -- keep, accept, or edit -- live
+    right away, not deferred to a future cutover. See
+    metadata_delta.resolve_pending_field for the per-action semantics.
     """
     try:
-        return await metadata_delta_service.review_delta(
-            request.app.state.clients.engine, university_id, delta_id, payload.accepted
+        return await metadata_delta_service.resolve_pending_field(
+            request.app.state.clients.engine,
+            university_id,
+            field_id,
+            payload.action,
+            payload.value,
         )
     except DeltaNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

@@ -145,28 +145,34 @@ def test_update_requirements_roundtrip() -> None:
         async def _check_audit_rows() -> None:
             async with engine.connect() as conn:
                 rows = (
-                    await conn.execute(
-                        text(
-                            "SELECT proposed_changes, model_used, applied_at "
-                            "FROM university_metadata_staging "
-                            "WHERE master_university_id = :id ORDER BY id"
-                        ),
-                        {"id": university_id},
+                    (
+                        await conn.execute(
+                            text(
+                                "SELECT field_name, proposed_changes, model_used, applied_at "
+                                "FROM university_metadata_staging "
+                                "WHERE master_university_id = :id ORDER BY id"
+                            ),
+                            {"id": university_id},
+                        )
                     )
-                ).mappings().all()
-            assert len(rows) == 2  # one per PATCH call above
+                    .mappings()
+                    .all()
+                )
+            assert len(rows) == 3  # one row PER TOUCHED FIELD across both PATCH calls
             for row in rows:
                 assert row["model_used"] == "manual admin edit"
                 assert row["applied_at"] is not None  # stamped immediately, no cutover step
-            changes = [
-                json.loads(r["proposed_changes"])
-                if isinstance(r["proposed_changes"], str)
-                else r["proposed_changes"]
-                for r in rows
-            ]
-            assert changes[0]["min_pte_required"] == {"current": None, "proposed": 65}
-            assert changes[0]["moi_allowed"] == {"current": None, "proposed": True}
-            assert changes[1] == {"min_ielts_required": {"current": 6.5, "proposed": None}}
+            changes = {
+                row["field_name"]: (
+                    json.loads(row["proposed_changes"])
+                    if isinstance(row["proposed_changes"], str)
+                    else row["proposed_changes"]
+                )
+                for row in rows
+            }
+            assert changes["min_pte_required"] == {"current": None, "proposed": 65}
+            assert changes["moi_allowed"] == {"current": None, "proposed": True}
+            assert changes["min_ielts_required"] == {"current": 6.5, "proposed": None}
 
         asyncio.run(_check_audit_rows())
         asyncio.run(engine.dispose())

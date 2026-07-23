@@ -259,18 +259,28 @@ _SELECT_FULL_METADATA_ROW = text(
 
 # Direct write, not routed through the staging/cutover pipeline -- there's no
 # content-atomicity concern for a single field the way there is for chunk batches.
-# The audit row it also inserts uses the same table and applied_at convention as a
-# real scrape delta specifically so a manually-confirmed field satisfies the exact
-# same "has an applied delta" provenance check as a scrape-confirmed one (see
-# migrations a7e21d9c4f60/f8c30b6a1e92) -- a human directly correcting a value is a
-# legitimate confirmation source, just not an automated one.
+# One audit row PER touched field (university_metadata_staging is per-field
+# since migration c4d8f26b91a3), each already-applied at insert time, so a
+# manually-confirmed field satisfies the exact same "has an applied field"
+# provenance check as a scrape-confirmed one -- a human directly correcting a
+# value is a legitimate confirmation source, just not an automated one.
 _INSERT_MANUAL_EDIT_AUDIT = text("""
     INSERT INTO university_metadata_staging
-        (master_university_id, proposed_changes, model_used, applied_at)
+        (master_university_id, field_name, proposed_changes, model_used, applied_at)
     VALUES (
-        :master_university_id, CAST(:proposed_changes AS JSONB),
+        :master_university_id, :field_name, CAST(:proposed_changes AS JSONB),
         'manual admin edit', CURRENT_TIMESTAMP
     )
+    """)
+
+# a human just decided a field directly -- any AI proposal still awaiting
+# review for that same field is now moot and shouldn't linger (same pattern
+# as metadata_delta.store_staged_delta's supersede-on-new-proposal)
+_SUPERSEDE_PENDING_FIELDS = text("""
+    UPDATE university_metadata_staging SET superseded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+      AND field_name = ANY(:field_names)
+      AND applied_at IS NULL AND superseded_at IS NULL
     """)
 
 
@@ -280,18 +290,24 @@ async def update_requirements(
     fields: dict[str, Any] = patch.model_dump(exclude_unset=True)
     async with engine.begin() as conn:
         current_row = (
-            await conn.execute(
-                _SELECT_REQUIREMENTS_FOR_UPDATE, {"master_university_id": master_university_id}
+            (
+                await conn.execute(
+                    _SELECT_REQUIREMENTS_FOR_UPDATE, {"master_university_id": master_university_id}
+                )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if current_row is None:
             raise UniversityNotFoundError(master_university_id)
 
         if fields:
             assignments = ", ".join(
-                f"{field} = CAST(:{field} AS TEXT[])"
-                if field in _ARRAY_REQUIREMENT_FIELDS
-                else f"{field} = :{field}"
+                (
+                    f"{field} = CAST(:{field} AS TEXT[])"
+                    if field in _ARRAY_REQUIREMENT_FIELDS
+                    else f"{field} = :{field}"
+                )
                 for field in fields
             )
             await conn.execute(
@@ -302,21 +318,29 @@ async def update_requirements(
                 ),
                 fields | {"master_university_id": master_university_id},
             )
-            proposed_changes = {
-                field: {"current": current_row[field], "proposed": value}
-                for field, value in fields.items()
-            }
             await conn.execute(
-                _INSERT_MANUAL_EDIT_AUDIT,
-                {
-                    "master_university_id": master_university_id,
-                    "proposed_changes": json.dumps(proposed_changes),
-                },
+                _SUPERSEDE_PENDING_FIELDS,
+                {"master_university_id": master_university_id, "field_names": sorted(fields)},
             )
+            for field, value in fields.items():
+                await conn.execute(
+                    _INSERT_MANUAL_EDIT_AUDIT,
+                    {
+                        "master_university_id": master_university_id,
+                        "field_name": field,
+                        "proposed_changes": json.dumps(
+                            {"current": current_row[field], "proposed": value}
+                        ),
+                    },
+                )
 
         row = (
-            await conn.execute(
-                _SELECT_FULL_METADATA_ROW, {"master_university_id": master_university_id}
+            (
+                await conn.execute(
+                    _SELECT_FULL_METADATA_ROW, {"master_university_id": master_university_id}
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     return UniversityRead(**dict(row))

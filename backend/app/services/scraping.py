@@ -76,9 +76,9 @@ class ScrapeReport(BaseModel):
     chunk_ids: list[int]
     pinecone_upserted: bool
     delta_fields: list[str]
-    staged_delta_id: int | None
-    # non-None = delta check failed after retries; staged_delta_id then points
-    # to the university_metadata_staging row recording the failure
+    staged_delta_ids: list[int]  # one university_metadata_staging row id per proposed field
+    # non-empty = delta check failed after retries; staged_delta_ids then holds
+    # the single row id recording the failure (field_name IS NULL on that row)
     delta_check_error: str | None = None
 
 
@@ -494,7 +494,7 @@ async def run_scrape(
             chunk_ids=[],
             pinecone_upserted=False,
             delta_fields=[],
-            staged_delta_id=None,
+            staged_delta_ids=[],
         )
 
     # each page fetches independently: a page that fails after retries is
@@ -536,7 +536,7 @@ async def run_scrape(
             chunk_ids=[],
             pinecone_upserted=False,
             delta_fields=[],
-            staged_delta_id=None,
+            staged_delta_ids=[],
         )
 
     chunks, chunks_superseded = await insert_staging_chunks(
@@ -562,15 +562,15 @@ async def run_scrape(
         # retries are exhausted — keep the staged chunks, record the failure
         # where an admin can see it, and let the task finish
         delta_check_error = str(exc)
-        staged_delta_id = await metadata_delta.store_staged_delta(
+        staged_delta_ids = await metadata_delta.store_staged_delta(
             engine, master_university_id, {}, llm.model, error=delta_check_error
         )
     else:
         delta = metadata_delta.compute_metadata_delta(current, extracted)
-        staged_delta_id = (
+        staged_delta_ids = (
             await metadata_delta.store_staged_delta(engine, master_university_id, delta, llm.model)
             if delta
-            else None
+            else []
         )
 
     return ScrapeReport(
@@ -584,6 +584,6 @@ async def run_scrape(
         chunk_ids=[chunk.chunk_id for chunk in chunks],
         pinecone_upserted=pinecone_upserted,
         delta_fields=sorted(delta),
-        staged_delta_id=staged_delta_id,
+        staged_delta_ids=staged_delta_ids,
         delta_check_error=delta_check_error,
     )

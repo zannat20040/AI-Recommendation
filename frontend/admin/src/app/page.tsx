@@ -271,8 +271,8 @@ export default function UniversitiesPage() {
                       <td className="px-3 py-2">
                         {u.delta_check_failed ? (
                           <StatusBadge tone="red">check failed</StatusBadge>
-                        ) : u.has_unapplied_delta ? (
-                          <StatusBadge tone="amber">pending review</StatusBadge>
+                        ) : u.pending_field_count > 0 ? (
+                          <StatusBadge tone="amber">{u.pending_field_count} pending</StatusBadge>
                         ) : (
                           <span className="text-xs text-ink-muted">—</span>
                         )}

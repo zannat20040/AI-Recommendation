@@ -1,10 +1,14 @@
+import asyncio
+import json
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services import universities
 from app.services.link_discovery import (
     DiscoveredLink,
     DiscoveryResult,
@@ -205,6 +209,107 @@ def test_update_requirements_unknown_university_returns_404(
         )
 
     assert response.status_code == 404
+
+
+class _UpdateReqResult:
+    def __init__(self, rows: list[Any] | None = None) -> None:
+        self._rows = rows or []
+
+    def mappings(self) -> "_UpdateReqResult":
+        return self
+
+    def first(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def one(self) -> Any:
+        return self._rows[0]
+
+
+class _UpdateRequirementsEngine:
+    """Fake engine for update_requirements(): current-row select, dynamic
+    live UPDATE, field-supersede, one audit insert per touched field, final
+    full-row select."""
+
+    def __init__(self, current_row: dict[str, Any], full_row: dict[str, Any]) -> None:
+        self.current_row = current_row
+        self.full_row = full_row
+        self.calls: list[tuple[str, Any]] = []
+
+    def begin(self) -> Any:
+        engine = self
+
+        class _Ctx:
+            async def __aenter__(self) -> Any:
+                class _Conn:
+                    async def execute(self, stmt: Any, params: dict[str, Any]) -> _UpdateReqResult:
+                        if stmt is universities._SELECT_REQUIREMENTS_FOR_UPDATE:
+                            return _UpdateReqResult([engine.current_row])
+                        if stmt is universities._SUPERSEDE_PENDING_FIELDS:
+                            engine.calls.append(("supersede", params))
+                            return _UpdateReqResult()
+                        if stmt is universities._INSERT_MANUAL_EDIT_AUDIT:
+                            engine.calls.append(("insert_audit", params))
+                            return _UpdateReqResult()
+                        if stmt is universities._SELECT_FULL_METADATA_ROW:
+                            return _UpdateReqResult([engine.full_row])
+                        if "UPDATE university_metadata SET" in str(stmt):
+                            engine.calls.append(("update_live", params))
+                            return _UpdateReqResult()
+                        raise AssertionError(f"unexpected statement: {stmt}")
+
+                return _Conn()
+
+            async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+                pass
+
+        return _Ctx()
+
+
+_REQUIREMENTS_CURRENT_ROW = {
+    "min_ielts_required": 6.0,
+    "min_pte_required": None,
+    "min_ielts_equivalent_required": None,
+    "min_cgpa_required": None,
+    "max_study_gap_years": None,
+    "moi_allowed": None,
+    "ielts_equivalent_allowed": None,
+    "scholarship_available": None,
+    "average_tuition_fee_annual_gbp": None,
+    "average_living_cost_annual_gbp": None,
+    "available_intakes": None,
+    "available_degrees": None,
+}
+
+_REQUIREMENTS_FULL_ROW = _REQUIREMENTS_CURRENT_ROW | {
+    "master_university_id": "uni-x",
+    "university_name": "University of X",
+    "country": None,
+    "last_updated": datetime(2026, 7, 23),
+}
+
+
+def test_update_requirements_supersedes_a_pending_row_for_the_same_field() -> None:
+    """Required scenario: a manual edit must clear any still-pending AI
+    proposal for the SAME field -- a human already decided, so the stale
+    proposal shouldn't linger and later confuse a review."""
+    engine = _UpdateRequirementsEngine(
+        dict(_REQUIREMENTS_CURRENT_ROW), dict(_REQUIREMENTS_FULL_ROW)
+    )
+    patch = UniversityRequirementsPatch(min_ielts_required=6.5)
+
+    asyncio.run(universities.update_requirements(engine, "uni-x", patch))  # type: ignore[arg-type]
+
+    kinds = [entry[0] for entry in engine.calls]
+    # supersede runs BEFORE the audit row is inserted
+    assert kinds.index("supersede") < kinds.index("insert_audit")
+    supersede_params = next(p for k, p in engine.calls if k == "supersede")
+    assert supersede_params == {
+        "master_university_id": "uni-x",
+        "field_names": ["min_ielts_required"],
+    }
+    audit_params = next(p for k, p in engine.calls if k == "insert_audit")
+    assert audit_params["field_name"] == "min_ielts_required"
+    assert json.loads(audit_params["proposed_changes"]) == {"current": 6.0, "proposed": 6.5}
 
 
 def test_update_requirements_patch_distinguishes_omitted_from_explicit_null() -> None:
@@ -543,37 +648,35 @@ def test_scrape_unknown_university_returns_404_without_enqueuing(
     assert response.status_code == 404
 
 
-def test_review_delta_route_returns_created_review(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.services.metadata_delta import ReviewedDelta
+def test_review_delta_route_returns_resolved_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.metadata_delta import ResolvedField
 
     captured: dict[str, object] = {}
 
-    async def fake_review(
-        engine: object, university_id: str, delta_id: int, accepted: dict[str, object]
-    ) -> ReviewedDelta:
-        captured["args"] = (university_id, delta_id, accepted)
-        return ReviewedDelta(
-            id=99,
-            reviewed_from_id=delta_id,
-            proposed_changes={
-                "average_tuition_fee_annual_gbp": {"current": None, "proposed": 16000}
-            },
-            model_used="admin-review of #45 via gemini-3.1-flash-lite",
+    async def fake_resolve(
+        engine: object, university_id: str, field_id: int, action: str, edited_value: object
+    ) -> ResolvedField:
+        captured["args"] = (university_id, field_id, action, edited_value)
+        return ResolvedField(
+            field_row_id=field_id,
+            field_name="average_tuition_fee_annual_gbp",
+            action="edit",
+            applied_value=16000,
         )
 
-    monkeypatch.setattr("app.services.metadata_delta.review_delta", fake_review)
+    monkeypatch.setattr("app.services.metadata_delta.resolve_pending_field", fake_resolve)
 
     with TestClient(app) as client:
         response = client.post(
             "/universities/uni-x/delta/45/review",
-            json={"accepted": {"average_tuition_fee_annual_gbp": "16000"}},
+            json={"action": "edit", "value": "16000"},
         )
 
     assert response.status_code == 201
     body = response.json()
-    assert body["id"] == 99
-    assert body["reviewed_from_id"] == 45
-    assert captured["args"] == ("uni-x", 45, {"average_tuition_fee_annual_gbp": "16000"})
+    assert body["field_row_id"] == 45
+    assert body["applied_value"] == 16000
+    assert captured["args"] == ("uni-x", 45, "edit", "16000")
 
 
 def test_review_delta_route_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -585,17 +688,17 @@ def test_review_delta_route_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None
 
     cases = [
         (DeltaNotFoundError(45), 404),
-        (DeltaNotReviewableError("delta 45 already went live via cutover"), 409),
-        (DeltaReviewValidationError("fields ['bogus'] are not part of delta 45"), 422),
+        (DeltaNotReviewableError("field-row 45 already went live"), 409),
+        (DeltaReviewValidationError("edit requires a value"), 422),
     ]
     for exc, expected_status in cases:
 
-        async def fake_review(*args: object, _exc: Exception = exc) -> object:
+        async def fake_resolve(*args: object, _exc: Exception = exc) -> object:
             raise _exc
 
-        monkeypatch.setattr("app.services.metadata_delta.review_delta", fake_review)
+        monkeypatch.setattr("app.services.metadata_delta.resolve_pending_field", fake_resolve)
         with TestClient(app) as client:
-            response = client.post("/universities/uni-x/delta/45/review", json={"accepted": {}})
+            response = client.post("/universities/uni-x/delta/45/review", json={"action": "keep"})
         assert response.status_code == expected_status, str(exc)
 
 

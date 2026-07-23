@@ -127,22 +127,34 @@ CREATE TABLE university_chunks (
 
 -- ─────────────────────────────────────────────
 -- Staged metadata deltas from scrape runs
--- The scrape task NEVER updates university_metadata directly; it writes a
--- delta here and the cutover applies the newest unapplied delta to the live
--- row IN THE SAME TRANSACTION as the chunk status flip (all-or-nothing).
--- Human review of a delta happens BEFORE triggering cutover.
+-- The scrape task NEVER updates university_metadata directly; it writes one
+-- row PER FIELD here (migration c4d8f26b91a3). At cutover, a field with no
+-- live value (or whose proposed value already matches live) applies
+-- immediately; a field with a real, different live value is held back
+-- pending explicit review -- it does not block chunk promotion or any other
+-- field. Human review (accept/edit/keep-current) applies a held-back field
+-- live right away, not deferred to a future cutover.
 -- ─────────────────────────────────────────────
 CREATE TABLE university_metadata_staging (
     id                    SERIAL PRIMARY KEY,
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    proposed_changes      JSONB NOT NULL,   -- {field: {"current": ..., "proposed": ...}} from the delta-check LLM
-    model_used            VARCHAR(100),     -- LLM model id that produced the delta
+    field_name            VARCHAR(100),     -- which university_metadata column this row proposes a value
+                                            -- for. NULL only for a delta-check run that failed before
+                                            -- extracting anything (error set, proposed_changes '{}') or a
+                                            -- review that rejected every field (proposed_changes '{}', no
+                                            -- error) -- both are historical markers, not actionable fields.
+    proposed_changes      JSONB NOT NULL,   -- {"current": ..., "proposed": ...} for field_name, or {}
+    model_used            VARCHAR(100),     -- LLM model id, or 'manual admin edit', or a human-override note
     error                 TEXT,             -- non-NULL = the delta-check failed after retries (e.g. LLM rate
                                             -- limit); proposed_changes is {} and the run needs a re-scrape.
                                             -- Query WHERE error IS NOT NULL for retry-needed runs.
-    applied_at            TIMESTAMP,        -- non-NULL = this delta went live via cutover, stamped in the
-                                            -- same transaction as the chunk status flip. Only the newest
-                                            -- delta is ever a cutover candidate; older rows stay for audit.
+    applied_at            TIMESTAMP,        -- non-NULL = this field's value went live (auto at cutover, or
+                                            -- immediately via manual edit / an admin's keep/accept/edit
+                                            -- decision on a held-back field).
+    superseded_at         TIMESTAMP,        -- non-NULL = no longer actionable without being deleted: a
+                                            -- newer proposal for the same field arrived, or an admin's
+                                            -- manual edit / keep-current decision resolved it. Same
+                                            -- pattern as university_chunks.superseded_at above.
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

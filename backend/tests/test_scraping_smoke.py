@@ -100,7 +100,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         assert report.chunks_created == 1
         assert report.pinecone_upserted is True
         assert report.delta_fields == ["average_tuition_fee_annual_gbp"]
-        assert report.staged_delta_id is not None
+        assert len(report.staged_delta_ids) == 1  # one row for the one proposed field
 
         async with engine.connect() as conn:
             # new chunk is staged, never 'scraped'
@@ -129,19 +129,21 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             assert live.status == "scraped"
             assert live.raw_chunked_data == "LIVE SCRAPED CONTENT"
 
-            # delta staged separately; live metadata row unchanged
+            # delta staged separately (one row for the one field); live metadata row unchanged
             staged = (
                 await conn.execute(
-                    text("SELECT proposed_changes FROM university_metadata_staging WHERE id = :id"),
-                    {"id": report.staged_delta_id},
+                    text(
+                        "SELECT field_name, proposed_changes FROM university_metadata_staging "
+                        "WHERE id = :id"
+                    ),
+                    {"id": report.staged_delta_ids[0]},
                 )
             ).one()
+            assert staged.field_name == "average_tuition_fee_annual_gbp"
             proposed = staged.proposed_changes
             if isinstance(proposed, str):  # asyncpg may return JSONB as str or dict
                 proposed = json.loads(proposed)
-            assert proposed == {
-                "average_tuition_fee_annual_gbp": {"current": 14000, "proposed": 15000}
-            }
+            assert proposed == {"current": 14000, "proposed": 15000}
 
             live_metadata = (
                 await conn.execute(
