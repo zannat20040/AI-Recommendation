@@ -153,14 +153,27 @@ _REQUIREMENT_FIELDS = (
     "scholarship_available",
     "average_tuition_fee_annual_gbp",
     "average_living_cost_annual_gbp",
+    "available_intakes",
+    "available_degrees",
 )
+
+# TEXT[] columns need an explicit CAST when bound as a query parameter --
+# asyncpg can't infer the array element type from a bare (possibly NULL)
+# Python list/None parameter otherwise. Every other array-column write in
+# this codebase follows the same convention (_INSERT_UNIVERSITY below,
+# app/services/alumni.py, app/services/student_submissions.py).
+_ARRAY_REQUIREMENT_FIELDS = frozenset({"available_intakes", "available_degrees"})
 
 
 class UniversityRequirementsPatch(BaseModel):
-    """Manual admin correction of the 10 fields the scrape/delta pipeline can also
-    confirm. A field omitted from the request is left untouched; a field explicitly
-    sent as null clears it back to "not yet verified" -- the two are distinguished
-    via model_dump(exclude_unset=True) in update_requirements, not by the Optional
+    """Manual admin correction of university_metadata's requirement/cost/array
+    fields. 10 of these (everything except available_intakes/available_degrees)
+    the scrape/delta pipeline can also confirm; the two array fields are
+    manual-only for now -- app.services.metadata_delta.ExtractedUniversityMetadata
+    deliberately doesn't extract them yet (see migration f8c30b6a1e92). A field
+    omitted from the request is left untouched; a field explicitly sent as null
+    clears it back to "not yet verified" -- the two are distinguished via
+    model_dump(exclude_unset=True) in update_requirements, not by the Optional
     type alone (every field defaults to None either way).
     """
 
@@ -174,6 +187,8 @@ class UniversityRequirementsPatch(BaseModel):
     scholarship_available: bool | None = None
     average_tuition_fee_annual_gbp: int | None = None
     average_living_cost_annual_gbp: int | None = None
+    available_intakes: list[str] | None = None
+    available_degrees: list[str] | None = None
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRequirementsPatch":
@@ -273,7 +288,12 @@ async def update_requirements(
             raise UniversityNotFoundError(master_university_id)
 
         if fields:
-            assignments = ", ".join(f"{field} = :{field}" for field in fields)
+            assignments = ", ".join(
+                f"{field} = CAST(:{field} AS TEXT[])"
+                if field in _ARRAY_REQUIREMENT_FIELDS
+                else f"{field} = :{field}"
+                for field in fields
+            )
             await conn.execute(
                 text(
                     f"UPDATE university_metadata SET {assignments}, "

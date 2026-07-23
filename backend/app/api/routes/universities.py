@@ -226,9 +226,11 @@ async def create_university(request: Request, payload: UniversityCreate) -> Univ
 async def update_requirements(
     request: Request, university_id: str, payload: UniversityRequirementsPatch
 ) -> UniversityRead:
-    """Manual admin correction of the 10 admission-requirement fields, distinct
-    from the automatic scrape/delta-review path -- see update_requirements in
-    app.services.universities for the provenance-audit rationale."""
+    """Manual admin correction of the 12 admission-requirement/cost/array fields
+    (2 of the 12 -- available_intakes/available_degrees -- are manual-only, not
+    yet confirmable by scrape/delta), distinct from the automatic scrape/delta-
+    review path -- see update_requirements in app.services.universities for the
+    provenance-audit rationale."""
     try:
         return await universities_service.update_requirements(
             request.app.state.clients.engine, university_id, payload

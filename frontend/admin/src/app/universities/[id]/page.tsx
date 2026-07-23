@@ -288,6 +288,11 @@ const TRI_STATE_REQUIREMENT_FIELDS = [
   { key: "scholarship_available", label: "Scholarship available" },
 ] as const;
 
+const ARRAY_REQUIREMENT_FIELDS = [
+  { key: "available_intakes", label: "Available intakes" },
+  { key: "available_degrees", label: "Available degrees" },
+] as const;
+
 function triStateToInput(value: boolean | null): string {
   if (value === true) return "true";
   if (value === false) return "false";
@@ -327,6 +332,8 @@ function RequirementsCard({
         scholarship_available: triStateToInput(metadata.scholarship_available),
         average_tuition_fee_annual_gbp: metadata.average_tuition_fee_annual_gbp?.toString() ?? "",
         average_living_cost_annual_gbp: metadata.average_living_cost_annual_gbp?.toString() ?? "",
+        available_intakes: metadata.available_intakes?.join(", ") ?? "",
+        available_degrees: metadata.available_degrees?.join(", ") ?? "",
       });
       setTouched(new Set());
       setFormError(null);
@@ -338,8 +345,8 @@ function RequirementsCard({
     setTouched((prev) => new Set(prev).add(key));
   }
 
-  function buildPatch(): Record<string, number | boolean | null> | null {
-    const patch: Record<string, number | boolean | null> = {};
+  function buildPatch(): Record<string, number | boolean | string[] | null> | null {
+    const patch: Record<string, number | boolean | string[] | null> = {};
     for (const field of NUMERIC_REQUIREMENT_FIELDS) {
       if (!touched.has(field.key)) continue;
       const raw = values[field.key].trim();
@@ -358,6 +365,17 @@ function RequirementsCard({
       if (!touched.has(field.key)) continue;
       const raw = values[field.key];
       patch[field.key] = raw === "" ? null : raw === "true";
+    }
+    for (const field of ARRAY_REQUIREMENT_FIELDS) {
+      if (!touched.has(field.key)) continue;
+      const raw = values[field.key].trim();
+      patch[field.key] =
+        raw === ""
+          ? null
+          : raw
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
     }
     return patch;
   }
@@ -411,6 +429,26 @@ function RequirementsCard({
           );
         })}
       </div>
+      {ARRAY_REQUIREMENT_FIELDS.map((field) => {
+        const currentlyUnverified = metadata[field.key] === null;
+        return (
+          <label key={field.key} className="mt-3 flex flex-col gap-1 text-sm">
+            <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+              {field.label}
+            </span>
+            <input
+              type="text"
+              value={values[field.key] ?? ""}
+              onChange={(e) => markTouched(field.key, e.target.value)}
+              placeholder="Not yet verified (comma-separated)"
+              className="rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+            />
+            {currentlyUnverified && !touched.has(field.key) && (
+              <StatusBadge tone="amber">Not yet verified</StatusBadge>
+            )}
+          </label>
+        );
+      })}
       {formError && <p className="mt-3 text-sm text-status-red">{formError}</p>}
       <div className="mt-3 flex items-center gap-2">
         <button
