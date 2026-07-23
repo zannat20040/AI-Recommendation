@@ -35,10 +35,12 @@ from app.services.metadata_delta import (
 )
 from app.services.overview import UniversityDetail, UniversitySummary
 from app.services.universities import (
+    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
+    UniversityRequirementsPatch,
 )
 from app.services.whitelist import (
     RemoveCascadeError,
@@ -216,6 +218,23 @@ async def create_university(request: Request, payload: UniversityCreate) -> Univ
         )
     except UniversityAlreadyExistsError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except InvalidCountryError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.patch("/{university_id}/requirements", response_model=UniversityRead)
+async def update_requirements(
+    request: Request, university_id: str, payload: UniversityRequirementsPatch
+) -> UniversityRead:
+    """Manual admin correction of the 8 admission-requirement fields, distinct
+    from the automatic scrape/delta-review path -- see update_requirements in
+    app.services.universities for the provenance-audit rationale."""
+    try:
+        return await universities_service.update_requirements(
+            request.app.state.clients.engine, university_id, payload
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
 @router.post(

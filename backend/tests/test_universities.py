@@ -14,10 +14,13 @@ from app.services.link_discovery import (
     StaleWhitelistedLink,
 )
 from app.services.universities import (
+    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
+    UniversityRequirementsPatch,
+    validate_country_name,
 )
 from app.services.whitelist import (
     WhitelistEntry,
@@ -50,7 +53,7 @@ def test_create_university_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     body = response.json()
     assert body["master_university_id"] == "uni-oxford"
     assert body["university_name"] == "University of Oxford"
-    assert body["min_ielts_required"] == 99.0  # schema default
+    assert body["min_ielts_required"] is None  # never confirmed by a scrape/PDF delta yet
 
 
 def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,6 +76,186 @@ def test_create_university_requires_name() -> None:
         response = client.post("/universities", json={"master_university_id": "uni-x"})
 
     assert response.status_code == 422
+
+
+def test_create_university_invalid_country_returns_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_create(engine: object, payload: UniversityCreate) -> UniversityRead:
+        raise InvalidCountryError("Narnia")
+
+    monkeypatch.setattr("app.services.universities.create_university", fake_create)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/universities",
+            json={"university_name": "University of Oxford", "country": "Narnia"},
+        )
+
+    assert response.status_code == 422
+    assert "Narnia" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_ielts_required": 0},
+        {"min_ielts_required": 9},
+        {"min_ielts_required": 6.5},
+        {"min_pte_required": 10},
+        {"min_pte_required": 90},
+        {"min_ielts_equivalent_required": 0},
+        {"min_ielts_equivalent_required": 9},
+        {"min_cgpa_required": 0.01},
+        {"min_cgpa_required": 100},
+        {"max_study_gap_years": 0},
+        {"max_study_gap_years": 20},
+        {"moi_allowed": True},
+        {"ielts_equivalent_allowed": False},
+        {"scholarship_available": None},
+    ],
+)
+def test_create_university_accepts_in_range_values(kwargs: dict) -> None:
+    UniversityCreate(university_name="University of Oxford", **kwargs)  # must not raise
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_ielts_required": 9.25},  # not a 0.5 increment
+        {"min_ielts_required": 9.5},  # over 9
+        {"min_ielts_required": -0.5},
+        {"min_pte_required": 9},  # under 10
+        {"min_pte_required": 91},  # over 90
+        {"min_ielts_equivalent_required": 10},
+        {"min_ielts_equivalent_required": -1},
+        {"min_cgpa_required": 0},  # excluded lower bound
+        {"min_cgpa_required": 100.5},
+        {"max_study_gap_years": -1},
+        {"max_study_gap_years": 21},
+    ],
+)
+def test_create_university_rejects_out_of_range_values(kwargs: dict) -> None:
+    with pytest.raises(ValueError):
+        UniversityCreate(university_name="University of Oxford", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("United Kingdom", "United Kingdom"),
+        ("united kingdom", "United Kingdom"),
+        ("UK", "United Kingdom"),
+        ("uk", "United Kingdom"),
+        ("Russia", "Russian Federation"),
+        ("USA", "United States"),
+        ("Bangladesh", "Bangladesh"),
+    ],
+)
+def test_validate_country_name_resolves_to_canonical_form(value: str, expected: str) -> None:
+    assert validate_country_name(value) == expected
+
+
+@pytest.mark.parametrize("value", ["Narnia", "xyz", "not a country", "zzz", "12345"])
+def test_validate_country_name_rejects_unrecognized_values(value: str) -> None:
+    with pytest.raises(InvalidCountryError):
+        validate_country_name(value)
+
+
+@pytest.mark.parametrize("value", ["a", "ab", "zz", "q", ""])
+def test_validate_country_name_rejects_strings_under_three_characters(value: str) -> None:
+    with pytest.raises(InvalidCountryError):
+        validate_country_name(value)
+
+
+def test_update_requirements_returns_updated_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_update(
+        engine: object, university_id: str, patch: UniversityRequirementsPatch
+    ) -> UniversityRead:
+        assert patch.model_dump(exclude_unset=True) == {"min_ielts_required": 6.5}
+        return UniversityRead(
+            master_university_id=university_id,
+            university_name="University of Oxford",
+            min_ielts_required=6.5,
+            last_updated=datetime(2026, 7, 14),
+        )
+
+    monkeypatch.setattr("app.services.universities.update_requirements", fake_update)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            "/universities/uni-oxford/requirements", json={"min_ielts_required": 6.5}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["min_ielts_required"] == 6.5
+
+
+def test_update_requirements_unknown_university_returns_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_update(
+        engine: object, university_id: str, patch: UniversityRequirementsPatch
+    ) -> UniversityRead:
+        raise UniversityNotFoundError(university_id)
+
+    monkeypatch.setattr("app.services.universities.update_requirements", fake_update)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            "/universities/uni-does-not-exist/requirements", json={"min_ielts_required": 6.5}
+        )
+
+    assert response.status_code == 404
+
+
+def test_update_requirements_patch_distinguishes_omitted_from_explicit_null() -> None:
+    patch = UniversityRequirementsPatch(min_ielts_required=None, min_pte_required=65)
+    fields = patch.model_dump(exclude_unset=True)
+    assert fields == {"min_ielts_required": None, "min_pte_required": 65}
+    assert "min_cgpa_required" not in fields  # omitted entirely -- untouched
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_ielts_required": 0},
+        {"min_ielts_required": 9},
+        {"min_ielts_required": 6.5},
+        {"min_pte_required": 10},
+        {"min_pte_required": 90},
+        {"min_ielts_equivalent_required": 0},
+        {"min_ielts_equivalent_required": 9},
+        {"min_cgpa_required": 0.01},
+        {"min_cgpa_required": 100},
+        {"max_study_gap_years": 0},
+        {"max_study_gap_years": 20},
+        {"moi_allowed": True},
+        {"ielts_equivalent_allowed": False},
+        {"scholarship_available": None},
+    ],
+)
+def test_update_requirements_patch_accepts_in_range_values(kwargs: dict) -> None:
+    UniversityRequirementsPatch(**kwargs)  # must not raise
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_ielts_required": 9.25},  # not a 0.5 increment
+        {"min_ielts_required": 9.5},  # over 9
+        {"min_ielts_required": -0.5},
+        {"min_pte_required": 9},  # under 10
+        {"min_pte_required": 91},  # over 90
+        {"min_ielts_equivalent_required": 10},
+        {"min_ielts_equivalent_required": -1},
+        {"min_cgpa_required": 0},  # excluded lower bound
+        {"min_cgpa_required": 100.5},
+        {"max_study_gap_years": -1},
+        {"max_study_gap_years": 21},
+    ],
+)
+def test_update_requirements_patch_rejects_out_of_range_values(kwargs: dict) -> None:
+    with pytest.raises(ValueError):
+        UniversityRequirementsPatch(**kwargs)
 
 
 def test_whitelist_returns_added_and_skipped(monkeypatch: pytest.MonkeyPatch) -> None:

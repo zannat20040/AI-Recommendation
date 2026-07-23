@@ -227,10 +227,7 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
 
 
 def _metadata_read(row: Any) -> universities.UniversityRead:
-    data = dict(row._mapping)
-    data["available_intakes"] = data.get("available_intakes") or []
-    data["available_degrees"] = data.get("available_degrees") or []
-    return universities.UniversityRead(**data)
+    return universities.UniversityRead(**dict(row._mapping))
 
 
 async def get_university_detail(engine: AsyncEngine, master_university_id: str) -> UniversityDetail:

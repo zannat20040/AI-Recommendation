@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { api, type UniversitySummary } from "@/lib/api";
+import { validateCountry } from "@/lib/countries";
 import { CountPill, StatusBadge } from "@/components/StatusBadge";
 
 const CreateUniversityForm = z.object({
@@ -24,8 +25,27 @@ const CreateUniversityForm = z.object({
     .trim()
     .max(100, "Country must be 100 characters or fewer")
     .optional()
-    .or(z.literal("")),
+    .or(z.literal(""))
+    .transform((value, ctx) => {
+      if (!value) return value;
+      const result = validateCountry(value);
+      if (!result.ok) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `"${value}" is not a recognized country name`,
+        });
+        return z.NEVER;
+      }
+      return result.name;
+    }),
 });
+
+function toTitleCase(value: string): string {
+  return value
+    .split(" ")
+    .map((word) => (word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word))
+    .join(" ");
+}
 
 export default function UniversitiesPage() {
   const [universities, setUniversities] = useState<UniversitySummary[] | null>(
@@ -34,6 +54,8 @@ export default function UniversitiesPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [countryFilter, setCountryFilter] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -47,6 +69,38 @@ export default function UniversitiesPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Country values are stored as free text (case as originally entered), so the
+  // same real country can appear under more than one casing (e.g. a pre-existing
+  // "united kingdom" row alongside newly-created "United Kingdom" ones — country
+  // validation only normalizes going forward, existing rows are left as-is).
+  // Dedupe case-insensitively for the dropdown; keep the lowercase form as the
+  // filter key so either casing in the data matches it.
+  const countryOptions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const u of universities ?? []) {
+      if (!u.country) continue;
+      const key = u.country.toLowerCase();
+      if (!byKey.has(key)) byKey.set(key, toTitleCase(u.country));
+    }
+    return [...byKey.entries()]
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [universities]);
+
+  const filteredUniversities = useMemo(() => {
+    if (!universities) return null;
+    const query = search.trim().toLowerCase();
+    return universities.filter((u) => {
+      const matchesSearch =
+        query === "" ||
+        u.university_name.toLowerCase().includes(query) ||
+        u.master_university_id.toLowerCase().includes(query);
+      const matchesCountry =
+        countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
+      return matchesSearch && matchesCountry;
+    });
+  }, [universities, search, countryFilter]);
 
   async function run(
     id: string,
@@ -102,142 +156,182 @@ export default function UniversitiesPage() {
           No universities yet — create one via the API.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-line bg-surface">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-line text-xs uppercase text-ink-muted">
-              <tr>
-                <th className="px-3 py-2">University</th>
-                <th className="px-3 py-2">Sources</th>
-                <th className="px-3 py-2">Chunks</th>
-                <th className="px-3 py-2">Delta</th>
-                <th className="px-3 py-2">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {universities.map((u) => (
-                <tr
-                  key={u.master_university_id}
-                  className="border-b border-line last:border-0"
-                >
-                  <td className="px-3 py-2">
-                    <Link
-                      href={`/universities/${u.master_university_id}`}
-                      className="font-medium text-brand hover:text-primary"
+        <>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+                Search
+              </span>
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name or id…"
+                className="w-56 rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+                Country
+              </span>
+              <select
+                value={countryFilter}
+                onChange={(e) => setCountryFilter(e.target.value)}
+                className="w-48 rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+              >
+                <option value="">All countries</option>
+                {countryOptions.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {filteredUniversities && filteredUniversities.length === 0 ? (
+            <p className="text-sm text-ink-muted">No universities match these filters.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-card border border-line bg-surface">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-line text-xs uppercase text-ink-muted">
+                  <tr>
+                    <th className="px-3 py-2">University</th>
+                    <th className="px-3 py-2">Country</th>
+                    <th className="px-3 py-2">Sources</th>
+                    <th className="px-3 py-2">Chunks</th>
+                    <th className="px-3 py-2">Delta</th>
+                    <th className="px-3 py-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(filteredUniversities ?? []).map((u) => (
+                    <tr
+                      key={u.master_university_id}
+                      className="border-b border-line last:border-0"
                     >
-                      {u.university_name}
-                    </Link>
-                    <div className="font-mono text-xs text-ink-muted">
-                      {u.master_university_id}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      <CountPill label="urls" count={u.active_urls} tone="green" />
-                      <CountPill label="pdfs" count={u.active_pdfs} tone="green" />
-                      <CountPill
-                        label="removed"
-                        count={u.removed_urls}
-                        tone="red"
-                      />
-                      <CountPill
-                        label="scrape errors"
-                        count={u.urls_with_errors}
-                        tone="red"
-                      />
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      <CountPill
-                        label="staging"
-                        count={u.chunks.staging}
-                        tone="amber"
-                      />
-                      <CountPill label="live" count={u.chunks.scraped} tone="green" />
-                      <CountPill
-                        label="flagged"
-                        count={u.chunks.flagged}
-                        tone="red"
-                      />
-                      <CountPill
-                        label="superseded"
-                        count={u.chunks.superseded}
-                        tone="amber"
-                      />
-                      <CountPill
-                        label="orphaned"
-                        count={u.chunks.orphaned}
-                        tone="red"
-                      />
-                      <CountPill
-                        label="purge retry"
-                        count={u.chunks.purge_failed}
-                        tone="red"
-                      />
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    {u.delta_check_failed ? (
-                      <StatusBadge tone="red">check failed</StatusBadge>
-                    ) : u.has_unapplied_delta ? (
-                      <StatusBadge tone="amber">pending review</StatusBadge>
-                    ) : (
-                      <span className="text-xs text-ink-muted">—</span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      <ActionButton
-                        label="Scrape"
-                        disabled={busy === u.master_university_id}
-                        onClick={() =>
-                          run(u.master_university_id, "Scrape enqueued", () =>
-                            api.scrape(u.master_university_id),
-                          )
-                        }
-                      />
-                      <ActionButton
-                        label="Cutover"
-                        disabled={busy === u.master_university_id}
-                        onClick={() =>
-                          run(u.master_university_id, "Cutover enqueued", () =>
-                            api.cutover(u.master_university_id),
-                          )
-                        }
-                      />
-                      <ActionButton
-                        label="Purge"
-                        destructive
-                        disabled={busy === u.master_university_id}
-                        onClick={() =>
-                          run(
-                            u.master_university_id,
-                            "Purge",
-                            () => api.purge(u.master_university_id),
-                            `Hard-delete all retired content of ${u.university_name}? This cannot be undone.`,
-                          )
-                        }
-                      />
-                      <ActionButton
-                        label="Delete"
-                        destructive
-                        disabled={busy === u.master_university_id}
-                        onClick={() =>
-                          run(
-                            u.master_university_id,
-                            "Delete entity",
-                            () => api.deleteUniversity(u.master_university_id),
-                            `Delete ${u.university_name} entirely (vectors first, then all rows)? This cannot be undone.`,
-                          )
-                        }
-                      />
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      <td className="px-3 py-2">
+                        <Link
+                          href={`/universities/${u.master_university_id}`}
+                          className="font-medium text-brand hover:text-primary"
+                        >
+                          {u.university_name}
+                        </Link>
+                        <div className="font-mono text-xs text-ink-muted">
+                          {u.master_university_id}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {u.country ?? <span className="text-ink-muted">—</span>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap gap-1">
+                          <CountPill label="urls" count={u.active_urls} tone="green" />
+                          <CountPill label="pdfs" count={u.active_pdfs} tone="green" />
+                          <CountPill
+                            label="removed"
+                            count={u.removed_urls}
+                            tone="red"
+                          />
+                          <CountPill
+                            label="scrape errors"
+                            count={u.urls_with_errors}
+                            tone="red"
+                          />
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap gap-1">
+                          <CountPill
+                            label="staging"
+                            count={u.chunks.staging}
+                            tone="amber"
+                          />
+                          <CountPill label="live" count={u.chunks.scraped} tone="green" />
+                          <CountPill
+                            label="flagged"
+                            count={u.chunks.flagged}
+                            tone="red"
+                          />
+                          <CountPill
+                            label="superseded"
+                            count={u.chunks.superseded}
+                            tone="amber"
+                          />
+                          <CountPill
+                            label="orphaned"
+                            count={u.chunks.orphaned}
+                            tone="red"
+                          />
+                          <CountPill
+                            label="purge retry"
+                            count={u.chunks.purge_failed}
+                            tone="red"
+                          />
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {u.delta_check_failed ? (
+                          <StatusBadge tone="red">check failed</StatusBadge>
+                        ) : u.has_unapplied_delta ? (
+                          <StatusBadge tone="amber">pending review</StatusBadge>
+                        ) : (
+                          <span className="text-xs text-ink-muted">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap gap-1">
+                          <ActionButton
+                            label="Scrape"
+                            disabled={busy === u.master_university_id}
+                            onClick={() =>
+                              run(u.master_university_id, "Scrape enqueued", () =>
+                                api.scrape(u.master_university_id),
+                              )
+                            }
+                          />
+                          <ActionButton
+                            label="Cutover"
+                            disabled={busy === u.master_university_id}
+                            onClick={() =>
+                              run(u.master_university_id, "Cutover enqueued", () =>
+                                api.cutover(u.master_university_id),
+                              )
+                            }
+                          />
+                          <ActionButton
+                            label="Purge"
+                            destructive
+                            disabled={busy === u.master_university_id}
+                            onClick={() =>
+                              run(
+                                u.master_university_id,
+                                "Purge",
+                                () => api.purge(u.master_university_id),
+                                `Hard-delete all retired content of ${u.university_name}? This cannot be undone.`,
+                              )
+                            }
+                          />
+                          <ActionButton
+                            label="Delete"
+                            destructive
+                            disabled={busy === u.master_university_id}
+                            onClick={() =>
+                              run(
+                                u.master_university_id,
+                                "Delete entity",
+                                () => api.deleteUniversity(u.master_university_id),
+                                `Delete ${u.university_name} entirely (vectors first, then all rows)? This cannot be undone.`,
+                              )
+                            }
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

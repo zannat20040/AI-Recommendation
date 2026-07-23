@@ -5,19 +5,26 @@
 -- ─────────────────────────────────────────────
 -- University core record
 -- ─────────────────────────────────────────────
+-- min_ielts_required, min_pte_required, min_ielts_equivalent_required,
+-- min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
+-- scholarship_available, max_study_gap_years: NULL = never confirmed by a
+-- real scrape/PDF delta review (see migrations a7e21d9c4f60, f8c30b6a1e92).
+-- available_intakes/available_degrees: NULL = never confirmed either, but
+-- note no delta-check field extracts these two yet -- NULL here is a purely
+-- structural fix, not yet backed by any automatic confirmation path.
 CREATE TABLE university_metadata (
     master_university_id                    VARCHAR(50) PRIMARY KEY,
     university_name                         VARCHAR(255) NOT NULL,
-    min_ielts_required                      FLOAT DEFAULT 99.0,
-    min_pte_required                        INT DEFAULT 99,
-    min_ielts_equivalent_required           INT DEFAULT 99,
-    min_cgpa_required                       FLOAT DEFAULT 4.0,
-    moi_allowed                             BOOLEAN DEFAULT FALSE,
-    ielts_equivalent_allowed                BOOLEAN DEFAULT FALSE,
+    min_ielts_required                      FLOAT DEFAULT NULL,
+    min_pte_required                        INT DEFAULT NULL,
+    min_ielts_equivalent_required           INT DEFAULT NULL,
+    min_cgpa_required                       FLOAT DEFAULT NULL,
+    moi_allowed                             BOOLEAN DEFAULT NULL,
+    ielts_equivalent_allowed                BOOLEAN DEFAULT NULL,
     average_tuition_fee_annual_gbp          INT DEFAULT NULL,
     average_living_cost_annual_gbp          INT DEFAULT NULL,
-    scholarship_available                   BOOLEAN DEFAULT FALSE,
-    max_study_gap_years                     INT DEFAULT 0,
+    scholarship_available                   BOOLEAN DEFAULT NULL,
+    max_study_gap_years                     INT DEFAULT NULL,
     available_intakes                       TEXT[],
     available_degrees                       TEXT[],
     country                                 VARCHAR(100),  -- nullable: not yet captured by the

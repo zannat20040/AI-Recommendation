@@ -11,6 +11,7 @@ import {
   type StagedDelta,
   type StaleWhitelistedLink,
   type UniversityDetail,
+  type UniversityMetadata,
   type WhitelistUrlRow,
 } from "@/lib/api";
 import { CountPill, StatusBadge } from "@/components/StatusBadge";
@@ -97,6 +98,9 @@ export default function UniversityDetailPage() {
               {detail.metadata.university_name}
             </h1>
             <div className="font-mono text-xs text-ink-muted">{id}</div>
+            {detail.metadata.country && (
+              <div className="text-xs text-ink-muted">{detail.metadata.country}</div>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {selectedCount > 0 && (
@@ -160,6 +164,7 @@ export default function UniversityDetailPage() {
         <p className="text-sm text-ink-muted">Loading…</p>
       ) : (
         <>
+          <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
           <ChunksCard detail={detail} />
           <DeltaCard id={id} delta={detail.newest_delta} busy={busy} run={run} />
           <LinksCard
@@ -246,6 +251,171 @@ function Action({
     >
       {label}
     </button>
+  );
+}
+
+const NUMERIC_REQUIREMENT_FIELDS = [
+  { key: "min_ielts_required", label: "Min IELTS", step: 0.5, min: 0, max: 9 },
+  { key: "min_pte_required", label: "Min PTE", step: 1, min: 10, max: 90 },
+  {
+    key: "min_ielts_equivalent_required",
+    label: "Min IELTS-equivalent (internal test)",
+    step: 1,
+    min: 0,
+    max: 9,
+  },
+  { key: "min_cgpa_required", label: "Min CGPA", step: 0.01, min: 0.01, max: 100 },
+  { key: "max_study_gap_years", label: "Max study gap (years)", step: 1, min: 0, max: 20 },
+] as const;
+
+const TRI_STATE_REQUIREMENT_FIELDS = [
+  { key: "moi_allowed", label: "MOI letter accepted" },
+  { key: "ielts_equivalent_allowed", label: "IELTS-equivalent tests accepted" },
+  { key: "scholarship_available", label: "Scholarship available" },
+] as const;
+
+function triStateToInput(value: boolean | null): string {
+  if (value === true) return "true";
+  if (value === false) return "false";
+  return "";
+}
+
+function RequirementsCard({
+  id,
+  metadata,
+  busy,
+  run,
+}: {
+  id: string;
+  metadata: UniversityMetadata;
+  busy: boolean;
+  run: RunFn;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Set<string>>(new Set());
+  const [metadataKey, setMetadataKey] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Reset from the server's current values whenever they actually change (a
+  // successful save bumps last_updated) — not on every render, so in-progress
+  // edits aren't clobbered, matching DeltaCard's deltaKey pattern.
+  useEffect(() => {
+    if (metadata.last_updated !== metadataKey) {
+      setMetadataKey(metadata.last_updated);
+      setValues({
+        min_ielts_required: metadata.min_ielts_required?.toString() ?? "",
+        min_pte_required: metadata.min_pte_required?.toString() ?? "",
+        min_ielts_equivalent_required: metadata.min_ielts_equivalent_required?.toString() ?? "",
+        min_cgpa_required: metadata.min_cgpa_required?.toString() ?? "",
+        max_study_gap_years: metadata.max_study_gap_years?.toString() ?? "",
+        moi_allowed: triStateToInput(metadata.moi_allowed),
+        ielts_equivalent_allowed: triStateToInput(metadata.ielts_equivalent_allowed),
+        scholarship_available: triStateToInput(metadata.scholarship_available),
+      });
+      setTouched(new Set());
+      setFormError(null);
+    }
+  }, [metadata, metadataKey]);
+
+  function markTouched(key: string, value: string) {
+    setValues((prev) => ({ ...prev, [key]: value }));
+    setTouched((prev) => new Set(prev).add(key));
+  }
+
+  function buildPatch(): Record<string, number | boolean | null> | null {
+    const patch: Record<string, number | boolean | null> = {};
+    for (const field of NUMERIC_REQUIREMENT_FIELDS) {
+      if (!touched.has(field.key)) continue;
+      const raw = values[field.key].trim();
+      if (raw === "") {
+        patch[field.key] = null;
+        continue;
+      }
+      const parsed = Number(raw);
+      if (Number.isNaN(parsed)) {
+        setFormError(`${field.label} must be a number, or blank to clear it.`);
+        return null;
+      }
+      patch[field.key] = parsed;
+    }
+    for (const field of TRI_STATE_REQUIREMENT_FIELDS) {
+      if (!touched.has(field.key)) continue;
+      const raw = values[field.key];
+      patch[field.key] = raw === "" ? null : raw === "true";
+    }
+    return patch;
+  }
+
+  return (
+    <Card title="Admission requirements">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+        {NUMERIC_REQUIREMENT_FIELDS.map((field) => {
+          const currentlyUnverified = metadata[field.key] === null;
+          return (
+            <label key={field.key} className="flex flex-col gap-1 text-sm">
+              <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+                {field.label}
+              </span>
+              <input
+                type="number"
+                step={field.step}
+                min={field.min}
+                max={field.max}
+                value={values[field.key] ?? ""}
+                onChange={(e) => markTouched(field.key, e.target.value)}
+                placeholder="Not yet verified"
+                className="rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+              />
+              {currentlyUnverified && !touched.has(field.key) && (
+                <StatusBadge tone="amber">Not yet verified</StatusBadge>
+              )}
+            </label>
+          );
+        })}
+        {TRI_STATE_REQUIREMENT_FIELDS.map((field) => {
+          const currentlyUnverified = metadata[field.key] === null;
+          return (
+            <label key={field.key} className="flex flex-col gap-1 text-sm">
+              <span className="text-xs font-medium uppercase tracking-wide text-ink-muted">
+                {field.label}
+              </span>
+              <select
+                value={values[field.key] ?? ""}
+                onChange={(e) => markTouched(field.key, e.target.value)}
+                className="rounded-badge border border-line bg-surface px-2 py-1.5 text-sm"
+              >
+                <option value="">Not yet verified</option>
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+              {currentlyUnverified && !touched.has(field.key) && (
+                <StatusBadge tone="amber">Not yet verified</StatusBadge>
+              )}
+            </label>
+          );
+        })}
+      </div>
+      {formError && <p className="mt-3 text-sm text-status-red">{formError}</p>}
+      <div className="mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={busy || touched.size === 0}
+          onClick={() => {
+            setFormError(null);
+            const patch = buildPatch();
+            if (patch === null) return;
+            void run("Save requirements", () => api.updateRequirements(id, patch));
+          }}
+          className="rounded-badge bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
+        >
+          Save changes{touched.size > 0 ? ` (${touched.size})` : ""}
+        </button>
+        <span className="text-xs text-ink-muted">
+          manual correction — recorded distinctly from scrape-confirmed values, but counts as
+          confirmed either way
+        </span>
+      </div>
+    </Card>
   );
 }
 

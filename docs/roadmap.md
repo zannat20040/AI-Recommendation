@@ -53,6 +53,8 @@ If any of this is unfamiliar, read the System Design Report first — this docum
 
 ### 4.1 PostgreSQL
 
+⚠️ **Note:** this is the original Sprint 0 draft, kept for historical reference only — it has already diverged from the implemented schema in several places (`min_cgpa_required_masters`/`min_cgpa_required_bachelors` collapsed into one `min_cgpa_required`; `min_ielts_equivalent_required`, `ielts_equivalent_allowed`, and `country` were added later and aren't shown below). **`docs/schema.sql` is the authoritative, current schema — don't build against this block.** Specifically: `min_ielts_required`/`min_pte_required`/`min_cgpa_required` no longer default to a sentinel value as shown below — they default to `NULL` ("never confirmed by a real scrape/PDF delta") as of migration `a7e21d9c4f60`. Sprint 7's hard filter must treat `NULL` on these fields as "unknown, don't filter on this dimension," not as a real threshold value.
+
 ```sql
 -- ─────────────────────────────────────────────
 -- University core record

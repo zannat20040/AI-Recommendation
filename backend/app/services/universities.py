@@ -1,7 +1,10 @@
+import json
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+import pycountry
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -19,27 +22,165 @@ class UniversityNotFoundError(Exception):
         self.master_university_id = master_university_id
 
 
+class InvalidCountryError(Exception):
+    def __init__(self, value: str) -> None:
+        super().__init__(f"{value!r} is not a recognized country name")
+        self.value = value
+
+
+# "UK" is common enough to support explicitly: it isn't a real ISO code (that's "GB"),
+# so pycountry.lookup() doesn't recognize it, and it's too short (2 chars) to safely
+# route through the fuzzy tier below without reopening the false-positive problem that
+# tier exists to avoid (see the "ab"/"zz"/"q" cases in validate_country_name's tests).
+_KNOWN_ALIASES = {"uk": "United Kingdom"}
+
+
+def validate_country_name(value: str) -> str:
+    """Resolve a free-text country name to its canonical form, or raise InvalidCountryError.
+
+    Precise match first (handles official/common names, alpha-2/3, numeric codes),
+    then a fuzzy fallback for informal aliases ("Russia", "Holland") that lookup() misses.
+    Fuzzy matching alone false-positives on very short garbage strings, so anything
+    under 3 characters is rejected outright before the fuzzy tier runs.
+    """
+    trimmed = value.strip()
+    alias = _KNOWN_ALIASES.get(trimmed.lower())
+    if alias:
+        return alias
+    if len(trimmed) < 3:
+        raise InvalidCountryError(value)
+    try:
+        return pycountry.countries.lookup(trimmed).name
+    except LookupError:
+        pass
+    try:
+        return pycountry.countries.search_fuzzy(trimmed)[0].name
+    except LookupError:
+        raise InvalidCountryError(value) from None
+
+
+def _check_requirement_ranges(
+    *,
+    min_ielts_required: float | None,
+    min_pte_required: int | None,
+    min_ielts_equivalent_required: int | None,
+    min_cgpa_required: float | None,
+    max_study_gap_years: int | None,
+) -> None:
+    """Shared bound checks for the requirement fields, enforced identically at
+    creation time (UniversityCreate) and admin correction time
+    (UniversityRequirementsPatch) so a value can't slip in out-of-range via
+    either path. Each model's own _validate_ranges calls this with its fields.
+    """
+    if min_ielts_required is not None:
+        v = min_ielts_required
+        if not (0 <= v <= 9) or abs(v * 2 - round(v * 2)) > 1e-9:
+            raise ValueError("min_ielts_required must be between 0 and 9, in 0.5 increments")
+    if min_pte_required is not None:
+        if not (10 <= min_pte_required <= 90):
+            raise ValueError("min_pte_required must be a whole number between 10 and 90")
+    if min_ielts_equivalent_required is not None:
+        if not (0 <= min_ielts_equivalent_required <= 9):
+            raise ValueError("min_ielts_equivalent_required must be between 0 and 9")
+    if min_cgpa_required is not None:
+        # No cgpa_scale is tracked at the university level (unlike the student
+        # widget, which pairs a cgpa with an explicit scale) -- real values seen
+        # in practice span 4.0/5.0/10.0-point scales and 100-point percentage
+        # equivalents, so this is a deliberately loose sanity bound (catches a
+        # typo like -5 or 9999, not a precise per-scale check) rather than a
+        # true range validator.
+        if not (0 < min_cgpa_required <= 100):
+            raise ValueError("min_cgpa_required must be between 0 and 100 (exclusive of 0)")
+    if max_study_gap_years is not None:
+        # A gap of 0 is a real, common policy value (no gap allowed) so unlike
+        # cgpa this bound is inclusive of 0. 20 is a generous cap meant to catch
+        # an obvious typo (e.g. 200), not a considered upper bound on real policy.
+        if not (0 <= max_study_gap_years <= 20):
+            raise ValueError("max_study_gap_years must be between 0 and 20")
+
+
 class UniversityCreate(BaseModel):
     master_university_id: str | None = Field(default=None, min_length=1, max_length=50)
     university_name: str = Field(min_length=1, max_length=255)
-    min_ielts_required: float = 99.0
-    min_pte_required: int = 99
-    min_ielts_equivalent_required: int = 99
-    min_cgpa_required: float = 4.0
-    moi_allowed: bool = False
-    ielts_equivalent_allowed: bool = False
+    min_ielts_required: float | None = None
+    min_pte_required: int | None = None
+    min_ielts_equivalent_required: int | None = None
+    min_cgpa_required: float | None = None
+    moi_allowed: bool | None = None
+    ielts_equivalent_allowed: bool | None = None
     average_tuition_fee_annual_gbp: int | None = None
     average_living_cost_annual_gbp: int | None = None
-    scholarship_available: bool = False
-    max_study_gap_years: int = 0
-    available_intakes: list[str] = Field(default_factory=list)
-    available_degrees: list[str] = Field(default_factory=list)
+    scholarship_available: bool | None = None
+    max_study_gap_years: int | None = None
+    available_intakes: list[str] | None = None
+    available_degrees: list[str] | None = None
     country: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> "UniversityCreate":
+        _check_requirement_ranges(
+            min_ielts_required=self.min_ielts_required,
+            min_pte_required=self.min_pte_required,
+            min_ielts_equivalent_required=self.min_ielts_equivalent_required,
+            min_cgpa_required=self.min_cgpa_required,
+            max_study_gap_years=self.max_study_gap_years,
+        )
+        return self
 
 
 class UniversityRead(UniversityCreate):
     master_university_id: str = Field(min_length=1, max_length=50)
     last_updated: datetime
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> "UniversityRead":
+        # Overrides UniversityCreate._validate_ranges as a no-op. This model is also
+        # built directly from existing DB rows (see overview._metadata_read), including
+        # values written by the scrape/delta pipeline (app.services.metadata_delta),
+        # which never range-checks these fields. Re-running the create/patch-time bound
+        # check here would break reads of any already-persisted out-of-range row.
+        return self
+
+
+_REQUIREMENT_FIELDS = (
+    "min_ielts_required",
+    "min_pte_required",
+    "min_ielts_equivalent_required",
+    "min_cgpa_required",
+    "max_study_gap_years",
+    "moi_allowed",
+    "ielts_equivalent_allowed",
+    "scholarship_available",
+)
+
+
+class UniversityRequirementsPatch(BaseModel):
+    """Manual admin correction of the 8 fields the scrape/delta pipeline can also
+    confirm. A field omitted from the request is left untouched; a field explicitly
+    sent as null clears it back to "not yet verified" -- the two are distinguished
+    via model_dump(exclude_unset=True) in update_requirements, not by the Optional
+    type alone (every field defaults to None either way).
+    """
+
+    min_ielts_required: float | None = None
+    min_pte_required: int | None = None
+    min_ielts_equivalent_required: int | None = None
+    min_cgpa_required: float | None = None
+    max_study_gap_years: int | None = None
+    moi_allowed: bool | None = None
+    ielts_equivalent_allowed: bool | None = None
+    scholarship_available: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> "UniversityRequirementsPatch":
+        _check_requirement_ranges(
+            min_ielts_required=self.min_ielts_required,
+            min_pte_required=self.min_pte_required,
+            min_ielts_equivalent_required=self.min_ielts_equivalent_required,
+            min_cgpa_required=self.min_cgpa_required,
+            max_study_gap_years=self.max_study_gap_years,
+        )
+        return self
 
 
 _INSERT_UNIVERSITY = text("""
@@ -68,7 +209,8 @@ _SELECT_UNIVERSITY_EXISTS = text(
 
 async def create_university(engine: AsyncEngine, payload: UniversityCreate) -> UniversityRead:
     university_id = payload.master_university_id or f"uni-{uuid4().hex[:12]}"
-    params = payload.model_dump() | {"master_university_id": university_id}
+    country = validate_country_name(payload.country) if payload.country else None
+    params = payload.model_dump() | {"master_university_id": university_id, "country": country}
     try:
         async with engine.begin() as conn:
             row = (await conn.execute(_INSERT_UNIVERSITY, params)).one()
@@ -85,3 +227,72 @@ async def university_exists(engine: AsyncEngine, master_university_id: str) -> b
             )
         ).first()
     return row is not None
+
+
+_SELECT_REQUIREMENTS_FOR_UPDATE = text(
+    f"SELECT {', '.join(_REQUIREMENT_FIELDS)} FROM university_metadata "
+    "WHERE master_university_id = :master_university_id"
+)
+
+_SELECT_FULL_METADATA_ROW = text(
+    "SELECT * FROM university_metadata WHERE master_university_id = :master_university_id"
+)
+
+# Direct write, not routed through the staging/cutover pipeline -- there's no
+# content-atomicity concern for a single field the way there is for chunk batches.
+# The audit row it also inserts uses the same table and applied_at convention as a
+# real scrape delta specifically so a manually-confirmed field satisfies the exact
+# same "has an applied delta" provenance check as a scrape-confirmed one (see
+# migrations a7e21d9c4f60/f8c30b6a1e92) -- a human directly correcting a value is a
+# legitimate confirmation source, just not an automated one.
+_INSERT_MANUAL_EDIT_AUDIT = text("""
+    INSERT INTO university_metadata_staging
+        (master_university_id, proposed_changes, model_used, applied_at)
+    VALUES (
+        :master_university_id, CAST(:proposed_changes AS JSONB),
+        'manual admin edit', CURRENT_TIMESTAMP
+    )
+    """)
+
+
+async def update_requirements(
+    engine: AsyncEngine, master_university_id: str, patch: UniversityRequirementsPatch
+) -> UniversityRead:
+    fields: dict[str, Any] = patch.model_dump(exclude_unset=True)
+    async with engine.begin() as conn:
+        current_row = (
+            await conn.execute(
+                _SELECT_REQUIREMENTS_FOR_UPDATE, {"master_university_id": master_university_id}
+            )
+        ).mappings().first()
+        if current_row is None:
+            raise UniversityNotFoundError(master_university_id)
+
+        if fields:
+            assignments = ", ".join(f"{field} = :{field}" for field in fields)
+            await conn.execute(
+                text(
+                    f"UPDATE university_metadata SET {assignments}, "
+                    "last_updated = CURRENT_TIMESTAMP "
+                    "WHERE master_university_id = :master_university_id"
+                ),
+                fields | {"master_university_id": master_university_id},
+            )
+            proposed_changes = {
+                field: {"current": current_row[field], "proposed": value}
+                for field, value in fields.items()
+            }
+            await conn.execute(
+                _INSERT_MANUAL_EDIT_AUDIT,
+                {
+                    "master_university_id": master_university_id,
+                    "proposed_changes": json.dumps(proposed_changes),
+                },
+            )
+
+        row = (
+            await conn.execute(
+                _SELECT_FULL_METADATA_ROW, {"master_university_id": master_university_id}
+            )
+        ).mappings().one()
+    return UniversityRead(**dict(row))

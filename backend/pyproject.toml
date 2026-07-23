@@ -24,6 +24,7 @@ dependencies = [
     "pymupdf>=1.24",
     "pytesseract>=0.3.10",
     "pillow>=10.0",
+    "pycountry>=24.6",
 ]
 
 [project.optional-dependencies]

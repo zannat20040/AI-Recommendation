@@ -65,14 +65,26 @@ export const StagedDeltaSchema = z.object({
 });
 export type StagedDelta = z.infer<typeof StagedDeltaSchema>;
 
+export const UniversityMetadataSchema = z
+  .object({
+    master_university_id: z.string(),
+    university_name: z.string(),
+    country: z.string().nullable(),
+    min_ielts_required: z.number().nullable(),
+    min_pte_required: z.number().nullable(),
+    min_ielts_equivalent_required: z.number().nullable(),
+    min_cgpa_required: z.number().nullable(),
+    max_study_gap_years: z.number().nullable(),
+    moi_allowed: z.boolean().nullable(),
+    ielts_equivalent_allowed: z.boolean().nullable(),
+    scholarship_available: z.boolean().nullable(),
+    last_updated: z.string(),
+  })
+  .passthrough();
+export type UniversityMetadata = z.infer<typeof UniversityMetadataSchema>;
+
 export const UniversityDetailSchema = z.object({
-  metadata: z
-    .object({
-      master_university_id: z.string(),
-      university_name: z.string(),
-      last_updated: z.string(),
-    })
-    .passthrough(),
+  metadata: UniversityMetadataSchema,
   whitelist: z.array(WhitelistUrlRowSchema),
   pdfs: z.array(PdfRowSchema),
   chunks: ChunkCountsSchema,
@@ -278,6 +290,13 @@ export const api = {
     }),
   getUniversity: (id: string) =>
     request(UniversityDetailSchema, `/universities/${id}`),
+  // Manual admin correction of the 8 requirement fields the scrape/delta pipeline
+  // can also confirm -- distinct from that path (see backend update_requirements).
+  updateRequirements: (id: string, patch: Record<string, number | boolean | null>) =>
+    request(UniversityMetadataSchema, `/universities/${id}/requirements`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
 
   // Scrape / Re-scrape trigger — with a selection, only those sources run
   scrape: (id: string, selection?: ScrapeSelection) =>

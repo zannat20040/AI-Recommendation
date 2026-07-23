@@ -5,6 +5,7 @@ docker compose up -d postgres and migrations at head.
 """
 
 import asyncio
+import json
 from uuid import uuid4
 
 import pytest
@@ -42,10 +43,19 @@ def test_create_university_and_whitelist_roundtrip() -> None:
                     "min_ielts_required": 6.5,
                     "available_intakes": ["september", "january"],
                     "available_degrees": [],
+                    "country": "uk",
                 },
             )
             assert created.status_code == 201, created.text
             assert created.json()["available_intakes"] == ["september", "january"]
+            # informal alias, lowercase -> canonicalized before storage
+            assert created.json()["country"] == "United Kingdom"
+
+            invalid_country = client.post(
+                "/universities",
+                json={"university_name": "Narnia University", "country": "Narnia"},
+            )
+            assert invalid_country.status_code == 422, invalid_country.text
 
             duplicate = client.post(
                 "/universities",
@@ -78,6 +88,88 @@ def test_create_university_and_whitelist_roundtrip() -> None:
                 json={"urls": ["https://x.com/fees"]},
             )
             assert missing.status_code == 404, missing.text
+    finally:
+        asyncio.run(_cleanup_university(university_id))
+
+
+def test_update_requirements_roundtrip() -> None:
+    university_id = f"uni-smoke-{uuid4().hex[:8]}"
+
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/universities",
+                json={
+                    "master_university_id": university_id,
+                    "university_name": "Smoke Test University",
+                    "min_ielts_required": 6.5,
+                },
+            )
+            assert created.status_code == 201, created.text
+            assert created.json()["min_pte_required"] is None
+
+            patched = client.patch(
+                f"/universities/{university_id}/requirements",
+                json={"min_pte_required": 65, "moi_allowed": True},
+            )
+            assert patched.status_code == 200, patched.text
+            body = patched.json()
+            assert body["min_pte_required"] == 65
+            assert body["moi_allowed"] is True
+            assert body["min_ielts_required"] == 6.5  # untouched field survives
+
+            # explicit null clears a field back to "not yet verified"
+            cleared = client.patch(
+                f"/universities/{university_id}/requirements",
+                json={"min_ielts_required": None},
+            )
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()["min_ielts_required"] is None
+            assert cleared.json()["min_pte_required"] == 65  # omitted field untouched
+
+            invalid = client.patch(
+                f"/universities/{university_id}/requirements",
+                json={"min_pte_required": 9},
+            )
+            assert invalid.status_code == 422, invalid.text
+
+            missing = client.patch(
+                "/universities/uni-does-not-exist/requirements",
+                json={"min_pte_required": 65},
+            )
+            assert missing.status_code == 404, missing.text
+
+        settings = get_settings()
+        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+
+        async def _check_audit_rows() -> None:
+            async with engine.connect() as conn:
+                rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT proposed_changes, model_used, applied_at "
+                            "FROM university_metadata_staging "
+                            "WHERE master_university_id = :id ORDER BY id"
+                        ),
+                        {"id": university_id},
+                    )
+                ).mappings().all()
+            assert len(rows) == 2  # one per PATCH call above
+            for row in rows:
+                assert row["model_used"] == "manual admin edit"
+                assert row["applied_at"] is not None  # stamped immediately, no cutover step
+            changes = [
+                json.loads(r["proposed_changes"])
+                if isinstance(r["proposed_changes"], str)
+                else r["proposed_changes"]
+                for r in rows
+            ]
+            assert changes[0]["min_pte_required"] == {"current": None, "proposed": 65}
+            assert changes[0]["moi_allowed"] == {"current": None, "proposed": True}
+            assert changes[1] == {"min_ielts_required": {"current": 6.5, "proposed": None}}
+
+        asyncio.run(_check_audit_rows())
+        asyncio.run(engine.dispose())
     finally:
         asyncio.run(_cleanup_university(university_id))
 
