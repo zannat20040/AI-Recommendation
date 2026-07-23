@@ -151,11 +151,13 @@ _REQUIREMENT_FIELDS = (
     "moi_allowed",
     "ielts_equivalent_allowed",
     "scholarship_available",
+    "average_tuition_fee_annual_gbp",
+    "average_living_cost_annual_gbp",
 )
 
 
 class UniversityRequirementsPatch(BaseModel):
-    """Manual admin correction of the 8 fields the scrape/delta pipeline can also
+    """Manual admin correction of the 10 fields the scrape/delta pipeline can also
     confirm. A field omitted from the request is left untouched; a field explicitly
     sent as null clears it back to "not yet verified" -- the two are distinguished
     via model_dump(exclude_unset=True) in update_requirements, not by the Optional
@@ -170,6 +172,8 @@ class UniversityRequirementsPatch(BaseModel):
     moi_allowed: bool | None = None
     ielts_equivalent_allowed: bool | None = None
     scholarship_available: bool | None = None
+    average_tuition_fee_annual_gbp: int | None = None
+    average_living_cost_annual_gbp: int | None = None
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRequirementsPatch":

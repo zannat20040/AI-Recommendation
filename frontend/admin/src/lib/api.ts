@@ -78,6 +78,8 @@ export const UniversityMetadataSchema = z
     moi_allowed: z.boolean().nullable(),
     ielts_equivalent_allowed: z.boolean().nullable(),
     scholarship_available: z.boolean().nullable(),
+    average_tuition_fee_annual_gbp: z.number().nullable(),
+    average_living_cost_annual_gbp: z.number().nullable(),
     last_updated: z.string(),
   })
   .passthrough();
@@ -290,7 +292,7 @@ export const api = {
     }),
   getUniversity: (id: string) =>
     request(UniversityDetailSchema, `/universities/${id}`),
-  // Manual admin correction of the 8 requirement fields the scrape/delta pipeline
+  // Manual admin correction of the 10 requirement fields the scrape/delta pipeline
   // can also confirm -- distinct from that path (see backend update_requirements).
   updateRequirements: (id: string, patch: Record<string, number | boolean | null>) =>
     request(UniversityMetadataSchema, `/universities/${id}/requirements`, {

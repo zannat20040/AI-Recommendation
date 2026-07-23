@@ -266,6 +266,20 @@ const NUMERIC_REQUIREMENT_FIELDS = [
   },
   { key: "min_cgpa_required", label: "Min CGPA", step: 0.01, min: 0.01, max: 100 },
   { key: "max_study_gap_years", label: "Max study gap (years)", step: 1, min: 0, max: 20 },
+  {
+    key: "average_tuition_fee_annual_gbp",
+    label: "Avg tuition fee (GBP/yr)",
+    step: 1,
+    min: 0,
+    max: undefined,
+  },
+  {
+    key: "average_living_cost_annual_gbp",
+    label: "Avg living cost (GBP/yr)",
+    step: 1,
+    min: 0,
+    max: undefined,
+  },
 ] as const;
 
 const TRI_STATE_REQUIREMENT_FIELDS = [
@@ -311,6 +325,8 @@ function RequirementsCard({
         moi_allowed: triStateToInput(metadata.moi_allowed),
         ielts_equivalent_allowed: triStateToInput(metadata.ielts_equivalent_allowed),
         scholarship_available: triStateToInput(metadata.scholarship_available),
+        average_tuition_fee_annual_gbp: metadata.average_tuition_fee_annual_gbp?.toString() ?? "",
+        average_living_cost_annual_gbp: metadata.average_living_cost_annual_gbp?.toString() ?? "",
       });
       setTouched(new Set());
       setFormError(null);
@@ -347,7 +363,7 @@ function RequirementsCard({
   }
 
   return (
-    <Card title="Admission requirements">
+    <Card title="Admission requirements & costs">
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
         {NUMERIC_REQUIREMENT_FIELDS.map((field) => {
           const currentlyUnverified = metadata[field.key] === null;
