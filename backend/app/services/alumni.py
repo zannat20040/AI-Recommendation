@@ -101,6 +101,19 @@ class PiiInInputError(Exception):
         )
 
 
+class MissingRequiredFieldsError(Exception):
+    """The data-completeness gate restored for save_review/map_outcome, undoing
+    commit 34d98f3 (2026-07-18)'s removal of the Review Modal's required-field
+    restriction. reasons are stable identifiers, not prose -- the frontend
+    maps them to its own display text so the same missing-field list renders
+    identically whether the frontend's live gate caught it, was bypassed, or
+    disagrees with the backend."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__(f"profile is missing required field(s): {', '.join(reasons)}")
+
+
 class StoryGenerationError(Exception):
     """The success-story LLM call failed after retries; retry the outcome call."""
 
@@ -792,10 +805,34 @@ async def discard_batch(engine: AsyncEngine, batch_id: str) -> DiscardedBatch:
     return DiscardedBatch(batch_id=batch_id, documents_deleted=doc_count)
 
 
+def _missing_required_fields(profile: ConfirmedProfile) -> list[str]:
+    """The data-completeness gate's rules (see MissingRequiredFieldsError):
+    previous_major and previous_degree_level are each independently
+    required; cgpa/grade_descriptor and nationality/current_residence_country
+    are each required as an either-or pair, since a document commonly states
+    only one side of either pair. Never fills/guesses a value -- only
+    reports which requirement(s), if any, are unmet."""
+    reasons: list[str] = []
+    if not profile.alumni_previous_major:
+        reasons.append("previous_major")
+    if not profile.alumni_previous_degree_level:
+        reasons.append("previous_degree_level")
+    if profile.alumni_cgpa is None and not profile.alumni_grade_descriptor:
+        reasons.append("cgpa_or_grade_descriptor")
+    if not profile.alumni_nationality and not profile.alumni_current_residence_country:
+        reasons.append("nationality_or_residence_country")
+    return reasons
+
+
 async def save_review(engine: AsyncEngine, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
-    """Store the staff-confirmed profile. Free-text fields must be PII-clean.
-    alumni_previous_major is optional now, so it's filtered out when unset
-    rather than joined in as None."""
+    """Store the staff-confirmed profile. Blocked by the required-field gate
+    (see MissingRequiredFieldsError) before anything else runs. Free-text
+    fields must also be PII-clean; alumni_previous_major is guaranteed
+    present past the gate, so it's always safe to join into the PII scan."""
+    missing = _missing_required_fields(profile)
+    if missing:
+        raise MissingRequiredFieldsError(missing)
+
     text_fields = " ".join(
         [
             *([profile.alumni_previous_major] if profile.alumni_previous_major else []),
@@ -888,6 +925,11 @@ async def map_outcome(
         raise universities.UniversityNotFoundError(outcome.master_university_id)
 
     profile = ConfirmedProfile(**batch.confirmed_profile)
+    # re-checked here, not just in save_review: a batch reviewed before this
+    # gate existed can have a confirmed_profile already persisted incomplete
+    missing = _missing_required_fields(profile)
+    if missing:
+        raise MissingRequiredFieldsError(missing)
     llm = get_structured_llm(settings)
     story = await generate_success_story(llm, profile, outcome)
 

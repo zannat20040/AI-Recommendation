@@ -14,6 +14,7 @@ from app.services.alumni import (
     BulkUploadResult,
     ConfirmedProfile,
     DiscardedBatch,
+    MissingRequiredFieldsError,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
@@ -113,6 +114,11 @@ async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> 
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except PiiInInputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except MissingRequiredFieldsError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {"reasons": exc.reasons, "message": str(exc)},
+        ) from exc
 
 
 @router.post("/{batch_id}/outcome", response_model=StoredAlumni)
@@ -133,6 +139,11 @@ async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> S
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except NotReviewedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except MissingRequiredFieldsError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {"reasons": exc.reasons, "message": str(exc)},
+        ) from exc
     except AlreadyStoredError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except PiiInInputError as exc:

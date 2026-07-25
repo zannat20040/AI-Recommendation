@@ -22,6 +22,7 @@ from app.services.alumni import (
     BulkUploadResult,
     ConfirmedProfile,
     GeneratedStory,
+    MissingRequiredFieldsError,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
@@ -212,8 +213,10 @@ def _patch_llm(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM) -> None:
 
 CONFIRMED = ConfirmedProfile(
     alumni_previous_major="Computer Science",
+    alumni_previous_degree_level="Bachelors",
     alumni_cgpa=3.6,
     alumni_grade_descriptor="First Class",
+    alumni_nationality="Nigerian",
     alumni_ielts_score=6.5,
     alumni_work_experience_years=2,
     alumni_visa_rejection_history=["Canada"],
@@ -987,31 +990,119 @@ def test_save_review_stores_the_confirmed_profile() -> None:
     assert result.review_status == "reviewed"
 
 
-def test_confirmed_profile_has_no_required_fields() -> None:
-    """The Review Modal's required-field restriction was removed entirely --
-    every field, including alumni_previous_major and alumni_cgpa (the last
-    two that used to be required), can be left null."""
+def test_confirmed_profile_has_no_pydantic_level_required_fields() -> None:
+    """ConfirmedProfile itself still has no Field-level required/non-null
+    override (unlike pre-34d98f3) -- every field can be left null at the
+    model layer. The data-completeness gate restored below lives in
+    save_review/map_outcome instead, since it needs cross-field OR-logic
+    (cgpa-or-grade_descriptor, nationality-or-residence_country) that a
+    plain Field constraint can't express."""
     profile = ConfirmedProfile()
 
     assert profile.alumni_previous_major is None
     assert profile.alumni_cgpa is None
 
 
-def test_save_review_succeeds_with_an_entirely_empty_profile() -> None:
+def test_save_review_blocks_an_entirely_empty_profile() -> None:
+    """Restores the required-field gate removed by commit 34d98f3
+    (2026-07-18) -- an entirely empty profile is rejected, not saveable,
+    and every unmet requirement is reported at once."""
     empty_profile = ConfirmedProfile()
+    engine = _FakeEngine()
+
+    with pytest.raises(MissingRequiredFieldsError) as exc_info:
+        asyncio.run(save_review(engine, "bat-abc123", empty_profile))  # type: ignore[arg-type]
+
+    assert exc_info.value.reasons == [
+        "previous_major",
+        "previous_degree_level",
+        "cgpa_or_grade_descriptor",
+        "nationality_or_residence_country",
+    ]
+    assert engine.log == []  # nothing was written
+
+
+def test_save_review_succeeds_when_all_required_fields_present() -> None:
     engine = _FakeEngine(
         {
             alumni._SAVE_REVIEW: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
             alumni._SELECT_BATCH_STATUS: _FakeResult(
-                rows=[_batch_row(confirmed=empty_profile.model_dump())]
+                rows=[_batch_row(confirmed=CONFIRMED.model_dump())]
             ),
         }
     )
 
-    result = asyncio.run(save_review(engine, "bat-abc123", empty_profile))  # type: ignore[arg-type]
+    result = asyncio.run(save_review(engine, "bat-abc123", CONFIRMED))  # type: ignore[arg-type]
 
-    saved = next(p for stmt, p in engine.log if stmt is alumni._SAVE_REVIEW)
-    assert json.loads(saved["confirmed_profile"])["alumni_previous_major"] is None
+    assert result.review_status == "reviewed"
+
+
+def test_save_review_blocks_when_previous_major_missing() -> None:
+    profile = CONFIRMED.model_copy(update={"alumni_previous_major": None})
+    engine = _FakeEngine()
+
+    with pytest.raises(MissingRequiredFieldsError) as exc_info:
+        asyncio.run(save_review(engine, "bat-abc123", profile))  # type: ignore[arg-type]
+
+    assert exc_info.value.reasons == ["previous_major"]
+    assert engine.log == []
+
+
+def test_save_review_blocks_when_both_cgpa_and_grade_descriptor_missing() -> None:
+    profile = CONFIRMED.model_copy(update={"alumni_cgpa": None, "alumni_grade_descriptor": None})
+    engine = _FakeEngine()
+
+    with pytest.raises(MissingRequiredFieldsError) as exc_info:
+        asyncio.run(save_review(engine, "bat-abc123", profile))  # type: ignore[arg-type]
+
+    assert exc_info.value.reasons == ["cgpa_or_grade_descriptor"]
+    assert engine.log == []
+
+
+def test_save_review_succeeds_with_only_grade_descriptor_no_cgpa() -> None:
+    profile = CONFIRMED.model_copy(update={"alumni_cgpa": None})
+    engine = _FakeEngine(
+        {
+            alumni._SAVE_REVIEW: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(confirmed=profile.model_dump())]
+            ),
+        }
+    )
+
+    result = asyncio.run(save_review(engine, "bat-abc123", profile))  # type: ignore[arg-type]
+
+    assert result.review_status == "reviewed"
+
+
+def test_save_review_blocks_when_both_nationality_and_residence_country_missing() -> None:
+    profile = CONFIRMED.model_copy(
+        update={"alumni_nationality": None, "alumni_current_residence_country": None}
+    )
+    engine = _FakeEngine()
+
+    with pytest.raises(MissingRequiredFieldsError) as exc_info:
+        asyncio.run(save_review(engine, "bat-abc123", profile))  # type: ignore[arg-type]
+
+    assert exc_info.value.reasons == ["nationality_or_residence_country"]
+    assert engine.log == []
+
+
+def test_save_review_succeeds_with_only_residence_country_no_nationality() -> None:
+    profile = CONFIRMED.model_copy(
+        update={"alumni_nationality": None, "alumni_current_residence_country": "United Kingdom"}
+    )
+    engine = _FakeEngine(
+        {
+            alumni._SAVE_REVIEW: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(confirmed=profile.model_dump())]
+            ),
+        }
+    )
+
+    result = asyncio.run(save_review(engine, "bat-abc123", profile))  # type: ignore[arg-type]
+
     assert result.review_status == "reviewed"
 
 
@@ -1249,23 +1340,32 @@ def test_outcome_storage_split_vector_metadata_is_alumni_id_only(
     assert synced["alumni_id"] == stored.alumni_id
 
 
-def test_outcome_stores_successfully_with_a_null_major_and_cgpa(
+def test_outcome_blocks_an_entirely_empty_confirmed_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The required-field restriction is gone at the storage layer too
-    (alumni_profiles.alumni_previous_major/alumni_cgpa are now nullable) --
-    an outcome can be mapped even when the reviewer left these empty."""
+    """The required-field gate (see MissingRequiredFieldsError) is re-checked
+    at outcome-mapping time too, not just in save_review -- defense against a
+    batch reviewed before this gate existed, whose confirmed_profile is
+    already persisted incomplete. Nothing about alumni_profiles.
+    alumni_previous_major/alumni_cgpa's DB-level nullability changes here
+    (that stays nullable, see migration 9d3e6a1c4f77) -- this blocks at the
+    application layer before storage is ever attempted."""
     llm = _FakeLLM()
     _patch_outcome(monkeypatch, llm)
     empty_profile = ConfirmedProfile()
     engine = _outcome_engine(_batch_row(confirmed=empty_profile.model_dump()))
 
-    stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+    with pytest.raises(MissingRequiredFieldsError) as exc_info:
+        asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
 
-    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_ALUMNI)
-    assert insert["alumni_previous_major"] is None
-    assert insert["alumni_cgpa"] is None
-    assert stored.embedding_synced is True
+    assert exc_info.value.reasons == [
+        "previous_major",
+        "previous_degree_level",
+        "cgpa_or_grade_descriptor",
+        "nationality_or_residence_country",
+    ]
+    assert not any(stmt is alumni._INSERT_ALUMNI for stmt, _ in engine.log)  # nothing stored
+    assert _FakeAlumniPinecone.upserts == []
 
 
 def test_outcome_persists_previous_degree_level(monkeypatch: pytest.MonkeyPatch) -> None:

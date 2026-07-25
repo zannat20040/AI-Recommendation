@@ -2,6 +2,18 @@ import { z } from "zod";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+// Thrown for every non-2xx response. `reasons` is populated only when the
+// backend's `detail` is a structured {reasons, message} object (e.g. the
+// alumni required-field gate) — a fallback display path for the rare case
+// where a frontend-side gate was bypassed or disagrees with the backend.
+export class ApiError extends Error {
+  reasons?: string[];
+  constructor(message: string, reasons?: string[]) {
+    super(message);
+    this.reasons = reasons;
+  }
+}
+
 export const ChunkCountsSchema = z.object({
   staging: z.number(),
   scraped: z.number(),
@@ -266,14 +278,26 @@ async function request<T>(
   });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail =
-      body !== null &&
-      typeof body === "object" &&
-      "detail" in body &&
-      typeof (body as { detail: unknown }).detail === "string"
-        ? (body as { detail: string }).detail
-        : `${response.status} ${response.statusText}`;
-    throw new Error(detail);
+    const rawDetail =
+      body !== null && typeof body === "object" && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : undefined;
+    if (typeof rawDetail === "string") {
+      throw new ApiError(rawDetail);
+    }
+    if (
+      rawDetail !== null &&
+      typeof rawDetail === "object" &&
+      "message" in rawDetail &&
+      typeof (rawDetail as { message: unknown }).message === "string"
+    ) {
+      const rawReasons = (rawDetail as { reasons?: unknown }).reasons;
+      const reasons = Array.isArray(rawReasons)
+        ? rawReasons.filter((r): r is string => typeof r === "string")
+        : undefined;
+      throw new ApiError((rawDetail as { message: string }).message, reasons);
+    }
+    throw new ApiError(`${response.status} ${response.statusText}`);
   }
   return schema.parse(body);
 }

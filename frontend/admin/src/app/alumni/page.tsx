@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  ApiError,
   api,
   type AlumniProfile,
   type FieldSource,
@@ -10,6 +11,32 @@ import {
   type UniversitySummary,
 } from "@/lib/api";
 import { StatusBadge } from "@/components/StatusBadge";
+
+// Mirrors the backend's data-completeness gate (app/services/alumni.py's
+// _missing_required_fields) so the "Confirm profile → outcome" button can
+// disable itself live, with no round-trip. Reason identifiers match the
+// backend's exactly — both this list and a 422's parsed reasons render
+// through the same REQUIRED_FIELD_LABELS map, so the two stay in sync by
+// construction rather than by convention.
+const REQUIRED_FIELD_LABELS: Record<string, string> = {
+  previous_major: "Previous major",
+  previous_degree_level: "Previous degree level",
+  cgpa_or_grade_descriptor: "CGPA or grade descriptor",
+  nationality_or_residence_country: "Nationality or current residence country",
+};
+
+function missingRequiredFields(profile: AlumniProfile): string[] {
+  const reasons: string[] = [];
+  if (!profile.alumni_previous_major) reasons.push("previous_major");
+  if (!profile.alumni_previous_degree_level) reasons.push("previous_degree_level");
+  if (profile.alumni_cgpa === null && !profile.alumni_grade_descriptor) {
+    reasons.push("cgpa_or_grade_descriptor");
+  }
+  if (!profile.alumni_nationality && !profile.alumni_current_residence_country) {
+    reasons.push("nationality_or_residence_country");
+  }
+  return reasons;
+}
 
 export default function AlumniPage() {
   const [pending, setPending] = useState<StagedBatch[] | null>(null);
@@ -490,6 +517,10 @@ function ReviewModal({
     setProfile((prev) => ({ ...prev, [key]: value }));
   }
 
+  // recomputed on every render from current form state — no round-trip
+  // needed to know whether the required-field gate is satisfied yet
+  const missingReasons = missingRequiredFields(profile);
+
   async function confirmReview() {
     setBusy(true);
     setError(null);
@@ -498,7 +529,15 @@ function ReviewModal({
       onReviewed();
       setStep("outcome");
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      // fallback display only: the disabled button should normally prevent
+      // this call from firing at all while missingReasons is non-empty
+      if (exc instanceof ApiError && exc.reasons) {
+        setError(
+          `Missing: ${exc.reasons.map((r) => REQUIRED_FIELD_LABELS[r] ?? r).join(", ")}`,
+        );
+      } else {
+        setError(exc instanceof Error ? exc.message : String(exc));
+      }
     } finally {
       setBusy(false);
     }
@@ -689,9 +728,14 @@ function ReviewModal({
               }
               source={batch.field_sources.alumni_visa_rejection_history}
             />
+            {missingReasons.length > 0 && (
+              <p className="text-xs text-status-amber">
+                Missing: {missingReasons.map((r) => REQUIRED_FIELD_LABELS[r] ?? r).join(", ")}
+              </p>
+            )}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || missingReasons.length > 0}
               onClick={() => void confirmReview()}
               className="rounded-badge bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-brand disabled:opacity-50"
             >
