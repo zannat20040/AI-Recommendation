@@ -364,7 +364,7 @@ function BatchTable({
                       {batch.review_status === "reviewed" ? "Map outcome" : "Review"}
                     </button>
                   )}
-                  {showActionButton && !batch.alumni_id && (
+                  {showActionButton && !batch.stored_at && (
                     <button
                       type="button"
                       onClick={() => onDiscard(batch)}

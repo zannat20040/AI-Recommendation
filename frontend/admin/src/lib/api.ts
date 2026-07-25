@@ -211,6 +211,11 @@ export const StagedBatchSchema = z.object({
   existing_outcome: OutcomeRequestSchema.nullable(),
   has_late_append: z.boolean(),
   created_at: z.string(),
+  // set once, by the first successful outcome confirmation, and never
+  // cleared afterwards -- the reliable "was this batch EVER stored" signal.
+  // Unlike alumni_id (nulled by a profile hard-delete) or review_status
+  // (reset by a later add-documents reopen), this stays truthy regardless.
+  stored_at: z.string().nullable(),
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 

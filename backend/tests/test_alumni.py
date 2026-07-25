@@ -254,6 +254,7 @@ def _batch_row(
     has_late_append: bool = False,
     ai_merged_profile: dict[str, Any] | None = None,
     ai_merge_error: str | None = None,
+    stored_at: datetime | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         batch_id=batch_id,
@@ -266,7 +267,7 @@ def _batch_row(
         ai_merge_error=ai_merge_error,
         created_at=datetime(2026, 7, 17),
         reviewed_at=None,
-        stored_at=None,
+        stored_at=stored_at,
     )
 
 
@@ -1339,7 +1340,13 @@ def test_discard_batch_blocked_when_stored() -> None:
     engine = _FakeEngine(
         {
             alumni._SELECT_BATCH_STATUS: _FakeResult(
-                rows=[_batch_row(review_status="stored", alumni_id="alm-existing")]
+                rows=[
+                    _batch_row(
+                        review_status="stored",
+                        alumni_id="alm-existing",
+                        stored_at=datetime(2026, 7, 18),
+                    )
+                ]
             ),
         }
     )
@@ -1357,7 +1364,13 @@ def test_discard_batch_blocked_when_reopened_after_being_stored() -> None:
     engine = _FakeEngine(
         {
             alumni._SELECT_BATCH_STATUS: _FakeResult(
-                rows=[_batch_row(review_status="pending_review", alumni_id="alm-existing")]
+                rows=[
+                    _batch_row(
+                        review_status="pending_review",
+                        alumni_id="alm-existing",
+                        stored_at=datetime(2026, 7, 18),
+                    )
+                ]
             ),
         }
     )
@@ -1366,6 +1379,34 @@ def test_discard_batch_blocked_when_reopened_after_being_stored() -> None:
         asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
 
     assert engine.committed == []
+
+
+def test_discard_batch_blocked_when_alumni_id_null_but_ever_stored() -> None:
+    """The real-world gap this guard was rewritten to close: a batch WAS
+    stored, then its linked profile was hard-deleted (nulling alumni_id,
+    per _UNLINK_ALUMNI_BATCHES) and later reopened by add_documents (resetting
+    review_status to 'pending_review', per _REOPEN_BATCH_FOR_REVIEW) -- both
+    alumni_id and review_status now look identical to a batch that was NEVER
+    stored. stored_at alone survives both operations and must still block
+    this from being discarded."""
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[
+                    _batch_row(
+                        review_status="pending_review",
+                        alumni_id=None,
+                        stored_at=datetime(2026, 7, 18),
+                    )
+                ]
+            ),
+        }
+    )
+
+    with pytest.raises(AlreadyStoredError, match="unknown"):
+        asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert engine.committed == []  # nothing was touched
 
 
 class _RacingEngine:
@@ -1385,7 +1426,13 @@ class _RacingEngine:
             if self.status_calls == 1:
                 return _FakeResult(rows=[_batch_row(review_status="pending_review")])
             return _FakeResult(
-                rows=[_batch_row(review_status="stored", alumni_id="alm-won-the-race")]
+                rows=[
+                    _batch_row(
+                        review_status="stored",
+                        alumni_id="alm-won-the-race",
+                        stored_at=datetime(2026, 7, 18),
+                    )
+                ]
             )
         if stmt is alumni._COUNT_BATCH_DOCUMENTS:
             return _FakeResult(scalar=1)
@@ -1417,9 +1464,9 @@ class _RacingEngine:
 
 
 def test_discard_batch_loses_the_outcome_race_raises_already_stored() -> None:
-    """The initial read shows alumni_id NULL, but outcome() commits and mints
-    alumni_id before the delete's WHERE clause evaluates -- the atomic
-    'alumni_id IS NULL' guard on _DISCARD_BATCH excludes the row (no
+    """The initial read shows stored_at NULL, but outcome() commits and sets
+    stored_at before the delete's WHERE clause evaluates -- the atomic
+    'stored_at IS NULL' guard on _DISCARD_BATCH excludes the row (no
     RETURNING row), and a fresh read surfaces the real conflict instead of
     silently deleting a batch that just became a stored profile."""
     engine = _RacingEngine()

@@ -182,6 +182,11 @@ class StagedBatch(BaseModel):
     # its files against documents already in this batch -- see alumni_batches
     # .has_late_append in docs/schema.sql
     created_at: datetime
+    stored_at: datetime | None = None  # set once, by the first successful map_outcome,
+    # and never cleared afterwards -- the reliable "was this EVER stored" signal,
+    # unlike alumni_id (nulled by a profile hard-delete) or review_status (reset by
+    # a later add_documents reopen). Frontend: gate any "was this ever stored"
+    # decision (e.g. Discard-eligibility) on this, not alumni_id/review_status.
 
 
 class BulkUploadResult(BaseModel):
@@ -239,7 +244,7 @@ _SELECT_BATCH_STATUS = text("""
 
 _SELECT_PENDING_BATCHES = text("""
     SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
-           ai_merged_profile, ai_merge_error, created_at
+           ai_merged_profile, ai_merge_error, created_at, stored_at
     FROM alumni_batches
     WHERE review_status <> 'stored'
     ORDER BY created_at, batch_id
@@ -249,18 +254,28 @@ _COUNT_BATCH_DOCUMENTS = text("""
     SELECT COUNT(*) FROM alumni_staging WHERE batch_id = :batch_id
     """)
 
-# the alumni_id IS NULL guard is the real safety net, not just the earlier
+# the stored_at IS NULL guard is the real safety net, not just the earlier
 # read in discard_batch() -- it also covers the race where outcome() mints
 # alumni_id and commits between that read and this delete. alumni_staging
 # rows cascade-delete automatically (ON DELETE CASCADE on batch_id).
+#
+# Deliberately stored_at, not alumni_id: alumni_id alone is NOT a reliable
+# "never stored" signal -- a right-to-erasure hard-delete nulls a STORED
+# batch's alumni_id too (_UNLINK_ALUMNI_BATCHES), while leaving stored_at
+# untouched. stored_at is set exactly once, by _MARK_BATCH_STORED, and
+# nothing anywhere ever clears it back to NULL -- it survives both the
+# hard-delete unlink and a later add_documents() reopen
+# (_REOPEN_BATCH_FOR_REVIEW touches only review_status), so it correctly
+# identifies "was this batch EVER stored" regardless of what alumni_id or
+# review_status are right now.
 _DISCARD_BATCH = text("""
-    DELETE FROM alumni_batches WHERE batch_id = :batch_id AND alumni_id IS NULL
+    DELETE FROM alumni_batches WHERE batch_id = :batch_id AND stored_at IS NULL
     RETURNING batch_id
     """)
 
 _SELECT_STORED_BATCHES = text("""
     SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
-           ai_merged_profile, ai_merge_error, created_at
+           ai_merged_profile, ai_merge_error, created_at, stored_at
     FROM alumni_batches
     WHERE review_status = 'stored'
     ORDER BY stored_at DESC
@@ -496,6 +511,7 @@ async def _build_staged_batch(
         existing_outcome=existing_outcome,
         has_late_append=batch_row.has_late_append,
         created_at=batch_row.created_at,
+        stored_at=batch_row.stored_at,
     )
 
 
@@ -815,21 +831,30 @@ async def get_batch(engine: AsyncEngine, batch_id: str) -> StagedBatch:
 
 
 async def discard_batch(engine: AsyncEngine, batch_id: str) -> DiscardedBatch:
-    """Hard-delete a batch that has never been mapped to an outcome — the
-    only path alumni_id gets set (and the only moment a Pinecone vector
-    could ever come to exist for this batch) is map_outcome() minting it
-    and upserting the story embedding. An eligible batch has alumni_id
-    NULL, so there is categorically no vector id to check for — the real
-    safety net is the atomic 'alumni_id IS NULL' guard on _DISCARD_BATCH
-    itself, which also catches the race where outcome() commits between
-    the read below and the delete. Blocked (AlreadyStoredError) for any
-    batch that has ever been stored, even if a later add_documents call
-    reopened it back to review_status='pending_review' without clearing
-    alumni_id (see docs/schema.sql's alumni_batches comment).
-    alumni_staging rows cascade-delete automatically."""
+    """Hard-delete a batch that has NEVER been mapped to an outcome — gated
+    on stored_at, not alumni_id. stored_at is set exactly once, by
+    map_outcome() minting alumni_id and upserting the story embedding, and
+    nothing ever clears it back to NULL afterwards; an eligible (never-
+    stored) batch has stored_at NULL, so there is categorically no vector
+    id to check for. alumni_id alone would NOT be a safe guard here: a
+    right-to-erasure hard-delete nulls a STORED batch's alumni_id too
+    (_UNLINK_ALUMNI_BATCHES) while leaving stored_at untouched, and a later
+    add_documents() call can reopen that same batch back to
+    review_status='pending_review' (_REOPEN_BATCH_FOR_REVIEW touches only
+    review_status) — at that point alumni_id IS NULL and review_status
+    IS NOT 'stored', making it indistinguishable from a genuinely
+    never-stored batch by either of those two fields alone, even though it
+    has real prior history (a completed store, and a Pinecone vector that
+    already existed and was already cleaned up by the profile delete). The
+    real safety net is the atomic 'stored_at IS NULL' guard on
+    _DISCARD_BATCH itself, which also catches the race where outcome()
+    commits between the read below and the delete. Blocked
+    (AlreadyStoredError) for any batch that has ever been stored, however
+    it got reopened since. alumni_staging rows cascade-delete
+    automatically."""
     row = await _batch_status_row(engine, batch_id)
-    if row.alumni_id is not None:
-        raise AlreadyStoredError(batch_id, row.alumni_id)
+    if row.stored_at is not None:
+        raise AlreadyStoredError(batch_id, row.alumni_id or "unknown")
 
     async with engine.begin() as conn:
         doc_count = (
