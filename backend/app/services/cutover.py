@@ -156,18 +156,36 @@ _COUNT_STAGING = text("""
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
-# DISTINCT ON (field_name) defensively guarantees at most one candidate per
-# field even if some future gap ever left two unresolved rows for the same
-# field (steady state should never have this -- store_staged_delta/
-# resolve_pending_field/update_requirements all supersede the prior pending
-# row for a field before creating a new one).
-_SELECT_PENDING_FIELDS_FOR_UPDATE = text("""
-    SELECT DISTINCT ON (field_name) id, field_name, proposed_changes
+# Postgres rejects FOR UPDATE combined with SELECT DISTINCT/DISTINCT ON
+# outright ("FOR UPDATE is not allowed with DISTINCT clause") -- this is a
+# two-step snapshot-then-lock instead of one query. Step 1 finds the newest
+# pending row per field with a plain, UNLOCKED read: DISTINCT ON still
+# defensively guarantees at most one candidate per field even if some future
+# gap ever left two unresolved rows for the same field (steady state should
+# never have this -- store_staged_delta/resolve_pending_field/
+# update_requirements all supersede the prior pending row for a field before
+# creating a new one). Step 2 locks -- and re-verifies -- exactly those ids.
+_SELECT_PENDING_FIELD_IDS = text("""
+    SELECT DISTINCT ON (field_name) id
     FROM university_metadata_staging
     WHERE master_university_id = :master_university_id
       AND field_name IS NOT NULL
       AND applied_at IS NULL AND superseded_at IS NULL
     ORDER BY field_name, id DESC
+    """)
+
+# Re-asserts applied_at/superseded_at, not just id = ANY(:ids): the id list
+# above was read without a lock, so a concurrent writer (resolve_pending_field
+# "keep", store_staged_delta, update_requirements) may have already
+# superseded or applied one of these ids by the time this locks them. A stale
+# id is then simply excluded from the result here, never wrongly treated as
+# still pending -- not a correctness gap, just "missed this round."
+_SELECT_PENDING_FIELDS_FOR_UPDATE = text("""
+    SELECT id, field_name, proposed_changes
+    FROM university_metadata_staging
+    WHERE id = ANY(:ids) AND master_university_id = :master_university_id
+      AND applied_at IS NULL AND superseded_at IS NULL
+    ORDER BY id
     FOR UPDATE
     """)
 
@@ -439,10 +457,23 @@ async def _apply_staged_delta(
          back anything else — every other field and the chunk flip proceed
          normally. The field stays actionable via resolve_pending_field.
 
+    Two-step snapshot-then-lock (see _SELECT_PENDING_FIELD_IDS /
+    _SELECT_PENDING_FIELDS_FOR_UPDATE): a plain unlocked read finds candidate
+    ids, then those specific ids are locked and re-verified in one shot.
+
     Returns (fields applied, fields held back as conflicting).
     """
     params = {"master_university_id": master_university_id}
-    pending = (await conn.execute(_SELECT_PENDING_FIELDS_FOR_UPDATE, params)).mappings().all()
+    candidate_ids = list((await conn.execute(_SELECT_PENDING_FIELD_IDS, params)).scalars())
+    if not candidate_ids:
+        return [], []
+
+    pending = (
+        await conn.execute(
+            _SELECT_PENDING_FIELDS_FOR_UPDATE,
+            {"ids": candidate_ids, "master_university_id": master_university_id},
+        )
+    ).mappings().all()
     if not pending:
         return [], []
 

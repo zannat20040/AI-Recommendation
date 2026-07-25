@@ -44,6 +44,9 @@ class _FakeResult:
     def first(self) -> Any:
         return self._rows[0] if self._rows else None
 
+    def scalars(self) -> list[Any]:
+        return self._rows
+
 
 class _FakeConn:
     def __init__(
@@ -62,6 +65,9 @@ class _FakeConn:
         if stmt is cutover._SELECT_FLIP_SETS_FOR_UPDATE:
             self._log.append(("select_for_update", params))
             return _FakeResult(self._rows)
+        if stmt is cutover._SELECT_PENDING_FIELD_IDS:
+            self._log.append(("select_pending_field_ids", params))
+            return _FakeResult([row["id"] for row in self._pending_fields])
         if stmt is cutover._SELECT_PENDING_FIELDS_FOR_UPDATE:
             self._log.append(("select_pending_fields", params))
             return _FakeResult(list(self._pending_fields))
@@ -150,7 +156,7 @@ def test_flip_commits_postgres_only_after_pinecone_is_confirmed(
     assert outcome.metadata_fields_held_back == []
     assert [entry[0] for entry in log] == [
         "select_for_update",
-        "select_pending_fields",
+        "select_pending_field_ids",  # empty -> step 2 (the FOR UPDATE lock) never runs
         "flip_to_flagged",
         "flip_to_scraped",
         "pinecone",  # inside the open transaction...
@@ -184,7 +190,8 @@ def test_flip_applies_new_field_and_holds_back_conflicting_field(
     assert (outcome.flagged, outcome.promoted) == (2, 3)
     assert [entry[0] for entry in log] == [
         "select_for_update",
-        "select_pending_fields",
+        "select_pending_field_ids",  # step 1: unlocked snapshot
+        "select_pending_fields",  # step 2: locks (and re-verifies) those specific ids
         "select_live",
         "update_metadata",  # only the non-conflicting field's column is touched
         "stamp_applied",  # only the auto-applied row is stamped
@@ -193,12 +200,12 @@ def test_flip_applies_new_field_and_holds_back_conflicting_field(
         "pinecone",
         "commit",
     ]
-    update_params = dict(log[3][1])
+    update_params = dict(log[4][1])
     assert update_params == {
         "average_tuition_fee_annual_gbp": 15000,
         "master_university_id": "uni-x",
     }
-    assert log[4][1] == 42  # field-row 42 (the new field), not 43 (held back)
+    assert log[5][1] == 42  # field-row 42 (the new field), not 43 (held back)
 
 
 def test_flip_parses_json_string_proposed_changes(monkeypatch: pytest.MonkeyPatch) -> None:
