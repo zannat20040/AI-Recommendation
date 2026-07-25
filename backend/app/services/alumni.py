@@ -39,6 +39,7 @@ Flow (roadmap Sprint 5, redesigned so one real student = one review):
 import asyncio
 import hashlib
 import json
+import logging
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -65,13 +66,17 @@ from app.services.alumni_merge import (
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
+    MAX_NAME_DETECTION_CHARS,
     dedupe_names,
     detect_names,
+    detect_names_llm,
     extract_email_key,
     redact_filename,
     redact_pii,
     scan_pii,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 
@@ -556,16 +561,24 @@ async def _stage_documents(
     local Tesseract OCR — app/services/ocr.py — for a PDF that extracts
     to empty/near-empty text, the proven signature of a scanned image with
     no embedded text layer), without redacting any of them yet. Stage 2
-    collects every name detect_names()
-    finds ANYWHERE across those files into one shared list — this is what
-    catches a name that's anchored (header/signature/D-O pattern) in one
-    document but only appears unanchored, mid-paragraph, in a sibling
-    document (a recommendation letter that opens "To Whom It May Concern,"
-    and never states the applicant's name as its own header, while the CV
-    in the same call does). Stage 3 — PASS 1 of the pipeline proper — then
-    redacts each document against its own signals PLUS that shared list,
-    before PASS 2's LLM call sees anything. Raw text for every file is held
-    in memory only until stage 3 finishes; nothing raw is ever persisted.
+    collects every name detect_names() (regex, free, instant) finds in each
+    file, PLUS an LLM supplement (detect_names_llm(), pii.py) per file for
+    phrasing regex's four anchored patterns don't cover — the confirmed
+    real-world gap: a reference letter phrased "this letter refers to X
+    employment..." states the name in a sentence shape none of
+    header/relation-pair/signature/certificate anchors on. Both detectors'
+    results go into one shared list across ALL files in this call — this is
+    what catches a name that's anchored (or LLM-detected) in one document
+    but only appears unanchored, mid-paragraph, in a sibling document (a
+    recommendation letter that opens "To Whom It May Concern," and never
+    states the applicant's name as its own header, while the CV in the same
+    call does). An LLM detection failure for one file (rate limit, timeout,
+    provider error) is logged and that file falls back to regex-only
+    detection — it never aborts staging for the rest of the call. Stage 3 —
+    PASS 1 of the pipeline proper — then redacts each document against its
+    own signals PLUS that shared list, before PASS 2's LLM call sees
+    anything. Raw text for every file is held in memory only until stage 3
+    finishes; nothing raw is ever persisted.
 
     Scope note: sharing is limited to files processed together in this ONE
     call. A name first established by a document added in a LATER
@@ -595,14 +608,39 @@ async def _stage_documents(
             text_extraction_errors.append(str(exc))
 
     # ── stage 2: every name detectable ANYWHERE in this call's files,
-    # collected BEFORE redacting any single one of them ──
-    shared_names = dedupe_names(
-        [name for raw_text in raw_texts if raw_text is not None for name in detect_names(raw_text)]
-    )
+    # collected BEFORE redacting any single one of them. Regex first (free,
+    # instant), then an LLM supplement per file for phrasing regex's four
+    # anchored patterns don't cover -- see detect_names_llm()'s docstring ──
+    llm = get_structured_llm(settings)
+    detected_names: list[str] = []
+    for (filename, _data), raw_text in zip(files, raw_texts, strict=True):
+        if raw_text is None:
+            continue
+        detected_names.extend(detect_names(raw_text))
+        if len(raw_text) > MAX_NAME_DETECTION_CHARS:
+            logger.warning(
+                "raw text for %r in batch %r is %d chars, truncated to %d before LLM "
+                "name detection; a name stated only past the cutoff will not be caught "
+                "by this pass",
+                filename,
+                batch_id,
+                len(raw_text),
+                MAX_NAME_DETECTION_CHARS,
+            )
+        try:
+            detected_names.extend(await detect_names_llm(llm, raw_text))
+        except Exception as exc:
+            logger.warning(
+                "LLM name detection failed for %r in batch %r; falling back to "
+                "regex-only detection for this document: %s",
+                filename,
+                batch_id,
+                exc,
+            )
+    shared_names = dedupe_names(detected_names)
 
     # ── stage 3: redact each document against its own signals + the shared
     # list, then PASS 2 structured extraction, then insert its row ──
-    llm = get_structured_llm(settings)
     documents: list[BatchDocumentStatus] = []
     for offset, ((filename, _data), raw_text, text_error) in enumerate(
         zip(files, raw_texts, text_extraction_errors, strict=True)

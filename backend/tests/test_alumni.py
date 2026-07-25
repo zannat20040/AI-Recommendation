@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -47,6 +48,7 @@ from app.services.alumni_merge import (
     _SourcedString,
 )
 from app.services.llm import LLMRateLimitError
+from app.services.pii import MAX_NAME_DETECTION_CHARS, DetectedNames
 
 _SETTINGS = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test")
 
@@ -171,7 +173,12 @@ _DEFAULT_MERGE_RESULT = _AiMergeResult(
 
 
 class _FakeLLM:
-    """Dispatches on the requested schema; records every prompt it is given."""
+    """Dispatches on the requested schema; records every prompt it is given.
+
+    detected_names_by_call: names returned for each successive DetectedNames
+    request, in call order (one call per document in _stage_documents'
+    stage 2) -- popped left-to-right; an exhausted/omitted queue returns
+    [] (i.e. "the LLM found nothing new in this document")."""
 
     model = "fake-model"
 
@@ -179,12 +186,15 @@ class _FakeLLM:
         self,
         story: str = "The student, a Computer Science graduate, succeeded.",
         merge_result: _AiMergeResult | None = None,
+        detected_names_by_call: list[list[str]] | None = None,
     ) -> None:
         self.story = story
         self.merge_result = merge_result or _DEFAULT_MERGE_RESULT
         self.calls: list[dict[str, Any]] = []
         self.extraction_raises: Exception | None = None
         self.merge_raises: Exception | None = None
+        self.names_raises: Exception | None = None
+        self._detected_names_by_call = list(detected_names_by_call or [])
 
     async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
         self.calls.append({"system": system, "user": user, "schema": schema.__name__})
@@ -204,6 +214,11 @@ class _FakeLLM:
             if self.merge_raises is not None:
                 raise self.merge_raises
             return self.merge_result
+        if schema is DetectedNames:
+            if self.names_raises is not None:
+                raise self.names_raises
+            names = self._detected_names_by_call.pop(0) if self._detected_names_by_call else []
+            return DetectedNames(names=names)
         raise AssertionError(f"unexpected schema {schema}")
 
 
@@ -280,7 +295,15 @@ def _doc_row(
 # ── bulk upload: one call = one batch, pass 1 before pass 2 ──
 
 
-def test_bulk_upload_llm_never_sees_raw_pii(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bulk_upload_pass2_extraction_llm_never_sees_raw_pii(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scoped to PASS 2 (structured extraction over redacted_text) -- the
+    separate stage-2 name-detection LLM call is a deliberate exception to
+    this and is asserted the OTHER way in
+    test_stage_two_name_detection_llm_call_receives_raw_unredacted_text
+    below: it has to see raw text to find names in it, that's inherent to
+    LLM-based detection, not a bug in this test's invariant."""
     llm = _FakeLLM()
     _patch_llm(monkeypatch, llm)
     engine = _new_engine()
@@ -290,7 +313,7 @@ def test_bulk_upload_llm_never_sees_raw_pii(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.batch_id is not None
     assert result.documents[0].pii_redactions >= 3
     # PASS 2's input is PASS 1's output: identifiers gone, placeholders present
-    extraction_prompt = llm.calls[0]["user"]
+    extraction_prompt = next(c for c in llm.calls if c["schema"] == "DocumentExtraction")["user"]
     assert "selina.akter@example.com" not in extraction_prompt
     assert "selina" not in extraction_prompt.lower()
     assert "1712" not in extraction_prompt
@@ -300,6 +323,23 @@ def test_bulk_upload_llm_never_sees_raw_pii(monkeypatch: pytest.MonkeyPatch) -> 
     # the profile facts still reach the LLM
     assert "3.60/4.00" in extraction_prompt
     assert "IELTS 6.5" in extraction_prompt
+
+
+def test_stage_two_name_detection_llm_call_receives_raw_unredacted_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The intentional exception to the invariant above: detect_names_llm()
+    has to see the document's raw, pre-redaction text to find names in it --
+    there is no other way to LLM-detect a name before anything is redacted.
+    Only PASS 2 (structured extraction) is guaranteed redacted-text-only."""
+    llm = _FakeLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    asyncio.run(bulk_upload(engine, _SETTINGS, [("resume.txt", RESUME_TXT)]))  # type: ignore[arg-type]
+
+    names_prompt = next(c for c in llm.calls if c["schema"] == "DetectedNames")["user"]
+    assert "selina.akter@example.com" in names_prompt
 
 
 def test_bulk_upload_persists_only_redacted_text(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -396,7 +436,7 @@ def test_bulk_upload_docx_gets_the_same_pii_strip_as_txt(
 
     assert result.documents[0].upload_id is not None
     assert result.documents[0].pii_redactions >= 3
-    extraction_prompt = llm.calls[0]["user"]
+    extraction_prompt = next(c for c in llm.calls if c["schema"] == "DocumentExtraction")["user"]
     assert "selina.akter@example.com" not in extraction_prompt
     assert "selina" not in extraction_prompt.lower()
     assert "1712" not in extraction_prompt
@@ -464,6 +504,163 @@ def test_bulk_upload_shares_names_across_documents_in_the_same_batch(
     assert "Shab Noor" not in letter_text
     assert "recommend [NAME] for admission" in letter_text
     assert "supervised [NAME] for two years" in letter_text
+
+
+# ── LLM-supplemented name detection (detect_names_llm, pii.py) ──
+
+
+def test_bulk_upload_llm_supplement_catches_an_unphrased_reference_letter_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The actual production gap found this session: a standalone reference
+    letter -- a batch of ONE document, no sibling to share a name from --
+    phrased "This letter refers to X employment...". None of detect_names()'s
+    four anchored patterns (header/relation/signature/certificate-sentence)
+    match this sentence shape, so regex alone finds nothing here. The LLM
+    supplement has no such pattern dependency and catches it directly."""
+    llm = _FakeLLM(detected_names_by_call=[["Salvador Hafsat Abisoye"]])
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    letter = (
+        b"To Whom It May Concern:\n\n"
+        b"This letter refers to Salvador Hafsat Abisoye employment at KC Gaming "
+        b"Networks Limited. Salvador was employed in May 2015 and works full "
+        b"time.\n"
+    )
+
+    asyncio.run(
+        bulk_upload(engine, _SETTINGS, [("reference_letter.txt", letter)])  # type: ignore[arg-type]
+    )
+
+    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    redacted = insert["redacted_text"]
+    assert "Salvador Hafsat Abisoye" not in redacted
+    assert "Salvador" not in redacted
+    assert "refers to [NAME] employment" in redacted
+
+
+def test_bulk_upload_unions_regex_and_llm_detected_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regex anchors the header name; the LLM redundantly reports that same
+    name PLUS a second, unanchored name mentioned only in prose. Both must
+    end up redacted -- the two detectors' results are unioned, neither one
+    replaces the other."""
+    llm = _FakeLLM(detected_names_by_call=[["Shab Noor", "Karim Chowdhury"]])
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    doc = (
+        b"Shab Noor\n\n"
+        b"Computer Science graduate. Reference provided by Karim Chowdhury, "
+        b"a former manager.\n"
+    )
+
+    asyncio.run(bulk_upload(engine, _SETTINGS, [("cv.txt", doc)]))  # type: ignore[arg-type]
+
+    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    redacted = insert["redacted_text"]
+    assert "Shab Noor" not in redacted
+    assert "Karim Chowdhury" not in redacted
+    assert "provided by [NAME], a former manager" in redacted
+
+
+def test_bulk_upload_falls_back_to_regex_when_llm_name_detection_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An LLM name-detection failure (rate limit, timeout, provider error)
+    must not abort staging -- it degrades to regex-only detection for that
+    document, and is logged so the failure isn't silently invisible."""
+    llm = _FakeLLM()
+    llm.names_raises = RuntimeError("llm provider unavailable")
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    doc = b"Shab Noor\n\nComputer Science graduate, CGPA 3.60/4.00.\n"
+
+    with caplog.at_level(logging.WARNING, logger="app.services.alumni"):
+        result = asyncio.run(bulk_upload(engine, _SETTINGS, [("cv.txt", doc)]))  # type: ignore[arg-type]
+
+    assert result.batch_id is not None
+    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    redacted = insert["redacted_text"]
+    assert "Shab Noor" not in redacted  # regex's own header-name detection still worked
+    assert any("LLM name detection failed" in record.message for record in caplog.records)
+
+
+def test_bulk_upload_logs_a_warning_when_raw_text_is_truncated_for_name_detection(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A document whose raw text exceeds MAX_NAME_DETECTION_CHARS is
+    silently truncated before the LLM call -- any name stated only past the
+    cutoff is unreachable by this pass. That must at least be visibly
+    logged, not swallowed, and detect_names_llm() must still run on the
+    truncated text rather than being skipped entirely."""
+    llm = _FakeLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    filler = b"Shab Noor\n\n" + b"Lorem ipsum filler text. " * 2000
+    assert len(filler) > MAX_NAME_DETECTION_CHARS
+
+    with caplog.at_level(logging.WARNING, logger="app.services.alumni"):
+        result = asyncio.run(
+            bulk_upload(engine, _SETTINGS, [("long_doc.txt", filler)])  # type: ignore[arg-type]
+        )
+
+    assert result.batch_id is not None
+    warning = next(record for record in caplog.records if "truncated" in record.message)
+    assert "long_doc.txt" in warning.message
+    assert result.batch_id in warning.message
+    assert str(len(filler)) in warning.message
+    assert str(MAX_NAME_DETECTION_CHARS) in warning.message
+
+    # the cap truncates the input, it does not skip the call
+    names_call = next(c for c in llm.calls if c["schema"] == "DetectedNames")
+    assert len(names_call["user"]) == MAX_NAME_DETECTION_CHARS
+
+
+def test_bulk_upload_shares_an_llm_detected_name_to_an_unanchored_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name the LLM detects in ONE document (no regex anchor of its own)
+    must still be shared to a sibling document in the same batch that
+    mentions it unanchored -- the batch-wide sharing mechanism doesn't care
+    HOW a name was detected, only that it ends up in the shared list."""
+    llm = _FakeLLM(detected_names_by_call=[["Salvador Hafsat Abisoye"], []])
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    reference_letter = (
+        b"To Whom It May Concern:\n\n"
+        b"This letter refers to Salvador Hafsat Abisoye employment at KC Gaming "
+        b"Networks Limited.\n"
+    )
+    # mentions the same name with no anchor of its own; its own LLM call
+    # (the second queued response, []) finds nothing new here either -- only
+    # the shared list built from the first document can save it
+    sibling_note = (
+        b"Additional note: Salvador previously completed an internship at the same firm.\n"
+    )
+
+    asyncio.run(
+        bulk_upload(
+            engine,  # type: ignore[arg-type]
+            _SETTINGS,
+            [("reference_letter.txt", reference_letter), ("note.txt", sibling_note)],
+        )
+    )
+
+    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    letter_text = inserts[0]["redacted_text"]
+    note_text = inserts[1]["redacted_text"]
+
+    assert "Salvador" not in letter_text
+    assert "Salvador" not in note_text
+    assert "[NAME] previously completed an internship" in note_text
 
 
 def test_bulk_upload_flags_filename_mismatch_within_the_batch(
