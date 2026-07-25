@@ -238,7 +238,8 @@ export default function AlumniPage() {
         <p className="mb-2 text-xs text-ink-muted">
           A document discovered after storage can be added here — it reopens the batch for
           review (see it above once added) and amends the existing record instead of creating
-          a duplicate.
+          a duplicate, unless that record&apos;s profile has since been deleted (marked below),
+          in which case confirming an outcome creates a new one.
         </p>
         {recentlyStored === null ? (
           <p className="text-sm text-ink-muted">Loading…</p>
@@ -345,7 +346,12 @@ function BatchTable({
                 )}
               </td>
               <td className="py-1.5 pr-3">
-                <StatusBadge status={batch.review_status} />
+                <div className="flex items-center gap-1">
+                  <StatusBadge status={batch.review_status} />
+                  {batch.review_status === "stored" && !batch.alumni_id && (
+                    <StatusBadge tone="amber">profile deleted</StatusBadge>
+                  )}
+                </div>
               </td>
               <td className="py-1.5">
                 <div className="flex items-center gap-2">
@@ -392,12 +398,15 @@ function BatchTable({
                     className="w-28 text-xs"
                     title="Add documents to this batch"
                     onClick={(event) => {
+                      const confirmMessage = batch.alumni_id
+                        ? `This record is already stored as ${batch.alumni_id} — adding a ` +
+                          "document reopens it for correction, not a new record. Continue?"
+                        : "This batch was stored, but its linked profile was later deleted. " +
+                          "Adding a document will reopen it for review, and confirming an " +
+                          "outcome will create a new profile, not restore the old one. Continue?";
                       if (
                         batch.review_status === "stored" &&
-                        !window.confirm(
-                          `This record is already stored as ${batch.alumni_id} — adding a ` +
-                            "document reopens it for correction, not a new record. Continue?",
-                        )
+                        !window.confirm(confirmMessage)
                       ) {
                         event.preventDefault();
                       }
