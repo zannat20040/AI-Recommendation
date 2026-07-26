@@ -73,7 +73,16 @@ export function ChatFlow() {
     if (step.kind !== "text") return;
     const trimmed = inputValue.trim();
     if (!step.optional && !trimmed) {
-      setInputError("This is required.");
+      // grade_descriptor is only ever reached after hasNumericGrade was
+      // answered "No" (see steps.ts's nextStepId) -- the pair is jointly
+      // required, so it gets a more specific inline message than the
+      // generic one, same "block in place, don't advance" shape as the
+      // cgpa/english_test_score range checks below.
+      setInputError(
+        stepId === "grade_descriptor"
+          ? "Please enter a grade or class received — this is required since you didn't provide a numeric CGPA/GPA."
+          : "This is required.",
+      );
       return;
     }
     // Mirrors the backend's check_minimum_threshold() letter rule --

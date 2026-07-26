@@ -157,11 +157,15 @@ export const STEPS: Record<StepId, Step> = {
     min: 0,
     commit: (value, a) => ({ ...a, cgpa: value }),
   },
+  // Reached ONLY when has_numeric_grade was answered "No" (see nextStepId
+  // below) -- at that point there is no numeric CGPA to fall back on, and
+  // the backend's check_minimum_threshold() requires cgpa OR grade_descriptor,
+  // so this step is deliberately NOT optional (no Skip button renders, per
+  // ChatFlow.tsx's `step.optional &&` guard) unlike most other free-text
+  // steps here.
   grade_descriptor: {
     kind: "text",
-    prompt:
-      "What grade or class did you receive instead (e.g. First Class Honours, Distinction)? (optional)",
-    optional: true,
+    prompt: "What grade or class did you receive instead (e.g. First Class Honours, Distinction)?",
     maxLength: 255,
     commit: (value, a) => ({ ...a, grade_descriptor: value || null }),
   },
