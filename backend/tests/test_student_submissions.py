@@ -70,8 +70,9 @@ def test_submit_documents_raises_when_no_files() -> None:
 # ── auth gating: crm/submissions/admin routers all share the same gate ──
 
 
-def test_crm_route_returns_503_when_secret_not_configured() -> None:
+def test_crm_route_returns_503_when_secret_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "")
         response = client.get("/crm/submissions/sub-x")
     assert response.status_code == 503
 
