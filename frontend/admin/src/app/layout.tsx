@@ -31,8 +31,8 @@ export default function RootLayout({
           <div className="mx-auto flex max-w-6xl items-baseline gap-3 px-6 py-4">
             <Link href="/" className="font-display text-xl font-semibold text-primary">
               ShabujGlobal{" "}
-              {/* brass = the one premium accent: an active underline, nothing more */}
-              <span className="border-b-2 border-brass">Admin</span>
+              {/* indigo = the one accent: an active underline, nothing more */}
+              <span className="border-b-2 border-primary">Admin</span>
             </Link>
             <span className="text-sm text-ink-muted">
               University Recommendation System

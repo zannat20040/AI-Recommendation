@@ -1,28 +1,33 @@
 @import "tailwindcss";
 
 /*
- * Design tokens — mirrors docs/design-tokens.md ("Editorial Global Academia")
+ * Design tokens — mirrors docs/design-tokens.md ("Indigo Nightshift")
  * and src/lib/tokens.ts. Never hardcode a hex value in a component.
  *
  * Status colors: green = live/scraped/active, amber = staging/pending/
- * superseded, red = flagged/removed/orphaned/error. Never a one-off color
- * for a status badge.
+ * superseded, red = flagged/removed/orphaned/error (single unified red --
+ * status-red doubles as the general danger/error color everywhere). Never
+ * a one-off color for a status badge.
  *
  * Derived tones (not new hues): ink-muted and line are ink at reduced
  * opacity — the spec's "1px hairline in a low-contrast tone"; badge borders
  * are each status text color at low opacity.
+ *
+ * ink/ink-muted/line were not part of the original palette spec but were
+ * flipped to a light-on-dark reading and confirmed final -- the old
+ * near-black #1c2321 would be unreadable against the new dark #1e1e2d
+ * page/#282a42 card backgrounds.
  */
 @theme {
-  --color-ink: #1c2321;
-  --color-ink-muted: rgb(28 35 33 / 0.62);
-  --color-paper: #fafaf8;
-  --color-surface: #ffffff;
-  --color-surface-subtle: #fafaf8; /* alias of paper for subtle fills */
-  --color-line: rgb(28 35 33 / 0.12);
+  --color-ink: #e4e4f0;
+  --color-ink-muted: rgb(228 228 240 / 0.62);
+  --color-paper: #1e1e2d;
+  --color-surface: #282a42;
+  --color-surface-subtle: #1e1e2d; /* alias of paper for subtle fills */
+  --color-line: rgb(228 228 240 / 0.12);
 
-  --color-primary: #143c2b; /* deep emerald — headlines, primary actions */
-  --color-brand: #1b5e20; /* brighter green — active states, links */
-  --color-brass: #a6824a; /* premium accent — sparing use only */
+  --color-primary: #696cff; /* indigo — headlines, primary actions */
+  --color-brand: #00cfe8; /* cyan — active states, links, info/secondary */
 
   --color-status-green: #1b5e20;
   --color-status-green-bg: #e8f5e9;
@@ -30,9 +35,9 @@
   --color-status-amber: #b7791f;
   --color-status-amber-bg: #fff3dc;
   --color-status-amber-line: rgb(183 121 31 / 0.3);
-  --color-status-red: #9b4a3f;
+  --color-status-red: #ff3e4d;
   --color-status-red-bg: #fbeae7;
-  --color-status-red-line: rgb(155 74 63 / 0.3);
+  --color-status-red-line: rgb(255 62 77 / 0.3);
 
   /* Fraunces = display (large sizes only), Inter = body/UI, IBM Plex Mono = data/ids */
   --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
