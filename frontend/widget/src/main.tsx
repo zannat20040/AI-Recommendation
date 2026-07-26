@@ -2,6 +2,9 @@ import { render } from "preact";
 import { App } from "./App";
 import { configureApiUrl } from "./api";
 import { WIDGET_STYLES } from "./styles";
+// Infra only -- no component references a `tw:` class yet, so this compiles
+// to just the @theme custom properties (invisible, no visual effect).
+import "./tailwind.css";
 
 const MOUNT_ID = "shabujglobal-widget";
 const STYLE_ID = "shabujglobal-widget-styles";

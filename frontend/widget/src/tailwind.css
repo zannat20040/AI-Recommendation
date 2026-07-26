@@ -1,0 +1,24 @@
+/* Tailwind v4, prefixed + Preflight-omitted -- this widget embeds into
+ * arbitrary third-party host pages (see main.tsx), so utility classes must
+ * never collide with the host's own CSS and Tailwind's base reset must
+ * never leak outside the widget's own root. Utility classes compile to
+ * `tw:` (colon), e.g. `tw:flex` -- Tailwind v4's actual prefix() output,
+ * not the hyphenated `tw-flex` style from v3.
+ *
+ * Modular imports (theme + utilities only, no preflight.css) are how v4
+ * documents omitting Preflight; prefix() is applied to each import that
+ * emits class names. Verified together in an isolated spike before being
+ * added here -- see chat for the build-output proof.
+ *
+ * No existing component references any `tw:` class yet (this commit is
+ * infra-only), so the utilities layer below compiles to nothing visible;
+ * only the @theme custom properties are emitted, which have no visual
+ * effect until something actually uses them.
+ */
+@import "tailwindcss/theme.css" layer(theme) prefix(tw);
+@import "tailwindcss/utilities.css" layer(utilities) prefix(tw);
+
+@theme {
+  --color-widget-primary: #e85d42; /* warm coral -- new widget accent */
+  --color-widget-paper: #fafaf8;
+}
