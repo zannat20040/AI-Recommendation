@@ -507,6 +507,14 @@ function UniversityRow({
   onCleanUp: () => void;
   onDelete: () => void;
 }) {
+  // Gates for the two zero-count states: no point letting staff hit an
+  // action that has nothing to act on (a cutover with 0 staged chunks, a
+  // purge with nothing flagged/superseded/orphaned/purge-failed) -- combined
+  // with the existing busy gate, never replacing it.
+  const nothingToPublish = u.chunks.staging === 0;
+  const nothingToCleanUp =
+    u.chunks.flagged + u.chunks.superseded + u.chunks.orphaned + u.chunks.purge_failed === 0;
+
   return (
     <li className="flex flex-wrap items-center gap-5 rounded-2xl bg-surface px-6 py-5">
       <span
@@ -561,12 +569,20 @@ function UniversityRow({
           label="Publish updates"
           loadingLabel="Publishing…"
           icon={<IconPublish />}
-          disabled={busy}
+          disabled={busy || nothingToPublish}
+          disabledReason={nothingToPublish ? "Nothing staged to publish" : undefined}
           loading={busyAction === "cutover"}
           onClick={onPublishUpdates}
           severity="primary"
         />
-        <IconActionButton label="Clean up" icon={<IconCleanUp />} disabled={busy} onClick={onCleanUp} severity="caution" />
+        <IconActionButton
+          label="Clean up"
+          icon={<IconCleanUp />}
+          disabled={busy || nothingToCleanUp}
+          disabledReason={nothingToCleanUp ? "Nothing to clean up" : undefined}
+          onClick={onCleanUp}
+          severity="caution"
+        />
         <SquareIconButton label="Delete" icon={<IconTrash />} disabled={busy} onClick={onDelete} />
       </div>
     </li>
@@ -595,6 +611,7 @@ function IconActionButton({
   icon,
   onClick,
   disabled,
+  disabledReason,
   loading,
   severity,
 }: {
@@ -603,6 +620,7 @@ function IconActionButton({
   icon: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  disabledReason?: string;
   loading?: boolean;
   severity: keyof typeof ACTION_BUTTON_CLASSES;
 }) {
@@ -611,7 +629,7 @@ function IconActionButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      title={loading ? (loadingLabel ?? label) : label}
+      title={loading ? (loadingLabel ?? label) : disabled && disabledReason ? disabledReason : label}
       className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${ACTION_BUTTON_CLASSES[severity]}`}
     >
       {loading ? (
