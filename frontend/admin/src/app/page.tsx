@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
 import { z } from "zod";
 import { api, type UniversitySummary } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
 import { validateCountry } from "@/lib/countries";
 import {
   IconRefresh,
@@ -109,46 +109,14 @@ function ContentSummary({ university: u }: { university: UniversitySummary }) {
   );
 }
 
-// Persistent, explicit-choice confirmation for the two irreversible actions
-// -- replaces window.confirm() with a Sonner toast that never auto-dismisses
-// (duration: Infinity) and requires a deliberate Cancel/Confirm click.
-function confirmDestructive(message: string, confirmLabel: string, onConfirm: () => void) {
-  toast.custom(
-    (id) => (
-      <div className="flex w-80 flex-col gap-3 rounded-card border border-line bg-surface p-4 text-sm text-ink shadow-xl">
-        <p>{message}</p>
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => toast.dismiss(id)}
-            className="rounded-badge border border-line px-3 py-1.5 text-xs font-medium text-ink outline-none hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              toast.dismiss(id);
-              onConfirm();
-            }}
-            className="rounded-badge bg-status-red px-3 py-1.5 text-xs font-medium text-white outline-none hover:bg-status-red/90 focus-visible:ring-2 focus-visible:ring-status-red"
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    ),
-    { duration: Infinity },
-  );
-}
-
 export default function UniversitiesPage() {
   const [universities, setUniversities] = useState<UniversitySummary[] | null>(
     null,
   );
-  // "banner" not "toast" -- this file already imports Sonner's `toast` for
-  // the destructive-action confirmation popup; this is the unrelated,
-  // dismissible inline success/error notice per the design reference.
+  // "banner" not "toast" -- destructive-action confirmations go through the
+  // shared confirmAction helper (which owns its own Sonner toast
+  // internally); this is the unrelated, dismissible inline success/error
+  // notice per the design reference.
   const [banner, setBanner] = useState<{ type: "success" | "error"; message: string } | null>(
     null,
   );
@@ -377,30 +345,30 @@ export default function UniversitiesPage() {
                 )
               }
               onCleanUp={() =>
-                confirmDestructive(
-                  `Clean up old content for ${u.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
-                  "Clean up",
-                  () =>
+                confirmAction({
+                  description: `Clean up old content for ${u.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
+                  confirmLabel: "Clean up",
+                  onConfirm: () =>
                     run(
                       u.master_university_id,
                       "clean up old content",
                       () => api.purge(u.master_university_id),
                       `Old content for ${u.university_name} is being cleaned up.`,
                     ),
-                )
+                })
               }
               onDelete={() =>
-                confirmDestructive(
-                  `Permanently delete ${u.university_name} and everything stored for it? This can't be undone.`,
-                  "Delete",
-                  () =>
+                confirmAction({
+                  description: `Permanently delete ${u.university_name} and everything stored for it? This can't be undone.`,
+                  confirmLabel: "Delete",
+                  onConfirm: () =>
                     run(
                       u.master_university_id,
                       "delete this university",
                       () => api.deleteUniversity(u.master_university_id),
                       `${u.university_name} was deleted.`,
                     ),
-                )
+                })
               }
             />
           ))}

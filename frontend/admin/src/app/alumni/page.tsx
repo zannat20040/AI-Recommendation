@@ -11,6 +11,7 @@ import {
   type StoredAlumni,
   type UniversitySummary,
 } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
 import {
   IconAlert,
   IconCheck,
@@ -206,14 +207,6 @@ export default function AlumniPage() {
   }
 
   async function discardBatch(batch: StagedBatch) {
-    if (
-      !window.confirm(
-        `Discard batch ${batch.batch_id}? This permanently deletes ${batch.documents.length} ` +
-          "document(s) and cannot be undone.",
-      )
-    ) {
-      return;
-    }
     setMessage(null);
     setError(null);
     try {
@@ -248,14 +241,6 @@ export default function AlumniPage() {
 
   async function deleteProfile(batch: StagedBatch) {
     if (!batch.alumni_id) return;
-    if (
-      !window.confirm(
-        `Permanently delete alumni profile ${batch.alumni_id}? This hard-deletes the ` +
-          "Pinecone vector and the Postgres row and cannot be undone.",
-      )
-    ) {
-      return;
-    }
     setMessage(null);
     setError(null);
     try {
@@ -580,7 +565,15 @@ function BatchTable({
                   {showActionButton && !batch.stored_at && (
                     <button
                       type="button"
-                      onClick={() => onDiscard(batch)}
+                      onClick={() =>
+                        confirmAction({
+                          description:
+                            `Discard batch ${batch.batch_id}? This permanently deletes ${batch.documents.length} ` +
+                            "document(s) and cannot be undone.",
+                          confirmLabel: "Discard",
+                          onConfirm: () => onDiscard(batch),
+                        })
+                      }
                       className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-status-red/40 bg-status-red/10 px-4 py-2 text-xs font-extrabold text-status-red outline-none hover:bg-status-red/20 focus-visible:ring-2 focus-visible:ring-status-red"
                     >
                       <IconTrash className="h-3.5 w-3.5" />
@@ -600,7 +593,15 @@ function BatchTable({
                   {onDelete && batch.alumni_id && (
                     <button
                       type="button"
-                      onClick={() => onDelete(batch)}
+                      onClick={() =>
+                        confirmAction({
+                          description:
+                            `Permanently delete alumni profile ${batch.alumni_id}? This hard-deletes the ` +
+                            "Pinecone vector and the Postgres row and cannot be undone.",
+                          confirmLabel: "Delete",
+                          onConfirm: () => onDelete(batch),
+                        })
+                      }
                       className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-status-red/40 bg-status-red/10 px-4 py-2 text-xs font-extrabold text-status-red outline-none hover:bg-status-red/20 focus-visible:ring-2 focus-visible:ring-status-red"
                     >
                       <IconTrash className="h-3.5 w-3.5" />
@@ -618,23 +619,36 @@ function BatchTable({
                       multiple
                       accept=".pdf,.txt,.docx"
                       className="hidden"
-                      onClick={(event) => {
-                        const confirmMessage = batch.alumni_id
-                          ? `This record is already stored as ${batch.alumni_id} — adding a ` +
-                            "document reopens it for correction, not a new record. Continue?"
-                          : "This batch was stored, but its linked profile was later deleted. " +
-                            "Adding a document will reopen it for review, and confirming an " +
-                            "outcome will create a new profile, not restore the old one. Continue?";
-                        if (
-                          batch.review_status === "stored" &&
-                          !window.confirm(confirmMessage)
-                        ) {
-                          event.preventDefault();
-                        }
-                      }}
                       onChange={(event) => {
-                        onAddDocuments(batch, event.target.files);
-                        event.target.value = "";
+                        // Unlike window.confirm(), a Sonner toast can't block
+                        // synchronously before the native file picker opens --
+                        // so the picker always opens now, and (only for an
+                        // already-stored batch) the confirmation happens
+                        // right after files are chosen instead of right
+                        // before the dialog appears. Same end result either
+                        // way: onAddDocuments only runs if confirmed.
+                        const input = event.target;
+                        const files = input.files;
+                        const proceed = () => {
+                          onAddDocuments(batch, files);
+                          input.value = "";
+                        };
+                        if (batch.review_status === "stored") {
+                          const description = batch.alumni_id
+                            ? `This record is already stored as ${batch.alumni_id} — adding a ` +
+                              "document reopens it for correction, not a new record. Continue?"
+                            : "This batch was stored, but its linked profile was later deleted. " +
+                              "Adding a document will reopen it for review, and confirming an " +
+                              "outcome will create a new profile, not restore the old one. Continue?";
+                          confirmAction({
+                            description,
+                            confirmLabel: "Continue",
+                            destructive: false,
+                            onConfirm: proceed,
+                          });
+                        } else {
+                          proceed();
+                        }
                       }}
                     />
                   </label>

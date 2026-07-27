@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
   api,
   type DiscoveredLink,
@@ -15,6 +14,7 @@ import {
   type UniversityMetadata,
   type WhitelistUrlRow,
 } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
 import {
   IconAlert,
   IconArrowLeft,
@@ -107,39 +107,6 @@ function SmallButton({
   );
 }
 
-// Persistent, explicit-choice confirmation for irreversible actions --
-// same pattern as the "/" list page: a Sonner toast that never
-// auto-dismisses, requiring a deliberate Cancel/Confirm click instead of
-// window.confirm().
-function confirmDestructive(message: string, confirmLabel: string, onConfirm: () => void) {
-  toast.custom(
-    (id) => (
-      <div className="flex w-80 flex-col gap-3 rounded-card border border-line bg-surface p-4 text-sm text-ink shadow-xl">
-        <p>{message}</p>
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => toast.dismiss(id)}
-            className="rounded-badge border border-line px-3 py-1.5 text-xs font-medium text-ink outline-none hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              toast.dismiss(id);
-              onConfirm();
-            }}
-            className="rounded-badge bg-status-red px-3 py-1.5 text-xs font-medium text-white outline-none hover:bg-status-red/90 focus-visible:ring-2 focus-visible:ring-status-red"
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    ),
-    { duration: Infinity },
-  );
-}
 
 function StatusPill({ status }: { status: string }) {
   const active = status === "active";
@@ -211,8 +178,9 @@ export default function UniversityDetailPage() {
   // FAILURE, and we don't want "Loading…" to hang around forever once we
   // already know it's never going to arrive (see the error banner instead).
   const [loading, setLoading] = useState(true);
-  // "banner" not "toast" -- this file already imports Sonner's `toast` for
-  // the destructive-action confirmation popup (see confirmDestructive above).
+  // "banner" not "toast" -- named for consistency with the "/" list page;
+  // destructive-action confirmations go through the shared confirmAction
+  // helper (which owns its own Sonner toast internally), not this state.
   const [banner, setBanner] = useState<{ type: "success" | "error"; title: string; detail?: string } | null>(
     null,
   );
@@ -355,11 +323,11 @@ export default function UniversityDetailPage() {
               severity="caution"
               disabled={busy}
               onClick={() =>
-                confirmDestructive(
-                  `Clean up old content for ${detail.metadata.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
-                  "Clean up",
-                  () => run("Clean up", () => api.purge(id)),
-                )
+                confirmAction({
+                  description: `Clean up old content for ${detail.metadata.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
+                  confirmLabel: "Clean up",
+                  onConfirm: () => run("Clean up", () => api.purge(id)),
+                })
               }
             />
             <ActionButton
@@ -368,11 +336,11 @@ export default function UniversityDetailPage() {
               severity="destructive"
               disabled={busy}
               onClick={() =>
-                confirmDestructive(
-                  `Permanently delete ${detail.metadata.university_name} and everything stored for it? This can't be undone.`,
-                  "Delete",
-                  () => run("Delete", () => api.deleteUniversity(id), { removesEntity: true }),
-                )
+                confirmAction({
+                  description: `Permanently delete ${detail.metadata.university_name} and everything stored for it? This can't be undone.`,
+                  confirmLabel: "Delete",
+                  onConfirm: () => run("Delete", () => api.deleteUniversity(id), { removesEntity: true }),
+                })
               }
             />
           </div>
@@ -961,11 +929,12 @@ function LinksCard({
                     severity="destructive"
                     disabled={busy}
                     onClick={() =>
-                      confirmDestructive(
-                        "Remove this link? Its live chunks are flagged immediately and staged chunks are retired (restorable, not deleted).",
-                        "Remove",
-                        () => run("Remove link", () => api.removeUrl(id, row.id)),
-                      )
+                      confirmAction({
+                        description:
+                          "Remove this link? Its live chunks are flagged immediately and staged chunks are retired (restorable, not deleted).",
+                        confirmLabel: "Remove",
+                        onConfirm: () => run("Remove link", () => api.removeUrl(id, row.id)),
+                      })
                     }
                   />
                 ) : (
@@ -1072,16 +1041,17 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
                     severity="destructive"
                     disabled={busy}
                     onClick={() =>
-                      confirmDestructive(
-                        "Remove this stale link? Its live chunks are flagged immediately (restorable, not deleted).",
-                        "Remove",
-                        () =>
+                      confirmAction({
+                        description:
+                          "Remove this stale link? Its live chunks are flagged immediately (restorable, not deleted).",
+                        confirmLabel: "Remove",
+                        onConfirm: () =>
                           void run("Remove stale link", async () => {
                             const result = await api.removeUrl(id, link.id);
                             setStale((prev) => prev.filter((s) => s.id !== link.id));
                             return result;
                           }),
-                      )
+                      })
                     }
                   />
                 </div>
@@ -1323,11 +1293,12 @@ function PdfsCard({
                     severity="destructive"
                     disabled={busy}
                     onClick={() =>
-                      confirmDestructive(
-                        "Remove this PDF? Its staged chunks are retired (restorable, not deleted).",
-                        "Remove",
-                        () => run("Remove PDF", () => api.removePdf(id, pdf.pdf_id)),
-                      )
+                      confirmAction({
+                        description:
+                          "Remove this PDF? Its staged chunks are retired (restorable, not deleted).",
+                        confirmLabel: "Remove",
+                        onConfirm: () => run("Remove PDF", () => api.removePdf(id, pdf.pdf_id)),
+                      })
                     }
                   />
                 ) : (
