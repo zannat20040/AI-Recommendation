@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import {
   CGPA_SCALES,
@@ -12,29 +13,90 @@ import {
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList } from "./countries";
 import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
+import { TagChipInput } from "./TagChipInput";
+import { WidgetShell } from "./WidgetShell";
 
 type Phase = "files" | "contact" | "uploading" | "review" | "submitting" | "result" | "error";
 
 const ACCEPTED_EXTENSIONS = ".pdf,.docx,.txt";
 
+function UploadIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="tw:h-4.5 tw:w-4.5" aria-hidden="true">
+      <path d="M12 15V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="tw:h-3 tw:w-3" aria-hidden="true">
+      <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+function Spinner() {
+  return (
+    <span
+      aria-hidden="true"
+      class="tw:h-10 tw:w-10 tw:animate-[spin_0.9s_linear_infinite] tw:rounded-full tw:border-[3px] tw:border-widget-primary/20 tw:border-t-widget-primary"
+    />
+  );
+}
+
 // Mirrors the review-modal source-tag pattern from the admin panel
-// (frontend/admin/src/app/alumni/page.tsx's FieldSourceTag) but
-// simplified for a student: just the filename(s), a warning style when
-// sources disagreed. No per-source upload_id, no click-through -- a
-// student has no use for that level of detail.
+// (frontend/admin/src/app/alumni/page.tsx's FieldSourceTag) but simplified
+// for a student: just the filename(s), a warning style when sources
+// disagreed. No per-source upload_id, no click-through -- a student has no
+// use for that level of detail. Note: the field_sources API only tells us
+// WHICH documents disagreed, never each one's individual value, so (same
+// as the admin panel) there's no real per-source value to offer a picker
+// over -- this is a passive indicator, not an interactive control.
 function SourceTag({ source }: { source?: FieldSourceInfo }) {
   if (!source || source.filenames.length === 0) return null;
   const filenames = source.filenames.join(", ");
+  // Conflict = amber ("needs a look"), not red -- red stays reserved for
+  // genuine errors/destructive actions (matches the admin panel's status-
+  // color split and its --color-health-amber token, same #ffb43c value).
+  const cls = source.conflicting
+    ? "tw:border-widget-conflict/35 tw:bg-widget-conflict/14 tw:text-widget-conflict"
+    : "tw:border-widget-brand/32 tw:bg-widget-brand/14 tw:font-mono tw:text-widget-brand-tint";
   return (
     <span
-      class={`sgw-source-tag${source.conflicting ? " sgw-source-tag-conflict" : ""}`}
       title={source.conflicting ? `Sources disagree: ${filenames}` : filenames}
+      class={`tw:max-w-[220px] tw:truncate tw:rounded-full tw:border tw:px-2.5 tw:py-[3px] tw:text-[10.5px] tw:font-bold ${cls}`}
     >
       {source.conflicting ? "⚠ " : ""}
       {filenames}
     </span>
   );
 }
+
+function FieldLabel({ children, source }: { children: ComponentChildren; source?: FieldSourceInfo }) {
+  return (
+    <div class="tw:mb-2 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+      <span class="tw:text-[12.5px] tw:font-bold tw:text-white">{children}</span>
+      <SourceTag source={source} />
+    </div>
+  );
+}
+
+const FIELD_INPUT_CLASSES =
+  "tw:w-full tw:box-border tw:rounded-[10px] tw:border tw:bg-widget-paper tw:px-3.5 tw:py-3 tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
+
+function borderClass(hasError: boolean): string {
+  return hasError ? "tw:border-widget-error/50" : "tw:border-white/10";
+}
+
+// Contact phase (name/email/phone) uses a slightly larger radius/padding
+// than the review screen's fields per the reference design -- its own
+// constant rather than reusing FIELD_INPUT_CLASSES, since that one matches
+// the review screen's inputs exactly (10px radius, 14px/12px padding) and
+// isn't meant to double as the contact screen's (11px radius, 16px/13px).
+const CONTACT_INPUT_CLASSES =
+  "tw:w-full tw:box-border tw:rounded-[11px] tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
 
 type ReviewForm = {
   previous_major: string;
@@ -51,9 +113,9 @@ type ReviewForm = {
   moi_accepted: boolean;
   work_experience_years: string;
   publications_count: string;
-  visa_rejection_history: string;
+  visa_rejection_history: string[];
   budget_annual_gbp: string;
-  preferred_countries: string;
+  preferred_countries: string[];
   intake_preference: string;
 };
 
@@ -77,9 +139,9 @@ function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
       extracted.work_experience_years != null ? String(extracted.work_experience_years) : "",
     publications_count:
       extracted.publications_count != null ? String(extracted.publications_count) : "",
-    visa_rejection_history: extracted.visa_rejection_history.join(", "),
+    visa_rejection_history: extracted.visa_rejection_history,
     budget_annual_gbp: "",
-    preferred_countries: "",
+    preferred_countries: [],
     intake_preference: "",
   };
 }
@@ -113,6 +175,33 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       delete next[key];
       return next;
     });
+  }
+
+  // Same chip-per-token validation as the chat flow's own country tags
+  // (handleTagAdd there) -- a country is checked and added the moment it's
+  // typed, instead of only being parsed once as a whole comma-joined string
+  // on Submit.
+  function addCountryTag(field: "visa_rejection_history" | "preferred_countries", rawToken: string) {
+    const result = validateCountryList(rawToken);
+    if (!result.ok) {
+      const quoted = result.invalidTokens.map((t) => `"${t}"`).join(", ");
+      setFormErrors((prev) => ({
+        ...prev,
+        [field]: `We couldn't recognize ${quoted} as a country. Try a full country name.`,
+      }));
+      return;
+    }
+    setFormErrors((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    setForm((prev) => (prev ? { ...prev, [field]: [...prev[field], ...result.names] } : prev));
+  }
+
+  function removeCountryTag(field: "visa_rejection_history" | "preferred_countries", index: number) {
+    setForm((prev) => (prev ? { ...prev, [field]: prev[field].filter((_, i) => i !== index) } : prev));
   }
 
   function handleFilesChosen(event: Event) {
@@ -245,15 +334,9 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       }
     }
 
-    let visaCountries: string[] = [];
-    if (form.visa_rejection_history.trim()) {
-      const parsed = validateCountryList(form.visa_rejection_history);
-      if (!parsed.ok) {
-        errors.visa_rejection_history = `Not a recognized country: ${parsed.invalidTokens.join(", ")}`;
-      } else {
-        visaCountries = parsed.names;
-      }
-    }
+    // Already validated country-by-country as each chip was added
+    // (addCountryTag) -- nothing left to re-parse here.
+    const visaCountries = form.visa_rejection_history;
 
     let budgetNum: number | null = null;
     if (form.budget_annual_gbp.trim() !== "") {
@@ -263,15 +346,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       }
     }
 
-    let preferredCountries: string[] = [];
-    if (form.preferred_countries.trim()) {
-      const parsed = validateCountryList(form.preferred_countries);
-      if (!parsed.ok) {
-        errors.preferred_countries = `Not a recognized country: ${parsed.invalidTokens.join(", ")}`;
-      } else {
-        preferredCountries = parsed.names;
-      }
-    }
+    const preferredCountries = form.preferred_countries;
 
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
@@ -320,39 +395,65 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <div class="sgw-widget">
-      <div class="sgw-upload-header">
-        <button type="button" class="sgw-back-link" onClick={onBack}>
-          ‹ Back
-        </button>
-      </div>
-
-      <div class="sgw-upload-body">
+    <WidgetShell onBack={onBack}>
+      <div
+        class={
+          // Fills whatever height WidgetShell has available (matching
+          // ChatFlow's message area) instead of a fixed vh cap, so the card
+          // always occupies the full viewport rather than shrink-wrapping
+          // to whichever phase's content is shortest. Review keeps its own
+          // tighter padding (22px/24px vs the other phases' 26px/24px) --
+          // it's the one screen dense enough to want less breathing room.
+          phase === "review"
+            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-5.5"
+            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-6.5"
+        }
+      >
         {phase === "files" && (
           <>
-            <p>
-              Upload your transcript, certificate, CV, IELTS score report, or similar documents --
-              we'll pull your details out automatically so you don't have to type them in.
+            <p class="tw:mb-4.5 tw:text-[14.5px] tw:font-semibold tw:leading-[1.6] tw:text-white">
+              Upload your transcript, certificate, CV, IELTS score report, or similar documents —
+              we&apos;ll pull your details out automatically so you don&apos;t have to type them in.
             </p>
-            <input
-              type="file"
-              multiple
-              accept={ACCEPTED_EXTENSIONS}
-              onChange={handleFilesChosen}
-            />
+            <label class="tw:mb-4 tw:flex tw:cursor-pointer tw:flex-col tw:items-center tw:gap-2.5 tw:rounded-2xl tw:border-[1.5px] tw:border-dashed tw:border-widget-brand/35 tw:bg-widget-brand/5 tw:px-5 tw:py-8 tw:text-center tw:hover:border-widget-brand/55 tw:hover:bg-widget-brand/9">
+              <input type="file" multiple accept={ACCEPTED_EXTENSIONS} onChange={handleFilesChosen} class="tw:hidden" />
+              <span class="tw:flex tw:h-11 tw:w-11 tw:items-center tw:justify-center tw:rounded-[13px] tw:bg-widget-brand/16 tw:text-widget-brand-tint">
+                <UploadIcon />
+              </span>
+              <span class="tw:font-outfit tw:text-sm tw:font-bold tw:text-white">
+                Drop files here, or <span class="tw:text-widget-brand-tint">browse</span>
+              </span>
+              <span class="tw:text-[11.5px] tw:font-medium tw:text-white/35">
+                PDF, DOCX, JPG — up to 25MB each
+              </span>
+            </label>
             {files.length > 0 && (
-              <ul class="sgw-file-list">
+              <div class="tw:mb-5 tw:flex tw:flex-col tw:gap-2">
                 {files.map((f, i) => (
-                  <li key={i}>
-                    {f.name}
-                    <button type="button" onClick={() => removeFile(i)} aria-label={`Remove ${f.name}`}>
-                      ×
+                  <div
+                    key={i}
+                    class="tw:flex tw:items-center tw:justify-between tw:gap-2.5 tw:rounded-[10px] tw:border tw:border-white/[0.06] tw:bg-widget-paper tw:px-3.5 tw:py-2.5"
+                  >
+                    <span class="tw:truncate tw:text-[12.5px] tw:font-medium tw:text-white/70">{f.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeFile(i)}
+                      aria-label={`Remove ${f.name}`}
+                      class="tw:flex tw:h-5 tw:w-5 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-full tw:text-widget-error tw:outline-none tw:hover:bg-widget-error-bg"
+                    >
+                      <RemoveIcon />
                     </button>
-                  </li>
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
-            <button type="button" disabled={files.length === 0} onClick={() => setPhase("contact")}>
+            <button
+              type="button"
+              disabled={files.length === 0}
+              onClick={() => setPhase("contact")}
+              class="tw:w-full tw:rounded-xl tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:disabled:cursor-not-allowed"
+              style={{ background: files.length === 0 ? "rgba(105,108,255,0.4)" : "#696CFF" }}
+            >
               Continue
             </button>
           </>
@@ -360,89 +461,118 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
         {phase === "contact" && (
           <form onSubmit={handleContactSubmit}>
-            <p>Almost there -- who should we send your results to?</p>
-            <input
-              autofocus
-              value={name}
-              onInput={(e) => setName((e.target as HTMLInputElement).value)}
-              placeholder="Your name"
-              maxLength={255}
-            />
-            <input
-              type="email"
-              value={email}
-              onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
-              placeholder="Email address"
-            />
-            <input
-              type="tel"
-              value={phone}
-              onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
-              placeholder="Phone number"
-            />
-            <label class="sgw-consent-row">
+            <p class="tw:mb-4.5 tw:font-outfit tw:text-[17px] tw:font-bold tw:text-white">
+              Almost there — who should we send your results to?
+            </p>
+            <div class="tw:mb-4 tw:flex tw:flex-col tw:gap-3">
+              <input
+                autofocus
+                value={name}
+                onInput={(e) => setName((e.target as HTMLInputElement).value)}
+                placeholder="Your name"
+                maxLength={255}
+                class={CONTACT_INPUT_CLASSES}
+              />
+              <input
+                type="email"
+                value={email}
+                onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
+                placeholder="Email address"
+                class={CONTACT_INPUT_CLASSES}
+              />
+              <input
+                type="tel"
+                value={phone}
+                onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
+                placeholder="Phone number"
+                class={CONTACT_INPUT_CLASSES}
+              />
+            </div>
+            <label class="tw:mb-2 tw:flex tw:items-start tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
               <input
                 type="checkbox"
                 checked={consent}
                 onChange={(e) => setConsent((e.target as HTMLInputElement).checked)}
+                class="tw:mt-0.5 tw:h-4 tw:w-4 tw:accent-widget-primary"
               />
-              I'd like a counsellor to reach out to me directly
+              I&apos;d like a counsellor to reach out to me directly
             </label>
-            <p class="sgw-consent-hint">
-              Optional -- leaving this unchecked doesn't block anything; we'll still process
-              your documents and show you your results either way.
+            <p class="tw:mb-5 tw:text-xs tw:font-medium tw:text-white/35">
+              Optional — leaving this unchecked doesn&apos;t block anything; we&apos;ll still
+              process your documents and show you your results either way.
             </p>
-            {contactError && <p class="sgw-input-error">{contactError}</p>}
-            <button type="submit">Upload documents</button>
+            {contactError && (
+              <p class="tw:mb-3 tw:text-xs tw:font-semibold tw:text-widget-error-tint">{contactError}</p>
+            )}
+            <button
+              type="submit"
+              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
+            >
+              Upload documents
+            </button>
           </form>
         )}
 
         {phase === "uploading" && (
-          <p>Analyzing your documents... this can take a moment.</p>
+          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
+            <Spinner />
+            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">
+              Analyzing your documents... this can take a moment.
+            </p>
+          </div>
         )}
 
         {phase === "review" && form && (
-          <form onSubmit={handleReviewSubmit} class="sgw-review-form">
-            <p>Here's what we found -- please check it over and fill in anything missing.</p>
+          <form onSubmit={handleReviewSubmit} class="tw:flex tw:flex-col tw:gap-5">
+            <p class="tw:font-outfit tw:text-base tw:font-bold tw:leading-[1.5] tw:text-white">
+              Here&apos;s what we found — please check it over and fill in anything missing.
+            </p>
 
             {Object.keys(documentErrors).length > 0 && (
-              <p class="sgw-input-error">
-                Some documents couldn't be processed:{" "}
+              <div class="tw:rounded-xl tw:border tw:border-widget-error/30 tw:bg-widget-error-bg tw:px-4 tw:py-3 tw:text-xs tw:font-semibold tw:leading-relaxed tw:text-widget-error-tint">
+                Some documents couldn&apos;t be processed:{" "}
                 {Object.entries(documentErrors)
                   .map(([filename, msg]) => `${filename} (${msg})`)
                   .join("; ")}
-              </p>
+              </div>
             )}
 
             <label>
-              Previous major / field of study <SourceTag source={fieldSources.previous_major} />
+              <FieldLabel source={fieldSources.previous_major}>Previous major / field of study</FieldLabel>
               <input
                 maxLength={255}
                 value={form.previous_major}
                 onInput={(e) => set("previous_major", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.previous_major)}`}
               />
-              {formErrors.previous_major && <p class="sgw-input-error">{formErrors.previous_major}</p>}
-            </label>
-
-            <label>
-              Previous degree level <SourceTag source={fieldSources.previous_degree_level} />
-              <input
-                maxLength={100}
-                value={form.previous_degree_level}
-                onInput={(e) => set("previous_degree_level", (e.target as HTMLInputElement).value)}
-              />
-              {formErrors.previous_degree_level && (
-                <p class="sgw-input-error">{formErrors.previous_degree_level}</p>
+              {formErrors.previous_major && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.previous_major}
+                </p>
               )}
             </label>
 
             <label>
-              CGPA/GPA scale
+              <FieldLabel source={fieldSources.previous_degree_level}>Previous degree level</FieldLabel>
+              <input
+                maxLength={100}
+                value={form.previous_degree_level}
+                onInput={(e) => set("previous_degree_level", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.previous_degree_level)}`}
+              />
+              {formErrors.previous_degree_level && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.previous_degree_level}
+                </p>
+              )}
+            </label>
+
+            <label>
+              <FieldLabel>CGPA/GPA scale</FieldLabel>
               <select
                 value={form.cgpa_scale}
-                onChange={(e) =>
-                  set("cgpa_scale", Number((e.target as HTMLSelectElement).value) as CgpaScale)
-                }
+                onChange={(e) => set("cgpa_scale", Number((e.target as HTMLSelectElement).value) as CgpaScale)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
               >
                 {CGPA_SCALES.map((scale) => (
                   <option key={scale} value={scale}>
@@ -453,73 +583,89 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             </label>
 
             <label>
-              CGPA/GPA (optional if you have a grade descriptor instead){" "}
-              <SourceTag source={fieldSources.cgpa} />
+              <FieldLabel source={fieldSources.cgpa}>
+                CGPA/GPA (optional if you have a grade descriptor instead)
+              </FieldLabel>
               <input
                 type="number"
                 step={CGPA_STEP}
                 value={form.cgpa}
                 onInput={(e) => set("cgpa", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.cgpa)}`}
               />
-              {formErrors.cgpa && <p class="sgw-input-error">{formErrors.cgpa}</p>}
+              {formErrors.cgpa && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">{formErrors.cgpa}</p>
+              )}
             </label>
 
             <label>
-              Grade descriptor (optional if you have a CGPA/GPA instead){" "}
-              <SourceTag source={fieldSources.grade_descriptor} />
+              <FieldLabel source={fieldSources.grade_descriptor}>
+                Grade descriptor (optional if you have a CGPA/GPA instead)
+              </FieldLabel>
               <input
                 maxLength={255}
                 value={form.grade_descriptor}
                 onInput={(e) => set("grade_descriptor", (e.target as HTMLInputElement).value)}
                 placeholder="e.g. First Class Honours, Distinction"
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.grade_descriptor)}`}
               />
               {formErrors.grade_descriptor && (
-                <p class="sgw-input-error">{formErrors.grade_descriptor}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.grade_descriptor}
+                </p>
               )}
             </label>
 
             <label>
-              Degree level you're applying for next
+              <FieldLabel>Degree level you&apos;re applying for next</FieldLabel>
               <input
                 maxLength={100}
                 value={form.desired_degree_level}
                 onInput={(e) => set("desired_degree_level", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.desired_degree_level)}`}
               />
               {formErrors.desired_degree_level && (
-                <p class="sgw-input-error">{formErrors.desired_degree_level}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.desired_degree_level}
+                </p>
               )}
             </label>
 
             <label>
-              Specific course or program (optional)
+              <FieldLabel>Specific course or program (optional)</FieldLabel>
               <input
                 maxLength={255}
                 value={form.desired_course}
                 onInput={(e) => set("desired_course", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.desired_course)}`}
               />
-              {formErrors.desired_course && <p class="sgw-input-error">{formErrors.desired_course}</p>}
+              {formErrors.desired_course && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.desired_course}
+                </p>
+              )}
             </label>
 
-            <label class="sgw-consent-row">
+            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
               <input
                 type="checkbox"
                 checked={form.has_english_test}
                 onChange={(e) => set("has_english_test", (e.target as HTMLInputElement).checked)}
+                class="tw:h-4 tw:w-4 tw:accent-widget-primary"
               />
               I have an English test score <SourceTag source={fieldSources.english_test} />
             </label>
+
             {form.has_english_test && (
               <>
                 <label>
-                  Test type
+                  <FieldLabel>Test type</FieldLabel>
                   <select
                     value={form.english_test_type}
                     onChange={(e) =>
-                      set(
-                        "english_test_type",
-                        (e.target as HTMLSelectElement).value as ReviewForm["english_test_type"],
-                      )
+                      set("english_test_type", (e.target as HTMLSelectElement).value as ReviewForm["english_test_type"])
                     }
+                    class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
                   >
                     <option value="ielts">IELTS</option>
                     <option value="pte">PTE</option>
@@ -528,48 +674,42 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                   </select>
                 </label>
                 <label>
-                  Score
+                  <FieldLabel>Score</FieldLabel>
                   <input
                     type="number"
                     step={form.english_test_type === "ielts" ? IELTS_SCORE_STEP : "any"}
-                    min={
-                      (ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ??
-                        ENGLISH_TEST_SCORE_RANGES.ielts).min
-                    }
-                    max={
-                      (ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ??
-                        ENGLISH_TEST_SCORE_RANGES.ielts).max
-                    }
+                    min={(ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ?? ENGLISH_TEST_SCORE_RANGES.ielts).min}
+                    max={(ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ?? ENGLISH_TEST_SCORE_RANGES.ielts).max}
                     value={form.english_test_score}
                     onInput={(e) => set("english_test_score", (e.target as HTMLInputElement).value)}
+                    class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.english_test_score)}`}
                   />
                   {formErrors.english_test_score && (
-                    <p class="sgw-input-error">{formErrors.english_test_score}</p>
+                    <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                      {formErrors.english_test_score}
+                    </p>
                   )}
                 </label>
               </>
             )}
             {!form.has_english_test && (
               <>
-                <label class="sgw-consent-row">
+                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
                   <input
                     type="checkbox"
                     checked={form.previous_education_fully_english}
-                    onChange={(e) =>
-                      set(
-                        "previous_education_fully_english",
-                        (e.target as HTMLInputElement).checked,
-                      )
-                    }
+                    onChange={(e) => set("previous_education_fully_english", (e.target as HTMLInputElement).checked)}
+                    class="tw:h-4 tw:w-4 tw:accent-widget-primary"
                   />
                   Was your previous degree taught entirely in English?{" "}
                   <SourceTag source={fieldSources.previous_education_fully_english} />
                 </label>
-                <label class="sgw-consent-row">
+                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
                   <input
                     type="checkbox"
                     checked={form.moi_accepted}
                     onChange={(e) => set("moi_accepted", (e.target as HTMLInputElement).checked)}
+                    class="tw:h-4 tw:w-4 tw:accent-widget-primary"
                   />
                   Do you have an accepted Medium of Instruction (MOI) letter?{" "}
                   <SourceTag source={fieldSources.moi_accepted} />
@@ -578,103 +718,132 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             )}
 
             <label>
-              Years of work experience (optional) <SourceTag source={fieldSources.work_experience_years} />
+              <FieldLabel source={fieldSources.work_experience_years}>Years of work experience (optional)</FieldLabel>
               <input
                 type="number"
                 min={0}
                 value={form.work_experience_years}
                 onInput={(e) => set("work_experience_years", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.work_experience_years)}`}
               />
               {formErrors.work_experience_years && (
-                <p class="sgw-input-error">{formErrors.work_experience_years}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.work_experience_years}
+                </p>
               )}
             </label>
 
             <label>
-              Publications (optional) <SourceTag source={fieldSources.publications_count} />
+              <FieldLabel source={fieldSources.publications_count}>Publications (optional)</FieldLabel>
               <input
                 type="number"
                 min={0}
                 value={form.publications_count}
                 onInput={(e) => set("publications_count", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.publications_count)}`}
               />
               {formErrors.publications_count && (
-                <p class="sgw-input-error">{formErrors.publications_count}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.publications_count}
+                </p>
               )}
             </label>
 
-            <label>
-              Visa rejection history, if any (comma-separated countries, optional){" "}
-              <SourceTag source={fieldSources.visa_rejection_history} />
-              <input
-                value={form.visa_rejection_history}
-                onInput={(e) =>
-                  set("visa_rejection_history", (e.target as HTMLInputElement).value)
-                }
-                placeholder="e.g. Australia, Canada"
+            <div>
+              <FieldLabel source={fieldSources.visa_rejection_history}>
+                Visa rejection history, if any (optional)
+              </FieldLabel>
+              <TagChipInput
+                chips={form.visa_rejection_history}
+                onAdd={(token) => addCountryTag("visa_rejection_history", token)}
+                onRemove={(i) => removeCountryTag("visa_rejection_history", i)}
+                placeholder="Type a country and press Enter..."
+                ariaLabel="Visa rejection history"
               />
               {formErrors.visa_rejection_history && (
-                <p class="sgw-input-error">{formErrors.visa_rejection_history}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.visa_rejection_history}
+                </p>
               )}
-            </label>
+            </div>
 
-            <hr />
-            <p class="sgw-consent-hint">
-              These last three can't come from your documents -- fill them in if you have a
+            <div class="tw:mt-0.5 tw:-mb-0.5 tw:border-t tw:border-white/[0.07]" />
+            <p class="tw:text-[11.5px] tw:font-medium tw:leading-[1.6] tw:text-white/35">
+              These last three can&apos;t come from your documents — fill them in if you have a
               preference, or leave them blank.
             </p>
 
             <label>
-              Annual budget in GBP (optional)
+              <FieldLabel>Annual budget in GBP (optional)</FieldLabel>
               <input
                 type="number"
                 min={0}
                 value={form.budget_annual_gbp}
                 onInput={(e) => set("budget_annual_gbp", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.budget_annual_gbp)}`}
               />
               {formErrors.budget_annual_gbp && (
-                <p class="sgw-input-error">{formErrors.budget_annual_gbp}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.budget_annual_gbp}
+                </p>
               )}
             </label>
 
-            <label>
-              Preferred countries (comma-separated, optional)
-              <input
-                value={form.preferred_countries}
-                onInput={(e) => set("preferred_countries", (e.target as HTMLInputElement).value)}
-                placeholder="e.g. United Kingdom, Canada"
+            <div>
+              <FieldLabel>Preferred countries (optional)</FieldLabel>
+              <TagChipInput
+                chips={form.preferred_countries}
+                onAdd={(token) => addCountryTag("preferred_countries", token)}
+                onRemove={(i) => removeCountryTag("preferred_countries", i)}
+                placeholder="Type a country and press Enter..."
+                ariaLabel="Preferred countries"
               />
               {formErrors.preferred_countries && (
-                <p class="sgw-input-error">{formErrors.preferred_countries}</p>
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.preferred_countries}
+                </p>
               )}
-            </label>
+            </div>
 
             <label>
-              Preferred intake (optional)
+              <FieldLabel>Preferred intake (optional)</FieldLabel>
               <input
                 maxLength={50}
                 value={form.intake_preference}
                 onInput={(e) => set("intake_preference", (e.target as HTMLInputElement).value)}
                 placeholder="e.g. September 2026"
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
               />
             </label>
 
-            <button type="submit">Submit</button>
+            <button
+              type="submit"
+              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
+            >
+              Submit
+            </button>
           </form>
         )}
 
-        {phase === "submitting" && <p>One moment...</p>}
+        {phase === "submitting" && (
+          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
+            <Spinner />
+            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">One moment...</p>
+          </div>
+        )}
 
         {phase === "error" && (
-          <p class="sgw-input-error">Something went wrong: {error}</p>
+          <div class="tw:rounded-2xl tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint">
+            Something went wrong: {error}
+          </div>
         )}
 
         {phase === "result" && result && (
-          <div class="sgw-bubble sgw-bubble-bot">
+          <div class="tw:rounded-2xl tw:bg-widget-paper tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink/85">
             <ClassificationResult result={result} />
           </div>
         )}
       </div>
-    </div>
+    </WidgetShell>
   );
 }

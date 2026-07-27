@@ -3,6 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <title>Widget dev preview</title>
+    <!-- Dev-only reset -- production embeds land inside a host page's own
+         styled body, not this bare shell, so this never ships in widget.js.
+         Without it, the browser's default body margin adds on top of the
+         widget's own 100dvh root, pushing the page taller than the
+         viewport and forcing a scrollbar here that a real embed wouldn't have. -->
+    <style>
+      body {
+        margin: 0;
+      }
+    </style>
   </head>
   <body>
     <div id="shabujglobal-widget" data-api-url="http://localhost:8000"></div>

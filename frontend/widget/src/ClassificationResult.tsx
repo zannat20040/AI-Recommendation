@@ -57,8 +57,8 @@ export function ClassificationResult({ result }: { result: WidgetSubmissionRespo
   if (result.status === "incomplete") {
     return (
       <>
-        <p>We need a bit more before we can match you:</p>
-        <ul>
+        <p class="tw:font-semibold tw:text-white">We need a bit more before we can match you:</p>
+        <ul class="tw:mt-2 tw:list-disc tw:space-y-1 tw:pl-4.5 tw:text-widget-ink/80">
           {result.problems.map((p, i) => (
             <li key={i}>{p}</li>
           ))}
@@ -68,11 +68,11 @@ export function ClassificationResult({ result }: { result: WidgetSubmissionRespo
   }
   return (
     <>
-      <p>
-        Thanks! We've classified your profile. Full university matching is coming in a future
-        update -- for now, here's your category summary:
+      <p class="tw:font-semibold tw:text-white">
+        Thanks! We&apos;ve classified your profile. Full university matching is coming in a future
+        update — for now, here&apos;s your category summary:
       </p>
-      <ul>
+      <ul class="tw:mt-2 tw:list-disc tw:space-y-1 tw:pl-4.5 tw:text-widget-ink/80">
         {result.assigned_categories.map((c) => (
           <li key={c}>{CATEGORY_BLURBS[c](result)}</li>
         ))}

@@ -1,13 +1,25 @@
 import { render } from "preact";
 import { App } from "./App";
 import { configureApiUrl } from "./api";
-import { WIDGET_STYLES } from "./styles";
-// Infra only -- no component references a `tw:` class yet, so this compiles
-// to just the @theme custom properties (invisible, no visual effect).
 import "./tailwind.css";
 
 const MOUNT_ID = "shabujglobal-widget";
-const STYLE_ID = "shabujglobal-widget-styles";
+const FONT_LINK_ID = "shabujglobal-widget-fonts";
+
+// The widget ships as a single embeddable <script> (vite.config.ts) with no
+// static HTML <head> of its own to put a Google Fonts <link> in -- it's
+// injected at mount time instead. Guarded by id so a page embedding the
+// widget twice (or alongside the admin panel's own Outfit/Jakarta load)
+// never double-fetches.
+function loadFonts(): void {
+  if (document.getElementById(FONT_LINK_ID)) return;
+  const link = document.createElement("link");
+  link.id = FONT_LINK_ID;
+  link.rel = "stylesheet";
+  link.href =
+    "https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap";
+  document.head.appendChild(link);
+}
 
 function mount(): void {
   let target = document.getElementById(MOUNT_ID);
@@ -24,12 +36,7 @@ function mount(): void {
   const apiUrl = target.dataset.apiUrl;
   if (apiUrl) configureApiUrl(apiUrl);
 
-  if (!document.getElementById(STYLE_ID)) {
-    const style = document.createElement("style");
-    style.id = STYLE_ID;
-    style.textContent = WIDGET_STYLES;
-    document.head.appendChild(style);
-  }
+  loadFonts();
 
   render(<App />, target);
 }
