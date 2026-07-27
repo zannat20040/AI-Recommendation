@@ -145,6 +145,87 @@ export type ScrapeSelection = {
   section_ids?: number[];
 };
 
+// Scrape/Cutover are enqueued Celery tasks -- these are just the enqueue
+// acknowledgement (task_id to poll via getTaskStatus), never the real result.
+export const ScrapeEnqueueResponseSchema = z.object({
+  task_id: z.string(),
+  master_university_id: z.string(),
+});
+export type ScrapeEnqueueResponse = z.infer<typeof ScrapeEnqueueResponseSchema>;
+
+export const CutoverEnqueueResponseSchema = z.object({
+  task_id: z.string(),
+  master_university_id: z.string(),
+  stale_lock_takeover: z.boolean(),
+});
+export type CutoverEnqueueResponse = z.infer<typeof CutoverEnqueueResponseSchema>;
+
+// Mirrors backend app/services/admin_actions.py's PurgeReport exactly.
+// Purge is synchronous -- this IS the real, final result, not an enqueue ack.
+export const PurgeReportSchema = z.object({
+  master_university_id: z.string(),
+  vectors_deleted: z.number(),
+  chunks_deleted: z.number(),
+  urls_deleted: z.number(),
+  sections_deleted: z.number(),
+  pdfs_deleted: z.number(),
+  files_deleted: z.number(),
+  orphaned_marked: z.number(),
+  purge_failed_marked: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type PurgeReport = z.infer<typeof PurgeReportSchema>;
+
+// Mirrors backend app/services/cutover.py's CutoverReport exactly -- the
+// real payload a cutover_university Celery task returns on success.
+export const CutoverReportSchema = z.object({
+  master_university_id: z.string(),
+  completeness_passed: z.boolean(),
+  issues: z.array(z.object({ kind: z.string(), detail: z.string() })),
+  promoted_chunks: z.number(),
+  flagged_chunks: z.number(),
+  metadata_fields_applied: z.array(z.string()),
+  metadata_fields_held_back: z.array(z.string()),
+  attempts: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type CutoverReport = z.infer<typeof CutoverReportSchema>;
+
+// Mirrors backend app/services/scraping.py's ScrapeReport exactly -- the
+// real payload a scrape_university Celery task returns on success. Note:
+// no `success` field -- a scrape that partially failed (pages_failed > 0,
+// delta_check_error set) still completes normally at the Celery level.
+export const ScrapeReportSchema = z.object({
+  master_university_id: z.string(),
+  pages_scraped: z.number(),
+  pages_failed: z.number(),
+  failed_urls: z.array(z.string()),
+  pdf_sections_chunked: z.number(),
+  chunks_superseded: z.number(),
+  chunks_created: z.number(),
+  chunk_ids: z.array(z.number()),
+  pinecone_upserted: z.boolean(),
+  delta_fields: z.array(z.string()),
+  staged_delta_ids: z.array(z.number()),
+  delta_check_error: z.string().nullable(),
+});
+export type ScrapeReport = z.infer<typeof ScrapeReportSchema>;
+
+// Generic Celery task-status lookup (GET /tasks/{id}) -- `result`/`error`
+// shape depends entirely on which task this task_id belongs to; callers
+// parse `result` with the specific report schema they're expecting
+// (ScrapeReportSchema / CutoverReportSchema) once status === "success".
+export const TaskStatusSchema = z.object({
+  task_id: z.string(),
+  status: z.enum(["pending", "running", "success", "failure"]),
+  celery_state: z.string(),
+  result: z.unknown().nullable(),
+  error: z.string().nullable(),
+});
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
 // ── alumni pipeline ──
 
 export const AlumniProfileSchema = z.object({
@@ -341,15 +422,21 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  // Scrape / Re-scrape trigger — with a selection, only those sources run
+  // Scrape / Re-scrape trigger — with a selection, only those sources run.
+  // Returns only the enqueue ack; poll getTaskStatus(task_id) for the real
+  // ScrapeReport once the task finishes.
   scrape: (id: string, selection?: ScrapeSelection) =>
-    request(AnyReport, `/universities/${id}/scrape`, {
+    request(ScrapeEnqueueResponseSchema, `/universities/${id}/scrape`, {
       method: "POST",
       ...(selection ? { body: JSON.stringify(selection) } : {}),
     }),
-  // Cutover (promotes staged chunks + auto-applies non-conflicting metadata fields)
+  // Cutover (promotes staged chunks + auto-applies non-conflicting metadata
+  // fields). Returns only the enqueue ack; poll getTaskStatus(task_id) for
+  // the real CutoverReport once the task finishes.
   cutover: (id: string) =>
-    request(AnyReport, `/universities/${id}/cutover`, { method: "POST" }),
+    request(CutoverEnqueueResponseSchema, `/universities/${id}/cutover`, { method: "POST" }),
+  // Generic Celery task-status lookup, reused by Scrape and Cutover polling.
+  getTaskStatus: (taskId: string) => request(TaskStatusSchema, `/tasks/${taskId}`),
   // Resolve one pending field-row -- live immediately, not deferred to a
   // future cutover. `value` is required (and only used) for "edit".
   resolveDeltaField: (
@@ -365,9 +452,10 @@ export const api = {
   // Delete Entity — Pinecone-first cascade
   deleteUniversity: (id: string) =>
     request(AnyReport, `/universities/${id}`, { method: "DELETE" }),
-  // Clean Up / Purge — hard delete of retired content
+  // Clean Up / Purge — hard delete of retired content. Synchronous: this IS
+  // the real, final report, not an enqueue ack.
   purge: (id: string) =>
-    request(AnyReport, `/universities/${id}/purge`, { method: "POST" }),
+    request(PurgeReportSchema, `/universities/${id}/purge`, { method: "POST" }),
 
   // Discover / Sync Links (both directions: new candidates + stale whitelisted)
   discoverLinks: (id: string, url: string, search: string | null) =>

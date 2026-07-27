@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import alumni, health, pdfs, student_submissions, universities, widget
+from app.api.routes import alumni, health, pdfs, student_submissions, tasks, universities, widget
 from app.core.clients import lifespan_clients
 from app.core.config import get_settings
 
@@ -26,6 +26,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(health.router)
+app.include_router(tasks.router)
 app.include_router(universities.router)
 app.include_router(pdfs.router)
 app.include_router(alumni.router)

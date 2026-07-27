@@ -15,6 +15,8 @@ import {
   type WhitelistUrlRow,
 } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
+import { CUTOVER_MAX_POLL_ATTEMPTS, SCRAPE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
+import { formatCutoverResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
 import {
   IconAlert,
   IconArrowLeft,
@@ -45,15 +47,19 @@ const ACTION_BUTTON_CLASSES = {
 
 function ActionButton({
   label,
+  loadingLabel,
   icon,
   onClick,
   disabled,
+  loading,
   severity,
 }: {
   label: string;
+  loadingLabel?: string;
   icon: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  loading?: boolean;
   severity: keyof typeof ACTION_BUTTON_CLASSES;
 }) {
   return (
@@ -63,8 +69,15 @@ function ActionButton({
       disabled={disabled}
       className={`flex items-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2.5 text-[13px] font-bold outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${ACTION_BUTTON_CLASSES[severity]}`}
     >
-      {icon}
-      {label}
+      {loading ? (
+        <span
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current"
+        />
+      ) : (
+        icon
+      )}
+      {loading ? (loadingLabel ?? label) : label}
     </button>
   );
 }
@@ -181,15 +194,26 @@ export default function UniversityDetailPage() {
   // "banner" not "toast" -- named for consistency with the "/" list page;
   // destructive-action confirmations go through the shared confirmAction
   // helper (which owns its own Sonner toast internally), not this state.
-  const [banner, setBanner] = useState<{ type: "success" | "error"; title: string; detail?: string } | null>(
-    null,
-  );
+  const [banner, setBanner] = useState<
+    { type: ResultTier; title: string; detail?: string } | null
+  >(null);
   const [busy, setBusy] = useState(false);
+  // Which async (polled) action busy is running -- lets the specific clicked
+  // button show a spinner instead of every button just going flatly
+  // disabled. Clean up/Delete are synchronous and don't use this.
+  const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [gone, setGone] = useState(false);
   // per-source scrape selection: whitelist url ids + pdf section ids
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
   const [selectedSectionIds, setSelectedSectionIds] = useState<Set<number>>(new Set());
   const selectedCount = selectedUrlIds.size + selectedSectionIds.size;
+  // Aborts any in-flight poll loop if this page unmounts (e.g. navigating
+  // away mid-poll) so it never calls setState on a dead component.
+  const abortRef = useRef<AbortController>(new AbortController());
+  useEffect(() => {
+    const controller = abortRef.current;
+    return () => controller.abort();
+  }, []);
 
   function toggleIn(set: Set<number>, id: number): Set<number> {
     const next = new Set(set);
@@ -243,6 +267,53 @@ export default function UniversityDetailPage() {
     }
   }
 
+  // For Scrape/Cutover: enqueue, then poll the REAL Celery result to
+  // completion before ever claiming success. Celery reaching a terminal
+  // "success" state only means the task function didn't raise -- it says
+  // nothing about whether the underlying operation actually did what it was
+  // supposed to (e.g. cutover's own report.success can be false, "nothing
+  // staged", while Celery's state is SUCCESS) -- `format()` is what decides
+  // the banner type, from the report's own fields, never from Celery state.
+  async function runTask(
+    label: string,
+    actionKind: "scrape" | "cutover",
+    enqueue: () => Promise<{ task_id: string }>,
+    maxAttempts: number,
+    format: (result: unknown) => { tier: ResultTier; message: string },
+  ) {
+    setBusy(true);
+    setBusyAction(actionKind);
+    setBanner(null);
+    try {
+      const { task_id } = await enqueue();
+      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current.signal);
+      if (outcome.kind === "aborted") return; // page unmounted mid-poll -- nothing left to update
+      if (outcome.kind === "success") {
+        const { tier, message } = format(outcome.result);
+        setBanner({ type: tier, title: label, detail: message });
+      } else if (outcome.kind === "failure") {
+        setBanner({ type: "error", title: `${label} failed`, detail: outcome.error });
+      } else {
+        setBanner({
+          type: "pending",
+          title: label,
+          detail: "This is taking longer than expected — it may still finish in the background.",
+        });
+      }
+      await refresh();
+    } catch (exc) {
+      console.error(`${label} failed:`, exc);
+      setBanner({
+        type: "error",
+        title: `${label} failed`,
+        detail: exc instanceof Error ? exc.message : String(exc),
+      });
+    } finally {
+      setBusy(false);
+      setBusyAction(null);
+    }
+  }
+
   if (gone) {
     return (
       <div className="flex flex-col items-center gap-4 rounded-2xl bg-surface px-6 py-16 text-center">
@@ -287,35 +358,49 @@ export default function UniversityDetailPage() {
             {selectedCount > 0 && (
               <ActionButton
                 label={`Refresh selected (${selectedCount})`}
+                loadingLabel="Refreshing…"
                 icon={<IconRefresh className="h-4 w-4" />}
                 severity="info"
                 disabled={busy}
+                loading={busyAction === "scrape"}
                 onClick={() =>
-                  run("Refreshing selected data", async () => {
-                    const result = await api.scrape(id, {
-                      url_ids: [...selectedUrlIds],
-                      section_ids: [...selectedSectionIds],
-                    });
-                    setSelectedUrlIds(new Set());
-                    setSelectedSectionIds(new Set());
-                    return result;
-                  })
+                  runTask(
+                    "Refresh selected",
+                    "scrape",
+                    async () => {
+                      const result = await api.scrape(id, {
+                        url_ids: [...selectedUrlIds],
+                        section_ids: [...selectedSectionIds],
+                      });
+                      setSelectedUrlIds(new Set());
+                      setSelectedSectionIds(new Set());
+                      return result;
+                    },
+                    SCRAPE_MAX_POLL_ATTEMPTS,
+                    formatScrapeResult,
+                  )
                 }
               />
             )}
             <ActionButton
               label="Refresh data"
+              loadingLabel="Refreshing…"
               icon={<IconRefresh className="h-4 w-4" />}
               severity="info"
               disabled={busy}
-              onClick={() => run("Refreshing data", () => api.scrape(id))}
+              loading={busyAction === "scrape"}
+              onClick={() => runTask("Refresh data", "scrape", () => api.scrape(id), SCRAPE_MAX_POLL_ATTEMPTS, formatScrapeResult)}
             />
             <ActionButton
               label="Publish updates"
+              loadingLabel="Publishing…"
               icon={<IconPublish className="h-4 w-4" />}
               severity="primary"
               disabled={busy}
-              onClick={() => run("Publishing updates", () => api.cutover(id))}
+              loading={busyAction === "cutover"}
+              onClick={() =>
+                runTask("Publish updates", "cutover", () => api.cutover(id), CUTOVER_MAX_POLL_ATTEMPTS, formatCutoverResult)
+              }
             />
             <ActionButton
               label="Clean up"
@@ -350,12 +435,20 @@ export default function UniversityDetailPage() {
       {banner && (
         <div
           className={`flex items-start gap-3 rounded-2xl border px-4.5 py-3.5 ${
-            banner.type === "success" ? "border-brand/30 bg-brand/10" : "border-status-red/30 bg-status-red/10"
+            banner.type === "success"
+              ? "border-brand/30 bg-brand/10"
+              : banner.type === "pending"
+                ? "border-health-amber/30 bg-health-amber/10"
+                : "border-status-red/30 bg-status-red/10"
           }`}
         >
           <span
             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-              banner.type === "success" ? "bg-brand/25 text-brand-tint" : "bg-status-red/25 text-status-red-tint"
+              banner.type === "success"
+                ? "bg-brand/25 text-brand-tint"
+                : banner.type === "pending"
+                  ? "bg-health-amber/25 text-health-amber"
+                  : "bg-status-red/25 text-status-red-tint"
             }`}
           >
             {banner.type === "success" ? (
@@ -364,7 +457,15 @@ export default function UniversityDetailPage() {
               <IconX className="h-3.5 w-3.5" />
             )}
           </span>
-          <div className={`flex-1 ${banner.type === "success" ? "text-brand-tint" : "text-status-red-tint"}`}>
+          <div
+            className={`flex-1 ${
+              banner.type === "success"
+                ? "text-brand-tint"
+                : banner.type === "pending"
+                  ? "text-health-amber"
+                  : "text-status-red-tint"
+            }`}
+          >
             <p className="text-sm font-bold">{banner.title}</p>
             {banner.detail && <p className="mt-0.5 text-[13px] font-medium opacity-85">{banner.detail}</p>}
           </div>

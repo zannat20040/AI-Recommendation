@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
-import { api, type UniversitySummary } from "@/lib/api";
+import { api, type PurgeReport, type UniversitySummary } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { validateCountry } from "@/lib/countries";
+import { CUTOVER_MAX_POLL_ATTEMPTS, SCRAPE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
+import { formatCutoverResult, formatPurgeResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
 import {
   IconRefresh,
   IconPublish,
@@ -117,13 +119,22 @@ export default function UniversitiesPage() {
   // shared confirmAction helper (which owns its own Sonner toast
   // internally); this is the unrelated, dismissible inline success/error
   // notice per the design reference.
-  const [banner, setBanner] = useState<{ type: "success" | "error"; message: string } | null>(
-    null,
-  );
+  const [banner, setBanner] = useState<{ type: ResultTier; message: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Which async (polled) action busy's row is running -- lets the specific
+  // clicked button show a spinner instead of every button in the row just
+  // going flatly disabled. Clean up/Delete are synchronous and don't use this.
+  const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [search, setSearch] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  // Aborts any in-flight poll loop if this page unmounts (e.g. navigating
+  // away mid-poll) so it never calls setState on a dead component.
+  const abortRef = useRef<AbortController>(new AbortController());
+  useEffect(() => {
+    const controller = abortRef.current;
+    return () => controller.abort();
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -175,17 +186,22 @@ export default function UniversitiesPage() {
     });
   }, [universities, search, countryFilter]);
 
+  // onSuccess computes the banner from the action's REAL response -- not a
+  // static string -- so a synchronous action (Purge) that technically
+  // "succeeds" but did nothing (or fails) can render as such. Kept generic
+  // rather than assuming every caller wants a formatter: callers that don't
+  // care about the response (e.g. Delete) just ignore the argument.
   async function run(
     id: string,
     actionLabel: string,
     action: () => Promise<unknown>,
-    successMessage: string,
+    onSuccess: (result: unknown) => { type: ResultTier; message: string },
   ) {
     setBusy(id);
     setBanner(null);
     try {
-      await action();
-      setBanner({ type: "success", message: successMessage });
+      const result = await action();
+      setBanner(onSuccess(result));
       await refresh();
     } catch (exc) {
       console.error(`${actionLabel} failed for ${id}:`, exc);
@@ -195,6 +211,52 @@ export default function UniversitiesPage() {
       });
     } finally {
       setBusy(null);
+    }
+  }
+
+  // For Scrape/Cutover: enqueue, then poll the REAL Celery result to
+  // completion before ever claiming success. Celery reaching a terminal
+  // "success" state only means the task function didn't raise -- it says
+  // nothing about whether the underlying operation actually did what it was
+  // supposed to (e.g. cutover's own report.success can be false, "nothing
+  // staged", while Celery's state is SUCCESS) -- `format()` is what decides
+  // the banner type, from the report's own fields, never from Celery state.
+  async function runTask(
+    id: string,
+    actionLabel: string,
+    actionKind: "scrape" | "cutover",
+    enqueue: () => Promise<{ task_id: string }>,
+    maxAttempts: number,
+    format: (result: unknown) => { tier: ResultTier; message: string },
+  ) {
+    setBusy(id);
+    setBusyAction(actionKind);
+    setBanner(null);
+    try {
+      const { task_id } = await enqueue();
+      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current.signal);
+      if (outcome.kind === "aborted") return; // page unmounted mid-poll -- nothing left to update
+      if (outcome.kind === "success") {
+        const { tier, message } = format(outcome.result);
+        setBanner({ type: tier, message });
+      } else if (outcome.kind === "failure") {
+        setBanner({ type: "error", message: outcome.error });
+      } else {
+        setBanner({
+          type: "pending",
+          message: `${actionLabel} is taking longer than expected — it may still finish in the background.`,
+        });
+      }
+      await refresh();
+    } catch (exc) {
+      console.error(`${actionLabel} failed for ${id}:`, exc);
+      setBanner({
+        type: "error",
+        message: `We couldn't ${actionLabel.toLowerCase()}. Please try again in a moment.`,
+      });
+    } finally {
+      setBusy(null);
+      setBusyAction(null);
     }
   }
 
@@ -236,12 +298,18 @@ export default function UniversitiesPage() {
           className={`flex items-center gap-3 rounded-2xl border px-4.5 py-3.5 ${
             banner.type === "success"
               ? "border-brand/30 bg-brand/10 text-brand-tint"
-              : "border-status-red/30 bg-status-red/10 text-status-red-tint"
+              : banner.type === "pending"
+                ? "border-health-amber/30 bg-health-amber/10 text-health-amber"
+                : "border-status-red/30 bg-status-red/10 text-status-red-tint"
           }`}
         >
           <span
             className={`flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full ${
-              banner.type === "success" ? "bg-brand/20" : "bg-status-red/20"
+              banner.type === "success"
+                ? "bg-brand/20"
+                : banner.type === "pending"
+                  ? "bg-health-amber/20"
+                  : "bg-status-red/20"
             }`}
           >
             {banner.type === "success" ? (
@@ -328,20 +396,25 @@ export default function UniversitiesPage() {
               university={u}
               index={index}
               busy={busy === u.master_university_id}
+              busyAction={busy === u.master_university_id ? busyAction : null}
               onRefreshData={() =>
-                run(
+                runTask(
                   u.master_university_id,
-                  "refresh this university's data",
+                  "Refresh data",
+                  "scrape",
                   () => api.scrape(u.master_university_id),
-                  `Refreshing ${u.university_name}'s data — this runs in the background.`,
+                  SCRAPE_MAX_POLL_ATTEMPTS,
+                  formatScrapeResult,
                 )
               }
               onPublishUpdates={() =>
-                run(
+                runTask(
                   u.master_university_id,
-                  "publish the pending updates",
+                  "Publish updates",
+                  "cutover",
                   () => api.cutover(u.master_university_id),
-                  `Publishing ${u.university_name}'s pending updates — this runs in the background.`,
+                  CUTOVER_MAX_POLL_ATTEMPTS,
+                  formatCutoverResult,
                 )
               }
               onCleanUp={() =>
@@ -353,7 +426,10 @@ export default function UniversitiesPage() {
                       u.master_university_id,
                       "clean up old content",
                       () => api.purge(u.master_university_id),
-                      `Old content for ${u.university_name} is being cleaned up.`,
+                      (result) => {
+                        const { tier, message } = formatPurgeResult(result as PurgeReport);
+                        return { type: tier, message };
+                      },
                     ),
                 })
               }
@@ -366,7 +442,7 @@ export default function UniversitiesPage() {
                       u.master_university_id,
                       "delete this university",
                       () => api.deleteUniversity(u.master_university_id),
-                      `${u.university_name} was deleted.`,
+                      () => ({ type: "success", message: `${u.university_name} was deleted.` }),
                     ),
                 })
               }
@@ -416,6 +492,7 @@ function UniversityRow({
   university: u,
   index,
   busy,
+  busyAction,
   onRefreshData,
   onPublishUpdates,
   onCleanUp,
@@ -424,6 +501,7 @@ function UniversityRow({
   university: UniversitySummary;
   index: number;
   busy: boolean;
+  busyAction: "scrape" | "cutover" | null;
   onRefreshData: () => void;
   onPublishUpdates: () => void;
   onCleanUp: () => void;
@@ -470,8 +548,24 @@ function UniversityRow({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <IconActionButton label="Refresh data" icon={<IconRefresh />} disabled={busy} onClick={onRefreshData} severity="info" />
-        <IconActionButton label="Publish updates" icon={<IconPublish />} disabled={busy} onClick={onPublishUpdates} severity="primary" />
+        <IconActionButton
+          label="Refresh data"
+          loadingLabel="Refreshing…"
+          icon={<IconRefresh />}
+          disabled={busy}
+          loading={busyAction === "scrape"}
+          onClick={onRefreshData}
+          severity="info"
+        />
+        <IconActionButton
+          label="Publish updates"
+          loadingLabel="Publishing…"
+          icon={<IconPublish />}
+          disabled={busy}
+          loading={busyAction === "cutover"}
+          onClick={onPublishUpdates}
+          severity="primary"
+        />
         <IconActionButton label="Clean up" icon={<IconCleanUp />} disabled={busy} onClick={onCleanUp} severity="caution" />
         <SquareIconButton label="Delete" icon={<IconTrash />} disabled={busy} onClick={onDelete} />
       </div>
@@ -497,15 +591,19 @@ const ACTION_BUTTON_CLASSES = {
 
 function IconActionButton({
   label,
+  loadingLabel,
   icon,
   onClick,
   disabled,
+  loading,
   severity,
 }: {
   label: string;
+  loadingLabel?: string;
   icon: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  loading?: boolean;
   severity: keyof typeof ACTION_BUTTON_CLASSES;
 }) {
   return (
@@ -513,11 +611,18 @@ function IconActionButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      title={label}
+      title={loading ? (loadingLabel ?? label) : label}
       className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${ACTION_BUTTON_CLASSES[severity]}`}
     >
-      {icon}
-      <span className="hidden sm:inline">{label}</span>
+      {loading ? (
+        <span
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current"
+        />
+      ) : (
+        icon
+      )}
+      <span className="hidden sm:inline">{loading ? (loadingLabel ?? label) : label}</span>
     </button>
   );
 }
