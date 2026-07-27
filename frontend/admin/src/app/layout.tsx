@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
-import { Fraunces, IBM_Plex_Mono, Inter } from "next/font/google";
-import Link from "next/link";
+import { Fraunces, IBM_Plex_Mono, Inter, Outfit, Plus_Jakarta_Sans } from "next/font/google";
+import { Toaster } from "sonner";
+import { SiteHeader } from "@/components/SiteHeader";
 import "./globals.css";
 
 const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces" });
@@ -9,6 +10,20 @@ const plexMono = IBM_Plex_Mono({
   subsets: ["latin"],
   weight: ["400", "500"],
   variable: "--font-ibm-plex-mono",
+});
+// Outfit/Plus Jakarta Sans are used ONLY by the "/" Universities page's new
+// design reference -- next/font requires loading at the root, but these are
+// deliberately NOT wired into --font-display/--font-sans, so /alumni and
+// /universities/[id] keep their existing Fraunces/Inter look unchanged.
+const outfit = Outfit({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-outfit",
+});
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-jakarta",
 });
 
 export const metadata: Metadata = {
@@ -24,29 +39,11 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${inter.variable} ${plexMono.variable}`}
+      className={`${fraunces.variable} ${inter.variable} ${plexMono.variable} ${outfit.variable} ${jakarta.variable}`}
     >
       <body>
-        <header className="border-b border-line bg-surface">
-          <div className="mx-auto flex max-w-6xl items-baseline gap-3 px-6 py-4">
-            <Link href="/" className="font-display text-xl font-semibold text-primary">
-              ShabujGlobal{" "}
-              {/* indigo = the one accent: an active underline, nothing more */}
-              <span className="border-b-2 border-primary">Admin</span>
-            </Link>
-            <span className="text-sm text-ink-muted">
-              University Recommendation System
-            </span>
-            <nav className="ml-auto flex gap-4 text-sm">
-              <Link href="/" className="text-brand hover:text-primary">
-                Universities
-              </Link>
-              <Link href="/alumni" className="text-brand hover:text-primary">
-                Alumni
-              </Link>
-            </nav>
-          </div>
-        </header>
+        <Toaster theme="dark" position="top-right" />
+        <SiteHeader />
         <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
       </body>
     </html>

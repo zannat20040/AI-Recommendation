@@ -39,6 +39,22 @@
   --color-status-red-bg: #fbeae7;
   --color-status-red-line: rgb(255 62 77 / 0.3);
 
+  /* "/" page's content-health bar amber -- brighter than --color-status-amber
+   * (#b7791f, used by /alumni and /universities/[id]'s status pills).
+   * Deliberately a separate token, not a replacement: the design reference
+   * for this one page specifies #ffb43c explicitly; the shared status-amber
+   * token elsewhere is unchanged. */
+  --color-health-amber: #ffb43c;
+
+  /* Lighter foreground tints for text/icons sitting on a low-opacity tinted
+   * background (toast banner message+icon, row index badge, "New record"
+   * label) -- distinct from the saturated base hues above, which stay in
+   * use for borders, solid fills, and legend dots. The design reference
+   * specifies these exact lighter values for legibility in that context. */
+  --color-primary-tint: #a5a7ff;
+  --color-brand-tint: #5be3f2;
+  --color-status-red-tint: #ff8890;
+
   /* Fraunces = display (large sizes only), Inter = body/UI, IBM Plex Mono = data/ids */
   --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
   --font-sans:
