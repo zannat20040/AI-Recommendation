@@ -234,7 +234,8 @@ export const AlumniProfileSchema = z.object({
   alumni_cgpa: z.number().nullable(),
   alumni_grade_descriptor: z.string().nullable(),
   alumni_previous_degree_completion_year: z.number().nullable(),
-  alumni_ielts_score: z.number().nullable(),
+  alumni_english_test_type: z.enum(["ielts", "pte", "toefl", "other"]).nullable(),
+  alumni_english_test_score: z.number().nullable(),
   alumni_moi_accepted: z.boolean().nullable(),
   alumni_english_requirement_waived: z.boolean().nullable(),
   alumni_nationality: z.string().nullable(),
@@ -245,6 +246,8 @@ export const AlumniProfileSchema = z.object({
   alumni_scholarship_amount: z.number().nullable(),
   alumni_original_pref_countries: z.array(z.string()),
   alumni_visa_rejection_history: z.array(z.string()),
+  alumni_preferred_subjects: z.array(z.string()),
+  alumni_preferred_intakes: z.array(z.string()),
 });
 export type AlumniProfile = z.infer<typeof AlumniProfileSchema>;
 

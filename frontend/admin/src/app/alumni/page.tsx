@@ -669,7 +669,8 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_cgpa: null,
   alumni_grade_descriptor: null,
   alumni_previous_degree_completion_year: null,
-  alumni_ielts_score: null,
+  alumni_english_test_type: null,
+  alumni_english_test_score: null,
   alumni_moi_accepted: false,
   alumni_english_requirement_waived: false,
   alumni_nationality: null,
@@ -680,6 +681,8 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_scholarship_amount: 0,
   alumni_original_pref_countries: [],
   alumni_visa_rejection_history: [],
+  alumni_preferred_subjects: [],
+  alumni_preferred_intakes: [],
 };
 
 // Small tag rendered next to every field's label: which document(s) it came
@@ -926,12 +929,24 @@ function ReviewModal({
                   onChange={(v) => set("alumni_previous_degree_completion_year", v)}
                   source={batch.field_sources.alumni_previous_degree_completion_year}
                 />
+                <LabeledSelect
+                  label="English test type"
+                  value={profile.alumni_english_test_type}
+                  onChange={(v) => set("alumni_english_test_type", v as AlumniProfile["alumni_english_test_type"])}
+                  options={[
+                    { value: "ielts", label: "IELTS" },
+                    { value: "pte", label: "PTE" },
+                    { value: "toefl", label: "TOEFL" },
+                    { value: "other", label: "Other" },
+                  ]}
+                  source={batch.field_sources.alumni_english_test_type}
+                />
                 <LabeledNumber
-                  label="IELTS overall"
-                  value={profile.alumni_ielts_score}
-                  step="0.5"
-                  onChange={(v) => set("alumni_ielts_score", v)}
-                  source={batch.field_sources.alumni_ielts_score}
+                  label="English test score"
+                  value={profile.alumni_english_test_score}
+                  step={profile.alumni_english_test_type === "ielts" ? "0.5" : "1"}
+                  onChange={(v) => set("alumni_english_test_score", v)}
+                  source={batch.field_sources.alumni_english_test_score}
                 />
                 <LabeledInput
                   label="Nationality"
@@ -1013,6 +1028,28 @@ function ReviewModal({
                   )
                 }
                 source={batch.field_sources.alumni_visa_rejection_history}
+              />
+              <LabeledInput
+                label="Originally preferred subjects (comma-separated)"
+                value={profile.alumni_preferred_subjects.join(", ")}
+                onChange={(v) =>
+                  set(
+                    "alumni_preferred_subjects",
+                    v.split(",").map((s) => s.trim()).filter(Boolean),
+                  )
+                }
+                source={batch.field_sources.alumni_preferred_subjects}
+              />
+              <LabeledInput
+                label="Originally preferred intakes (comma-separated)"
+                value={profile.alumni_preferred_intakes.join(", ")}
+                onChange={(v) =>
+                  set(
+                    "alumni_preferred_intakes",
+                    v.split(",").map((s) => s.trim()).filter(Boolean),
+                  )
+                }
+                source={batch.field_sources.alumni_preferred_intakes}
               />
             </div>
           ) : (
@@ -1169,6 +1206,41 @@ function LabeledNumber({
         onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
         className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none focus-visible:border-primary"
       />
+    </label>
+  );
+}
+
+function LabeledSelect({
+  label,
+  value,
+  onChange,
+  options,
+  source,
+}: {
+  label: string;
+  value: string | null;
+  onChange: (value: string | null) => void;
+  options: { value: string; label: string }[];
+  source?: FieldSource;
+}) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-ink-muted">
+        {label}
+        <FieldSourceTag source={source} />
+      </span>
+      <select
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none focus-visible:border-primary"
+      >
+        <option value="">Not stated</option>
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
     </label>
   );
 }

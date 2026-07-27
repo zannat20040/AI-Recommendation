@@ -36,14 +36,19 @@ merge for whatever successfully-extracted documents it's given.
 """
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.services.alumni_extraction import DocumentExtraction, ExtractedAlumniProfile
 from app.services.llm import StructuredLLM
 
-_LIST_UNION_FIELDS = ("alumni_original_pref_countries", "alumni_visa_rejection_history")
+_LIST_UNION_FIELDS = (
+    "alumni_original_pref_countries",
+    "alumni_visa_rejection_history",
+    "alumni_preferred_subjects",
+    "alumni_preferred_intakes",
+)
 
 # every field EXCEPT the list-union ones -- those are merged deterministically
 # below, not by the AI (see module docstring).
@@ -54,8 +59,16 @@ _BUNDLE_FIELDS = (
     "alumni_grade_descriptor",
     "alumni_previous_degree_completion_year",
 )
+# alumni_english_test_type/alumni_english_test_score are resolved TOGETHER,
+# like the degree-fact bundle above -- never mix the type from one document
+# with the score from a disagreeing one -- but WITHOUT that bundle's
+# certificate/transcript authority-tier preference: an English test score
+# report is its own standalone document, unrelated to which document proves
+# the degree, so every document type is trusted equally here (matching how
+# alumni_english_test_type/score already sit among the SUPPLEMENTARY fields
+# in MERGE_SYSTEM_PROMPT's authority rules below).
+_PAIRED_FIELDS = ("alumni_english_test_type", "alumni_english_test_score")
 _INDEPENDENT_SCALAR_FIELDS = (
-    "alumni_ielts_score",
     "alumni_moi_accepted",
     "alumni_english_requirement_waived",
     "alumni_nationality",
@@ -113,12 +126,6 @@ class _BundleResult(BaseModel):
     )
 
 
-class _SourcedFloat(BaseModel):
-    value: float | None = None
-    source_upload_ids: list[str] = Field(default_factory=list)
-    conflicting: bool = False
-
-
 class _SourcedInt(BaseModel):
     value: int | None = None
     source_upload_ids: list[str] = Field(default_factory=list)
@@ -137,9 +144,26 @@ class _SourcedString(BaseModel):
     conflicting: bool = False
 
 
+class _EnglishTestResult(BaseModel):
+    """Mirrors _BundleResult's shape (one resolved unit, one source/conflict
+    pair) for the alumni_english_test_type/alumni_english_test_score pair --
+    see _PAIRED_FIELDS above for why this is its own group rather than
+    joining the degree-fact bundle or the independent scalars."""
+
+    test_type: Literal["ielts", "pte", "toefl", "other"] | None = None
+    score: float | None = None
+    source_upload_ids: list[str] = Field(default_factory=list)
+    conflicting: bool = Field(
+        default=False,
+        description="true only when documents state genuinely different test_type "
+        "and/or score values -- never mix a type from one document with a score "
+        "from another",
+    )
+
+
 class _AiMergeResult(BaseModel):
     bundle: _BundleResult
-    alumni_ielts_score: _SourcedFloat
+    english_test: _EnglishTestResult
     alumni_moi_accepted: _SourcedBool
     alumni_english_requirement_waived: _SourcedBool
     alumni_nationality: _SourcedString
@@ -165,11 +189,22 @@ Authority rules:
   their stated values over any sop/cv/recommendation_letter/other document
   for these five fields.
 - sop, cv, and recommendation_letter documents are SUPPLEMENTARY: trust them
-  fully for fields no certificate/transcript covers (IELTS, MOI acceptance,
-  English-requirement waiver, nationality, current residence country, work
-  experience, publications, scholarship), but treat them as LOWER-TRUST
-  than a certificate/transcript specifically for the degree-fact bundle
-  when they disagree with one.
+  fully for fields no certificate/transcript covers (English test score, MOI
+  acceptance, English-requirement waiver, nationality, current residence
+  country, work experience, publications, scholarship), but treat them as
+  LOWER-TRUST than a certificate/transcript specifically for the degree-fact
+  bundle when they disagree with one.
+
+english_test.test_type and english_test.score are a PAIR resolved TOGETHER,
+the same way the degree-fact bundle is — never mix a test_type from one
+document with a score from a different, disagreeing document. Unlike the
+degree-fact bundle, this pair has NO certificate/transcript authority
+preference: an English test score report is its own standalone document,
+unrelated to whichever document proves the degree, so every document type
+is trusted equally when resolving this pair. Identify the SPECIFIC test
+named in the source document(s) — 'ielts', 'pte', or 'toefl' — using 'other'
+only when a score is stated with no identifiable test name. Never default to
+'ielts' just because it's the most common test.
 
 alumni_moi_accepted and alumni_english_requirement_waived are DIFFERENT
 facts, not two sources for the same one — resolve them independently, each
@@ -199,6 +234,9 @@ Rules for every field:
 - The degree-fact bundle MUST all come from the SAME source document(s) —
   never mix major from one document with CGPA from a different one, even if
   both are the same document_type.
+- english_test.test_type and english_test.score MUST also come from the SAME
+  source document(s) — never mix a test_type from one document with a score
+  from a different, disagreeing document.
 - Report source_upload_ids using the exact upload_id values given to you."""
 
 
@@ -314,13 +352,44 @@ def _scalar_sources(field: str, documents: list[DocumentProfile]) -> list[Docume
     ]
 
 
+def _paired_conflicting(documents: list[DocumentProfile]) -> bool:
+    """Like _bundle_conflicting, but for the untiered alumni_english_test_type/
+    alumni_english_test_score pair (_PAIRED_FIELDS) -- every document type is
+    trusted equally (no certificate/transcript preference), but the two
+    fields are still checked TOGETHER as one unit: a conflict in either one
+    makes the whole pair conflicting, since ExtractedAlumniProfile's own
+    pairing rule guarantees any document stating one also states the other."""
+    return any(
+        _has_genuine_conflict([getattr(d.profile, field) for d in documents])
+        for field in _PAIRED_FIELDS
+    )
+
+
+def _paired_sources(documents: list[DocumentProfile]) -> list[DocumentRef]:
+    """Every document that stated the English-test pair -- same reasoning as
+    _scalar_sources, just checking either field of the pair (they're always
+    both-or-neither per ExtractedAlumniProfile's own validator)."""
+    contributing = [
+        d
+        for d in documents
+        if any(getattr(d.profile, field) is not None for field in _PAIRED_FIELDS)
+    ]
+    return [
+        DocumentRef(upload_id=d.upload_id, original_filename=d.original_filename)
+        for d in contributing
+    ]
+
+
 async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) -> MergedProfile:
     if not documents:
         return MergedProfile(
             profile=ExtractedAlumniProfile(),
             field_sources={
                 field: FieldSource()
-                for field in _BUNDLE_FIELDS + _INDEPENDENT_SCALAR_FIELDS + _LIST_UNION_FIELDS
+                for field in _BUNDLE_FIELDS
+                + _PAIRED_FIELDS
+                + _INDEPENDENT_SCALAR_FIELDS
+                + _LIST_UNION_FIELDS
             },
         )
 
@@ -331,13 +400,15 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
     )
 
     bundle = ai_result.bundle
+    english_test = ai_result.english_test
     profile_fields: dict[str, Any] = {
         "alumni_previous_major": bundle.alumni_previous_major,
         "alumni_previous_degree_level": bundle.alumni_previous_degree_level,
         "alumni_cgpa": bundle.alumni_cgpa,
         "alumni_grade_descriptor": bundle.alumni_grade_descriptor,
         "alumni_previous_degree_completion_year": bundle.alumni_previous_degree_completion_year,
-        "alumni_ielts_score": ai_result.alumni_ielts_score.value,
+        "alumni_english_test_type": english_test.test_type,
+        "alumni_english_test_score": english_test.score,
         "alumni_moi_accepted": ai_result.alumni_moi_accepted.value,
         "alumni_english_requirement_waived": ai_result.alumni_english_requirement_waived.value,
         "alumni_nationality": ai_result.alumni_nationality.value,
@@ -353,6 +424,14 @@ async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) 
         conflicting=_bundle_conflicting(documents),
     )
     field_sources: dict[str, FieldSource] = {field: bundle_source for field in _BUNDLE_FIELDS}
+
+    english_test_source = FieldSource(
+        sources=_paired_sources(documents),
+        conflicting=_paired_conflicting(documents),
+    )
+    for field in _PAIRED_FIELDS:
+        field_sources[field] = english_test_source
+
     for field in _INDEPENDENT_SCALAR_FIELDS:
         field_sources[field] = FieldSource(
             sources=_scalar_sources(field, documents),

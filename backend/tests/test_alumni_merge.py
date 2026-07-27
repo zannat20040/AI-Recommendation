@@ -19,8 +19,8 @@ from app.services.alumni_merge import (
     MergedProfile,
     _AiMergeResult,
     _BundleResult,
+    _EnglishTestResult,
     _SourcedBool,
-    _SourcedFloat,
     _SourcedInt,
     _SourcedString,
     merge_documents,
@@ -37,7 +37,7 @@ def _doc(
     )
 
 
-_EMPTY_SOURCED_FLOAT = _SourcedFloat()
+_EMPTY_ENGLISH_TEST = _EnglishTestResult()
 _EMPTY_SOURCED_INT = _SourcedInt()
 _EMPTY_SOURCED_BOOL = _SourcedBool()
 _EMPTY_SOURCED_STRING = _SourcedString()
@@ -46,7 +46,7 @@ _EMPTY_SOURCED_STRING = _SourcedString()
 def _ai_result(
     *,
     bundle: _BundleResult | None = None,
-    alumni_ielts_score: _SourcedFloat | None = None,
+    english_test: _EnglishTestResult | None = None,
     alumni_moi_accepted: _SourcedBool | None = None,
     alumni_english_requirement_waived: _SourcedBool | None = None,
     alumni_nationality: _SourcedString | None = None,
@@ -58,7 +58,7 @@ def _ai_result(
 ) -> _AiMergeResult:
     return _AiMergeResult(
         bundle=bundle or _BundleResult(),
-        alumni_ielts_score=alumni_ielts_score or _EMPTY_SOURCED_FLOAT,
+        english_test=english_test or _EMPTY_ENGLISH_TEST,
         alumni_moi_accepted=alumni_moi_accepted or _EMPTY_SOURCED_BOOL,
         alumni_english_requirement_waived=alumni_english_requirement_waived or _EMPTY_SOURCED_BOOL,
         alumni_nationality=alumni_nationality or _EMPTY_SOURCED_STRING,
@@ -445,27 +445,95 @@ def test_bundle_with_no_document_stating_anything_is_empty_not_an_error() -> Non
 
 def test_independent_scalar_gets_its_own_value_and_source() -> None:
     # sources come from the documents' own stated values now, not the AI's
-    # source_upload_ids -- upl-2 must actually state the ielts score.
+    # source_upload_ids -- upl-2 must actually state the publications count.
     llm = _FakeMergeLLM(
         _ai_result(
-            alumni_ielts_score=_SourcedFloat(
-                value=6.5, source_upload_ids=["upl-2"], conflicting=False
+            alumni_publications_count=_SourcedInt(
+                value=2, source_upload_ids=["upl-2"], conflicting=False
             )
         )
     )
     docs = [
         _doc("upl-1", "certificate.pdf", document_type="certificate"),
-        _doc("upl-2", "cv.pdf", document_type="cv", alumni_ielts_score=6.5),
+        _doc("upl-2", "cv.pdf", document_type="cv", alumni_publications_count=2),
     ]
 
     result = asyncio.run(merge_documents(llm, docs))
 
-    assert result.profile.alumni_ielts_score == 6.5
-    source = result.field_sources["alumni_ielts_score"]
+    assert result.profile.alumni_publications_count == 2
+    source = result.field_sources["alumni_publications_count"]
     assert source.sources == [DocumentRef(upload_id="upl-2", original_filename="cv.pdf")]
     assert source.conflicting is False
     # an untouched independent field stays empty, not accidentally populated
     assert result.field_sources["alumni_work_experience_years"].sources == []
+
+
+# ── the English-test pair: resolved together, no authority tier ──
+
+
+def test_english_test_pair_is_resolved_together_and_shares_one_source() -> None:
+    llm = _FakeMergeLLM(
+        _ai_result(
+            english_test=_EnglishTestResult(
+                test_type="pte", score=65, source_upload_ids=["upl-1"], conflicting=False
+            )
+        )
+    )
+    docs = [
+        _doc(
+            "upl-1",
+            "score_report.pdf",
+            document_type="other",
+            alumni_english_test_type="pte",
+            alumni_english_test_score=65,
+        )
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_english_test_type == "pte"
+    assert result.profile.alumni_english_test_score == 65
+    # both fields point at the exact same FieldSource -- never sourced/
+    # conflict-checked independently of each other, unlike a plain scalar
+    type_source = result.field_sources["alumni_english_test_type"]
+    score_source = result.field_sources["alumni_english_test_score"]
+    assert type_source == score_source
+    assert type_source.sources == [
+        DocumentRef(upload_id="upl-1", original_filename="score_report.pdf")
+    ]
+
+
+def test_english_test_pair_has_no_certificate_transcript_preference() -> None:
+    """Unlike the degree-fact bundle, a supplementary document's (cv/sop)
+    English test score is NOT demoted just because a certificate/transcript
+    exists in the batch and says nothing about it -- an authority tier makes
+    no sense here, since a score report is its own standalone document."""
+    llm = _FakeMergeLLM(
+        _ai_result(
+            english_test=_EnglishTestResult(
+                test_type="toefl", score=100, source_upload_ids=["upl-2"], conflicting=False
+            )
+        )
+    )
+    docs = [
+        _doc("upl-1", "certificate.pdf", document_type="certificate"),
+        _doc(
+            "upl-2",
+            "cv.pdf",
+            document_type="cv",
+            alumni_english_test_type="toefl",
+            alumni_english_test_score=100,
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_english_test_type == "toefl"
+    assert result.profile.alumni_english_test_score == 100
+    assert result.field_sources["alumni_english_test_type"].conflicting is False
+    assert result.field_sources["alumni_english_test_type"].sources == [
+        DocumentRef(upload_id="upl-2", original_filename="cv.pdf")
+    ]
 
 
 def test_independent_scalar_conflicting_flag_is_independent_of_the_bundle() -> None:
@@ -577,6 +645,44 @@ def test_list_union_field_with_nothing_stated_has_no_sources() -> None:
     assert result.field_sources["alumni_visa_rejection_history"].sources == []
 
 
+def test_preferred_subjects_and_intakes_are_merged_deterministically_not_by_the_ai() -> None:
+    """Same pattern as alumni_original_pref_countries -- these are interest
+    signals, not binding facts needing an AI judgment call."""
+    llm = _FakeMergeLLM(_ai_result())
+    docs = [
+        _doc(
+            "upl-1",
+            "sop.pdf",
+            document_type="sop",
+            alumni_preferred_subjects=["Data Science", "Machine Learning"],
+            alumni_preferred_intakes=["September 2025"],
+        ),
+        _doc(
+            "upl-2",
+            "cv.pdf",
+            document_type="cv",
+            alumni_preferred_subjects=["data science"],  # dedupe, case-insensitive
+            alumni_preferred_intakes=["January 2026"],
+        ),
+    ]
+
+    result = asyncio.run(merge_documents(llm, docs))
+
+    assert result.profile.alumni_preferred_subjects == ["Data Science", "Machine Learning"]
+    assert result.profile.alumni_preferred_intakes == ["September 2025", "January 2026"]
+    # upl-2's "data science" is a case-insensitive dupe of upl-1's -- it
+    # contributes nothing NEW to subjects, so only upl-1 sources that field;
+    # both documents contribute distinct intakes, so both source that one.
+    assert {ref.upload_id for ref in result.field_sources["alumni_preferred_subjects"].sources} == {
+        "upl-1"
+    }
+    assert {ref.upload_id for ref in result.field_sources["alumni_preferred_intakes"].sources} == {
+        "upl-1",
+        "upl-2",
+    }
+    assert llm.calls[0]["schema"] is _AiMergeResult
+
+
 # ── empty batch: no LLM call, no error ──
 
 
@@ -612,6 +718,8 @@ def test_document_type_and_filenames_are_included_in_the_prompt_sent_to_the_ai()
     assert "3.7" in user_prompt
     # list-union fields aren't the AI's job -- excluded from what it's shown
     assert "alumni_original_pref_countries" not in user_prompt
+    assert "alumni_preferred_subjects" not in user_prompt
+    assert "alumni_preferred_intakes" not in user_prompt
 
 
 def test_merge_system_prompt_states_the_authority_hierarchy() -> None:
@@ -643,7 +751,7 @@ def test_ai_merge_result_schema_accepts_the_shape_the_llm_must_return() -> None:
             source_upload_ids=["upl-1"],
             conflicting=False,
         ),
-        alumni_ielts_score=_SourcedFloat(value=6.5, source_upload_ids=["upl-1"]),
+        english_test=_EnglishTestResult(test_type="ielts", score=6.5, source_upload_ids=["upl-1"]),
         alumni_moi_accepted=_SourcedBool(value=True, source_upload_ids=["upl-1"]),
         alumni_english_requirement_waived=_SourcedBool(value=False, source_upload_ids=[]),
         alumni_nationality=_SourcedString(value="Bangladeshi", source_upload_ids=["upl-1"]),
@@ -729,7 +837,8 @@ def test_nationality_residence_and_pref_countries_are_three_independent_facts() 
 @pytest.mark.parametrize(
     "field",
     [
-        "alumni_ielts_score",
+        "alumni_english_test_type",
+        "alumni_english_test_score",
         "alumni_work_experience_years",
         "alumni_english_requirement_waived",
         "alumni_nationality",

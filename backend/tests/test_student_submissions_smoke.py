@@ -16,7 +16,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services.alumni_extraction import DocumentExtraction, ExtractedAlumniProfile
+from app.services.alumni_extraction import (
+    DocumentExtraction,
+    EnglishTestSchema,
+    ExtractedAlumniProfile,
+)
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
 from app.services.student_submissions import (
     ReviewSubmissionRequest,
@@ -29,7 +33,7 @@ from app.services.student_submissions import (
     set_counsellor_verified,
     submit_documents,
 )
-from app.services.widget import EnglishTestSchema, WorkExperienceSchema
+from app.services.widget import WorkExperienceSchema
 
 pytestmark = pytest.mark.smoke
 
@@ -38,7 +42,8 @@ _DOC_A = DocumentExtraction(
     alumni_previous_major="Computer Science",
     alumni_previous_degree_level="BSc",
     alumni_cgpa=3.7,
-    alumni_ielts_score=7.0,
+    alumni_english_test_type="ielts",
+    alumni_english_test_score=7.0,
     alumni_work_experience_years=2,
     alumni_publications_count=1,
     alumni_visa_rejection_history=["Australia"],
@@ -67,7 +72,8 @@ async def _scenario() -> None:
                 "alumni_previous_major": source,
                 "alumni_previous_degree_level": source,
                 "alumni_cgpa": source,
-                "alumni_ielts_score": source,
+                "alumni_english_test_type": source,
+                "alumni_english_test_score": source,
                 "alumni_work_experience_years": source,
                 "alumni_publications_count": source,
                 "alumni_visa_rejection_history": source,

@@ -11,7 +11,7 @@ resolving disagreements across a batch's documents.
 import io
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.services.llm import StructuredLLM
 from app.services.ocr import PdfOcr, is_near_empty
@@ -20,6 +20,44 @@ from app.services.pdf_sections import extract_pdf_text
 DocumentType = Literal["certificate", "transcript", "sop", "cv", "recommendation_letter", "other"]
 
 MAX_EXTRACTION_CHARS = 60_000
+
+
+class EnglishTestSchema(BaseModel):
+    """Each test_type has its own real scale, never interchangeable: IELTS
+    bands run 0-9 in 0.5 increments, PTE Academic runs 10-90 in whole
+    points, TOEFL (iBT -- the version essentially universal for
+    study-abroad admissions today) runs 0-120. "other" has no defined
+    scale at all, so it stays permissive -- just capped well below any
+    real test's range to catch obvious garbage (a typo, a pasted phone
+    number), not to pretend it validates an actual scoring system.
+
+    Canonical home for this type: both the manual-entry widget
+    (app/services/widget.py, StudentProfilePayload.english_test) and the
+    document-extraction pipeline (ExtractedAlumniProfile below) need the
+    identical test_type/score pairing and range rules, so it lives here --
+    the more foundational of the two modules (student_submissions.py
+    already reuses extraction/merge pieces from this module; widget.py
+    imports this one class from here rather than each defining its own
+    copy, so the two can never quietly drift apart."""
+
+    test_type: Literal["ielts", "pte", "toefl", "other"]
+    score: float
+
+    @model_validator(mode="after")
+    def _validate_score_range(self) -> "EnglishTestSchema":
+        if self.test_type == "ielts":
+            if not (0 <= self.score <= 9) or abs(self.score * 2 - round(self.score * 2)) > 1e-9:
+                raise ValueError("IELTS score must be between 0 and 9, in 0.5 increments")
+        elif self.test_type == "pte":
+            if not (10 <= self.score <= 90) or abs(self.score - round(self.score)) > 1e-9:
+                raise ValueError("PTE score must be a whole number between 10 and 90")
+        elif self.test_type == "toefl":
+            if not (0 <= self.score <= 120):
+                raise ValueError("TOEFL score must be between 0 and 120")
+        else:  # "other"
+            if not (0 < self.score < 1000):
+                raise ValueError("score must be a plausible positive number")
+        return self
 
 
 class UnsupportedDocumentError(Exception):
@@ -84,8 +122,25 @@ class ExtractedAlumniProfile(BaseModel):
             "'...awarded with First Class Honours', 'graduated with Distinction')."
         ),
     )
-    alumni_ielts_score: float | None = Field(
-        default=None, description="Overall IELTS band, if an IELTS result is stated"
+    alumni_english_test_type: Literal["ielts", "pte", "toefl", "other"] | None = Field(
+        default=None,
+        description=(
+            "Which English test was taken, identified from the SPECIFIC test name "
+            "actually stated in the document -- 'ielts' for IELTS, 'pte' for PTE "
+            "Academic, 'toefl' for TOEFL (iBT). Use 'other' when a score is stated but "
+            "no specific test name is identifiable. Never default to 'ielts' just "
+            "because it is the most common test -- read the actual name stated. This "
+            "and alumni_english_test_score are a PAIR: report both together, or leave "
+            "both null, never one without the other."
+        ),
+    )
+    alumni_english_test_score: float | None = Field(
+        default=None,
+        description=(
+            "The score for the test named in alumni_english_test_type, on that test's "
+            "own real scale (IELTS 0-9/0.5-step, PTE 10-90 whole points, TOEFL 0-120) — "
+            "never convert or estimate an equivalent on a different scale."
+        ),
     )
     alumni_moi_accepted: bool | None = Field(
         default=None, description="Whether a Medium of Instruction letter was used/accepted"
@@ -154,6 +209,34 @@ class ExtractedAlumniProfile(BaseModel):
     alumni_visa_rejection_history: list[str] = Field(
         default_factory=list, description="Countries that previously rejected a visa application"
     )
+    alumni_preferred_subjects: list[str] = Field(
+        default_factory=list,
+        description="Subjects/fields of study the applicant originally wanted to pursue",
+    )
+    alumni_preferred_intakes: list[str] = Field(
+        default_factory=list,
+        description="Intakes (e.g. 'September 2025') the applicant originally preferred",
+    )
+
+    @model_validator(mode="after")
+    def _validate_english_test_pair(self) -> "ExtractedAlumniProfile":
+        """alumni_english_test_type/alumni_english_test_score are a pair --
+        both null (no test mentioned) or both set (a specific test and its
+        score), never one without the other. When both are set, reuses
+        EnglishTestSchema's own per-type range validation rather than
+        duplicating those numeric rules here."""
+        has_type = self.alumni_english_test_type is not None
+        has_score = self.alumni_english_test_score is not None
+        if has_type != has_score:
+            raise ValueError(
+                "alumni_english_test_type and alumni_english_test_score must be reported "
+                "together, or both left null"
+            )
+        if has_type:
+            EnglishTestSchema(
+                test_type=self.alumni_english_test_type, score=self.alumni_english_test_score
+            )
+        return self
 
 
 class DocumentExtraction(ExtractedAlumniProfile):
@@ -190,7 +273,21 @@ Rules:
   infer; leave a field null when it is not stated.
 - Amounts are annual figures in GBP; convert only when the documents state
   the currency explicitly.
-- Lists (preferred countries, visa rejections) are empty when not mentioned.
+- Lists (preferred countries, preferred subjects, preferred intakes, visa
+  rejections) are empty when not mentioned.
+- alumni_english_test_type and alumni_english_test_score are a PAIR — report
+  both together, or leave both null; never one without the other. Identify
+  the SPECIFIC test actually named in the document: 'ielts' for IELTS, 'pte'
+  for PTE Academic, 'toefl' for TOEFL (iBT). If a score is stated but no
+  specific test name is identifiable, use 'other'. Never default to 'ielts'
+  just because it is the most common test — read the actual name stated.
+- alumni_preferred_subjects and alumni_preferred_intakes describe what the
+  applicant ORIGINALLY WANTED before being accepted — e.g. an SOP stating
+  "I hoped to study Data Science" or "I was aiming for a September 2025
+  start." This is a PREFERENCE stated in the document, never the subject/
+  intake they were actually accepted into — that outcome is recorded
+  separately, at a later stage, and is never present in these documents
+  anyway.
 - alumni_previous_degree_completion_year is the YEAR only — never infer a
   month or day even if a full date is stated.
 - alumni_moi_accepted and alumni_english_requirement_waived are DIFFERENT
@@ -200,7 +297,7 @@ Rules:
   requirement was waived some other way (e.g. because of the applicant's
   country/institution of prior education), independent of whether an MOI
   letter exists. Only set either to true when a document explicitly says
-  so — never infer either just because IELTS is absent.
+  so — never infer either just because an English test score is absent.
 - There are THREE distinct country-related facts — never conflate them or
   infer one from another: alumni_nationality (country of origin/passport
   nationality), alumni_current_residence_country (the country the

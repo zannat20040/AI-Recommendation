@@ -297,7 +297,16 @@ CREATE TABLE alumni_profiles (
                                                     -- major/level/cgpa/grade_descriptor describe
                                                     -- was completed, if stated — part of the same
                                                     -- bundle as those fields, see above
-    alumni_ielts_score            FLOAT DEFAULT NULL,
+    alumni_english_test_type      VARCHAR(20),  -- 'ielts' | 'pte' | 'toefl' | 'other'; a PAIR
+                                                    -- with alumni_english_test_score below --
+                                                    -- both null or both set, never one alone
+                                                    -- (migration b7d4f19a6c53, 2026-07-27;
+                                                    -- replaces the old IELTS-only
+                                                    -- alumni_ielts_score column -- every
+                                                    -- historical non-null value was backfilled
+                                                    -- as test_type='ielts')
+    alumni_english_test_score     FLOAT,  -- on the scale of the test named above -- never a
+                                                    -- cross-scale conversion/equivalent
     alumni_moi_accepted           BOOLEAN DEFAULT FALSE,  -- a specific Medium-of-Instruction
                                                     -- LETTER was submitted and accepted
     alumni_english_requirement_waived BOOLEAN DEFAULT FALSE,  -- a DIFFERENT, independent fact:
@@ -321,6 +330,15 @@ CREATE TABLE alumni_profiles (
                                                     -- countries — never conflated
     alumni_original_pref_countries TEXT[],
     alumni_visa_rejection_history  TEXT[],
+    alumni_preferred_subjects      TEXT[],  -- subjects/fields the applicant originally wanted
+                                                    -- to pursue -- a PREFERENCE, never the
+                                                    -- enrolled_course outcome above (migration
+                                                    -- b7d4f19a6c53); merged by list-union like
+                                                    -- alumni_original_pref_countries, not an AI
+                                                    -- judgment call
+    alumni_preferred_intakes      TEXT[],  -- intakes (e.g. 'September 2025') the applicant
+                                                    -- originally preferred -- never the intake
+                                                    -- outcome column above (migration b7d4f19a6c53)
     raw_success_story_text         TEXT NOT NULL,   -- AI-written from the CONFIRMED anonymized
                                                     -- profile, never from raw documents
     status                         VARCHAR(20) DEFAULT 'active',  -- active | flagged
@@ -355,9 +373,11 @@ CREATE TABLE student_submissions (
                                                     -- cgpa, not a fallback used only when it's
                                                     -- absent. check_minimum_threshold() requires
                                                     -- cgpa OR grade_descriptor, never both.
-    english_test_type               VARCHAR(20),  -- Phase 1 is always 'ielts' or NULL --
-                                                    -- alumni extraction only ever asks for
-                                                    -- alumni_ielts_score, no PTE/TOEFL distinction
+    english_test_type               VARCHAR(20),  -- 'ielts' | 'pte' | 'toefl' | 'other' | NULL --
+                                                    -- alumni extraction now identifies the real
+                                                    -- test named in a document (migration
+                                                    -- b7d4f19a6c53); pre-2026-07-27 this was
+                                                    -- always 'ielts' or NULL
     english_test_score               FLOAT,
     work_experience_years             FLOAT,
     publications_count                 INT,

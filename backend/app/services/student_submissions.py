@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.services.alumni import MAX_DOCUMENT_BYTES
 from app.services.alumni_extraction import (
+    EnglishTestSchema,
     ExtractedAlumniProfile,
     extract_document_text,
     extract_profile,
@@ -46,7 +47,6 @@ from app.services.pdf_sources import load_pdf_bytes
 from app.services.pii import dedupe_names, detect_names, redact_pii
 from app.services.widget import (
     CgpaScale,
-    EnglishTestSchema,
     StudentProfilePayload,
     WidgetSubmissionResponse,
     WorkExperienceSchema,
@@ -126,8 +126,7 @@ class ExtractedFieldsResponse(BaseModel):
     grade_descriptor: str | None = None  # QUALITATIVE grade for the SAME
     # degree cgpa describes -- independent of it, not a fallback only used
     # when cgpa is absent (see StudentProfilePayload's own docstring)
-    english_test: EnglishTestSchema | None = None  # IELTS-only, same
-    # limitation as the classification mapping below
+    english_test: EnglishTestSchema | None = None
     work_experience_years: float | None = None
     publications_count: int | None = None
     visa_rejection_history: list[str] = Field(default_factory=list)
@@ -148,7 +147,7 @@ _FIELD_SOURCE_MAP = {
     "previous_degree_level": "alumni_previous_degree_level",
     "cgpa": "alumni_cgpa",
     "grade_descriptor": "alumni_grade_descriptor",
-    "english_test": "alumni_ielts_score",
+    "english_test": "alumni_english_test_score",
     "work_experience_years": "alumni_work_experience_years",
     "publications_count": "alumni_publications_count",
     "visa_rejection_history": "alumni_visa_rejection_history",
@@ -494,8 +493,10 @@ async def submit_documents(
     # ── what Pass 2/3 actually found, independent of whether it's enough
     # to classify -- the review screen shows this regardless ──
     english_test = (
-        EnglishTestSchema(test_type="ielts", score=profile.alumni_ielts_score)
-        if profile.alumni_ielts_score is not None
+        EnglishTestSchema(
+            test_type=profile.alumni_english_test_type, score=profile.alumni_english_test_score
+        )
+        if profile.alumni_english_test_type is not None
         else None
     )
     work_experience = (
@@ -575,8 +576,8 @@ async def submit_documents(
                 "previous_degree_level": profile.alumni_previous_degree_level,
                 "cgpa": profile.alumni_cgpa,
                 "grade_descriptor": profile.alumni_grade_descriptor,
-                "english_test_type": "ielts" if profile.alumni_ielts_score is not None else None,
-                "english_test_score": profile.alumni_ielts_score,
+                "english_test_type": profile.alumni_english_test_type,
+                "english_test_score": profile.alumni_english_test_score,
                 "work_experience_years": profile.alumni_work_experience_years,
                 "publications_count": profile.alumni_publications_count,
                 "visa_rejection_history": profile.alumni_visa_rejection_history,

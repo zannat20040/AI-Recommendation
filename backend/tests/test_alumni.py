@@ -42,8 +42,8 @@ from app.services.alumni_extraction import DocumentExtraction
 from app.services.alumni_merge import (
     _AiMergeResult,
     _BundleResult,
+    _EnglishTestResult,
     _SourcedBool,
-    _SourcedFloat,
     _SourcedInt,
     _SourcedString,
 )
@@ -160,7 +160,7 @@ def _new_engine(extra: dict[Any, _FakeResult] | None = None) -> _FakeEngine:
 # there are no successfully-extracted documents to merge).
 _DEFAULT_MERGE_RESULT = _AiMergeResult(
     bundle=_BundleResult(),
-    alumni_ielts_score=_SourcedFloat(),
+    english_test=_EnglishTestResult(),
     alumni_moi_accepted=_SourcedBool(),
     alumni_english_requirement_waived=_SourcedBool(),
     alumni_nationality=_SourcedString(),
@@ -205,7 +205,8 @@ class _FakeLLM:
                 document_type="cv",
                 alumni_previous_major="Computer Science",
                 alumni_cgpa=3.6,
-                alumni_ielts_score=6.5,
+                alumni_english_test_type="ielts",
+                alumni_english_test_score=6.5,
                 alumni_work_experience_years=2,
             )
         if schema is GeneratedStory:
@@ -232,7 +233,8 @@ CONFIRMED = ConfirmedProfile(
     alumni_cgpa=3.6,
     alumni_grade_descriptor="First Class",
     alumni_nationality="Nigerian",
-    alumni_ielts_score=6.5,
+    alumni_english_test_type="ielts",
+    alumni_english_test_score=6.5,
     alumni_work_experience_years=2,
     alumni_visa_rejection_history=["Canada"],
 )
@@ -754,7 +756,7 @@ def test_run_and_persist_merge_saves_the_merged_profile_on_success(
     llm = _FakeLLM(
         merge_result=_AiMergeResult(
             bundle=_BundleResult(alumni_cgpa=3.6, source_upload_ids=["upl-1"]),
-            alumni_ielts_score=_SourcedFloat(),
+            english_test=_EnglishTestResult(),
             alumni_moi_accepted=_SourcedBool(),
             alumni_english_requirement_waived=_SourcedBool(),
             alumni_nationality=_SourcedString(),

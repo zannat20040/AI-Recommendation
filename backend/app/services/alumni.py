@@ -223,8 +223,8 @@ Rules:
 - NEVER invent or include a name, email, phone number, or any identifier —
   refer to the person only as "the student".
 - Mention the concrete facts that make the precedent useful: previous major,
-  CGPA, English proficiency (IELTS, MOI acceptance, or a waived requirement),
-  nationality, work experience, scholarship,
+  CGPA, English proficiency (an IELTS/PTE/TOEFL score, MOI acceptance, or a
+  waived requirement), nationality, work experience, scholarship,
   visa-rejection history, and the accepted university, course and intake.
 - State nationality as a plain factual detail, in the same neutral tone as
   the accepted university or course — e.g. "a Bangladeshi student accepted
@@ -366,22 +366,27 @@ _INSERT_ALUMNI = text("""
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
         alumni_previous_major, alumni_previous_degree_level, alumni_cgpa,
         alumni_grade_descriptor,
-        alumni_previous_degree_completion_year, alumni_ielts_score, alumni_moi_accepted,
+        alumni_previous_degree_completion_year, alumni_english_test_type,
+        alumni_english_test_score, alumni_moi_accepted,
         alumni_english_requirement_waived, alumni_nationality, alumni_current_residence_country,
         alumni_work_experience_years, alumni_publications_count,
         alumni_got_scholarship, alumni_scholarship_amount,
         alumni_original_pref_countries, alumni_visa_rejection_history,
+        alumni_preferred_subjects, alumni_preferred_intakes,
         raw_success_story_text
     ) VALUES (
         :alumni_id, :master_university_id, :enrolled_course, :intake, :degree_level,
         :alumni_previous_major, :alumni_previous_degree_level, :alumni_cgpa,
         :alumni_grade_descriptor,
-        :alumni_previous_degree_completion_year, :alumni_ielts_score, :alumni_moi_accepted,
+        :alumni_previous_degree_completion_year, :alumni_english_test_type,
+        :alumni_english_test_score, :alumni_moi_accepted,
         :alumni_english_requirement_waived, :alumni_nationality, :alumni_current_residence_country,
         :alumni_work_experience_years, :alumni_publications_count,
         :alumni_got_scholarship, :alumni_scholarship_amount,
         CAST(:alumni_original_pref_countries AS TEXT[]),
         CAST(:alumni_visa_rejection_history AS TEXT[]),
+        CAST(:alumni_preferred_subjects AS TEXT[]),
+        CAST(:alumni_preferred_intakes AS TEXT[]),
         :raw_success_story_text
     )
     """)
@@ -397,7 +402,8 @@ _UPDATE_ALUMNI = text("""
         alumni_cgpa = :alumni_cgpa,
         alumni_grade_descriptor = :alumni_grade_descriptor,
         alumni_previous_degree_completion_year = :alumni_previous_degree_completion_year,
-        alumni_ielts_score = :alumni_ielts_score,
+        alumni_english_test_type = :alumni_english_test_type,
+        alumni_english_test_score = :alumni_english_test_score,
         alumni_moi_accepted = :alumni_moi_accepted,
         alumni_english_requirement_waived = :alumni_english_requirement_waived,
         alumni_nationality = :alumni_nationality,
@@ -408,6 +414,8 @@ _UPDATE_ALUMNI = text("""
         alumni_scholarship_amount = :alumni_scholarship_amount,
         alumni_original_pref_countries = CAST(:alumni_original_pref_countries AS TEXT[]),
         alumni_visa_rejection_history = CAST(:alumni_visa_rejection_history AS TEXT[]),
+        alumni_preferred_subjects = CAST(:alumni_preferred_subjects AS TEXT[]),
+        alumni_preferred_intakes = CAST(:alumni_preferred_intakes AS TEXT[]),
         raw_success_story_text = :raw_success_story_text
     WHERE alumni_id = :alumni_id
     """)
@@ -471,7 +479,8 @@ _EMPTY_FIELD_SOURCES: dict[str, FieldSource] = {
         "alumni_cgpa",
         "alumni_grade_descriptor",
         "alumni_previous_degree_completion_year",
-        "alumni_ielts_score",
+        "alumni_english_test_type",
+        "alumni_english_test_score",
         "alumni_moi_accepted",
         "alumni_work_experience_years",
         "alumni_publications_count",
@@ -479,6 +488,8 @@ _EMPTY_FIELD_SOURCES: dict[str, FieldSource] = {
         "alumni_scholarship_amount",
         "alumni_original_pref_countries",
         "alumni_visa_rejection_history",
+        "alumni_preferred_subjects",
+        "alumni_preferred_intakes",
     )
 }
 
@@ -901,6 +912,8 @@ async def save_review(engine: AsyncEngine, batch_id: str, profile: ConfirmedProf
             *([profile.alumni_previous_major] if profile.alumni_previous_major else []),
             *profile.alumni_original_pref_countries,
             *profile.alumni_visa_rejection_history,
+            *profile.alumni_preferred_subjects,
+            *profile.alumni_preferred_intakes,
         ]
     )
     findings = scan_pii(text_fields)

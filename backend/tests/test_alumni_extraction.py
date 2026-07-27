@@ -1,9 +1,14 @@
 """extract_document_text()'s OCR fallback branch — scoped to the proven
-empty-text signature, never a filename-based guess."""
+empty-text signature, never a filename-based guess. Also covers
+ExtractedAlumniProfile's English-test pairing rule (alumni_english_test_type/
+alumni_english_test_score, migration b7d4f19a6c53) and the new preferred-
+subjects/preferred-intakes list fields."""
 
 import pytest
+from pydantic import ValidationError
 
 from app.services.alumni_extraction import (
+    ExtractedAlumniProfile,
     OcrNotConfiguredError,
     UnsupportedDocumentError,
     extract_document_text,
@@ -99,3 +104,65 @@ def test_real_pypdf_and_real_ocr_fallback_wired_together() -> None:
 
     assert result == "real OCR text"
     assert len(fake.calls) == 1
+
+
+# ── ExtractedAlumniProfile's English-test pairing rule ──
+
+
+def test_english_test_type_and_score_default_to_both_null() -> None:
+    profile = ExtractedAlumniProfile()
+    assert profile.alumni_english_test_type is None
+    assert profile.alumni_english_test_score is None
+
+
+@pytest.mark.parametrize(
+    "test_type,score",
+    [("ielts", 7.0), ("ielts", 6.5), ("pte", 65), ("toefl", 100), ("other", 42)],
+)
+def test_valid_english_test_pairs_are_accepted(test_type: str, score: float) -> None:
+    profile = ExtractedAlumniProfile(
+        alumni_english_test_type=test_type, alumni_english_test_score=score
+    )
+    assert profile.alumni_english_test_type == test_type
+    assert profile.alumni_english_test_score == score
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"alumni_english_test_type": "ielts"},  # type without score
+        {"alumni_english_test_score": 7.0},  # score without type
+    ],
+)
+def test_english_test_type_and_score_must_be_reported_together(kwargs: dict) -> None:
+    with pytest.raises(ValidationError, match="must be reported together"):
+        ExtractedAlumniProfile(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "test_type,bad_score",
+    [
+        ("ielts", 9.25),  # not a 0.5 increment
+        ("ielts", 9.5),  # above the 0-9 IELTS band
+        ("pte", 65.5),  # PTE is whole points only
+        ("pte", 5),  # below PTE's 10-90 range
+        ("toefl", 130),  # above TOEFL's 0-120 range
+    ],
+)
+def test_english_test_score_out_of_range_for_its_type_is_rejected(
+    test_type: str, bad_score: float
+) -> None:
+    """Reuses EnglishTestSchema's own range validation rather than
+    duplicating it -- each test's real scale is enforced even though
+    ExtractedAlumniProfile stores the pair as two flat fields, not a nested
+    EnglishTestSchema object."""
+    with pytest.raises(ValidationError):
+        ExtractedAlumniProfile(
+            alumni_english_test_type=test_type, alumni_english_test_score=bad_score
+        )
+
+
+def test_preferred_subjects_and_intakes_default_to_empty_list() -> None:
+    profile = ExtractedAlumniProfile()
+    assert profile.alumni_preferred_subjects == []
+    assert profile.alumni_preferred_intakes == []
