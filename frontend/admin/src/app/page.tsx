@@ -58,82 +58,54 @@ function toTitleCase(value: string): string {
     .join(" ");
 }
 
-// Segmented content-health bar: 4 real proportions, no verdict/label of our
-// own on top of them -- the legend explains what each color means.
-// indigo=scraped (live), cyan=staging (awaiting publish),
-// amber=flagged+superseded (needs review), red=orphaned+purge_failed (issue).
-function contentHealthSegments(u: UniversitySummary) {
-  const { scraped, staging, flagged, superseded, orphaned, purge_failed } = u.chunks;
-  const amber = flagged + superseded;
-  const red = orphaned + purge_failed;
-  return { scraped, staging, amber, red, total: scraped + staging + amber + red };
+// Every real count, at full granularity -- no bar, no collapsing flagged+
+// superseded or orphaned+purge_failed into one bucket. Each row only shows
+// the fields that are actually non-zero. Colors reuse existing tokens only
+// (no new hex values): the 4 established health-pipeline hues for the 6
+// chunk states -- health-amber (bright, "needs attention now") for flagged
+// vs. the older, more muted status-amber for superseded (already retired,
+// less urgent); status-red vs. its lighter status-red-tint the same way for
+// orphaned vs. purge-retry. Sources/pdf aren't pipeline-health signals at
+// all (just scope metadata), so they stay neutral (ink/ink-muted) rather
+// than being forced into the red/amber/cyan/indigo status vocabulary.
+function chunkCountItems(u: UniversitySummary) {
+  return [
+    { count: u.chunks.scraped, label: "Live", colorClass: "text-primary" },
+    { count: u.chunks.staging, label: "Staging (awaiting cutover)", colorClass: "text-brand" },
+    { count: u.chunks.flagged, label: "Flagged (awaiting purge)", colorClass: "text-health-amber" },
+    { count: u.chunks.superseded, label: "Superseded (awaiting purge)", colorClass: "text-status-amber" },
+    { count: u.chunks.orphaned, label: "Orphaned (no vector)", colorClass: "text-status-red" },
+    { count: u.chunks.purge_failed, label: "Purge retry pending", colorClass: "text-status-red-tint" },
+    { count: u.active_urls, label: "sources", colorClass: "text-ink" },
+    { count: u.active_pdfs, label: "pdf", colorClass: "text-ink-muted" },
+  ].filter((item) => item.count > 0);
 }
 
-function ContentHealthBar(segments: ReturnType<typeof contentHealthSegments>) {
-  const { scraped, staging, amber, red, total } = segments;
-  if (total === 0) {
+function ContentSummary({ university: u }: { university: UniversitySummary }) {
+  const items = chunkCountItems(u);
+  if (items.length === 0) {
     return (
-      <div className="flex items-center gap-2">
-        <div className="h-1.5 w-24 rounded-full bg-line" />
-        <span className="text-xs text-ink-muted">No content yet</span>
-      </div>
+      <span className="flex items-center gap-1.5 text-xs font-semibold text-status-red">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-red" />
+        No content yet
+      </span>
     );
   }
-  const pct = (n: number) => `${(n / total) * 100}%`;
-  const label = `${scraped} synced, ${staging} ready, ${amber} needs review, ${red} issue`;
   return (
-    <div
-      role="img"
-      aria-label={label}
-      title={label}
-      className="flex h-1.5 w-24 overflow-hidden rounded-full bg-line"
-    >
-      {scraped > 0 && <div className="bg-primary" style={{ width: pct(scraped) }} />}
-      {staging > 0 && <div className="bg-brand" style={{ width: pct(staging) }} />}
-      {amber > 0 && <div className="bg-health-amber" style={{ width: pct(amber) }} />}
-      {red > 0 && <div className="bg-status-red" style={{ width: pct(red) }} />}
-    </div>
-  );
-}
-
-// Real counts, visible on the page at all times -- not hover/tooltip-only,
-// so it works for touch and keyboard users too. Labels match the Legend
-// (Synced/Ready/Needs review/Issue) rather than raw backend words
-// (live/staging/flagged) since "Needs review"/"Issue" are each already a
-// COMBINED bucket (flagged+superseded, orphaned+purge_failed) -- labeling
-// just one sub-field would misstate what the number actually counts.
-function ContentHealthCounts({ scraped, staging, amber, red }: Omit<ReturnType<typeof contentHealthSegments>, "total">) {
-  const parts = [
-    { count: scraped, label: "Synced", colorClass: "text-primary" },
-    { count: staging, label: "Ready", colorClass: "text-brand" },
-    { count: amber, label: "Needs review", colorClass: "text-health-amber" },
-    { count: red, label: "Issue", colorClass: "text-status-red" },
-  ].filter((p) => p.count > 0);
-  if (parts.length === 0) return null;
-  return (
-    <p className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px]">
-      {parts.map((p, i) => (
-        <span key={p.label} className="flex items-center gap-1.5">
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
+      {items.map((item, i) => (
+        <span key={item.label} className="flex items-center gap-2">
           {i > 0 && (
-            <span className="text-ink-muted" aria-hidden="true">
+            <span className="text-ink-muted/40" aria-hidden="true">
               ·
             </span>
           )}
-          <span className={p.colorClass}>
-            {p.count} {p.label}
+          <span className={item.colorClass}>
+            {item.count} {item.label}
           </span>
         </span>
       ))}
     </p>
-  );
-}
-
-function LegendDot({ colorClass, label }: { colorClass: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-ink-muted">
-      <span className={`h-2 w-2 shrink-0 rounded-full ${colorClass}`} />
-      {label}
-    </span>
   );
 }
 
@@ -359,15 +331,6 @@ export default function UniversitiesPage() {
             </option>
           ))}
         </select>
-        <div className="ml-auto flex flex-wrap items-center gap-4 rounded-2xl bg-surface px-4.5 py-2.5">
-          <span className="text-[10.5px] font-bold uppercase tracking-wide text-ink-muted">
-            Legend
-          </span>
-          <LegendDot colorClass="bg-primary" label="Synced" />
-          <LegendDot colorClass="bg-brand" label="Ready" />
-          <LegendDot colorClass="bg-health-amber" label="Needs review" />
-          <LegendDot colorClass="bg-status-red" label="Issue" />
-        </div>
       </div>
 
       {universities === null ? (
@@ -498,7 +461,6 @@ function UniversityRow({
   onCleanUp: () => void;
   onDelete: () => void;
 }) {
-  const segments = contentHealthSegments(u);
   return (
     <li className="flex flex-wrap items-center gap-5 rounded-2xl bg-surface px-6 py-5">
       <span
@@ -524,9 +486,8 @@ function UniversityRow({
         </div>
       </div>
 
-      <div className="min-w-37 flex flex-col gap-1.5">
-        <ContentHealthBar {...segments} />
-        <ContentHealthCounts {...segments} />
+      <div className="min-w-60 flex-1 flex flex-col gap-1.5">
+        <ContentSummary university={u} />
         {u.delta_check_failed && (
           <span className="text-xs font-medium text-status-red">
             Couldn&apos;t check for updates last time
