@@ -1,0 +1,477 @@
+"""Sprint 7 matching engine (docs/roadmap.md) -- Stage 2 of the widget's
+matching pipeline. Stage 1 (widget.py's classify_profile) only classifies;
+this module does the actual search: a combined hard filter, alumni-
+precedent search (up to 3 matches), university-wide fallback (up to 5
+matches), and honest zero-match handling. See matching_reasoning.py for the
+final AI reasoning call this hands its results to.
+
+This is the first .query()/vector-search code anywhere in this system
+(confirmed before writing this: every other Pinecone call in this codebase
+is upsert/fetch/update/delete only) and the first multi-predicate WHERE
+filter against alumni_profiles (every existing statement there is a
+single-row lookup by alumni_id). Both Pinecone indexes are real-confirmed
+cosine/1024-dim (matches multilingual-e5-large) -- score >= threshold is
+the correct comparison direction for both.
+
+Deliberately backend-only per the roadmap -- no widget-visible UI yet, this
+ships as an API endpoint (app/api/routes/matching.py) a frontend can call
+once built.
+"""
+
+import asyncio
+from typing import Literal
+
+from pinecone import Pinecone
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services.llm import get_structured_llm
+from app.services.matching_reasoning import (
+    CandidateInput,
+    MatchReasoningError,
+    RankedCandidate,
+    get_alumni_story,
+    get_chunks_by_ids,
+    rank_candidates,
+)
+from app.services.widget import StudentProfilePayload
+
+# Pinecone returns the N highest-scoring vectors in a filtered set, so
+# top_k=N alone already guarantees "every candidate that would clear the
+# threshold, capped at N" -- nothing scoring higher than the Nth result
+# could be excluded. See search()'s docstring for the one exception
+# (university index is chunk-grained, not alumni-grained -- see below).
+ALUMNI_TOP_K = 3
+# The university index has many vectors per university (chunk-grained, not
+# one-per-university like the alumni index) -- a plain top_k=5 raw query
+# could return 5 chunks from the SAME university, not 5 distinct
+# universities. Query wider, deduplicate by university keeping each one's
+# best-scoring chunk, THEN cap at this many distinct universities.
+UNIVERSITY_RAW_QUERY_TOP_K = 30
+UNIVERSITY_MAX_CANDIDATES = 5
+# Context-gathering for one specific (already-qualifying) university's
+# content -- not itself a scored match, just grounding for the reasoning
+# call, so a modest fixed size rather than a tunable threshold.
+PER_CANDIDATE_CHUNK_TOP_K = 5
+
+NO_MATCH_MESSAGE = (
+    "No strong match was found among current alumni or university records for this profile."
+)
+
+
+class MatchResult(BaseModel):
+    path: Literal["alumni_precedent", "university_fallback", "no_match"]
+    ranked_candidates: list[RankedCandidate] = Field(default_factory=list)
+    reasoning_error: str | None = None
+    message: str | None = None
+
+
+# ── combined hard filter -- country/budget/CGPA/IELTS predicates are
+# shared between the alumni-candidate query (joined through the alumni's
+# admitting university) and the university-fallback query (queried
+# directly); nationality/residence and the defensive value-range exclusion
+# are alumni-row-specific, with no university-side equivalent. Built
+# dynamically (mirrors universities.py's update_requirements() -- the only
+# existing precedent for "iterate optional fields, build a predicate list"
+# in this codebase) rather than one static query with a sentinel flag per
+# optional dimension. Every actual VALUE still goes through a bound param;
+# only which predicates to include is dynamic, so this is not string-
+# interpolation-of-user-input. ──
+
+
+def _university_requirement_predicates(
+    student: StudentProfilePayload, alias: str
+) -> tuple[list[str], dict[str, object]]:
+    """Country/budget/CGPA/IELTS -- comparable against ANY university_metadata-
+    aliased table, so this is reused for both the alumni-joined query and
+    the direct fallback query. NULL semantics throughout match the existing
+    codebase-wide convention (docs/schema.sql's own comment on these
+    fields): NULL/unconfirmed means "don't filter on this dimension," never
+    a real threshold of zero."""
+    predicates: list[str] = []
+    params: dict[str, object] = {}
+
+    if student.preferred_countries:
+        predicates.append(
+            f"LOWER(TRIM({alias}.country)) = ANY(CAST(:preferred_countries AS TEXT[]))"
+        )
+        params["preferred_countries"] = [c.lower().strip() for c in student.preferred_countries]
+
+    if student.visa_rejection_history:
+        predicates.append(
+            f"({alias}.country IS NULL OR "
+            f"LOWER(TRIM({alias}.country)) != ALL(CAST(:rejected_countries AS TEXT[])))"
+        )
+        params["rejected_countries"] = [c.lower().strip() for c in student.visa_rejection_history]
+
+    if student.budget_annual_gbp is not None:
+        predicates.append(
+            f"({alias}.average_tuition_fee_annual_gbp IS NULL "
+            f"OR {alias}.average_tuition_fee_annual_gbp <= :budget)"
+        )
+        params["budget"] = student.budget_annual_gbp
+
+    # CGPA: min_cgpa_required has no recorded scale (universities.py's own
+    # _check_requirement_ranges comment: real values span 4.0/5.0/10.0/100-
+    # point scales with nothing marking which). A value <=10 is ambiguous --
+    # guessing which scale it's on risks silently wrong-filtering either
+    # direction, so that case is treated as "unconfirmed, don't filter,"
+    # the same NULL-semantics convention as everywhere else here, just
+    # triggered by ambiguity instead of a literal NULL. Only a value >10
+    # (unambiguously a percentage/100-point scale) is ever compared.
+    if student.cgpa is not None:
+        predicates.append(
+            f"({alias}.min_cgpa_required IS NULL OR {alias}.min_cgpa_required <= 10 "
+            "OR :student_cgpa_pct >= " + f"{alias}.min_cgpa_required)"
+        )
+        params["student_cgpa_pct"] = (student.cgpa / student.cgpa_scale) * 100
+
+    # IELTS: only comparable when the student's own test IS ielts -- no
+    # cross-test conversion table exists in this codebase (that's exactly
+    # why min_ielts_equivalent_required is its own separate field, not a
+    # PTE/TOEFL -> IELTS converter).
+    if student.english_test is not None and student.english_test.test_type == "ielts":
+        predicates.append(
+            f"({alias}.min_ielts_required IS NULL "
+            f"OR :student_ielts_score >= {alias}.min_ielts_required)"
+        )
+        params["student_ielts_score"] = student.english_test.score
+
+    return predicates, params
+
+
+def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], dict[str, object]]:
+    """Alumni-row-specific predicates: the defensive CGPA/English-score
+    range exclusion (nothing gates these at write time today, unlike
+    university requirement fields or the student's own profile -- Stage 1's
+    check_minimum_threshold() already gates the student side before this
+    module ever runs) and the nationality/residence confirmed-mismatch
+    exclusion (both sides must be non-null AND differ to exclude -- either
+    side NULL means "unknown, don't filter," matching the same convention
+    as every other dimension here; most existing alumni rows predate this
+    field, 2026-07-28, so a strict "require non-null match" would have
+    excluded most of the pool by data-sparsity accident, not a real signal)."""
+    predicates = [
+        # required to scope this alumni's grounding-chunk search
+        "ap.master_university_id IS NOT NULL",
+        "(ap.alumni_cgpa IS NULL OR ap.alumni_cgpa BETWEEN 0 AND 100)",
+        "(ap.alumni_english_test_score IS NULL OR ("
+        "(ap.alumni_english_test_type = 'ielts' AND "
+        "ap.alumni_english_test_score BETWEEN 0 AND 9) OR "
+        "(ap.alumni_english_test_type = 'pte' AND "
+        "ap.alumni_english_test_score BETWEEN 10 AND 90) OR "
+        "(ap.alumni_english_test_type = 'toefl' AND "
+        "ap.alumni_english_test_score BETWEEN 0 AND 120) OR "
+        "ap.alumni_english_test_type = 'other'))",
+    ]
+    params: dict[str, object] = {}
+
+    if student.nationality:
+        predicates.append(
+            "(ap.alumni_nationality IS NULL "
+            "OR LOWER(TRIM(ap.alumni_nationality)) = :student_nationality)"
+        )
+        params["student_nationality"] = student.nationality.lower().strip()
+
+    if student.current_residence_country:
+        predicates.append(
+            "(ap.alumni_current_residence_country IS NULL "
+            "OR LOWER(TRIM(ap.alumni_current_residence_country)) = :student_residence)"
+        )
+        params["student_residence"] = student.current_residence_country.lower().strip()
+
+    return predicates, params
+
+
+async def _hard_filter_alumni_candidates(
+    engine: AsyncEngine, student: StudentProfilePayload
+) -> dict[str, str]:
+    """Returns {alumni_id: master_university_id} for every candidate passing
+    the combined filter and currently pinecone_status='synced' (an
+    'orphaned' row has no live vector to similarity-match against yet --
+    confirmed nothing existing checks this at read time). master_university_id
+    is returned alongside the id (not just alumni_id) because the alumni
+    Pinecone index's metadata holds ONLY alumni_id (CLAUDE.md) -- the
+    admitting university has to come from here, there's nowhere else to get
+    it once Pinecone returns a match."""
+    uni_predicates, uni_params = _university_requirement_predicates(student, alias="um")
+    alumni_predicates, alumni_params = _alumni_row_predicates(student)
+    predicates = ["ap.pinecone_status = 'synced'", *alumni_predicates, *uni_predicates]
+    params = {**alumni_params, **uni_params}
+    sql = text(f"""
+        SELECT ap.alumni_id, ap.master_university_id
+        FROM alumni_profiles ap
+        JOIN university_metadata um ON um.master_university_id = ap.master_university_id
+        WHERE {" AND ".join(predicates)}
+        """)
+    async with engine.connect() as conn:
+        rows = (await conn.execute(sql, params)).all()
+    return {row.alumni_id: row.master_university_id for row in rows}
+
+
+async def _hard_filter_universities(
+    engine: AsyncEngine, student: StudentProfilePayload
+) -> list[str]:
+    """Fallback-path filter: university_metadata directly, no alumni join --
+    same shared requirement predicates, minus the alumni-specific
+    dimensions (defensive value exclusion, nationality/residence), which
+    have no university-side equivalent."""
+    predicates, params = _university_requirement_predicates(student, alias="um")
+    where = " AND ".join(predicates) if predicates else "TRUE"
+    sql = text(f"SELECT um.master_university_id FROM university_metadata um WHERE {where}")
+    async with engine.connect() as conn:
+        rows = (await conn.execute(sql, params)).all()
+    return [row.master_university_id for row in rows]
+
+
+# ── query text + embedding -- the student side of the vector search.
+# "input_type": "query" (the e5 model's search-query mode) is used
+# deliberately, distinct from the "passage" mode both existing embed call
+# sites (alumni.py, scraping.py) use for indexing documents -- this is the
+# first place in this codebase that ever needed the query-mode counterpart.
+# ──
+
+
+def _query_text(student: StudentProfilePayload) -> str:
+    parts = [
+        f"A student with a {student.previous_degree_level} in {student.previous_major} "
+        f"seeking a {student.desired_degree_level}"
+        + (f" in {student.desired_course}" if student.desired_course else "")
+        + "."
+    ]
+    if student.preferred_countries:
+        parts.append(f"Interested in studying in {', '.join(student.preferred_countries)}.")
+    if student.english_test is not None:
+        parts.append(
+            f"Has a {student.english_test.test_type.upper()} score of {student.english_test.score}."
+        )
+    if student.nationality:
+        parts.append(f"Nationality: {student.nationality}.")
+    if student.current_residence_country:
+        parts.append(f"Currently resides in {student.current_residence_country}.")
+    return " ".join(parts)
+
+
+def _embed_query_sync(settings: Settings, text_: str) -> list[float]:
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    embeddings = pinecone.inference.embed(
+        model=settings.pinecone_embed_model,
+        inputs=[text_],
+        parameters={"input_type": "query", "truncate": "END"},
+    )
+    return embeddings[0].values
+
+
+# ── Pinecone queries -- fresh client per call, dispatched via
+# asyncio.to_thread, matching every existing Pinecone call site's
+# convention exactly (none of them reuse app.state.clients.pinecone or
+# cache an Index handle). ──
+
+
+def _query_alumni_candidates_sync(
+    settings: Settings, query_embedding: list[float], candidate_ids: list[str]
+):
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    index = pinecone.Index(settings.pinecone_alumni_index)
+    result = index.query(
+        vector=query_embedding,
+        filter={"alumni_id": {"$in": candidate_ids}},
+        top_k=ALUMNI_TOP_K,
+        include_metadata=True,
+    )
+    return result.matches
+
+
+def _query_universities_raw_sync(
+    settings: Settings, query_embedding: list[float], university_ids: list[str]
+):
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    index = pinecone.Index(settings.pinecone_university_index)
+    result = index.query(
+        vector=query_embedding,
+        filter={"master_university_id": {"$in": university_ids}},
+        top_k=UNIVERSITY_RAW_QUERY_TOP_K,
+        include_metadata=True,
+    )
+    return result.matches
+
+
+def _query_one_universitys_chunks_sync(
+    settings: Settings, query_embedding: list[float], master_university_id: str
+):
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    index = pinecone.Index(settings.pinecone_university_index)
+    result = index.query(
+        vector=query_embedding,
+        filter={"master_university_id": {"$eq": master_university_id}},
+        top_k=PER_CANDIDATE_CHUNK_TOP_K,
+        include_metadata=True,
+    )
+    return result.matches
+
+
+async def _fetch_grounding_chunks(
+    engine: AsyncEngine, settings: Settings, query_embedding: list[float], master_university_id: str
+) -> list[str]:
+    """Real course/intake/subject detail only ever exists in raw scraped
+    text, never structured metadata (available_courses/available_degrees is
+    a known, separate Phase 2 gap, out of scope here) -- this is how that
+    detail reaches the reasoning call, grounded in real content per the
+    locked grounding rule. Chunk ids come from each match's OWN `.id` field,
+    never from match.metadata -- real-verified via a live index.fetch():
+    the university index's metadata is exactly {data_type,
+    master_university_id, source_type, source_url, status}, chunk_id is
+    never a metadata key."""
+    matches = await asyncio.to_thread(
+        _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
+    )
+    chunk_ids = [int(match.id) for match in matches]
+    chunks = await get_chunks_by_ids(engine, chunk_ids)
+    return [c.raw_chunked_data for c in chunks]
+
+
+# ── orchestration ──
+
+
+async def search(
+    engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
+) -> MatchResult:
+    """Entry point -- POST /matching/search calls this directly. Does NOT
+    re-derive Stage 1's category matrix (widget.py's classify_profile) --
+    the category rules already inform which student fields exist/matter,
+    but this module consumes the raw StudentProfilePayload the same way
+    Stage 1 does, not a re-run of Stage 1's own verdict."""
+    query_text = _query_text(student)
+    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
+
+    candidate_map = await _hard_filter_alumni_candidates(engine, student)
+    alumni_matches = []
+    if candidate_map:
+        alumni_matches = await asyncio.to_thread(
+            _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
+        )
+    qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
+
+    if qualifying_alumni:
+        candidates = await _build_alumni_candidates(
+            engine, settings, query_embedding, qualifying_alumni, candidate_map
+        )
+        return await _finalize(settings, student, "alumni_precedent", candidates)
+
+    qualifying_university_ids = await _hard_filter_universities(engine, student)
+    top_universities: list[tuple[str, float]] = []
+    if qualifying_university_ids:
+        raw_matches = await asyncio.to_thread(
+            _query_universities_raw_sync, settings, query_embedding, qualifying_university_ids
+        )
+        best_by_university: dict[str, float] = {}
+        for match in raw_matches:
+            uid = match.metadata.get("master_university_id") if match.metadata else None
+            if uid is None:
+                continue
+            if uid not in best_by_university or match.score > best_by_university[uid]:
+                best_by_university[uid] = match.score
+        ranked = sorted(best_by_university.items(), key=lambda kv: kv[1], reverse=True)
+        top_universities = [
+            (uid, score) for uid, score in ranked if score >= settings.university_match_threshold
+        ][:UNIVERSITY_MAX_CANDIDATES]
+
+    if not top_universities:
+        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+
+    candidates = await _build_fallback_candidates(
+        engine, settings, query_embedding, top_universities
+    )
+    return await _finalize(settings, student, "university_fallback", candidates)
+
+
+async def _build_alumni_candidates(
+    engine: AsyncEngine,
+    settings: Settings,
+    query_embedding: list[float],
+    qualifying_alumni: list,
+    candidate_map: dict[str, str],
+) -> list[CandidateInput]:
+    candidates: list[CandidateInput] = []
+    for match in qualifying_alumni:
+        alumni_id = match.id
+        master_university_id = candidate_map[alumni_id]
+        story = await get_alumni_story(engine, alumni_id)
+        if story is None:
+            # this alumni_id no longer exists (e.g. deleted between the hard
+            # filter and this fetch) -- drop just this one candidate, never
+            # fail the whole request over it (same per-record isolation as
+            # the defensive CGPA/English-score exclusion above).
+            continue
+        chunks = await _fetch_grounding_chunks(
+            engine, settings, query_embedding, master_university_id
+        )
+        candidates.append(
+            CandidateInput(
+                index=len(candidates),
+                alumni_id=alumni_id,
+                master_university_id=master_university_id,
+                story=story,
+                chunks=chunks,
+            )
+        )
+    return candidates
+
+
+async def _build_fallback_candidates(
+    engine: AsyncEngine,
+    settings: Settings,
+    query_embedding: list[float],
+    top_universities: list[tuple[str, float]],
+) -> list[CandidateInput]:
+    candidates: list[CandidateInput] = []
+    for master_university_id, _score in top_universities:
+        chunks = await _fetch_grounding_chunks(
+            engine, settings, query_embedding, master_university_id
+        )
+        candidates.append(
+            CandidateInput(
+                index=len(candidates),
+                alumni_id=None,
+                master_university_id=master_university_id,
+                story=None,
+                chunks=chunks,
+            )
+        )
+    return candidates
+
+
+async def _finalize(
+    settings: Settings,
+    student: StudentProfilePayload,
+    path: Literal["alumni_precedent", "university_fallback"],
+    candidates: list[CandidateInput],
+) -> MatchResult:
+    if not candidates:
+        # every qualifying alumni candidate's story fetch failed (or, for
+        # the fallback path, this literally can't happen since it has no
+        # per-candidate fetch that can fail before this point) -- the
+        # honest zero-match case, not a partial/degraded result.
+        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+    llm = get_structured_llm(settings)
+    try:
+        ranked = await rank_candidates(llm, student, candidates)
+    except MatchReasoningError as exc:
+        # never lose the already-fetched candidate data over an LLM
+        # failure -- same "never lose already-successful work" instinct as
+        # generate_success_story/_run_and_persist_merge elsewhere in this
+        # codebase. Returned unranked (original retrieval order), with the
+        # failure surfaced explicitly rather than hidden.
+        unranked = [
+            RankedCandidate(
+                alumni_id=c.alumni_id,
+                master_university_id=c.master_university_id,
+                rank=i + 1,
+                justification="",
+            )
+            for i, c in enumerate(candidates)
+        ]
+        return MatchResult(path=path, ranked_candidates=unranked, reasoning_error=str(exc))
+    return MatchResult(path=path, ranked_candidates=ranked)

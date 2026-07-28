@@ -21,6 +21,36 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
+    # Sprint 7 matching engine (docs/roadmap.md). Both indexes confirmed
+    # metric=cosine, dimension=1024 (real-checked against the live Pinecone
+    # project) -- score >= threshold is the correct comparison direction for
+    # both, but the two numbers below come from very different evidence and
+    # are NOT interchangeable:
+    #
+    # alumni_match_threshold: real-tested against the 3 real stored alumni
+    # stories that exist at the time this was set -- two realistic queries
+    # correctly retrieved their matching alumnus as the #1 result (scores
+    # 0.839, 0.864), clearly above two irrelevant test queries (0.786,
+    # 0.736). One irrelevant query (0.786) scored close enough to this
+    # cutoff that it's worth re-validating once real alumni volume grows
+    # (10-20+ stored profiles) -- this was NOT validated against a large,
+    # representative sample, just the only 3 real stories available.
+    alumni_match_threshold: float = 0.78
+    # university_match_threshold: raw scraped chunk text does NOT cleanly
+    # separate relevant from irrelevant queries the way clean alumni-story
+    # narrative text does on the same embedding model -- real-tested against
+    # a real multi-university corpus (302 chunks across several real
+    # universities), an irrelevant test query scored 0.833, HIGHER than a
+    # relevant query's 0.823. No fixed threshold cleanly separates signal
+    # from noise for this content type. 0.85 is a deliberate precision-
+    # biased choice (favor an honest "no match" over a false positive,
+    # matching this project's existing "never fake a result" instinct), not
+    # a confidently-calibrated cutoff -- expect this to need retuning as
+    # more real universities are scraped and it can be validated on a
+    # larger, more representative sample. Deliberately a SEPARATE field from
+    # alumni_match_threshold, not shared -- the two content types warrant
+    # independent tuning.
+    university_match_threshold: float = 0.85
     ocr_enabled: bool = True  # local Tesseract fallback for scanned/image-only PDFs
     tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
     pdf_storage_dir: str = "storage/pdfs"

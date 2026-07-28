@@ -4,7 +4,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import alumni, health, pdfs, student_submissions, tasks, universities, widget
+from app.api.routes import (
+    alumni,
+    health,
+    matching,
+    pdfs,
+    student_submissions,
+    tasks,
+    universities,
+    widget,
+)
 from app.core.clients import lifespan_clients
 from app.core.config import get_settings
 
@@ -31,6 +40,7 @@ app.include_router(universities.router)
 app.include_router(pdfs.router)
 app.include_router(alumni.router)
 app.include_router(widget.router)
+app.include_router(matching.router)
 app.include_router(student_submissions.crm_router)
 app.include_router(student_submissions.submissions_router)
 app.include_router(student_submissions.admin_submissions_router)
