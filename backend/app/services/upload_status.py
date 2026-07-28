@@ -27,10 +27,18 @@ import json
 
 from redis.asyncio import Redis
 
-# Generous vs. worst-case OCR + multi-LLM-call pipeline duration for a
-# multi-file batch, so a genuinely slow-but-alive run is never mistaken for
-# stale. Also the safety net for a crashed/killed backend (this project's
-# dev workflow kills and restarts uvicorn after backend changes): the key
+# Not derived from a formal worst-case model -- a round, generous guess,
+# checked after the fact against one real data point: the stored Shabnoor
+# batch's 13-document original bulk_upload (dev DB, bat-a4602ee7d5c8) has
+# document created_at timestamps spanning 2026-07-18T14:58:09.72 to
+# 14:58:26.39 -- ~16.7s of real per-file OCR/redaction/LLM time for 13
+# files, i.e. roughly 60x headroom under this TTL even before adding the
+# one batch-wide merge call. Scanned-PDF OCR or heavier rate-limiting could
+# push a real run well past this single sample, so this is a sanity check
+# on the guess, not proof it covers every case.
+#
+# Also the safety net for a crashed/killed backend (this project's dev
+# workflow kills and restarts uvicorn after backend changes): the key
 # self-expires instead of a "processing" flag lying forever with no
 # finally-block ever running to clear it.
 UPLOAD_STATUS_TTL_SECONDS = 20 * 60
