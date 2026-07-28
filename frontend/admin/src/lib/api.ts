@@ -315,6 +315,20 @@ export const DiscardedBatchSchema = z.object({
 });
 export type DiscardedBatch = z.infer<typeof DiscardedBatchSchema>;
 
+// GET /alumni/upload-status/{attempt_id} -- the bulk-upload/add-documents
+// requests are fully synchronous (no Celery task), so this is NOT a
+// task-polling result like ScrapeReport/CutoverReport. It only answers
+// "what happened to the request I started before the connection dropped,"
+// backed by a short-lived Redis key (app/services/upload_status.py) that
+// bulk_upload/add_documents set at the start and clear at the end of their
+// own (unchanged) synchronous work.
+export const UploadStatusResponseSchema = z.object({
+  status: z.enum(["processing", "done", "failed", "unknown"]),
+  batch_id: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type UploadStatusResponse = z.infer<typeof UploadStatusResponseSchema>;
+
 export const DeleteAlumniProfileReportSchema = z.object({
   alumni_id: z.string(),
   batches_unlinked: z.number(),
@@ -525,14 +539,24 @@ export const api = {
     ),
 
   // ── alumni pipeline ──
-  alumniBulkUpload: (files: File[]): Promise<BulkUploadResult> => {
+  // attemptId is a caller-generated correlation token (crypto.randomUUID()),
+  // never an idempotency key -- a retry with the same or a different
+  // attemptId still fully re-runs and can still create a duplicate batch.
+  // It only lets checkUploadStatus look up THIS specific attempt if the
+  // connection drops before this synchronous call's response arrives --
+  // see app/services/upload_status.py. Omit it to skip tracking entirely.
+  alumniBulkUpload: (files: File[], attemptId?: string): Promise<BulkUploadResult> => {
     const form = new FormData();
     for (const file of files) form.append("files", file);
+    if (attemptId) form.append("attempt_id", attemptId);
     return request(BulkUploadResultSchema, "/alumni/bulk-upload", {
       method: "POST",
       body: form, // browser sets the multipart boundary
     });
   },
+  // add_documents already knows batch_id before its slow work starts, so it
+  // tracks status under attemptId = batchId itself -- no separate token
+  // needed here, just poll checkUploadStatus(batchId) if this is interrupted.
   alumniAddDocuments: (batchId: string, files: File[]): Promise<StagedBatch> => {
     const form = new FormData();
     for (const file of files) form.append("files", file);
@@ -541,6 +565,8 @@ export const api = {
       body: form,
     });
   },
+  checkUploadStatus: (attemptId: string) =>
+    request(UploadStatusResponseSchema, `/alumni/upload-status/${attemptId}`),
   alumniPending: () => request(z.array(StagedBatchSchema), "/alumni/pending"),
   alumniStored: (limit?: number) =>
     request(

@@ -2026,3 +2026,194 @@ def test_discard_batch_route_already_stored_returns_409(monkeypatch: pytest.Monk
 
     assert response.status_code == 409
     assert "alm-existing" in response.json()["detail"]
+
+
+# ── upload-in-progress tracking (app/services/upload_status.py) --
+# visibility only, never changes bulk_upload/add_documents' own status codes
+# or exceptions -- see each test's "unchanged" assertion.
+
+
+def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+        return BulkUploadResult(batch_id="bat-abc123", documents=[])
+
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        calls.append(("processing", (attempt_id,)))
+
+    async def fake_set_done(redis: object, attempt_id: str, batch_id: str) -> None:
+        calls.append(("done", (attempt_id, batch_id)))
+
+    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/alumni/bulk-upload",
+            data={"attempt_id": "try-1"},
+            files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],
+        )
+
+    assert response.status_code == 201
+    assert calls == [("processing", ("try-1",)), ("done", ("try-1", "bat-abc123"))]
+
+
+def test_bulk_upload_route_without_attempt_id_skips_tracking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+        return BulkUploadResult(batch_id="bat-abc123", documents=[])
+
+    async def fail_if_called(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must not touch upload_status when attempt_id is omitted")
+
+    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.upload_status.set_processing", fail_if_called)
+    monkeypatch.setattr("app.services.upload_status.set_done", fail_if_called)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/alumni/bulk-upload",
+            files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],
+        )
+
+    assert response.status_code == 201
+
+
+def test_bulk_upload_route_records_failure_and_still_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+        raise RuntimeError("db connection lost")
+
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        calls.append(("processing", (attempt_id,)))
+
+    async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:
+        calls.append(("failed", (attempt_id, error)))
+
+    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/alumni/bulk-upload",
+            data={"attempt_id": "try-1"},
+            files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],
+        )
+
+    # unchanged behavior: an unexpected exception still surfaces as a 500
+    assert response.status_code == 500
+    assert calls == [("processing", ("try-1",)), ("failed", ("try-1", "db connection lost"))]
+
+
+def test_add_documents_route_tracks_status_by_batch_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+        return _fake_staged_batch(batch_id=batch_id)
+
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        calls.append(("processing", (attempt_id,)))
+
+    async def fake_set_done(redis: object, attempt_id: str, batch_id: str) -> None:
+        calls.append(("done", (attempt_id, batch_id)))
+
+    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/alumni/bat-abc123/documents",
+            files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
+        )
+
+    assert response.status_code == 201
+    assert calls == [("processing", ("bat-abc123",)), ("done", ("bat-abc123", "bat-abc123"))]
+
+
+def test_add_documents_route_not_found_still_returns_404_and_records_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+        raise BatchNotFoundError(batch_id)
+
+    async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:
+        calls.append(("failed", (attempt_id, error)))
+
+    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/alumni/bat-missing/documents",
+            files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
+        )
+
+    assert response.status_code == 404  # unchanged from before this feature
+    assert calls == [("failed", ("bat-missing", str(BatchNotFoundError("bat-missing"))))]
+
+
+# ── GET /alumni/upload-status/{attempt_id} ──
+
+
+def test_upload_status_route_returns_processing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_status(redis: object, attempt_id: str) -> dict:
+        return {"status": "processing"}
+
+    monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
+
+    with TestClient(app) as client:
+        response = client.get("/alumni/upload-status/try-1")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "processing", "batch_id": None, "error": None}
+
+
+def test_upload_status_route_returns_done_with_batch_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_status(redis: object, attempt_id: str) -> dict:
+        return {"status": "done", "batch_id": "bat-abc123"}
+
+    monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
+
+    with TestClient(app) as client:
+        response = client.get("/alumni/upload-status/try-1")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "done", "batch_id": "bat-abc123", "error": None}
+
+
+def test_upload_status_route_returns_failed_with_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_status(redis: object, attempt_id: str) -> dict:
+        return {"status": "failed", "error": "rate limited"}
+
+    monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
+
+    with TestClient(app) as client:
+        response = client.get("/alumni/upload-status/try-1")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "failed", "batch_id": None, "error": "rate limited"}
+
+
+def test_upload_status_route_returns_unknown_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_status(redis: object, attempt_id: str) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
+
+    with TestClient(app) as client:
+        # also proves /upload-status is registered before /{batch_id} -- a
+        # swallowed route would 404 via get_batch's BatchNotFoundError instead
+        response = client.get("/alumni/upload-status/try-nonexistent")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "unknown", "batch_id": None, "error": None}

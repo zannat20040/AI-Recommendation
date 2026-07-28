@@ -1,7 +1,11 @@
-from fastapi import APIRouter, HTTPException, Request, UploadFile, status
+from typing import Literal
+
+from fastapi import APIRouter, Form, HTTPException, Request, UploadFile, status
+from pydantic import BaseModel
 
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
+from app.services import upload_status as upload_status_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
     AlumniProfileNotFoundError,
@@ -27,20 +31,48 @@ from app.services.universities import UniversityNotFoundError
 router = APIRouter(prefix="/alumni", tags=["alumni"])
 
 
+class UploadStatusResponse(BaseModel):
+    status: Literal["processing", "done", "failed", "unknown"]
+    batch_id: str | None = None
+    error: str | None = None
+
+
 @router.post("/bulk-upload", response_model=BulkUploadResult, status_code=status.HTTP_201_CREATED)
-async def bulk_upload(request: Request, files: list[UploadFile]) -> BulkUploadResult:
+async def bulk_upload(
+    request: Request,
+    files: list[UploadFile],
+    attempt_id: str | None = Form(None),
+) -> BulkUploadResult:
     """One call = one new batch (one review per real student). Each file is
     PII-stripped deterministically BEFORE the LLM extraction pass; raw content
-    is never stored. Every file gets a row, success or failure."""
+    is never stored. Every file gets a row, success or failure.
+
+    `attempt_id`, if given, is a client-generated correlation token (never an
+    idempotency key -- a retry with the same or a different attempt_id still
+    fully re-runs and can still create a duplicate batch; see
+    app/services/upload_status.py). It only lets the frontend poll
+    GET /alumni/upload-status/{attempt_id} for this specific attempt if the
+    connection drops before this synchronous call's response arrives."""
+    redis = request.app.state.clients.redis
+    if attempt_id is not None:
+        await upload_status_service.set_processing(redis, attempt_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
-    return await alumni_service.bulk_upload(
-        request.app.state.clients.engine, request.app.state.settings, payload
-    )
+    try:
+        result = await alumni_service.bulk_upload(
+            request.app.state.clients.engine, request.app.state.settings, payload
+        )
+    except Exception as exc:
+        if attempt_id is not None:
+            await upload_status_service.set_failed(redis, attempt_id, str(exc))
+        raise
+    if attempt_id is not None:
+        await upload_status_service.set_done(redis, attempt_id, result.batch_id)
+    return result
 
 
-# NOTE: /pending and /stored must stay declared before /{batch_id} — route
-# matching is registration-order-based, and a dynamic path declared first
-# would swallow both literal paths.
+# NOTE: /pending, /stored, and /upload-status must stay declared before
+# /{batch_id} — route matching is registration-order-based, and a dynamic
+# path declared first would swallow these literal paths.
 @router.get("/pending", response_model=list[StagedBatch])
 async def list_pending(request: Request) -> list[StagedBatch]:
     """Batches awaiting review or outcome mapping (stored ones drop off)."""
@@ -52,6 +84,19 @@ async def list_stored(request: Request, limit: int = 20) -> list[StagedBatch]:
     """Recently-stored batches — lets staff find one to amend via /documents
     after a document is discovered missing post-storage."""
     return await alumni_service.list_stored(request.app.state.clients.engine, limit)
+
+
+@router.get("/upload-status/{attempt_id}", response_model=UploadStatusResponse)
+async def get_upload_status(request: Request, attempt_id: str) -> UploadStatusResponse:
+    """Poll target for the in-progress record bulk_upload/add_documents set
+    (app/services/upload_status.py) — lets the frontend tell "still
+    running" apart from "finished while the tab was away" apart from "can't
+    confirm" (key expired or never existed) after a page reload interrupted
+    the original request."""
+    record = await upload_status_service.get_status(request.app.state.clients.redis, attempt_id)
+    if record is None:
+        return UploadStatusResponse(status="unknown")
+    return UploadStatusResponse(**record)
 
 
 @router.get("/{batch_id}", response_model=StagedBatch)
@@ -82,14 +127,30 @@ async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
 async def add_documents(request: Request, batch_id: str, files: list[UploadFile]) -> StagedBatch:
     """Append late files to a batch at any review stage — including after
     it's been reviewed or stored, which reopens it for amendment rather than
-    creating a duplicate record."""
+    creating a duplicate record.
+
+    Tracks in-progress state under attempt_id = batch_id (already known
+    before this slow call starts, unlike bulk_upload) so
+    GET /alumni/upload-status/{batch_id} can tell "still running" apart from
+    "finished while the tab was away" after a page reload — see
+    app/services/upload_status.py. Note: two concurrent add_documents calls
+    against the SAME batch share this one status key; whichever call's
+    terminal write lands last wins. Accepted limitation, not fixed here."""
+    redis = request.app.state.clients.redis
+    await upload_status_service.set_processing(redis, batch_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
-        return await alumni_service.add_documents(
+        result = await alumni_service.add_documents(
             request.app.state.clients.engine, request.app.state.settings, batch_id, payload
         )
     except BatchNotFoundError as exc:
+        await upload_status_service.set_failed(redis, batch_id, str(exc))
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except Exception as exc:
+        await upload_status_service.set_failed(redis, batch_id, str(exc))
+        raise
+    await upload_status_service.set_done(redis, batch_id, batch_id)
+    return result
 
 
 @router.post("/{batch_id}/remerge", response_model=StagedBatch)

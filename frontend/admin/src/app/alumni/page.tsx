@@ -13,6 +13,12 @@ import {
 } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import {
+  listPendingAttempts,
+  recordAttemptSettled,
+  recordAttemptStart,
+  resumeUploadStatus,
+} from "@/lib/uploadStatus";
+import {
   IconAlert,
   IconCheck,
   IconEye,
@@ -63,31 +69,47 @@ function friendlyExtractionError(raw: string): string {
   return `exceeds the ${limitMb}MB limit — compress it or split into separate files and try again.`;
 }
 
+// "pending" is only used for a resumed upload attempt still running after
+// the short reload poll (see the resume effect in AlumniPage) -- success and
+// error don't fit "we genuinely don't know yet, still checking".
+const BANNER_STYLES = {
+  success: { border: "border-brand/30 bg-brand/10", icon: "bg-brand/25 text-brand-tint", text: "text-brand-tint" },
+  error: {
+    border: "border-status-red/30 bg-status-red/10",
+    icon: "bg-status-red/25 text-status-red-tint",
+    text: "text-status-red-tint",
+  },
+  pending: {
+    border: "border-health-amber/30 bg-health-amber/10",
+    icon: "bg-health-amber/25 text-health-amber",
+    text: "text-health-amber",
+  },
+} as const;
+
 function Banner({
   type,
   title,
   detail,
   onDismiss,
 }: {
-  type: "success" | "error";
+  type: "success" | "error" | "pending";
   title: string;
   detail?: string;
   onDismiss: () => void;
 }) {
+  const styles = BANNER_STYLES[type];
   return (
-    <div
-      className={`flex items-start gap-3 rounded-2xl border px-4.5 py-3.5 ${
-        type === "success" ? "border-brand/30 bg-brand/10" : "border-status-red/30 bg-status-red/10"
-      }`}
-    >
-      <span
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-          type === "success" ? "bg-brand/25 text-brand-tint" : "bg-status-red/25 text-status-red-tint"
-        }`}
-      >
-        {type === "success" ? <IconCheck className="h-3.5 w-3.5" /> : <IconX className="h-3.5 w-3.5" />}
+    <div className={`flex items-start gap-3 rounded-2xl border px-4.5 py-3.5 ${styles.border}`}>
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${styles.icon}`}>
+        {type === "success" ? (
+          <IconCheck className="h-3.5 w-3.5" />
+        ) : type === "pending" ? (
+          <IconAlert className="h-3.5 w-3.5" />
+        ) : (
+          <IconX className="h-3.5 w-3.5" />
+        )}
       </span>
-      <div className={`flex-1 ${type === "success" ? "text-brand-tint" : "text-status-red-tint"}`}>
+      <div className={`flex-1 ${styles.text}`}>
         <p className="text-sm font-bold">{title}</p>
         {detail && <p className="mt-0.5 text-[13px] font-medium opacity-85">{detail}</p>}
       </div>
@@ -127,6 +149,12 @@ export default function AlumniPage() {
   );
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Which batches currently have an add-documents request in flight -- the
+  // busy/dimmed indicator BatchTable's "Add files" control was missing.
+  const [addingBatchIds, setAddingBatchIds] = useState<Set<string>>(new Set());
+  const [resumeNotice, setResumeNotice] = useState<
+    { type: "success" | "error" | "pending"; title: string; detail?: string } | null
+  >(null);
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
   const [stored, setStored] = useState<StoredAlumni | null>(null);
 
@@ -151,13 +179,73 @@ export default function AlumniPage() {
     void refresh();
   }, [refresh]);
 
+  // Resume check: an attempt only lingers in localStorage if a prior upload
+  // (bulk or add-documents) never reached its own finally/catch -- i.e. the
+  // tab was closed or reloaded mid-request. Tells apart "finished while the
+  // page was away" from "failed" from "still running" from "can't confirm"
+  // (Redis key expired or the server restarted mid-flight) instead of
+  // leaving the admin to guess from silence. See lib/uploadStatus.ts.
+  useEffect(() => {
+    const controller = new AbortController();
+    (async () => {
+      for (const attempt of listPendingAttempts()) {
+        const outcome = await resumeUploadStatus(attempt.attemptId, controller.signal);
+        if (outcome.kind === "aborted") return;
+        const label = attempt.filenames.join(", ");
+        if (outcome.kind === "done") {
+          recordAttemptSettled(attempt.attemptId);
+          setResumeNotice({
+            type: "success",
+            title: "Resumed: an earlier upload completed while the page was away.",
+            detail: `${label} — batch ${outcome.batchId}.`,
+          });
+          await refresh();
+        } else if (outcome.kind === "failed") {
+          recordAttemptSettled(attempt.attemptId);
+          setResumeNotice({
+            type: "error",
+            title: "Resumed: an earlier upload failed.",
+            detail: `${label} — ${outcome.error}`,
+          });
+        } else if (outcome.kind === "unknown") {
+          recordAttemptSettled(attempt.attemptId);
+          setResumeNotice({
+            type: "error",
+            title: "Couldn't confirm whether an earlier upload finished.",
+            detail: `${label} — check the lists below before re-uploading.`,
+          });
+        } else {
+          // still processing after the short poll -- left in localStorage,
+          // the next page load tries again rather than polling forever
+          setResumeNotice({
+            type: "pending",
+            title: "An earlier upload is still running in the background.",
+            detail: `${label} — refresh again shortly.`,
+          });
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [refresh]);
+
   async function upload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
     setMessage(null);
     setError(null);
+    // attempt_id is a correlation token only (never an idempotency key --
+    // see api.ts's alumniBulkUpload doc comment): it just lets the resume
+    // effect above look this specific attempt up if the connection drops
+    // before this synchronous call's response arrives.
+    const attemptId = crypto.randomUUID();
+    recordAttemptStart({
+      attemptId,
+      filenames: [...fileList].map((f) => f.name),
+      kind: "bulk",
+      startedAt: Date.now(),
+    });
     try {
-      const result = await api.alumniBulkUpload([...fileList]);
+      const result = await api.alumniBulkUpload([...fileList], attemptId);
       const failed = result.documents.filter((doc) => doc.extraction_error !== null);
       const redactions = result.documents.reduce((sum, doc) => sum + doc.pii_redactions, 0);
       if (failed.length > 0) {
@@ -183,6 +271,7 @@ export default function AlumniPage() {
         detail: exc instanceof Error ? exc.message : String(exc),
       });
     } finally {
+      recordAttemptSettled(attemptId);
       setUploading(false);
     }
   }
@@ -191,6 +280,17 @@ export default function AlumniPage() {
     if (!fileList || fileList.length === 0) return;
     setMessage(null);
     setError(null);
+    setAddingBatchIds((prev) => new Set(prev).add(batch.batch_id));
+    // attempt_id = batch_id here (already known before this slow call
+    // starts, unlike bulk_upload) -- see checkUploadStatus's doc comment in
+    // api.ts. Accepted limitation: two concurrent add-documents calls
+    // against the SAME batch would share this one key; not solved here.
+    recordAttemptStart({
+      attemptId: batch.batch_id,
+      filenames: [...fileList].map((f) => f.name),
+      kind: "add",
+      startedAt: Date.now(),
+    });
     try {
       await api.alumniAddDocuments(batch.batch_id, [...fileList]);
       setMessage({
@@ -202,6 +302,13 @@ export default function AlumniPage() {
       setError({
         title: "Couldn't add documents",
         detail: exc instanceof Error ? exc.message : String(exc),
+      });
+    } finally {
+      recordAttemptSettled(batch.batch_id);
+      setAddingBatchIds((prev) => {
+        const next = new Set(prev);
+        next.delete(batch.batch_id);
+        return next;
       });
     }
   }
@@ -320,6 +427,14 @@ export default function AlumniPage() {
         </label>
       </section>
 
+      {resumeNotice && (
+        <Banner
+          type={resumeNotice.type}
+          title={resumeNotice.title}
+          detail={resumeNotice.detail}
+          onDismiss={() => setResumeNotice(null)}
+        />
+      )}
       {message && (
         <Banner
           type={message.hasFailures ? "error" : "success"}
@@ -366,6 +481,7 @@ export default function AlumniPage() {
             onAddDocuments={addDocuments}
             onDiscard={discardBatch}
             onRemerge={remergeBatch}
+            addingBatchIds={addingBatchIds}
             showActionButton
           />
         )}
@@ -388,6 +504,7 @@ export default function AlumniPage() {
             onDiscard={() => {}}
             onRemerge={remergeBatch}
             onDelete={deleteProfile}
+            addingBatchIds={addingBatchIds}
             showActionButton={false}
           />
         )}
@@ -475,6 +592,7 @@ function BatchTable({
   onDiscard,
   onRemerge,
   onDelete,
+  addingBatchIds,
   showActionButton,
 }: {
   batches: StagedBatch[];
@@ -483,6 +601,7 @@ function BatchTable({
   onDiscard: (batch: StagedBatch) => void;
   onRemerge: (batch: StagedBatch) => void;
   onDelete?: (batch: StagedBatch) => void;
+  addingBatchIds: Set<string>;
   showActionButton: boolean;
 }) {
   return (
@@ -499,6 +618,7 @@ function BatchTable({
         const failedCount = batch.documents.filter((doc) => doc.extraction_error !== null).length;
         const profileDeleted = !showActionButton && batch.review_status === "stored" && !batch.alumni_id;
         const newDocIds = newlyAddedDocIds(batch);
+        const isAdding = addingBatchIds.has(batch.batch_id);
         return (
           <div
             key={batch.batch_id}
@@ -609,15 +729,18 @@ function BatchTable({
                     </button>
                   )}
                   <label
-                    title="Add documents to this batch"
-                    className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-primary/30 bg-primary/10 px-3.5 py-2 text-[11.5px] font-bold text-primary-tint outline-none hover:bg-primary/18"
+                    title={isAdding ? "Adding documents…" : "Add documents to this batch"}
+                    className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border border-primary/30 bg-primary/10 px-3.5 py-2 text-[11.5px] font-bold text-primary-tint outline-none hover:bg-primary/18 ${
+                      isAdding ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                    }`}
                   >
                     <IconPlus className="h-3 w-3" />
-                    Add files
+                    {isAdding ? "Adding…" : "Add files"}
                     <input
                       type="file"
                       multiple
                       accept=".pdf,.txt,.docx"
+                      disabled={isAdding}
                       className="hidden"
                       onChange={(event) => {
                         // Unlike window.confirm(), a Sonner toast can't block
