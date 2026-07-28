@@ -67,6 +67,38 @@ def test_submit_documents_raises_when_no_files() -> None:
         )
 
 
+# ── nationality / current_residence_country (roadmap.md 9.8): document-
+# derived like visa_rejection_history, additive/nullable throughout ──
+
+
+def test_extracted_fields_response_defaults_nationality_fields_to_none() -> None:
+    extracted = ExtractedFieldsResponse()
+    assert extracted.nationality is None
+    assert extracted.current_residence_country is None
+
+
+def test_review_submission_request_accepts_nationality_fields() -> None:
+    review = ReviewSubmissionRequest(
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="masters",
+        nationality="Bangladeshi",
+        current_residence_country="United Kingdom",
+    )
+    assert review.nationality == "Bangladeshi"
+    assert review.current_residence_country == "United Kingdom"
+
+
+def test_review_submission_request_defaults_nationality_fields_to_none() -> None:
+    review = ReviewSubmissionRequest(
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="masters",
+    )
+    assert review.nationality is None
+    assert review.current_residence_country is None
+
+
 # ── auth gating: crm/submissions/admin routers all share the same gate ──
 
 

@@ -30,6 +30,8 @@ export type StepId =
   | "work_experience_years"
   | "work_experience_field"
   | "work_experience_publications"
+  | "nationality"
+  | "current_residence_country"
   | "visa_rejection_history"
   | "contact_info";
 
@@ -42,6 +44,10 @@ type TextStep = {
   // incomplete, answer -- not garbage -- so it's exempt from the
   // must-contain-a-letter rule every other free-text field gets.
   skipLetterCheck?: boolean;
+  // nationality/current_residence_country only: validated as a single real
+  // country (validateSingleCountry) instead of the generic letter-check --
+  // same boolean-flag pattern as skipLetterCheck, not a new step kind.
+  validateCountry?: boolean;
   commit: (value: string, answers: Answers) => Answers;
 };
 
@@ -275,6 +281,30 @@ export const STEPS: Record<StepId, Step> = {
         : a.work_experience,
     }),
   },
+  nationality: {
+    kind: "text",
+    // Phrased to elicit a country name ("Bangladesh"), not a demonym
+    // adjective ("Bangladeshi") -- validateCountry checks against real
+    // ISO country names (i18n-iso-countries), which don't recognize
+    // demonyms at all (verified: getAlpha2Code("Bangladeshi") ->
+    // undefined, getAlpha2Code("British") -> undefined). Asking "your
+    // nationality?" is the more natural phrasing but would reject the
+    // single most common real answer shape -- this is a copy fix, not a
+    // validation-logic change.
+    prompt: "What's your country of nationality? (optional)",
+    optional: true,
+    maxLength: 100, // matches alumni_nationality's VARCHAR(100)
+    validateCountry: true,
+    commit: (value, a) => ({ ...a, nationality: value || null }),
+  },
+  current_residence_country: {
+    kind: "text",
+    prompt: "Which country do you currently live in? (optional)",
+    optional: true,
+    maxLength: 100,
+    validateCountry: true,
+    commit: (value, a) => ({ ...a, current_residence_country: value || null }),
+  },
   visa_rejection_history: {
     kind: "tags",
     prompt: "Have you ever had a visa application rejected? If so, which countries? (optional)",
@@ -331,10 +361,14 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "work_experience_years":
       return (answers.work_experience?.years ?? 0) > 0
         ? "work_experience_field"
-        : "visa_rejection_history";
+        : "nationality";
     case "work_experience_field":
       return "work_experience_publications";
     case "work_experience_publications":
+      return "nationality";
+    case "nationality":
+      return "current_residence_country";
+    case "current_residence_country":
       return "visa_rejection_history";
     case "visa_rejection_history":
       return "contact_info";
@@ -384,5 +418,7 @@ export function buildPayload(answers: Answers): StudentProfilePayload {
     moi_accepted: answers.moi_accepted ?? false,
     visa_rejection_history: answers.visa_rejection_history ?? [],
     work_experience: answers.work_experience ?? null,
+    nationality: answers.nationality ?? null,
+    current_residence_country: answers.current_residence_country ?? null,
   };
 }

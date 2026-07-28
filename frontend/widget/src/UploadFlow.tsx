@@ -11,7 +11,7 @@ import {
   type WidgetSubmissionResponse,
 } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
-import { validateCountryList } from "./countries";
+import { validateCountryList, validateSingleCountry } from "./countries";
 import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
 import { TagChipInput } from "./TagChipInput";
 import { WidgetShell } from "./WidgetShell";
@@ -117,6 +117,8 @@ type ReviewForm = {
   budget_annual_gbp: string;
   preferred_countries: string[];
   intake_preference: string;
+  nationality: string;
+  current_residence_country: string;
 };
 
 function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
@@ -143,6 +145,8 @@ function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
     budget_annual_gbp: "",
     preferred_countries: [],
     intake_preference: "",
+    nationality: extracted.nationality ?? "",
+    current_residence_country: extracted.current_residence_country ?? "",
   };
 }
 
@@ -338,6 +342,28 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
     // (addCountryTag) -- nothing left to re-parse here.
     const visaCountries = form.visa_rejection_history;
 
+    // Single-value counterpart of the same country check -- only run when
+    // non-blank, since both are optional (matches every other optional
+    // field's "only validate if provided" pattern here).
+    let nationalityValue: string | null = null;
+    if (form.nationality.trim()) {
+      const result = validateSingleCountry(form.nationality.trim());
+      if (!result.ok) {
+        errors.nationality = `We couldn't recognize "${result.invalidToken}" as a country. Try a full country name.`;
+      } else {
+        nationalityValue = result.name;
+      }
+    }
+    let residenceValue: string | null = null;
+    if (form.current_residence_country.trim()) {
+      const result = validateSingleCountry(form.current_residence_country.trim());
+      if (!result.ok) {
+        errors.current_residence_country = `We couldn't recognize "${result.invalidToken}" as a country. Try a full country name.`;
+      } else {
+        residenceValue = result.name;
+      }
+    }
+
     let budgetNum: number | null = null;
     if (form.budget_annual_gbp.trim() !== "") {
       budgetNum = Number(form.budget_annual_gbp);
@@ -380,6 +406,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       budget_annual_gbp: budgetNum,
       preferred_countries: preferredCountries,
       intake_preference: form.intake_preference.trim() || null,
+      nationality: nationalityValue,
+      current_residence_country: residenceValue,
     });
   }
 
@@ -745,6 +773,42 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               {formErrors.publications_count && (
                 <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
                   {formErrors.publications_count}
+                </p>
+              )}
+            </label>
+
+            <label>
+              {/* "Country of nationality" not "Nationality" -- validation
+                  checks real ISO country names, which don't recognize a
+                  demonym adjective ("Bangladeshi"); see steps.ts's
+                  nationality step comment for the verified detail. */}
+              <FieldLabel source={fieldSources.nationality}>Country of nationality (optional)</FieldLabel>
+              <input
+                maxLength={100}
+                value={form.nationality}
+                onInput={(e) => set("nationality", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.nationality)}`}
+              />
+              {formErrors.nationality && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.nationality}
+                </p>
+              )}
+            </label>
+
+            <label>
+              <FieldLabel source={fieldSources.current_residence_country}>
+                Country you currently live in (optional)
+              </FieldLabel>
+              <input
+                maxLength={100}
+                value={form.current_residence_country}
+                onInput={(e) => set("current_residence_country", (e.target as HTMLInputElement).value)}
+                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.current_residence_country)}`}
+              />
+              {formErrors.current_residence_country && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.current_residence_country}
                 </p>
               )}
             </label>

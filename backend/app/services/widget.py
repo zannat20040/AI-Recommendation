@@ -110,6 +110,16 @@ class StudentProfilePayload(BaseModel):
     # previous_education_fully_english is False
     visa_rejection_history: list[str] = Field(default_factory=list)  # rejecting countries
     work_experience: WorkExperienceSchema | None = None
+    # Country of origin/passport nationality, and where the applicant
+    # currently lives -- distinct concepts, mirrors alumni_nationality/
+    # alumni_current_residence_country's VARCHAR(100) exactly (roadmap.md
+    # 9.8: added here 2026-07-28, un-deferring widget collection; whether
+    # Sprint 7's hard filter weighs them is a separate, still-open question
+    # this does not decide). Country-name validity is enforced client-side
+    # only, same as preferred_countries/visa_rejection_history -- not
+    # re-validated here.
+    nationality: str | None = Field(default=None, max_length=100)
+    current_residence_country: str | None = Field(default=None, max_length=100)
 
 
 class ThresholdCheckResult(BaseModel):
@@ -170,6 +180,13 @@ def check_minimum_threshold(profile: StudentProfilePayload) -> ThresholdCheckRes
     _check_free_text(problems, "grade_descriptor", profile.grade_descriptor, require_letter=True)
     _check_free_text(problems, "desired_course", profile.desired_course, require_letter=True)
     _check_free_text(problems, "intake_preference", profile.intake_preference, require_letter=False)
+    _check_free_text(problems, "nationality", profile.nationality, require_letter=True)
+    _check_free_text(
+        problems,
+        "current_residence_country",
+        profile.current_residence_country,
+        require_letter=True,
+    )
     if profile.work_experience is not None:
         _check_free_text(
             problems, "work_experience.field", profile.work_experience.field, require_letter=True

@@ -137,6 +137,12 @@ class ExtractedFieldsResponse(BaseModel):
     # sourced checkbox on the review screen rather than trusted blindly.
     previous_education_fully_english: bool | None = None
     moi_accepted: bool | None = None
+    # Country of origin/passport nationality, and where the applicant
+    # currently lives -- document-extractable like visa_rejection_history,
+    # not manual-only like budget/preferred_countries/intake (roadmap.md
+    # 9.8, widget collection un-deferred 2026-07-28).
+    nationality: str | None = None
+    current_residence_country: str | None = None
 
 
 # extracted_fields' key -> the alumni_-prefixed field DocumentProfile/
@@ -153,6 +159,8 @@ _FIELD_SOURCE_MAP = {
     "visa_rejection_history": "alumni_visa_rejection_history",
     "previous_education_fully_english": "alumni_english_requirement_waived",
     "moi_accepted": "alumni_moi_accepted",
+    "nationality": "alumni_nationality",
+    "current_residence_country": "alumni_current_residence_country",
 }
 
 
@@ -214,6 +222,8 @@ class SubmissionDetail(BaseModel):
     budget_annual_gbp: float | None
     preferred_countries: list[str]
     intake_preference: str | None
+    nationality: str | None
+    current_residence_country: str | None
     ai_reasoning: str | None
     ai_model_used: str | None
     recommended_university_ids: list[str]
@@ -278,6 +288,8 @@ class ReviewSubmissionRequest(BaseModel):
     budget_annual_gbp: float | None = Field(default=None, ge=0)
     preferred_countries: list[str] = Field(default_factory=list)
     intake_preference: str | None = Field(default=None, max_length=50)
+    nationality: str | None = Field(default=None, max_length=100)
+    current_residence_country: str | None = Field(default=None, max_length=100)
 
 
 # ── storage (reuses pdf_sources.load_pdf_bytes for reads; writes are
@@ -303,14 +315,15 @@ _INSERT_SUBMISSION = text("""
         english_test_type, english_test_score, work_experience_years, publications_count,
         visa_rejection_history, previous_education_fully_english, moi_accepted,
         cgpa_scale, desired_degree_level, desired_course,
-        budget_annual_gbp, preferred_countries, intake_preference
+        budget_annual_gbp, preferred_countries, intake_preference,
+        nationality, current_residence_country
     ) VALUES (
         :submission_id, :previous_major, :previous_degree_level, :cgpa, :grade_descriptor,
         :english_test_type, :english_test_score, :work_experience_years, :publications_count,
         CAST(:visa_rejection_history AS TEXT[]), :previous_education_fully_english,
         :moi_accepted, :cgpa_scale, :desired_degree_level,
         :desired_course, :budget_annual_gbp, CAST(:preferred_countries AS TEXT[]),
-        :intake_preference
+        :intake_preference, :nationality, :current_residence_country
     )
     """)
 
@@ -352,7 +365,9 @@ _UPDATE_SUBMISSION_REVIEW = text("""
         desired_course = :desired_course,
         budget_annual_gbp = :budget_annual_gbp,
         preferred_countries = CAST(:preferred_countries AS TEXT[]),
-        intake_preference = :intake_preference
+        intake_preference = :intake_preference,
+        nationality = :nationality,
+        current_residence_country = :current_residence_country
     WHERE submission_id = :submission_id
     RETURNING submission_id
     """)
@@ -518,6 +533,8 @@ async def submit_documents(
         visa_rejection_history=profile.alumni_visa_rejection_history,
         previous_education_fully_english=profile.alumni_english_requirement_waived,
         moi_accepted=profile.alumni_moi_accepted,
+        nationality=profile.alumni_nationality,
+        current_residence_country=profile.alumni_current_residence_country,
     )
     field_sources = _build_field_sources(merged)
 
@@ -562,6 +579,8 @@ async def submit_documents(
             moi_accepted=bool(profile.alumni_moi_accepted),
             visa_rejection_history=profile.alumni_visa_rejection_history,
             work_experience=work_experience,
+            nationality=profile.alumni_nationality,
+            current_residence_country=profile.alumni_current_residence_country,
         )
         classification = classify_profile(student_payload)
 
@@ -589,6 +608,8 @@ async def submit_documents(
                 "budget_annual_gbp": metadata.budget_annual_gbp,
                 "preferred_countries": metadata.preferred_countries,
                 "intake_preference": metadata.intake_preference,
+                "nationality": profile.alumni_nationality,
+                "current_residence_country": profile.alumni_current_residence_country,
             },
         )
         await conn.execute(
@@ -650,6 +671,8 @@ async def review_submission(
             moi_accepted=review.moi_accepted,
             visa_rejection_history=review.visa_rejection_history,
             work_experience=review.work_experience,
+            nationality=review.nationality,
+            current_residence_country=review.current_residence_country,
         )
     )
 
@@ -679,6 +702,8 @@ async def review_submission(
                 "budget_annual_gbp": review.budget_annual_gbp,
                 "preferred_countries": review.preferred_countries,
                 "intake_preference": review.intake_preference,
+                "nationality": review.nationality,
+                "current_residence_country": review.current_residence_country,
             },
         )
     return classification

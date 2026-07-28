@@ -390,6 +390,14 @@ CREATE TABLE student_submissions (
                                                     -- English") -- related, not identical;
                                                     -- reviewable/editable, not blindly trusted
     moi_accepted                            BOOLEAN,  -- from alumni_moi_accepted
+    nationality                              VARCHAR(100),  -- country of origin / passport
+                                                    -- nationality (migration e2b9a71f4c86,
+                                                    -- roadmap.md 9.8 — widget collection
+                                                    -- un-deferred 2026-07-28)
+    current_residence_country                 VARCHAR(100),  -- where the applicant physically
+                                                    -- lives right now — distinct from
+                                                    -- nationality and from preferred_countries
+                                                    -- (a study preference) below
 
     -- manually filled by the student — can never come from a document
     cgpa_scale                           FLOAT DEFAULT 4.0,  -- Phase 1 addition: Pass 2/3

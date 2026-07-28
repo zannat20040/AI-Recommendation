@@ -35,3 +35,21 @@ export function validateCountryList(rawInput: string): CountryValidationResult {
   }
   return invalidTokens.length > 0 ? { ok: false, invalidTokens } : { ok: true, names };
 }
+
+export type SingleCountryValidationResult =
+  | { ok: true; name: string }
+  | { ok: false; invalidToken: string };
+
+// Single-value counterpart to validateCountryList, for fields like
+// nationality/current_residence_country that hold exactly one country, not
+// a comma-separated list. Reuses the exact same i18n-iso-countries lookup --
+// a comma-containing input (multiple countries) is rejected here too, since
+// that doesn't make sense for a single-value field. Callers should only
+// invoke this with non-blank trimmed text -- blank/optional handling is each
+// call site's own concern, same as validateCountryList.
+export function validateSingleCountry(rawInput: string): SingleCountryValidationResult {
+  const result = validateCountryList(rawInput);
+  if (!result.ok) return { ok: false, invalidToken: result.invalidTokens[0] };
+  if (result.names.length !== 1) return { ok: false, invalidToken: rawInput.trim() };
+  return { ok: true, name: result.names[0] };
+}

@@ -38,6 +38,11 @@ export type StudentProfilePayload = {
   moi_accepted: boolean;
   visa_rejection_history: string[];
   work_experience?: WorkExperience | null;
+  // Country of origin/passport nationality, and where the applicant
+  // currently lives -- distinct concepts (roadmap.md 9.8, widget collection
+  // un-deferred 2026-07-28). Not read by any category evaluator.
+  nationality?: string | null;
+  current_residence_country?: string | null;
 };
 
 const CategoryLetterSchema = z.enum(["A", "B", "C", "D"]);
@@ -118,6 +123,8 @@ const ExtractedFieldsResponseSchema = z.object({
   // ExtractedFieldsResponse docstring. null means no document stated it.
   previous_education_fully_english: z.boolean().nullable(),
   moi_accepted: z.boolean().nullable(),
+  nationality: z.string().nullable(),
+  current_residence_country: z.string().nullable(),
 });
 export type ExtractedFieldsResponse = z.infer<typeof ExtractedFieldsResponseSchema>;
 
@@ -151,6 +158,8 @@ export type ReviewSubmissionRequest = {
   budget_annual_gbp?: number | null;
   preferred_countries: string[];
   intake_preference?: string | null;
+  nationality?: string | null;
+  current_residence_country?: string | null;
 };
 
 // The embedding page sets this (data-api-url on the mount element) since the

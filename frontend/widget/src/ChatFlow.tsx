@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { submitProfile, type WidgetSubmissionResponse } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
-import { validateCountryList } from "./countries";
+import { validateCountryList, validateSingleCountry } from "./countries";
 import { PillRadioGroup, type PillOption } from "./PillRadioGroup";
 import { TagChipInput } from "./TagChipInput";
 import {
@@ -146,6 +146,17 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
     // any script, not just A-Z.
     if (trimmed && !step.skipLetterCheck && !/\p{L}/u.test(trimmed)) {
       setInputError("Please include at least one letter.");
+      return;
+    }
+    // nationality/current_residence_country only -- same validateCountryList
+    // lookup the tags/chip fields already use, just single-value.
+    if (trimmed && step.validateCountry) {
+      const result = validateSingleCountry(trimmed);
+      if (!result.ok) {
+        setInputError(`We couldn't recognize "${result.invalidToken}" as a country. Try a full country name.`);
+        return;
+      }
+      advance(result.name, step.commit(result.name, answers));
       return;
     }
     advance(trimmed || "(skipped)", step.commit(trimmed, answers));

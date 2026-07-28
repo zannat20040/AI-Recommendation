@@ -234,6 +234,49 @@ def test_threshold_accepts_non_latin_script_name() -> None:
     assert result.passed is True
 
 
+# ── nationality / current_residence_country (roadmap.md 9.8; collected,
+# not yet consumed by any category evaluator) ──────────────
+
+
+def test_threshold_passes_with_nationality_and_residence_unset() -> None:
+    result = check_minimum_threshold(_profile())
+    assert result.passed is True
+
+
+def test_threshold_passes_with_nationality_and_residence_set() -> None:
+    result = check_minimum_threshold(
+        _profile(nationality="Bangladeshi", current_residence_country="United Kingdom")
+    )
+    assert result.passed is True
+
+
+def test_threshold_fails_on_all_digit_nationality() -> None:
+    result = check_minimum_threshold(_profile(nationality="12345"))
+    assert result.passed is False
+    assert "nationality must contain at least one letter" in result.problems
+
+
+def test_threshold_fails_on_blank_current_residence_country() -> None:
+    result = check_minimum_threshold(_profile(current_residence_country="   "))
+    assert result.passed is False
+    assert "current_residence_country is blank" in result.problems
+
+
+def test_nationality_and_residence_do_not_affect_any_category() -> None:
+    # additive fields only -- roadmap.md 9.8 explicitly does not wire these
+    # into Stage 1's category matrix; assigned_categories must be identical
+    # whether they're set or not, same shape as the name/email/phone check
+    a = evaluate_category_matrix(_profile())
+    b = evaluate_category_matrix(
+        _profile(nationality="Bangladeshi", current_residence_country="United Kingdom")
+    )
+    assert a.assigned_categories == b.assigned_categories
+    assert a.category_a == b.category_a
+    assert a.category_b == b.category_b
+    assert a.category_c == b.category_c
+    assert a.category_d == b.category_d
+
+
 def test_email_rejects_an_invalid_address() -> None:
     with pytest.raises(ValueError):
         _profile(email="not-an-email")
