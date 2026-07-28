@@ -471,7 +471,7 @@ export default function AlumniPage() {
       <section className="rounded-2xl bg-surface overflow-hidden">
         <CardHeader title="Awaiting review / outcome" />
         {pending === null ? (
-          <p className="px-6.5 py-6 text-sm text-ink-muted">Loading…</p>
+          <BatchTableSkeleton rows={3} />
         ) : pending.length === 0 ? (
           <p className="px-6.5 py-6 text-sm italic text-ink-muted/50">Nothing pending.</p>
         ) : (
@@ -493,7 +493,7 @@ export default function AlumniPage() {
           subtitle="A document discovered after storage can be added here — it reopens the batch for review (see it above once added) and amends the existing record instead of creating a duplicate, unless that record's profile has since been deleted (marked below), in which case confirming an outcome creates a new one."
         />
         {recentlyStored === null ? (
-          <p className="px-6.5 py-6 text-sm text-ink-muted">Loading…</p>
+          <BatchTableSkeleton rows={2} />
         ) : recentlyStored.length === 0 ? (
           <p className="px-6.5 py-6 text-sm italic text-ink-muted/50">Nothing stored yet.</p>
         ) : (
@@ -582,6 +582,53 @@ function DocChip({
     >
       {doc.original_filename}
     </span>
+  );
+}
+
+// Loading placeholder for BatchTable, shaped like real rows (same grid,
+// same chip/pill radii) so content doesn't jump around when data arrives.
+// Widths vary per row/chip so it reads as data-shaped, not a robotic
+// repeat -- a subtle pulse only (docs/design-tokens.md: restraint, no
+// decorative motion elsewhere in the admin panel).
+function SkeletonBlock({ className = "" }: { className?: string }) {
+  return <div className={`animate-pulse rounded-lg bg-ink-muted/10 ${className}`} />;
+}
+
+const SKELETON_ROW_CHIP_WIDTHS = [
+  ["w-32", "w-20", "w-24"],
+  ["w-24", "w-28"],
+  ["w-36", "w-16", "w-20", "w-24"],
+];
+
+function BatchTableSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="flex flex-col" aria-busy="true" aria-label="Loading batches">
+      <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50">
+        <span>Documents</span>
+        <span>PII stripped</span>
+        <span>Extraction</span>
+        <span>Status</span>
+        <span className="text-right">Action</span>
+      </div>
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className={`px-6.5 py-4.5 ${i < rows - 1 ? "border-b border-line/30" : ""}`}>
+          <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] items-start gap-3.5">
+            <div className="flex flex-wrap gap-1.5">
+              {SKELETON_ROW_CHIP_WIDTHS[i % SKELETON_ROW_CHIP_WIDTHS.length].map((w, j) => (
+                <SkeletonBlock key={j} className={`h-6 ${w}`} />
+              ))}
+            </div>
+            <SkeletonBlock className="h-4 w-14" />
+            <SkeletonBlock className="h-4 w-20" />
+            <SkeletonBlock className="h-6 w-24 rounded-full" />
+            <div className="flex justify-end gap-1.5">
+              <SkeletonBlock className="h-8 w-20 rounded-full" />
+              <SkeletonBlock className="h-8 w-8 rounded-full" />
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
