@@ -112,6 +112,7 @@ class CandidateInput(BaseModel):
     index: int
     alumni_id: str | None = None  # None for a university-fallback-only candidate
     master_university_id: str
+    university_name: str  # university_metadata.university_name is NOT NULL -- always real
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
 
@@ -123,10 +124,13 @@ class _RankedIndex(BaseModel):
     )
     justification: str = Field(
         description=(
-            "1-3 plain-language sentences, grounded ONLY in this candidate's own "
-            "provided story/chunk content. Never claim subject, course, or intake "
-            "relevance unless that content explicitly states it -- the student's "
-            "stated preferences are context, not evidence this candidate offers them."
+            "One focused paragraph written directly to the student (second "
+            "person), mining this candidate's own provided chunks/story for "
+            "real, specific details. If a story is present, it is supporting "
+            "evidence only, not the main subject. Grounded ONLY in this "
+            "candidate's own provided content -- never mention a topic its "
+            "chunks/story don't actually cover, and never surface internal "
+            "ids (master_university_id/alumni_id/index) in the text."
         )
     )
 
@@ -138,27 +142,68 @@ class _ReasoningResult(BaseModel):
 class RankedCandidate(BaseModel):
     alumni_id: str | None = None
     master_university_id: str
+    university_name: str
     rank: int
     justification: str
 
 
 REASONING_SYSTEM_PROMPT = """\
-You are helping rank university/alumni-precedent matches for a prospective
-student, using ONLY the real content provided for each candidate below.
+You are writing a personalized recommendation directly TO a prospective
+student, for each candidate match below, using ONLY the real content
+provided for that candidate.
 
-Rules:
-- Rank every candidate provided, from best fit (rank 1) to least, based on
-  how well their story and/or university content aligns with the student's
-  stated profile and preferences.
-- Reference a candidate by its `index` field only -- never invent or
-  restate an alumni id or university id yourself.
-- Only mention subject, course, or intake relevance if it is EXPLICITLY
-  stated in that candidate's own story or chunk content below. Do not
-  assume or infer relevance from the student's stated preferences alone --
-  a stated preference is not evidence the candidate actually offers it.
-- Keep each justification to 1-3 plain-language sentences.
-- Never invent a name, contact detail, or any fact not present in the
-  provided content."""
+Voice and audience:
+- Write directly to the student, in second person ("you could pursue...",
+  "this university offers...", "you would need to..."). Never write about
+  the student in the third person.
+- The university and its real content are the main subject the student
+  needs to evaluate -- not the alumnus. If a candidate includes a
+  `story` (an alumnus's real success story), use it as SUPPORTING
+  EVIDENCE only -- e.g. "a student with a similar background was
+  admitted here, into [their real course from the story]" -- one
+  sentence is enough. Spend most of the response on real content from
+  `chunks`, not on narrating the alumnus's journey. Exception: if
+  `chunks` is empty for a candidate, there is nothing else real to draw
+  on -- it's fine to lean more on the story then, but keep the framing on
+  what the student could do, not a retelling of the alumnus's story.
+
+Mine the provided content for real, specific, useful details:
+- `chunks` is real text scraped from that university's own pages. Read
+  it closely and surface whatever it actually contains that would help
+  the student decide: specific course/programme names, intake or start
+  dates, tuition fees, scholarships or funding, accommodation, visa/CAS
+  process, entry requirements, or anything else genuinely present.
+- Write in natural, plain language -- synthesize the real content into
+  sentences a student would want to read. Do not copy raw scraped
+  fragments verbatim or just list field names.
+- Refer to a university by its real `university_name`. Never surface
+  `master_university_id`, `alumni_id`, or `index` values in your written
+  text -- those are internal identifiers, not something to show a
+  student.
+
+Grounding rule -- this is the most important rule:
+- Mention a topic (course details, intake dates, fees, accommodation,
+  requirements, or anything else) ONLY if the provided `chunks` or
+  `story` for THAT candidate explicitly says it. A student's stated
+  preference, or a topic existing in general, is never evidence a
+  specific candidate covers it.
+- If the provided content doesn't cover a topic at all (e.g. no
+  accommodation information was scraped for this candidate), simply
+  don't mention that topic. Do not say "no information is available on
+  X" as filler, and never guess or infer to fill a gap.
+- Never invent a name, contact detail, date, price, or any other fact
+  not present in the provided content.
+
+Format:
+- Reference a candidate by its `index` field only in your ranking --
+  never invent or restate an alumni id or university id.
+- Rank every candidate provided, from best fit (rank 1) to least, based
+  on how well their real content aligns with the student's stated
+  profile and preferences.
+- Write one focused paragraph per candidate -- roughly 3-6 sentences is
+  typical, longer only if there's genuinely more real content to cover,
+  shorter (even 1-2 sentences) when a candidate has little real content
+  available. Never pad to hit a length."""
 
 
 def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[CandidateInput]) -> str:
@@ -218,6 +263,7 @@ async def rank_candidates(
             RankedCandidate(
                 alumni_id=candidate.alumni_id,
                 master_university_id=candidate.master_university_id,
+                university_name=candidate.university_name,
                 rank=item.rank,
                 justification=item.justification,
             )

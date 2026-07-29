@@ -136,7 +136,9 @@ class _FakeMatch:
 
 
 def _patch_common(
-    monkeypatch: pytest.MonkeyPatch, *, alumni_candidates: dict[str, str] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    alumni_candidates: dict[str, tuple[str, str]] | None = None,
 ) -> None:
     monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
     monkeypatch.setattr(
@@ -156,7 +158,7 @@ def _async_return(value: Any) -> Any:
 def test_search_returns_no_match_when_nothing_qualifies(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_common(monkeypatch, alumni_candidates={})
     monkeypatch.setattr(
-        matching, "_hard_filter_universities", lambda engine, student: _async_return([])
+        matching, "_hard_filter_universities", lambda engine, student: _async_return({})
     )
 
     result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
@@ -176,7 +178,10 @@ class _FakeSettings:
 def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch_common(monkeypatch, alumni_candidates={"alm-abc": "uni-live-greenwich"})
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={"alm-abc": ("uni-live-greenwich", "University of Greenwich")},
+    )
     monkeypatch.setattr(
         matching,
         "_query_alumni_candidates_sync",
@@ -197,6 +202,7 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
                 RankedCandidate(
                     alumni_id="alm-abc",
                     master_university_id="uni-live-greenwich",
+                    university_name="University of Greenwich",
                     rank=1,
                     justification="Good fit.",
                 )
@@ -208,12 +214,16 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
 
     assert result.path == "alumni_precedent"
     assert result.ranked_candidates[0].alumni_id == "alm-abc"
+    assert result.ranked_candidates[0].university_name == "University of Greenwich"
 
 
 def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch_common(monkeypatch, alumni_candidates={"alm-abc": "uni-live-greenwich"})
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={"alm-abc": ("uni-live-greenwich", "University of Greenwich")},
+    )
     # below threshold -- doesn't qualify
     monkeypatch.setattr(
         matching,
@@ -221,7 +231,9 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
         lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.50)],
     )
     monkeypatch.setattr(
-        matching, "_hard_filter_universities", lambda engine, student: _async_return(["uni-x"])
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-x": "Uni X"}),
     )
     monkeypatch.setattr(
         matching,
@@ -238,7 +250,11 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
         lambda llm, student, candidates: _async_return(
             [
                 RankedCandidate(
-                    alumni_id=None, master_university_id="uni-x", rank=1, justification="Good fit."
+                    alumni_id=None,
+                    master_university_id="uni-x",
+                    university_name="Uni X",
+                    rank=1,
+                    justification="Good fit.",
                 )
             ]
         ),
@@ -248,6 +264,7 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
 
     assert result.path == "university_fallback"
     assert result.ranked_candidates[0].master_university_id == "uni-x"
+    assert result.ranked_candidates[0].university_name == "Uni X"
 
 
 def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
@@ -260,7 +277,7 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return(["uni-x", "uni-y"]),
+        lambda engine, student: _async_return({"uni-x": "Uni X", "uni-y": "Uni Y"}),
     )
     monkeypatch.setattr(
         matching,
@@ -310,7 +327,12 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     monkeypatch.setattr(matching, "rank_candidates", _fake_rank)
     candidates = [
         CandidateInput(
-            index=0, alumni_id="alm-x", master_university_id="uni-x", story="s", chunks=[]
+            index=0,
+            alumni_id="alm-x",
+            master_university_id="uni-x",
+            university_name="Uni X",
+            story="s",
+            chunks=[],
         )
     ]
 
@@ -321,6 +343,7 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     assert result.path == "alumni_precedent"
     assert result.reasoning_error == "rate limited"
     assert result.ranked_candidates[0].alumni_id == "alm-x"
+    assert result.ranked_candidates[0].university_name == "Uni X"
 
 
 # ── route ──

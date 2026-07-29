@@ -187,43 +187,51 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
 
 async def _hard_filter_alumni_candidates(
     engine: AsyncEngine, student: StudentProfilePayload
-) -> dict[str, str]:
-    """Returns {alumni_id: master_university_id} for every candidate passing
-    the combined filter and currently pinecone_status='synced' (an
-    'orphaned' row has no live vector to similarity-match against yet --
-    confirmed nothing existing checks this at read time). master_university_id
-    is returned alongside the id (not just alumni_id) because the alumni
-    Pinecone index's metadata holds ONLY alumni_id (CLAUDE.md) -- the
-    admitting university has to come from here, there's nowhere else to get
-    it once Pinecone returns a match."""
+) -> dict[str, tuple[str, str]]:
+    """Returns {alumni_id: (master_university_id, university_name)} for every
+    candidate passing the combined filter and currently
+    pinecone_status='synced' (an 'orphaned' row has no live vector to
+    similarity-match against yet -- confirmed nothing existing checks this
+    at read time). master_university_id/university_name are returned
+    alongside the id (not just alumni_id) because the alumni Pinecone
+    index's metadata holds ONLY alumni_id (CLAUDE.md) -- the admitting
+    university has to come from here, there's nowhere else to get it once
+    Pinecone returns a match. university_name costs nothing extra to read
+    here -- university_metadata is already joined for the hard filter
+    itself."""
     uni_predicates, uni_params = _university_requirement_predicates(student, alias="um")
     alumni_predicates, alumni_params = _alumni_row_predicates(student)
     predicates = ["ap.pinecone_status = 'synced'", *alumni_predicates, *uni_predicates]
     params = {**alumni_params, **uni_params}
     sql = text(f"""
-        SELECT ap.alumni_id, ap.master_university_id
+        SELECT ap.alumni_id, ap.master_university_id, um.university_name
         FROM alumni_profiles ap
         JOIN university_metadata um ON um.master_university_id = ap.master_university_id
         WHERE {" AND ".join(predicates)}
         """)
     async with engine.connect() as conn:
         rows = (await conn.execute(sql, params)).all()
-    return {row.alumni_id: row.master_university_id for row in rows}
+    return {row.alumni_id: (row.master_university_id, row.university_name) for row in rows}
 
 
 async def _hard_filter_universities(
     engine: AsyncEngine, student: StudentProfilePayload
-) -> list[str]:
+) -> dict[str, str]:
     """Fallback-path filter: university_metadata directly, no alumni join --
     same shared requirement predicates, minus the alumni-specific
     dimensions (defensive value exclusion, nationality/residence), which
-    have no university-side equivalent."""
+    have no university-side equivalent. Returns {master_university_id:
+    university_name} -- same one-extra-column, zero-extra-query reasoning
+    as _hard_filter_alumni_candidates above."""
     predicates, params = _university_requirement_predicates(student, alias="um")
     where = " AND ".join(predicates) if predicates else "TRUE"
-    sql = text(f"SELECT um.master_university_id FROM university_metadata um WHERE {where}")
+    sql = text(
+        f"SELECT um.master_university_id, um.university_name FROM university_metadata um "
+        f"WHERE {where}"
+    )
     async with engine.connect() as conn:
         rows = (await conn.execute(sql, params)).all()
-    return [row.master_university_id for row in rows]
+    return {row.master_university_id: row.university_name for row in rows}
 
 
 # ── query text + embedding -- the student side of the vector search.
@@ -360,11 +368,14 @@ async def search(
         )
         return await _finalize(settings, student, "alumni_precedent", candidates)
 
-    qualifying_university_ids = await _hard_filter_universities(engine, student)
+    qualifying_universities = await _hard_filter_universities(engine, student)
     top_universities: list[tuple[str, float]] = []
-    if qualifying_university_ids:
+    if qualifying_universities:
         raw_matches = await asyncio.to_thread(
-            _query_universities_raw_sync, settings, query_embedding, qualifying_university_ids
+            _query_universities_raw_sync,
+            settings,
+            query_embedding,
+            list(qualifying_universities.keys()),
         )
         best_by_university: dict[str, float] = {}
         for match in raw_matches:
@@ -382,7 +393,7 @@ async def search(
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
 
     candidates = await _build_fallback_candidates(
-        engine, settings, query_embedding, top_universities
+        engine, settings, query_embedding, top_universities, qualifying_universities
     )
     return await _finalize(settings, student, "university_fallback", candidates)
 
@@ -392,12 +403,12 @@ async def _build_alumni_candidates(
     settings: Settings,
     query_embedding: list[float],
     qualifying_alumni: list,
-    candidate_map: dict[str, str],
+    candidate_map: dict[str, tuple[str, str]],
 ) -> list[CandidateInput]:
     candidates: list[CandidateInput] = []
     for match in qualifying_alumni:
         alumni_id = match.id
-        master_university_id = candidate_map[alumni_id]
+        master_university_id, university_name = candidate_map[alumni_id]
         story = await get_alumni_story(engine, alumni_id)
         if story is None:
             # this alumni_id no longer exists (e.g. deleted between the hard
@@ -413,6 +424,7 @@ async def _build_alumni_candidates(
                 index=len(candidates),
                 alumni_id=alumni_id,
                 master_university_id=master_university_id,
+                university_name=university_name,
                 story=story,
                 chunks=chunks,
             )
@@ -425,6 +437,7 @@ async def _build_fallback_candidates(
     settings: Settings,
     query_embedding: list[float],
     top_universities: list[tuple[str, float]],
+    qualifying_universities: dict[str, str],
 ) -> list[CandidateInput]:
     candidates: list[CandidateInput] = []
     for master_university_id, _score in top_universities:
@@ -436,6 +449,7 @@ async def _build_fallback_candidates(
                 index=len(candidates),
                 alumni_id=None,
                 master_university_id=master_university_id,
+                university_name=qualifying_universities[master_university_id],
                 story=None,
                 chunks=chunks,
             )
@@ -468,6 +482,7 @@ async def _finalize(
             RankedCandidate(
                 alumni_id=c.alumni_id,
                 master_university_id=c.master_university_id,
+                university_name=c.university_name,
                 rank=i + 1,
                 justification="",
             )

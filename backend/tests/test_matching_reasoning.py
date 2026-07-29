@@ -166,9 +166,38 @@ def _candidate(index: int, alumni_id: str | None = None) -> CandidateInput:
         index=index,
         alumni_id=alumni_id,
         master_university_id="uni-live-greenwich",
+        university_name="University of Greenwich",
         story="A story.",
         chunks=["chunk text"],
     )
+
+
+def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> None:
+    # the grounding rule is enforced by a live model's behavior, not code --
+    # it has never been (and can't be) verified by a mocked unit test. This
+    # is the closest thing to an automated regression guard: a future prompt
+    # edit that silently drops one of these rules should fail loudly here
+    # rather than only being caught by a real E2E check.
+    from app.services.matching_reasoning import REASONING_SYSTEM_PROMPT
+
+    normalized = " ".join(REASONING_SYSTEM_PROMPT.split())
+
+    # grounding rule -- unchanged in spirit from before this rewrite
+    assert "ONLY if the provided" in normalized
+    assert "never guess or infer to fill a gap" in normalized
+    assert "Never invent a name, contact detail, date, price" in normalized
+
+    # student-facing second-person voice
+    assert "second person" in normalized
+
+    # the alumnus is supporting evidence, not the main subject
+    assert "main subject" in normalized
+    assert "not the alumnus" in normalized
+    assert "SUPPORTING EVIDENCE" in normalized
+
+    # real university_name over internal ids
+    assert "real `university_name`" in normalized
+    assert "internal identifiers" in normalized
 
 
 def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
@@ -195,12 +224,14 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
         RankedCandidate(
             alumni_id="alm-second",
             master_university_id="uni-live-greenwich",
+            university_name="University of Greenwich",
             rank=1,
             justification="Best fit.",
         ),
         RankedCandidate(
             alumni_id="alm-first",
             master_university_id="uni-live-greenwich",
+            university_name="University of Greenwich",
             rank=2,
             justification="Second.",
         ),
