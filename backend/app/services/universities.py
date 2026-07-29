@@ -5,9 +5,12 @@ from uuid import uuid4
 
 import pycountry
 from pydantic import BaseModel, Field, model_validator
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.services import search_cache
 
 
 class UniversityAlreadyExistsError(Exception):
@@ -285,8 +288,11 @@ _SUPERSEDE_PENDING_FIELDS = text("""
 
 
 async def update_requirements(
-    engine: AsyncEngine, master_university_id: str, patch: UniversityRequirementsPatch
+    engine: AsyncEngine, redis: Redis, master_university_id: str, patch: UniversityRequirementsPatch
 ) -> UniversityRead:
+    """redis: this is a direct write to live university_metadata (see the
+    module comment above this function) -- Sprint 8 Part A's search cache
+    must be invalidated for this university once the write below commits."""
     fields: dict[str, Any] = patch.model_dump(exclude_unset=True)
     async with engine.begin() as conn:
         current_row = (
@@ -343,4 +349,5 @@ async def update_requirements(
             .mappings()
             .one()
         )
+    await search_cache.invalidate_university(redis, master_university_id)
     return UniversityRead(**dict(row))

@@ -146,6 +146,13 @@ def _patch_common(
         "_hard_filter_alumni_candidates",
         lambda engine, student: _async_return(alumni_candidates or {}),
     )
+    # these tests exercise _compute_path_and_candidates, not the Sprint 8
+    # cache (search_cache.py has its own dedicated tests) -- always miss,
+    # never actually touch Redis
+    monkeypatch.setattr(matching.search_cache, "get", lambda redis, key: _async_return(None))
+    monkeypatch.setattr(
+        matching.search_cache, "set", lambda redis, key, path, candidates, uids: _async_return(None)
+    )
 
 
 def _async_return(value: Any) -> Any:
@@ -161,7 +168,9 @@ def test_search_returns_no_match_when_nothing_qualifies(monkeypatch: pytest.Monk
         matching, "_hard_filter_universities", lambda engine, student: _async_return({})
     )
 
-    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    result = asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert result == MatchResult(path="no_match", message=matching.NO_MATCH_MESSAGE)
 
@@ -216,7 +225,9 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
         ),
     )
 
-    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    result = asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert result.path == "alumni_precedent"
     assert result.ranked_candidates[0].alumni_id == "alm-abc"
@@ -266,7 +277,9 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
         ),
     )
 
-    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    result = asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert result.path == "university_fallback"
     assert result.ranked_candidates[0].master_university_id == "uni-x"
@@ -306,7 +319,9 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
 
     monkeypatch.setattr(matching, "rank_candidates", _fake_rank)
 
-    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     university_ids = {c.master_university_id for c in captured["candidates"]}
     assert university_ids == {"uni-x", "uni-y"}  # exactly one candidate per university, not 3
@@ -364,7 +379,9 @@ def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    result = asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert result.path == "alumni_precedent"
     candidates = captured["candidates"]
@@ -410,7 +427,9 @@ def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     candidates = captured["candidates"]
     assert len(candidates) == 3  # 2 alumni + exactly 1 top-up, not all 3 qualifying universities
@@ -454,7 +473,9 @@ def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     # excluded BEFORE the query -- uni-shared must never appear in the ids
     # passed to Pinecone, not just be absent from the final results
@@ -493,7 +514,9 @@ def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candid
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     indices = sorted(c.index for c in captured["candidates"])
     assert indices == [0, 1, 2]  # unique and contiguous, not colliding at 0
@@ -528,7 +551,9 @@ def test_search_skips_topup_entirely_when_all_three_alumni_slots_are_filled(
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert len(captured["candidates"]) == 3
 
@@ -564,11 +589,83 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
-    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+    result = asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
 
     assert result.path == "university_fallback"
     assert len(captured["candidates"]) == 1
     assert captured["candidates"][0].master_university_id == "uni-x"
+
+
+# ── Sprint 8 Part A: search() caches the pre-reasoning result -- real Redis,
+# since this is exactly the class of bug a mock would paper over. Does NOT
+# use _patch_common (which stubs search_cache.get/set to always-miss for the
+# other tests above) -- this test needs the real cache behavior. ──
+
+
+def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.asyncio import Redis
+
+    from app.core.config import Settings as RealSettings
+
+    student = _student()
+    call_count = {"n": 0}
+
+    async def fake_compute(
+        engine: object, settings: object, student: object
+    ) -> tuple[str, list[CandidateInput], set[str]]:
+        call_count["n"] += 1
+        return (
+            "alumni_precedent",
+            [
+                CandidateInput(
+                    index=0,
+                    alumni_id="alm-x",
+                    master_university_id="uni-x",
+                    university_name="Uni X",
+                    story="s",
+                    chunks=[],
+                )
+            ],
+            {"uni-x"},
+        )
+
+    monkeypatch.setattr(matching, "_compute_path_and_candidates", fake_compute)
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(
+        matching,
+        "rank_candidates",
+        lambda llm, student, candidates: _async_return(
+            [
+                RankedCandidate(
+                    alumni_id="alm-x",
+                    master_university_id="uni-x",
+                    university_name="Uni X",
+                    rank=1,
+                    justification="ok",
+                )
+            ]
+        ),
+    )
+
+    async def _scenario() -> None:
+        redis = Redis.from_url(RealSettings().redis_url)
+        key = matching.search_cache.cache_key(
+            student.model_dump_json(exclude={"name", "email", "phone"})
+        )
+        try:
+            await search(engine=object(), settings=_FakeSettings(), redis=redis, student=student)  # type: ignore[arg-type]
+            await search(engine=object(), settings=_FakeSettings(), redis=redis, student=student)  # type: ignore[arg-type]
+        finally:
+            await redis.delete(key, "univ:uni-x:index")
+            await redis.aclose()
+
+    asyncio.run(_scenario())
+
+    assert call_count["n"] == 1  # the second call was a real cache hit, not a recompute
 
 
 # ── _finalize -- never lose already-fetched candidates over an LLM failure ──
@@ -616,7 +713,7 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
 
 def test_search_route_returns_result(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_search(
-        engine: object, settings: object, payload: StudentProfilePayload
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
     ) -> MatchResult:
         return MatchResult(path="no_match", message="none found")
 

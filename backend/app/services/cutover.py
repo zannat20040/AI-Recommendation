@@ -49,10 +49,12 @@ from typing import Any
 
 from pinecone import Pinecone
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.config import Settings
+from app.services import search_cache
 from app.services.metadata_delta import ExtractedUniversityMetadata
 
 # the only columns a staged delta may touch on the live row (guards the
@@ -469,11 +471,15 @@ async def _apply_staged_delta(
         return [], []
 
     pending = (
-        await conn.execute(
-            _SELECT_PENDING_FIELDS_FOR_UPDATE,
-            {"ids": candidate_ids, "master_university_id": master_university_id},
+        (
+            await conn.execute(
+                _SELECT_PENDING_FIELDS_FOR_UPDATE,
+                {"ids": candidate_ids, "master_university_id": master_university_id},
+            )
         )
-    ).mappings().all()
+        .mappings()
+        .all()
+    )
     if not pending:
         return [], []
 
@@ -564,6 +570,7 @@ async def _revert_pinecone(settings: Settings, statuses: dict[int, str]) -> Exce
 async def run_cutover(
     engine: AsyncEngine,
     settings: Settings,
+    redis: Redis,
     master_university_id: str,
     verify_consistency: bool = False,
 ) -> CutoverReport:
@@ -642,6 +649,9 @@ async def run_cutover(
         except Exception as exc:  # Postgres-side failure: nothing in Pinecone to revert
             last_error = str(exc)
         else:
+            # a real flip just went live -- Sprint 8 Part A's search cache
+            # for this university is now stale
+            await search_cache.invalidate_university(redis, master_university_id)
             return CutoverReport(
                 master_university_id=master_university_id,
                 completeness_passed=True,

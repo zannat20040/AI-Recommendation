@@ -119,6 +119,18 @@ def _remove_engine(live_ids: list[int]) -> _FakeEngine:
     )
 
 
+def _patch_whitelist_invalidate(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    invalidated: list[str] = []
+
+    async def fake_invalidate(redis: object, master_university_id: str) -> None:
+        invalidated.append(master_university_id)
+
+    monkeypatch.setattr(
+        "app.services.whitelist.search_cache.invalidate_university", fake_invalidate
+    )
+    return invalidated
+
+
 def test_remove_link_flags_live_chunks_in_pg_and_pinecone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -128,9 +140,10 @@ def test_remove_link_flags_live_chunks_in_pg_and_pinecone(
         pinecone_calls.append((statuses, confirm))
 
     monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_whitelist_invalidate(monkeypatch)
     engine = _remove_engine(live_ids=[7, 9])
 
-    entry = asyncio.run(flag_url_removed(engine, _SETTINGS, "uni-x", 15))
+    entry = asyncio.run(flag_url_removed(engine, _SETTINGS, None, "uni-x", 15))  # type: ignore[arg-type]
 
     assert entry.status == "removed"
     assert entry.chunks_superseded == 3
@@ -140,6 +153,7 @@ def test_remove_link_flags_live_chunks_in_pg_and_pinecone(
     executed = [stmt for stmt, _ in engine.log]
     assert whitelist._FLAG_CHUNKS in executed
     assert engine.committed == [True]
+    assert invalidated == ["uni-x"]
 
 
 def test_remove_link_without_live_chunks_never_calls_pinecone(
@@ -149,12 +163,15 @@ def test_remove_link_without_live_chunks_never_calls_pinecone(
         raise AssertionError("no live chunks -> Pinecone must not be touched")
 
     monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_whitelist_invalidate(monkeypatch)
     engine = _remove_engine(live_ids=[])
 
-    entry = asyncio.run(flag_url_removed(engine, _SETTINGS, "uni-x", 15))
+    entry = asyncio.run(flag_url_removed(engine, _SETTINGS, None, "uni-x", 15))  # type: ignore[arg-type]
 
     assert entry.chunks_flagged == 0
     assert engine.committed == [True]
+    # nothing live changed -- no invalidation needed
+    assert invalidated == []
 
 
 def test_remove_link_pinecone_failure_reverts_and_rolls_back(
@@ -168,13 +185,16 @@ def test_remove_link_pinecone_failure_reverts_and_rolls_back(
             raise RuntimeError("pinecone down")  # the flip fails, the revert succeeds
 
     monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_whitelist_invalidate(monkeypatch)
     engine = _remove_engine(live_ids=[7])
 
     with pytest.raises(RemoveCascadeError, match="retrying Remove is safe"):
-        asyncio.run(flag_url_removed(engine, _SETTINGS, "uni-x", 7))
+        asyncio.run(flag_url_removed(engine, _SETTINGS, None, "uni-x", 7))  # type: ignore[arg-type]
 
     assert pinecone_calls == [{7: "flagged"}, {7: "scraped"}]  # flip, then revert
     assert engine.committed == [False]  # the whole removal rolled back
+    # rolled back -- nothing live actually changed, so no invalidation either
+    assert invalidated == []
 
 
 def test_restore_url_unflags_and_clears_retry_marker() -> None:
@@ -233,6 +253,18 @@ def _patch_vector_delete(monkeypatch: pytest.MonkeyPatch, fail: bool = False) ->
 
     monkeypatch.setattr("app.services.admin_actions._delete_vectors_sync", fake_delete)
     return deleted
+
+
+def _patch_invalidate(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    invalidated: list[str] = []
+
+    async def fake_invalidate(redis: object, master_university_id: str) -> None:
+        invalidated.append(master_university_id)
+
+    monkeypatch.setattr(
+        "app.services.admin_actions.search_cache.invalidate_university", fake_invalidate
+    )
+    return invalidated
 
 
 def _patch_file_delete(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -446,9 +478,10 @@ def test_purge_deletes_retired_content_pinecone_first(monkeypatch: pytest.Monkey
     _patch_exists(monkeypatch)
     deleted = _patch_vector_delete(monkeypatch)
     files = _patch_file_delete(monkeypatch)
+    invalidated = _patch_invalidate(monkeypatch)
     engine = _purge_engine()
 
-    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+    report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]
 
     assert report.success is True
     assert deleted == [[10]]  # only the synced vector; the orphaned one is already gone
@@ -458,6 +491,7 @@ def test_purge_deletes_retired_content_pinecone_first(monkeypatch: pytest.Monkey
     assert files == ["local://pdf-b.pdf"]
     chunk_delete = next(p for stmt, p in engine.log if stmt is admin_actions._DELETE_CHUNKS)
     assert chunk_delete == {"chunk_ids": [10, 11]}
+    assert invalidated == ["uni-x"]  # search cache invalidated on a real purge completion
 
 
 def test_purge_pg_failure_marks_deleted_vectors_orphaned(
@@ -467,7 +501,7 @@ def test_purge_pg_failure_marks_deleted_vectors_orphaned(
     _patch_vector_delete(monkeypatch)
     engine = _purge_engine(fail_pg=True)
 
-    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+    report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]
 
     assert report.success is False
     assert report.orphaned_marked == 1  # only the chunk whose vector we actually deleted
@@ -481,7 +515,7 @@ def test_purge_pinecone_failure_stamps_durable_retry_marker(
     _patch_vector_delete(monkeypatch, fail=True)
     engine = _purge_engine()
 
-    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+    report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]
 
     assert report.success is False
     assert report.vectors_deleted == 0  # nothing was deleted anywhere
@@ -506,7 +540,7 @@ def test_purge_reports_when_the_retry_marker_itself_fails(
     engine = _purge_engine()
     engine.fail_stmts.add(admin_actions._MARK_CHUNKS_PURGE_FAILED)
 
-    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+    report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]
 
     assert report.success is False
     assert report.purge_failed_marked == 0
@@ -521,7 +555,7 @@ def test_purge_missing_api_key_raises_not_configured(monkeypatch: pytest.MonkeyP
     from app.services.admin_actions import AdminActionNotConfiguredError
 
     with pytest.raises(AdminActionNotConfiguredError):
-        asyncio.run(purge_university(engine, Settings(pinecone_api_key=""), "uni-x"))
+        asyncio.run(purge_university(engine, Settings(pinecone_api_key=""), None, "uni-x"))  # type: ignore[arg-type]
 
     executed = [stmt for stmt, _ in engine.log]
     assert admin_actions._MARK_CHUNKS_PURGE_FAILED not in executed
@@ -534,6 +568,7 @@ def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
         raise AssertionError("no purgeable chunks -> Pinecone must not be touched")
 
     monkeypatch.setattr("app.services.admin_actions._delete_vectors_sync", fail_delete)
+    _patch_invalidate(monkeypatch)
     engine = _purge_engine()
     engine.results[admin_actions._SELECT_PURGEABLE_CHUNKS] = _FakeResult(rows=[])
     engine.results[admin_actions._DELETE_CHUNKS] = _FakeResult(rowcount=0)
@@ -541,7 +576,7 @@ def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
     engine.results[admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED] = _FakeResult(rows=[])
     engine.results[admin_actions._DELETE_REMOVED_URLS] = _FakeResult(rowcount=0)
 
-    report = asyncio.run(purge_university(engine, _SETTINGS, "uni-x"))
+    report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]
 
     assert report.success is True
     assert report.vectors_deleted == 0
@@ -865,7 +900,7 @@ def test_purge_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_exists(monkeypatch)
     calls = _patch_admin_locks(monkeypatch)
 
-    async def fake_purge(engine: object, settings: object, uid: str) -> PurgeReport:
+    async def fake_purge(engine: object, settings: object, redis: object, uid: str) -> PurgeReport:
         return PurgeReport(
             master_university_id=uid, vectors_deleted=4, chunks_deleted=4, success=True
         )
@@ -881,7 +916,9 @@ def test_purge_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_remove_url_route_cascade_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_flag(engine: object, settings: object, uid: str, url_id: int) -> None:
+    async def fake_flag(
+        engine: object, settings: object, redis: object, uid: str, url_id: int
+    ) -> None:
         raise RemoveCascadeError("flagging live chunks in Pinecone failed")
 
     monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)

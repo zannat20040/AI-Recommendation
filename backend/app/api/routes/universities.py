@@ -202,7 +202,7 @@ async def purge_university(request: Request, university_id: str) -> PurgeReport:
     await _acquire_both_locks_or_409(request, university_id, task_id, "purge")
     try:
         return await admin_actions_service.purge_university(
-            clients.engine, request.app.state.settings, university_id
+            clients.engine, request.app.state.settings, clients.redis, university_id
         )
     except AdminActionNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
@@ -232,8 +232,9 @@ async def update_requirements(
     review path -- see update_requirements in app.services.universities for the
     provenance-audit rationale."""
     try:
+        clients = request.app.state.clients
         return await universities_service.update_requirements(
-            request.app.state.clients.engine, university_id, payload
+            clients.engine, clients.redis, university_id, payload
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -268,6 +269,7 @@ async def remove_whitelist_url(
         return await whitelist_service.flag_url_removed(
             request.app.state.clients.engine,
             request.app.state.settings,
+            request.app.state.clients.redis,
             university_id,
             url_id,
         )

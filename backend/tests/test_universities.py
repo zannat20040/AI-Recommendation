@@ -172,7 +172,7 @@ def test_validate_country_name_rejects_strings_under_three_characters(value: str
 
 def test_update_requirements_returns_updated_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_update(
-        engine: object, university_id: str, patch: UniversityRequirementsPatch
+        engine: object, redis: object, university_id: str, patch: UniversityRequirementsPatch
     ) -> UniversityRead:
         assert patch.model_dump(exclude_unset=True) == {"min_ielts_required": 6.5}
         return UniversityRead(
@@ -197,7 +197,7 @@ def test_update_requirements_unknown_university_returns_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_update(
-        engine: object, university_id: str, patch: UniversityRequirementsPatch
+        engine: object, redis: object, university_id: str, patch: UniversityRequirementsPatch
     ) -> UniversityRead:
         raise UniversityNotFoundError(university_id)
 
@@ -288,16 +288,28 @@ _REQUIREMENTS_FULL_ROW = _REQUIREMENTS_CURRENT_ROW | {
 }
 
 
-def test_update_requirements_supersedes_a_pending_row_for_the_same_field() -> None:
+def test_update_requirements_supersedes_a_pending_row_for_the_same_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Required scenario: a manual edit must clear any still-pending AI
     proposal for the SAME field -- a human already decided, so the stale
     proposal shouldn't linger and later confuse a review."""
+    invalidated: list[str] = []
+
+    async def fake_invalidate(redis: object, master_university_id: str) -> None:
+        invalidated.append(master_university_id)
+
+    monkeypatch.setattr(
+        "app.services.universities.search_cache.invalidate_university", fake_invalidate
+    )
     engine = _UpdateRequirementsEngine(
         dict(_REQUIREMENTS_CURRENT_ROW), dict(_REQUIREMENTS_FULL_ROW)
     )
     patch = UniversityRequirementsPatch(min_ielts_required=6.5)
 
-    asyncio.run(universities.update_requirements(engine, "uni-x", patch))  # type: ignore[arg-type]
+    asyncio.run(universities.update_requirements(engine, None, "uni-x", patch))  # type: ignore[arg-type]
+
+    assert invalidated == ["uni-x"]  # search cache invalidated on a real requirements update
 
     kinds = [entry[0] for entry in engine.calls]
     # supersede runs BEFORE the audit row is inserted
@@ -409,7 +421,7 @@ def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch)
     flagged: dict[str, object] = {}
 
     async def fake_flag(
-        engine: object, settings: object, university_id: str, url_id: int
+        engine: object, settings: object, redis: object, university_id: str, url_id: int
     ) -> WhitelistRemovedEntry:
         flagged["university_id"] = university_id
         flagged["url_id"] = url_id
@@ -433,7 +445,7 @@ def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch)
 
 def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_flag(
-        engine: object, settings: object, university_id: str, url_id: int
+        engine: object, settings: object, redis: object, university_id: str, url_id: int
     ) -> WhitelistRemovedEntry:
         raise WhitelistUrlNotFoundError(url_id)
 

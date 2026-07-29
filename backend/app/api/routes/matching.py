@@ -14,4 +14,5 @@ async def search_matches(request: Request, payload: StudentProfilePayload) -> Ma
     rather than folded into Stage 1's response, since Stage 1 is fast/pure/
     no I/O and this is not (Postgres + Pinecone + an LLM call). Backend-only
     for now, per the roadmap -- no widget UI calls this yet."""
-    return await search(request.app.state.clients.engine, request.app.state.settings, payload)
+    clients = request.app.state.clients
+    return await search(clients.engine, request.app.state.settings, clients.redis, payload)

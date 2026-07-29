@@ -103,7 +103,7 @@ async def _run_cutover_with_fresh_engine(
     redis: Redis = Redis.from_url(settings.redis_url)
     try:
         report = await cutover.run_cutover(
-            engine, settings, master_university_id, verify_consistency=verify_consistency
+            engine, settings, redis, master_university_id, verify_consistency=verify_consistency
         )
         return report.model_dump()
     finally:

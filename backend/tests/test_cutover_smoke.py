@@ -72,9 +72,15 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_set_pinecone(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
             pinecone_statuses.update(statuses)
 
-        monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", fake_set_pinecone)
+        async def fake_invalidate(redis: object, university_id: str) -> None:
+            pass
 
-        report = await cutover.run_cutover(engine, settings, university_id)
+        monkeypatch.setattr("app.services.cutover._set_pinecone_status_sync", fake_set_pinecone)
+        monkeypatch.setattr(
+            "app.services.cutover.search_cache.invalidate_university", fake_invalidate
+        )
+
+        report = await cutover.run_cutover(engine, settings, None, university_id)  # type: ignore[arg-type]
 
         assert report.success is True, report.error
         assert report.promoted_chunks == len(second)  # only the newest batch promoted
@@ -188,7 +194,12 @@ async def _run_cutover_with_fake_pinecone(
         "app.services.cutover._set_pinecone_status_sync",
         lambda settings, statuses, confirm: None,
     )
-    return await cutover.run_cutover(engine, settings, university_id)
+
+    async def fake_invalidate(redis: object, university_id: str) -> None:
+        pass
+
+    monkeypatch.setattr("app.services.cutover.search_cache.invalidate_university", fake_invalidate)
+    return await cutover.run_cutover(engine, settings, None, university_id)  # type: ignore[arg-type]
 
 
 async def _assert_never_promoted(engine: AsyncEngine, chunk_ids: list[int]) -> None:
@@ -236,7 +247,16 @@ async def _removed_url_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         fees_chunks = [c.chunk_id for c in staged if c.source_url == "https://x.ac.uk/fees"]
 
-        removed = await whitelist.flag_url_removed(engine, settings, university_id, fees_id)
+        async def fake_invalidate(redis: object, university_id: str) -> None:
+            pass
+
+        monkeypatch.setattr(
+            "app.services.whitelist.search_cache.invalidate_university", fake_invalidate
+        )
+
+        removed = await whitelist.flag_url_removed(
+            engine, settings, None, university_id, fees_id  # type: ignore[arg-type]
+        )
         assert removed.chunks_superseded == len(fees_chunks)
 
         report = await _run_cutover_with_fake_pinecone(monkeypatch, engine, settings, university_id)

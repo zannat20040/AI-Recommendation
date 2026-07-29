@@ -23,10 +23,12 @@ from typing import Literal
 
 from pinecone import Pinecone
 from pydantic import BaseModel, Field
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.services import search_cache
 from app.services.llm import get_structured_llm
 from app.services.matching_reasoning import (
     CandidateInput,
@@ -422,27 +424,34 @@ async def _search_universities(
     return top_universities, candidate_pool
 
 
-async def search(
+async def _compute_path_and_candidates(
     engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
-) -> MatchResult:
-    """Entry point -- POST /matching/search calls this directly. Does NOT
-    re-derive Stage 1's category matrix (widget.py's classify_profile) --
-    the category rules already inform which student fields exist/matter,
-    but this module consumes the raw StudentProfilePayload the same way
-    Stage 1 does, not a re-run of Stage 1's own verdict.
+) -> tuple[
+    Literal["alumni_precedent", "university_fallback", "no_match"], list[CandidateInput], set[str]
+]:
+    """The pre-reasoning computation search() caches (Sprint 8 Part A) --
+    hard filter, alumni/university vector search, alumni-path top-up, and
+    the pure fallback path. Split out from search() so a cache hit and a
+    fresh compute can share the exact same downstream handling (_finalize,
+    the no_match short-circuit).
 
-    Alumni-led path now tops up to ALUMNI_TOP_K total candidates from the
+    Alumni-led path tops up to ALUMNI_TOP_K total candidates from the
     university-wide pool when fewer than ALUMNI_TOP_K real alumni
     candidates are found (1 or 2, not 0 and not the full 3) -- a
     university already represented by an alumni match is excluded from
-    the top-up search (see _search_universities). path still reports
-    "alumni_precedent" for this mixed case (see MatchResult.path's field
-    description) -- per-candidate RankedCandidate.alumni_id distinguishes
-    which candidates are story-backed."""
+    the top-up search (see _search_universities).
+
+    Returns (path, candidates, qualifying_university_ids) -- the third
+    element is every master_university_id that was a hard-filter-qualifying
+    candidate at ANY stage of this computation, not just the final
+    candidate list (a no_match result would otherwise get zero invalidation-
+    index entries at all -- see search_cache.py). Used only to build the
+    cache's invalidation index; callers that don't cache can ignore it."""
     query_text = _query_text(student)
     query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
 
     candidate_map = await _hard_filter_alumni_candidates(engine, student)
+    qualifying_university_ids = {uid for uid, _name in candidate_map.values()}
     alumni_matches = []
     if candidate_map:
         alumni_matches = await asyncio.to_thread(
@@ -468,6 +477,7 @@ async def search(
                 exclude_university_ids=used_university_ids,
                 cap=remaining_slots,
             )
+            qualifying_university_ids |= set(candidate_pool.keys())
             if top_universities:
                 topup = await _build_fallback_candidates(
                     engine,
@@ -478,7 +488,7 @@ async def search(
                     start_index=len(alumni_candidates),
                 )
                 alumni_candidates.extend(topup)
-        return await _finalize(settings, student, "alumni_precedent", alumni_candidates)
+        return "alumni_precedent", alumni_candidates, qualifying_university_ids
 
     # 0 qualifying alumni, OR every qualifying alumnus's story fetch failed
     # (_build_alumni_candidates returned []) -- either way, don't give up on
@@ -492,13 +502,52 @@ async def search(
         exclude_university_ids=set(),
         cap=UNIVERSITY_MAX_CANDIDATES,
     )
+    qualifying_university_ids |= set(candidate_pool.keys())
     if not top_universities:
-        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+        return "no_match", [], qualifying_university_ids
 
     candidates = await _build_fallback_candidates(
         engine, settings, query_embedding, top_universities, candidate_pool, start_index=0
     )
-    return await _finalize(settings, student, "university_fallback", candidates)
+    return "university_fallback", candidates, qualifying_university_ids
+
+
+async def search(
+    engine: AsyncEngine, settings: Settings, redis: Redis, student: StudentProfilePayload
+) -> MatchResult:
+    """Entry point -- POST /matching/search calls this directly. Does NOT
+    re-derive Stage 1's category matrix (widget.py's classify_profile) --
+    the category rules already inform which student fields exist/matter,
+    but this module consumes the raw StudentProfilePayload the same way
+    Stage 1 does, not a re-run of Stage 1's own verdict.
+
+    Alumni-led path tops up to ALUMNI_TOP_K total candidates from the
+    university-wide pool when fewer than ALUMNI_TOP_K real alumni
+    candidates are found (1 or 2, not 0 and not the full 3) -- a
+    university already represented by an alumni match is excluded from
+    the top-up search (see _search_universities). path still reports
+    "alumni_precedent" for this mixed case (see MatchResult.path's field
+    description) -- per-candidate RankedCandidate.alumni_id distinguishes
+    which candidates are story-backed.
+
+    Sprint 8 Part A: caches the pre-reasoning (path, candidates) result
+    only (search_cache.py) -- the reasoning call below always runs fresh,
+    on every request, regardless of cache status. Never caches LLM
+    reasoning text."""
+    student_json = student.model_dump_json(exclude={"name", "email", "phone"})
+    key = search_cache.cache_key(student_json)
+    cached = await search_cache.get(redis, key)
+    if cached is not None:
+        path, candidates = cached
+    else:
+        path, candidates, qualifying_university_ids = await _compute_path_and_candidates(
+            engine, settings, student
+        )
+        await search_cache.set(redis, key, path, candidates, qualifying_university_ids)
+
+    if path == "no_match":
+        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+    return await _finalize(settings, student, path, candidates)
 
 
 async def _build_alumni_candidates(

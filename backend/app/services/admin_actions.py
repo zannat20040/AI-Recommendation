@@ -31,11 +31,12 @@ from typing import Any
 
 from pinecone import Pinecone
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import universities
+from app.services import search_cache, universities
 from app.services.pdf_sources import _local_path
 
 PINECONE_DELETE_BATCH_SIZE = 1000  # Pinecone's per-request id limit
@@ -390,7 +391,7 @@ async def delete_university(
 
 
 async def purge_university(
-    engine: AsyncEngine, settings: Settings, master_university_id: str
+    engine: AsyncEngine, settings: Settings, redis: Redis, master_university_id: str
 ) -> PurgeReport:
     """Clean Up / Purge: hard-delete retired content, Pinecone-first.
 
@@ -452,6 +453,7 @@ async def purge_university(
         )
 
     files = await asyncio.to_thread(_delete_files_sync, settings, storage_paths)
+    await search_cache.invalidate_university(redis, master_university_id)
     return PurgeReport(
         master_university_id=master_university_id,
         vectors_deleted=len(synced_ids),

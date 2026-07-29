@@ -1,11 +1,12 @@
 import asyncio
 
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import cutover, universities
+from app.services import cutover, search_cache, universities
 from app.services.urls import normalize_url
 
 
@@ -161,7 +162,7 @@ async def get_active_whitelist_entries(
 
 
 async def flag_url_removed(
-    engine: AsyncEngine, settings: Settings, master_university_id: str, url_id: int
+    engine: AsyncEngine, settings: Settings, redis: Redis, master_university_id: str, url_id: int
 ) -> WhitelistRemovedEntry:
     """Remove Link — the flag cascade, all in one transaction:
 
@@ -172,6 +173,13 @@ async def flag_url_removed(
 
     A Pinecone failure reverts the vector flip and rolls the whole removal
     back — the URL stays active rather than half-removed.
+
+    This is a fourth write path (alongside run_cutover/update_requirements/
+    purge_university) that changes live, queryable chunk content -- flagging
+    live chunks here means the next search must stop returning them as
+    grounding text, same as any other live-content change. Invalidate only
+    after the transaction commits, since a rollback (Pinecone failure above)
+    means nothing live actually changed.
     """
     async with engine.begin() as conn:
         row = (
@@ -222,6 +230,10 @@ async def flag_url_removed(
                     f"was rolled back and {detail} — retrying Remove is safe"
                 ) from exc
         # commit here — Pinecone confirmed first
+    if live_ids:
+        # only when live content actually changed -- a URL with no live
+        # chunks yet (still staging-only) has nothing stale to invalidate
+        await search_cache.invalidate_university(redis, master_university_id)
     return WhitelistRemovedEntry(
         id=row.id,
         url=row.url,

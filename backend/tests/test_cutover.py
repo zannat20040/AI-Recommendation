@@ -624,9 +624,13 @@ def _patch_run(
     async def fake_sleep(seconds: float) -> None:
         calls["waits"].append(seconds)
 
+    async def fake_invalidate(redis: object, university_id: str) -> None:
+        calls.setdefault("invalidations", []).append(university_id)
+
     monkeypatch.setattr("app.services.cutover.check_completeness", fake_completeness)
     monkeypatch.setattr("app.services.cutover.check_and_heal_consistency", fake_consistency)
     monkeypatch.setattr("app.services.cutover._flip_once", fake_flip)
+    monkeypatch.setattr("app.services.cutover.search_cache.invalidate_university", fake_invalidate)
     monkeypatch.setattr("app.services.cutover._revert_pinecone", fake_revert)
     monkeypatch.setattr("app.services.cutover.asyncio.sleep", fake_sleep)
     return calls
@@ -634,14 +638,14 @@ def _patch_run(
 
 def _run(verify_consistency: bool = False) -> CutoverReport:
     return asyncio.run(
-        run_cutover(None, _SETTINGS, "uni-x", verify_consistency=verify_consistency)  # type: ignore[arg-type]
+        run_cutover(None, _SETTINGS, None, "uni-x", verify_consistency=verify_consistency)  # type: ignore[arg-type]
     )
 
 
 def test_cutover_requires_pinecone_configuration() -> None:
     with pytest.raises(CutoverNotConfiguredError):
         # explicit "" so the developer's real .env can't leak a key into the test
-        asyncio.run(run_cutover(None, Settings(pinecone_api_key=""), "uni-x"))  # type: ignore[arg-type]
+        asyncio.run(run_cutover(None, Settings(pinecone_api_key=""), None, "uni-x"))  # type: ignore[arg-type]
 
 
 def test_cutover_blocks_on_completeness_issues(monkeypatch: pytest.MonkeyPatch) -> None:
