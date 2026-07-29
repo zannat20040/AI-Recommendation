@@ -25,6 +25,7 @@ dependencies = [
     "pytesseract>=0.3.10",
     "pillow>=10.0",
     "pycountry>=24.6",
+    "rapidfuzz>=3.9",
 ]
 
 [project.optional-dependencies]

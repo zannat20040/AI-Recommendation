@@ -25,14 +25,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import metadata_delta, universities
+from app.services.chunk_tagging import classify_chunk_programs_or_empty
 from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
-from app.services.llm import LLMRateLimitError, get_structured_llm
+from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
 
 FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
 FIRECRAWL_TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504}
 FIRECRAWL_RETRY_WAITS_SECONDS = (2.0, 5.0)  # waits between the 3 total attempts
 PINECONE_EMBED_BATCH_SIZE = 96  # hard inputs-per-request limit of multilingual-e5-large
+# Bounds concurrent chunk-tagging LLM calls against the free-tier Gemini key
+# (this project's RetryingStructuredLLM already backs off on individual 429s;
+# this cap keeps a single scrape from firing dozens of calls at once and
+# manufacturing rate-limiting that wouldn't otherwise happen).
+CHUNK_TAGGING_CONCURRENCY = 5
 
 
 class ScrapeError(Exception):
@@ -63,6 +69,7 @@ class StagedChunk(BaseModel):
     pdf_section_id: int | None = None
     data_type: str | None
     raw_chunked_data: str
+    detected_program_tags: list[str] = []
 
 
 class ScrapeReport(BaseModel):
@@ -147,10 +154,10 @@ _SUPERSEDE_STAGING_FOR_SECTIONS = text("""
 _INSERT_STAGING_CHUNK = text("""
     INSERT INTO university_chunks
         (master_university_id, source_type, source_url, pdf_id, pdf_section_id,
-         data_type, raw_chunked_data, status)
+         data_type, raw_chunked_data, detected_program_tags, status)
     VALUES
         (:master_university_id, :source_type, :source_url, :pdf_id, :pdf_section_id,
-         :data_type, :raw_chunked_data, 'staging')
+         :data_type, :raw_chunked_data, :detected_program_tags, 'staging')
     RETURNING chunk_id
     """)
 
@@ -218,13 +225,30 @@ async def fetch_page_markdown(settings: Settings, url: str) -> str:
     return markdown
 
 
+async def _classify_chunks_bounded(llm: StructuredLLM, chunk_texts: list[str]) -> list[list[str]]:
+    """Program-tag every chunk text concurrently, bounded by
+    CHUNK_TAGGING_CONCURRENCY (Sprint 8 Part B) -- runs entirely before the DB
+    transaction below, since classification only needs the chunk's own text,
+    never a DB connection. Order matches chunk_texts (asyncio.gather preserves
+    input order regardless of completion order)."""
+    semaphore = asyncio.Semaphore(CHUNK_TAGGING_CONCURRENCY)
+
+    async def _one(chunk_text: str) -> list[str]:
+        async with semaphore:
+            return await classify_chunk_programs_or_empty(llm, chunk_text)
+
+    return await asyncio.gather(*(_one(text) for text in chunk_texts))
+
+
 async def insert_staging_chunks(
     engine: AsyncEngine,
+    llm: StructuredLLM,
     master_university_id: str,
     sources: list[ChunkSource],
     replace_whole_batch: bool = True,
 ) -> tuple[list[StagedChunk], int]:
-    """Chunk each source's content and INSERT the chunks — status='staging' only.
+    """Chunk each source's content, tag each chunk with the program(s) it
+    discusses (Sprint 8 Part B), and INSERT the chunks — status='staging' only.
 
     Superseding happens in the SAME transaction as the inserts. A full scrape
     (replace_whole_batch=True) retires the university's entire previous
@@ -232,7 +256,18 @@ async def insert_staging_chunks(
     the sources actually in `sources` (i.e. the ones that fetched
     successfully) — a selected URL that failed keeps its old staging chunks,
     and unselected sources keep their pending batch untouched.
+
+    Tagging runs BEFORE the transaction opens: it's pure LLM classification
+    against each chunk's own text, no DB connection needed, and doing it
+    concurrently (_classify_chunks_bounded) up front means the transaction
+    itself stays exactly as fast as before this change -- only sequential
+    per-row INSERTs happen inside it, same as always.
     """
+    chunked: list[tuple[ChunkSource, str]] = [
+        (source, chunk_text) for source in sources for chunk_text in chunk_markdown(source.content)
+    ]
+    all_tags = await _classify_chunks_bounded(llm, [chunk_text for _, chunk_text in chunked])
+
     staged: list[StagedChunk] = []
     async with engine.begin() as conn:
         if replace_whole_batch:
@@ -258,33 +293,34 @@ async def insert_staging_chunks(
                         _SUPERSEDE_STAGING_FOR_SECTIONS, {"section_ids": replaced_sections}
                     )
                 ).rowcount
-        for source in sources:
-            for chunk_text in chunk_markdown(source.content):
-                row = (
-                    await conn.execute(
-                        _INSERT_STAGING_CHUNK,
-                        {
-                            "master_university_id": master_university_id,
-                            "source_type": source.source_type,
-                            "source_url": source.source_url,
-                            "pdf_id": source.pdf_id,
-                            "pdf_section_id": source.pdf_section_id,
-                            "data_type": source.data_type,
-                            "raw_chunked_data": chunk_text,
-                        },
-                    )
-                ).one()
-                staged.append(
-                    StagedChunk(
-                        chunk_id=row.chunk_id,
-                        source_type=source.source_type,
-                        source_url=source.source_url,
-                        pdf_id=source.pdf_id,
-                        pdf_section_id=source.pdf_section_id,
-                        data_type=source.data_type,
-                        raw_chunked_data=chunk_text,
-                    )
+        for (source, chunk_text), tags in zip(chunked, all_tags, strict=True):
+            row = (
+                await conn.execute(
+                    _INSERT_STAGING_CHUNK,
+                    {
+                        "master_university_id": master_university_id,
+                        "source_type": source.source_type,
+                        "source_url": source.source_url,
+                        "pdf_id": source.pdf_id,
+                        "pdf_section_id": source.pdf_section_id,
+                        "data_type": source.data_type,
+                        "raw_chunked_data": chunk_text,
+                        "detected_program_tags": tags,
+                    },
                 )
+            ).one()
+            staged.append(
+                StagedChunk(
+                    chunk_id=row.chunk_id,
+                    source_type=source.source_type,
+                    source_url=source.source_url,
+                    pdf_id=source.pdf_id,
+                    pdf_section_id=source.pdf_section_id,
+                    data_type=source.data_type,
+                    raw_chunked_data=chunk_text,
+                    detected_program_tags=tags,
+                )
+            )
     return staged, superseded
 
 
@@ -316,12 +352,13 @@ async def get_selected_pdf_sections(
     ]
 
 
-def _vector_metadata(master_university_id: str, chunk: StagedChunk) -> dict[str, str]:
-    metadata = {
+def _vector_metadata(master_university_id: str, chunk: StagedChunk) -> dict[str, str | list[str]]:
+    metadata: dict[str, str | list[str]] = {
         "master_university_id": master_university_id,
         "status": "staging",
         "data_type": chunk.data_type or "",
         "source_type": chunk.source_type,
+        "detected_program_tags": chunk.detected_program_tags,
     }
     # Pinecone metadata values can't be null — set only the branch that applies
     if chunk.source_type == "url":
@@ -539,8 +576,13 @@ async def run_scrape(
             staged_delta_ids=[],
         )
 
+    # created once, reused for both per-chunk program tagging (below) and the
+    # metadata delta check (further down) -- both are the same provider/model
+    # per settings.llm_provider, no reason to construct two separate clients
+    llm = get_structured_llm(settings)
+
     chunks, chunks_superseded = await insert_staging_chunks(
-        engine, master_university_id, sources, replace_whole_batch=not selective
+        engine, llm, master_university_id, sources, replace_whole_batch=not selective
     )
 
     pinecone_upserted = True
@@ -553,7 +595,6 @@ async def run_scrape(
     # same URL-noise strip as chunking: more real content fits under the LLM char cap;
     # selected PDF sections feed the delta check alongside the scraped pages
     combined_content = "\n\n".join(strip_link_targets(source.content) for source in sources)
-    llm = get_structured_llm(settings)
     delta: dict[str, dict[str, Any]] = {}
     delta_check_error: str | None = None
     try:

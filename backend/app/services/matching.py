@@ -23,6 +23,7 @@ from typing import Literal
 
 from pinecone import Pinecone
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -32,6 +33,7 @@ from app.services import search_cache
 from app.services.llm import get_structured_llm
 from app.services.matching_reasoning import (
     CandidateInput,
+    ChunkContent,
     MatchReasoningError,
     RankedCandidate,
     get_alumni_story,
@@ -69,10 +71,35 @@ UNIVERSITY_MAX_CANDIDATES = 5
 # evidence-based widening (3x), still a small fraction of any university's
 # real content (still genuinely vector-scored, not "fetch everything").
 # Worst-case token cost: 5 fallback candidates x 15 chunks x ~405 tokens
-# ~= 30K tokens of chunk content -- comfortably inside any modern
-# flash-tier context window (the alumni-led path never exceeds 3
-# candidates total, so its worst case is smaller still).
+# ~= 30K tokens of chunk content -- real-confirmed comfortably inside
+# gemini-3.1-flash-lite's real documented 1,048,576-token context window
+# (the alumni-led path never exceeds 3 candidates total, so its worst case
+# is smaller still). This is the FINAL grounding-chunk count handed to the
+# reasoning call and cached by search_cache.py -- Sprint 8 Part B's re-rank
+# below widens the RAW retrieval pool (PER_CANDIDATE_RERANK_POOL_TOP_K) but
+# always truncates back down to this many before a CandidateInput is built,
+# so this worst-case token cost is deliberately unchanged by Part B.
 PER_CANDIDATE_CHUNK_TOP_K = 15
+# Sprint 8 Part B: the raw Pinecone pull backing the re-rank below (real
+# leakage repro: a Brunel MBA-fee query surfaced unrelated Engineering/
+# Health-Sciences chunks at raw ranks 6-7, inside the old top_k=15 -- with
+# no re-rank step, those chunks would already be lost before ever reaching
+# _rerank_grounding_chunks). Wider than PER_CANDIDATE_CHUNK_TOP_K so a
+# genuinely relevant chunk sitting just past the old cutoff has room to be
+# pulled back up by the fuzzy program-match boost/penalty before the final
+# truncation to PER_CANDIDATE_CHUNK_TOP_K.
+PER_CANDIDATE_RERANK_POOL_TOP_K = 30
+# rapidfuzz token_set_ratio is 0-100. Below this, a chunk's best-matching
+# detected_program_tags entry is considered a different program from what
+# the student wants -- reasoned, not measured against real mismatched-tag
+# data yet (see the Part B re-test); revisit if the real Brunel re-test
+# shows this cutting too aggressively or too little.
+PROGRAM_TAG_MISMATCH_THRESHOLD = 60
+# A soft down-weight, not an exclusion -- LLM tag extraction is imperfect,
+# so a mismatched tag lowers a chunk's effective rank rather than dropping
+# it outright (a hard Pinecone metadata filter was considered and rejected
+# for exactly this reason -- see docs/roadmap.md Sprint 8 Part B notes).
+PROGRAM_TAG_MISMATCH_PENALTY = 0.5
 
 NO_MATCH_MESSAGE = (
     "No strong match was found among current alumni or university records for this profile."
@@ -343,14 +370,66 @@ def _query_one_universitys_chunks_sync(
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$eq": master_university_id}},
-        top_k=PER_CANDIDATE_CHUNK_TOP_K,
+        top_k=PER_CANDIDATE_RERANK_POOL_TOP_K,
         include_metadata=True,
     )
     return result.matches
 
 
+def _desired_program_text(student: StudentProfilePayload) -> str:
+    """What the student is actually asking for, program-wise -- compared
+    against each chunk's detected_program_tags below. desired_course is
+    optional (e.g. a student who only names a degree level); fall back to
+    desired_degree_level alone rather than an empty string, so "MBA" alone
+    still matches an MBA-tagged chunk."""
+    return f"{student.desired_degree_level} {student.desired_course or ''}".strip()
+
+
+def _rerank_grounding_chunks(
+    matches, chunks_by_id: dict[int, ChunkContent], desired_program_text: str
+) -> list[ChunkContent]:
+    """Sprint 8 Part B: fuzzy program-match re-rank, NOT a hard Pinecone
+    metadata filter (real-investigated: Pinecone filters are exact-match
+    only, and detected_program_tags is free-text LLM output with no
+    controlled vocabulary, so a hard filter would silently drop real
+    matches whenever tag phrasing varies -- see docs/roadmap.md Sprint 8
+    Part B). A chunk with NO tags (general/university-wide content) is
+    never penalized -- untagged is the normal, common case, not a
+    mismatch. A chunk whose best-matching tag scores below
+    PROGRAM_TAG_MISMATCH_THRESHOLD against the student's desired program
+    gets its vector score softly down-weighted (never dropped outright),
+    then the pool is re-sorted and truncated to PER_CANDIDATE_CHUNK_TOP_K --
+    the same final count as before Part B, so reasoning-call token cost is
+    unaffected by widening the raw retrieval pool above.
+
+    Returns ChunkContent in final grounding order (dedup/missing-id-safe:
+    chunks_by_id may have fewer entries than matches if a chunk_id was
+    deleted between the Pinecone query and this Postgres lookup -- the same
+    per-record isolation already used elsewhere in this module)."""
+    scored: list[tuple[float, ChunkContent]] = []
+    for match in matches:
+        chunk = chunks_by_id.get(int(match.id))
+        if chunk is None:
+            continue
+        score = match.score
+        if chunk.detected_program_tags and desired_program_text:
+            best_ratio = max(
+                fuzz.token_set_ratio(desired_program_text, tag)
+                for tag in chunk.detected_program_tags
+            )
+            if best_ratio < PROGRAM_TAG_MISMATCH_THRESHOLD:
+                score *= PROGRAM_TAG_MISMATCH_PENALTY
+        scored.append((score, chunk))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [chunk for _score, chunk in scored[:PER_CANDIDATE_CHUNK_TOP_K]]
+
+
 async def _fetch_grounding_chunks(
-    engine: AsyncEngine, settings: Settings, query_embedding: list[float], master_university_id: str
+    engine: AsyncEngine,
+    settings: Settings,
+    query_embedding: list[float],
+    master_university_id: str,
+    student: StudentProfilePayload,
 ) -> list[str]:
     """Real course/intake/subject detail only ever exists in raw scraped
     text, never structured metadata (available_courses/available_degrees is
@@ -360,13 +439,23 @@ async def _fetch_grounding_chunks(
     never from match.metadata -- real-verified via a live index.fetch():
     the university index's metadata is exactly {data_type,
     master_university_id, source_type, source_url, status}, chunk_id is
-    never a metadata key."""
+    never a metadata key.
+
+    Sprint 8 Part B: pulls a wider raw pool (PER_CANDIDATE_RERANK_POOL_TOP_K)
+    than the final grounding count, then _rerank_grounding_chunks applies the
+    fuzzy program-match adjustment and truncates back down to
+    PER_CANDIDATE_CHUNK_TOP_K. This runs inside _compute_path_and_candidates'
+    call tree (via _build_alumni_candidates/_build_fallback_candidates), so
+    Part A's cache stores the already-reranked chunk order -- a cache hit
+    never re-runs this fuzzy comparison."""
     matches = await asyncio.to_thread(
         _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
     )
     chunk_ids = [int(match.id) for match in matches]
     chunks = await get_chunks_by_ids(engine, chunk_ids)
-    return [c.raw_chunked_data for c in chunks]
+    chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    reranked = _rerank_grounding_chunks(matches, chunks_by_id, _desired_program_text(student))
+    return [c.raw_chunked_data for c in reranked]
 
 
 # ── orchestration ──
@@ -462,7 +551,7 @@ async def _compute_path_and_candidates(
     alumni_candidates: list[CandidateInput] = []
     if qualifying_alumni:
         alumni_candidates = await _build_alumni_candidates(
-            engine, settings, query_embedding, qualifying_alumni, candidate_map
+            engine, settings, query_embedding, qualifying_alumni, candidate_map, student
         )
 
     if alumni_candidates:
@@ -485,6 +574,7 @@ async def _compute_path_and_candidates(
                     query_embedding,
                     top_universities,
                     candidate_pool,
+                    student,
                     start_index=len(alumni_candidates),
                 )
                 alumni_candidates.extend(topup)
@@ -507,7 +597,7 @@ async def _compute_path_and_candidates(
         return "no_match", [], qualifying_university_ids
 
     candidates = await _build_fallback_candidates(
-        engine, settings, query_embedding, top_universities, candidate_pool, start_index=0
+        engine, settings, query_embedding, top_universities, candidate_pool, student, start_index=0
     )
     return "university_fallback", candidates, qualifying_university_ids
 
@@ -556,6 +646,7 @@ async def _build_alumni_candidates(
     query_embedding: list[float],
     qualifying_alumni: list,
     candidate_map: dict[str, tuple[str, str]],
+    student: StudentProfilePayload,
 ) -> list[CandidateInput]:
     candidates: list[CandidateInput] = []
     for match in qualifying_alumni:
@@ -569,7 +660,7 @@ async def _build_alumni_candidates(
             # the defensive CGPA/English-score exclusion above).
             continue
         chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id
+            engine, settings, query_embedding, master_university_id, student
         )
         candidates.append(
             CandidateInput(
@@ -590,6 +681,7 @@ async def _build_fallback_candidates(
     query_embedding: list[float],
     top_universities: list[tuple[str, float]],
     qualifying_universities: dict[str, str],
+    student: StudentProfilePayload,
     *,
     start_index: int = 0,
 ) -> list[CandidateInput]:
@@ -602,7 +694,7 @@ async def _build_fallback_candidates(
     candidates: list[CandidateInput] = []
     for master_university_id, _score in top_universities:
         chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id
+            engine, settings, query_embedding, master_university_id, student
         )
         candidates.append(
             CandidateInput(

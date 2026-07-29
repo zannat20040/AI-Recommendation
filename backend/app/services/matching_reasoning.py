@@ -74,10 +74,12 @@ class ChunkContent(BaseModel):
     master_university_id: str
     data_type: str | None
     raw_chunked_data: str
+    detected_program_tags: list[str] = Field(default_factory=list)
 
 
 _SELECT_CHUNKS_BY_IDS = text("""
-    SELECT chunk_id, master_university_id, data_type, raw_chunked_data
+    SELECT chunk_id, master_university_id, data_type, raw_chunked_data,
+           COALESCE(detected_program_tags, '{}') AS detected_program_tags
     FROM university_chunks WHERE chunk_id = ANY(:chunk_ids)
     """)
 

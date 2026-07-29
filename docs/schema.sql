@@ -122,6 +122,19 @@ CREATE TABLE university_chunks (
                                           -- removed (set in the same transaction as the removal).
                                           -- Cutover promotes only staging chunks with
                                           -- superseded_at IS NULL; superseded rows await Purge.
+    detected_program_tags TEXT[],         -- every program this chunk names (e.g. 'MSc Data
+                                          -- Science'), free text, no controlled vocabulary --
+                                          -- NULL/empty = general/university-wide content (how to
+                                          -- apply, accommodation, etc.), a valid and common case,
+                                          -- not an error. Populated by a per-chunk LLM
+                                          -- classification call at chunking time (Sprint 8 Part B,
+                                          -- backend/app/services/chunk_tagging.py) and backfilled
+                                          -- for pre-existing chunks. Mirrored into the Pinecone
+                                          -- vector's metadata as an array field; consumed by
+                                          -- matching.py as a post-retrieval fuzzy re-rank signal,
+                                          -- never as a hard Pinecone metadata filter (exact-match
+                                          -- filtering would silently drop real matches whenever tag
+                                          -- phrasing varies from the student's free-text request).
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

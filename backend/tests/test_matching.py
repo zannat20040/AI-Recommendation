@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -7,13 +8,23 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services import matching
 from app.services.matching import (
+    PER_CANDIDATE_CHUNK_TOP_K,
+    PROGRAM_TAG_MISMATCH_PENALTY,
+    PROGRAM_TAG_MISMATCH_THRESHOLD,
     MatchResult,
     _alumni_row_predicates,
+    _desired_program_text,
     _query_text,
+    _rerank_grounding_chunks,
     _university_requirement_predicates,
     search,
 )
-from app.services.matching_reasoning import CandidateInput, MatchReasoningError, RankedCandidate
+from app.services.matching_reasoning import (
+    CandidateInput,
+    ChunkContent,
+    MatchReasoningError,
+    RankedCandidate,
+)
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
 _CORE_FIELDS = {
@@ -104,6 +115,102 @@ def test_alumni_row_predicates_nationality_and_residence() -> None:
     assert "alumni_current_residence_country" in joined
     assert params["student_nationality"] == "bangladesh"
     assert params["student_residence"] == "united kingdom"
+
+
+# ── Sprint 8 Part B: fuzzy program-match re-rank (never a hard Pinecone filter) ──
+
+
+def test_desired_program_text_combines_degree_level_and_course() -> None:
+    student = _student(desired_degree_level="MSc", desired_course="Data Science")
+    text = _desired_program_text(student)
+    assert text == "MSc Data Science"
+
+
+def test_desired_program_text_falls_back_to_degree_level_alone() -> None:
+    text = _desired_program_text(_student(desired_degree_level="MBA", desired_course=None))
+    assert text == "MBA"
+
+
+def _chunk(chunk_id: int, tags: list[str] | None = None) -> ChunkContent:
+    return ChunkContent(
+        chunk_id=chunk_id,
+        master_university_id="uni-x",
+        data_type=None,
+        raw_chunked_data=f"content {chunk_id}",
+        detected_program_tags=tags or [],
+    )
+
+
+def _match(chunk_id: int, score: float) -> SimpleNamespace:
+    return SimpleNamespace(id=str(chunk_id), score=score)
+
+
+def test_rerank_never_penalizes_untagged_chunks() -> None:
+    """General/university-wide content (no tags) is the normal, common
+    case -- it must never lose rank just because the student named a
+    program the chunk itself never claims to be about."""
+    matches = [_match(1, 0.9), _match(2, 0.8)]
+    chunks_by_id = {1: _chunk(1, tags=[]), 2: _chunk(2, tags=[])}
+
+    result = _rerank_grounding_chunks(matches, chunks_by_id, "MSc Data Science")
+
+    assert [c.chunk_id for c in result] == [1, 2]  # raw score order, unchanged
+
+
+def test_rerank_softly_penalizes_mismatched_program_tags() -> None:
+    """A higher-raw-score chunk tagged for a different program drops below a
+    lower-raw-score chunk that actually matches -- the real Brunel MBA-vs-
+    Engineering leakage this fixes."""
+    matches = [_match(1, 0.9), _match(2, 0.85)]
+    chunks_by_id = {
+        1: _chunk(1, tags=["MSc Finance"]),  # higher raw score, wrong program
+        2: _chunk(2, tags=["MSc Data Science"]),  # lower raw score, right program
+    }
+
+    result = _rerank_grounding_chunks(matches, chunks_by_id, "MSc Data Science")
+
+    assert [c.chunk_id for c in result] == [2, 1]
+    # sanity: the penalty is real and soft, not a hard drop -- chunk 1 still appears
+    assert 0.9 * PROGRAM_TAG_MISMATCH_PENALTY < 0.85
+
+
+def test_rerank_does_not_penalize_a_matching_tag() -> None:
+    matches = [_match(1, 0.7)]
+    chunks_by_id = {1: _chunk(1, tags=["MSc Data Science"])}
+
+    result = _rerank_grounding_chunks(matches, chunks_by_id, "MSc Data Science")
+
+    assert [c.chunk_id for c in result] == [1]
+
+
+def test_rerank_skips_a_chunk_id_missing_from_postgres() -> None:
+    """Deleted between the Pinecone query and this Postgres lookup -- drop
+    just this one match, same per-record isolation used elsewhere here."""
+    matches = [_match(1, 0.9), _match(2, 0.8)]
+    chunks_by_id = {1: _chunk(1)}  # chunk_id=2 no longer exists
+
+    result = _rerank_grounding_chunks(matches, chunks_by_id, "")
+
+    assert [c.chunk_id for c in result] == [1]
+
+
+def test_rerank_truncates_to_final_grounding_count() -> None:
+    """The raw retrieval pool is wider than PER_CANDIDATE_CHUNK_TOP_K, but
+    the reasoning call must still only ever receive PER_CANDIDATE_CHUNK_TOP_K
+    -- Part B must not silently grow Sprint 7's token-cost budget."""
+    pool_size = PER_CANDIDATE_CHUNK_TOP_K + 15
+    matches = [_match(i, score=1.0 - i * 0.01) for i in range(pool_size)]
+    chunks_by_id = {i: _chunk(i) for i in range(pool_size)}
+
+    result = _rerank_grounding_chunks(matches, chunks_by_id, "")
+
+    assert len(result) == PER_CANDIDATE_CHUNK_TOP_K
+
+
+def test_program_tag_mismatch_threshold_is_a_real_fuzzy_cutoff() -> None:
+    """Documents the actual scale/direction: rapidfuzz's 0-100 ratio, below
+    which a chunk's own tags are treated as a different program."""
+    assert 0 < PROGRAM_TAG_MISMATCH_THRESHOLD < 100
 
 
 def test_query_text_includes_core_and_optional_fields() -> None:

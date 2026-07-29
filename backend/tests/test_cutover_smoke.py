@@ -32,6 +32,16 @@ def _source(content: str) -> ChunkSource:
     )
 
 
+def _patch_no_tagging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These smoke tests verify the real supersede/cutover contract, not chunk
+    tagging -- stub classification to skip any real LLM call."""
+
+    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+
+
 async def _seed(engine: AsyncEngine, university_id: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(
@@ -55,15 +65,16 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     university_id = f"uni-smoke-{uuid4().hex[:8]}"
     try:
+        _patch_no_tagging(monkeypatch)
         await _seed(engine, university_id)
 
         # scrape #1 and scrape #2, no cutover in between
         first, first_superseded = await insert_staging_chunks(
-            engine, university_id, [_source("Annual tuition is 15,000 GBP (2026 intake).")]
+            engine, None, university_id, [_source("Annual tuition is 15,000 GBP (2026 intake).")]  # type: ignore[arg-type]
         )
         assert first_superseded == 0
         second, second_superseded = await insert_staging_chunks(
-            engine, university_id, [_source("Annual tuition is 16,000 GBP (2027 intake).")]
+            engine, None, university_id, [_source("Annual tuition is 16,000 GBP (2027 intake).")]  # type: ignore[arg-type]
         )
         assert second_superseded == len(first)  # scrape #2 retired scrape #1's batch
 
@@ -226,11 +237,13 @@ async def _removed_url_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         from app.services import whitelist
 
+        _patch_no_tagging(monkeypatch)
         await _seed_university(engine, university_id)
         fees_id = await _seed_whitelist_url(engine, university_id, "https://x.ac.uk/fees")
         await _seed_whitelist_url(engine, university_id, "https://x.ac.uk/housing")
         staged, _ = await insert_staging_chunks(
             engine,
+            None,  # type: ignore[arg-type]
             university_id,
             [
                 ChunkSource(
@@ -282,6 +295,7 @@ async def _removed_section_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         from app.services import pdf_sections
 
+        _patch_no_tagging(monkeypatch)
         await _seed_university(engine, university_id)
         section_a = await _seed_pdf_with_section(engine, university_id, pdf_id, 0)
         async with engine.begin() as conn:
@@ -297,6 +311,7 @@ async def _removed_section_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             ).one()[0]
         staged, _ = await insert_staging_chunks(
             engine,
+            None,  # type: ignore[arg-type]
             university_id,
             [
                 _pdf_source(
@@ -334,11 +349,13 @@ async def _removed_pdf_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         from app.services import pdf_sources
 
+        _patch_no_tagging(monkeypatch)
         await _seed_university(engine, university_id)
         section_a = await _seed_pdf_with_section(engine, university_id, pdf_a, 0)
         section_b = await _seed_pdf_with_section(engine, university_id, pdf_b, 0)
         staged, _ = await insert_staging_chunks(
             engine,
+            None,  # type: ignore[arg-type]
             university_id,
             [
                 _pdf_source(

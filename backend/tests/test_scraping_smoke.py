@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings, get_settings
+from app.services.chunk_tagging import ChunkProgramTags
 from app.services.llm import StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.scraping import run_scrape
@@ -78,6 +79,11 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             model = "fake-model"
 
             async def generate_structured(self, **kwargs: Any) -> Any:
+                # Sprint 8 Part B's per-chunk tagging genuinely calls this
+                # (unlike the delta check below, which is patched separately
+                # and never reaches the real LLM at all).
+                if kwargs["schema"] is ChunkProgramTags:
+                    return ChunkProgramTags()
                 raise AssertionError("extract_metadata is patched; the LLM is never called")
 
         def fake_get_llm(settings: Settings) -> StructuredLLM:

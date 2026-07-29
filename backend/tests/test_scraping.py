@@ -81,6 +81,7 @@ def _patch_pipeline(
 
     async def fake_insert(
         engine: object,
+        llm: object,
         university_id: str,
         sources: list[ChunkSource],
         replace_whole_batch: bool = True,
@@ -335,11 +336,22 @@ _URL_SOURCE = ChunkSource(
 )
 
 
-def test_insert_full_scrape_supersedes_whole_batch() -> None:
+def _patch_no_tagging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the supersede/insert SQL selection, not tagging --
+    stub classification to an empty list so no real LLM call is attempted."""
+
+    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+
+
+def test_insert_full_scrape_supersedes_whole_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_no_tagging(monkeypatch)
     engine = _InsertFakeEngine()
 
     _, superseded = asyncio.run(
-        insert_staging_chunks(engine, "uni-x", [_URL_SOURCE], replace_whole_batch=True)  # type: ignore[arg-type]
+        insert_staging_chunks(engine, None, "uni-x", [_URL_SOURCE], replace_whole_batch=True)  # type: ignore[arg-type]
     )
 
     assert superseded == 9
@@ -348,12 +360,16 @@ def test_insert_full_scrape_supersedes_whole_batch() -> None:
     assert scraping._SUPERSEDE_STAGING_FOR_URLS not in executed
 
 
-def test_insert_selective_scrape_supersedes_only_its_sources() -> None:
+def test_insert_selective_scrape_supersedes_only_its_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_no_tagging(monkeypatch)
     engine = _InsertFakeEngine()
 
     _, superseded = asyncio.run(
         insert_staging_chunks(
             engine,  # type: ignore[arg-type]
+            None,  # type: ignore[arg-type]
             "uni-x",
             [_URL_SOURCE, _PDF_SECTION],
             replace_whole_batch=False,
@@ -367,11 +383,80 @@ def test_insert_selective_scrape_supersedes_only_its_sources() -> None:
     assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_SECTIONS]["section_ids"] == [7]
 
 
-def test_insert_selective_scrape_with_urls_only_skips_section_statement() -> None:
+def test_insert_staging_chunks_tags_each_chunk_and_stores_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each chunk's own classification result lands in both the INSERT
+    params and the returned StagedChunk -- not a shared/first-wins value."""
+    finance_content = "Annual tuition for the MSc Finance programme is 15,000 GBP per year."
+    data_science_content = "MSc Data Science entry requirements: a 2:1 undergraduate degree."
+    tags_by_content = {
+        finance_content: ["MSc Finance"],
+        data_science_content: [],
+    }
+
+    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+        return tags_by_content[chunk_text]
+
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    engine = _InsertFakeEngine()
+    first_source = ChunkSource(
+        source_type="url", content=finance_content, source_url="https://x.ac.uk/finance"
+    )
+    second_source = ChunkSource(
+        source_type="url", content=data_science_content, source_url="https://x.ac.uk/msc-ds"
+    )
+
+    staged, _ = asyncio.run(
+        insert_staging_chunks(
+            engine, None, "uni-x", [first_source, second_source], replace_whole_batch=True  # type: ignore[arg-type]
+        )
+    )
+
+    assert [c.detected_program_tags for c in staged] == [["MSc Finance"], []]
+    insert_params = [
+        params for stmt, params in engine.executed if stmt is scraping._INSERT_STAGING_CHUNK
+    ]
+    assert [p["detected_program_tags"] for p in insert_params] == [["MSc Finance"], []]
+
+
+def test_insert_staging_chunks_bounds_tagging_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CHUNK_TAGGING_CONCURRENCY caps how many classification calls run at
+    once -- verified by tracking real concurrent-call high-water-mark, not
+    just call count."""
+    in_flight = {"current": 0, "max_seen": 0}
+
+    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+        in_flight["current"] += 1
+        in_flight["max_seen"] = max(in_flight["max_seen"], in_flight["current"])
+        await asyncio.sleep(0)  # yield, so overlapping calls actually interleave
+        in_flight["current"] -= 1
+        return []
+
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    engine = _InsertFakeEngine()
+    many_sources = [
+        ChunkSource(source_type="url", content=f"content number {i}", source_url=f"https://x/{i}")
+        for i in range(scraping.CHUNK_TAGGING_CONCURRENCY * 3)
+    ]
+
+    asyncio.run(
+        insert_staging_chunks(engine, None, "uni-x", many_sources, replace_whole_batch=True)  # type: ignore[arg-type]
+    )
+
+    assert in_flight["max_seen"] <= scraping.CHUNK_TAGGING_CONCURRENCY
+
+
+def test_insert_selective_scrape_with_urls_only_skips_section_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_no_tagging(monkeypatch)
     engine = _InsertFakeEngine()
 
     _, superseded = asyncio.run(
-        insert_staging_chunks(engine, "uni-x", [_URL_SOURCE], replace_whole_batch=False)  # type: ignore[arg-type]
+        insert_staging_chunks(engine, None, "uni-x", [_URL_SOURCE], replace_whole_batch=False)  # type: ignore[arg-type]
     )
 
     assert superseded == 2
@@ -495,8 +580,13 @@ def test_insert_staging_chunks_supersedes_previous_batch_first(
         source_url="https://x.ac.uk/fees",
     )
 
+    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+
     staged, superseded = asyncio.run(
-        scraping.insert_staging_chunks(_Engine(), "uni-x", [source])  # type: ignore[arg-type]
+        scraping.insert_staging_chunks(_Engine(), None, "uni-x", [source])  # type: ignore[arg-type]
     )
 
     assert superseded == 3
