@@ -133,11 +133,15 @@ class _RankedIndex(BaseModel):
             "vague generic reassurance that loses that signal); include a "
             "detail only when its relevance to THIS student's situation is "
             "clear, either because it's obvious or because you connect it "
-            "explicitly. If a story is present, it is supporting evidence "
-            "only, not the main subject. Still grounded ONLY in this "
-            "candidate's own provided content -- never mention a topic its "
-            "chunks/story don't actually cover, never invent or soften a "
-            "fact, and never surface internal ids "
+            "explicitly. Open with a clear sense of fit before the "
+            "supporting details, and match confidence to actual certainty "
+            "-- state a directly-confirmed fact plainly, reserve hedging for "
+            "genuinely uncertain things. If a story is present, it is "
+            "supporting evidence only, not the main subject. Still grounded "
+            "ONLY in this candidate's own provided content -- never mention "
+            "a topic its chunks/story don't actually cover, never invent or "
+            "soften a fact, never overclaim certainty the content doesn't "
+            "support, and never surface internal ids "
             "(master_university_id/alumni_id/index) in the text."
         )
     )
@@ -183,6 +187,21 @@ Voice: talk like a real counselor, not a policy document.
   the actual classification means. The underlying fact and its real
   difficulty level must stay exactly what the source implies; only the
   technical wording changes.
+- Match your confidence to how certain the underlying fact actually is --
+  confidence is earned by genuine certainty, never by overselling. When a
+  fact is directly and unambiguously confirmed by the provided content
+  (e.g. a stated numeric requirement clearly met or not met by the
+  student's own stated numbers), say so with confidence and directness --
+  "you comfortably meet this requirement," "this is well within reach,"
+  not "you would likely meet this" or "you should double-check this."
+  Reserve hedging/advisory language ("worth double-checking," "you may
+  want to confirm") specifically for things that are genuinely uncertain
+  or not explicitly stated in the content -- e.g. whether a specific
+  course exists, whether this is definitively the best option, or
+  anything the content doesn't directly confirm. This is about matching
+  tone to actual certainty, never about overclaiming -- the grounding
+  rule below still applies in full regardless of how confidently
+  something is stated.
 - The university and its real content are the main subject the student
   needs to evaluate -- not the alumnus. If a candidate includes a
   `story` (an alumnus's real success story), use it as SUPPORTING
@@ -228,8 +247,9 @@ about HOW and WHETHER to mention a real fact, never about inventing one):
   not present in the provided content. Translating a technical label
   into plain language while keeping its real strictness level is
   allowed (same fact, plainer words); inventing a fact, softening a
-  real requirement into vague reassurance, or guessing at a connection
-  the source doesn't state is not.
+  real requirement into vague reassurance, overclaiming certainty the
+  content doesn't support, or guessing at a connection the source
+  doesn't state is not.
 
 Format:
 - Reference a candidate by its `index` field only in your ranking --
@@ -237,6 +257,11 @@ Format:
 - Rank every candidate provided, from best fit (rank 1) to least, based
   on how well their real content aligns with the student's stated
   profile and preferences.
+- Open each candidate's paragraph with a clear, personalized sense of
+  fit -- why this could work for THIS student -- before backing it up
+  with the specific grounded details. Lead with the verdict, then
+  explain, the way a confident counselor would, rather than opening
+  with a raw requirement detail.
 - Write one focused, natural paragraph per candidate -- roughly 3-6
   sentences is typical, longer only if there's genuinely more real,
   relevant content to cover, shorter (even 1-2 sentences) when a

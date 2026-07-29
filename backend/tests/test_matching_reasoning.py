@@ -209,6 +209,15 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "Curate for THIS student" in normalized
     assert "not a list of disconnected facts" in normalized
 
+    # confidence-calibration rules (round 2 of the tone refinement): the
+    # prompt previously hedged uniformly even on unambiguous facts (e.g.
+    # IELTS 7.0 vs. a stated 6.5 requirement) -- these guard against
+    # silently losing either the confident-on-certainty rule or its
+    # explicit tie-back into the grounding rule (never overclaiming)
+    assert "Match your confidence to how certain" in normalized
+    assert "overclaiming certainty the content doesn't support" in normalized
+    assert "Open each candidate's paragraph with a clear, personalized sense" in normalized
+
 
 def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
     llm = _FakeLLM()
