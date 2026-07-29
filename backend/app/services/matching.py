@@ -43,6 +43,11 @@ from app.services.widget import StudentProfilePayload
 # threshold, capped at N" -- nothing scoring higher than the Nth result
 # could be excluded. See search()'s docstring for the one exception
 # (university index is chunk-grained, not alumni-grained -- see below).
+# Also doubles as the TOTAL candidate-slot target for the alumni-led path
+# once fewer than this many real alumni candidates are found -- the
+# remaining slots are topped up from the university-wide pool (see
+# search()), so this is "the alumni Pinecone top_k" AND "the alumni-path's
+# overall cap," not two separately-tunable numbers that happen to match.
 ALUMNI_TOP_K = 3
 # The university index has many vectors per university (chunk-grained, not
 # one-per-university like the alumni index) -- a plain top_k=5 raw query
@@ -53,8 +58,19 @@ UNIVERSITY_RAW_QUERY_TOP_K = 30
 UNIVERSITY_MAX_CANDIDATES = 5
 # Context-gathering for one specific (already-qualifying) university's
 # content -- not itself a scored match, just grounding for the reasoning
-# call, so a modest fixed size rather than a tunable threshold.
-PER_CANDIDATE_CHUNK_TOP_K = 5
+# call, so a modest fixed size rather than a tunable threshold. Real-
+# measured against the live university_chunks table: 532 real chunks,
+# avg length 1619 chars (~405 tokens at ~4 chars/token), max 2003 (a
+# chunking-size ceiling); the heaviest real university alone has 230
+# chunks. top_k=5 was confirmed too narrow -- real fee/PTE/scholarship
+# content was sometimes sitting outside the 5 nearest. 15 is a real,
+# evidence-based widening (3x), still a small fraction of any university's
+# real content (still genuinely vector-scored, not "fetch everything").
+# Worst-case token cost: 5 fallback candidates x 15 chunks x ~405 tokens
+# ~= 30K tokens of chunk content -- comfortably inside any modern
+# flash-tier context window (the alumni-led path never exceeds 3
+# candidates total, so its worst case is smaller still).
+PER_CANDIDATE_CHUNK_TOP_K = 15
 
 NO_MATCH_MESSAGE = (
     "No strong match was found among current alumni or university records for this profile."
@@ -62,7 +78,18 @@ NO_MATCH_MESSAGE = (
 
 
 class MatchResult(BaseModel):
-    path: Literal["alumni_precedent", "university_fallback", "no_match"]
+    path: Literal["alumni_precedent", "university_fallback", "no_match"] = Field(
+        description=(
+            '"alumni_precedent" means at least one candidate in '
+            "ranked_candidates is alumni-backed -- NOT that every candidate "
+            "is. A mixed result (1-2 real alumni matches topped up with "
+            "university-only candidates to reach the cap of 3) still "
+            'reports "alumni_precedent" here. Per-candidate '
+            "RankedCandidate.alumni_id (already nullable) is the source of "
+            "truth for which specific candidates are story-backed vs. "
+            "university-only."
+        )
+    )
     ranked_candidates: list[RankedCandidate] = Field(default_factory=list)
     reasoning_error: str | None = None
     message: str | None = None
@@ -343,39 +370,43 @@ async def _fetch_grounding_chunks(
 # ── orchestration ──
 
 
-async def search(
-    engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
-) -> MatchResult:
-    """Entry point -- POST /matching/search calls this directly. Does NOT
-    re-derive Stage 1's category matrix (widget.py's classify_profile) --
-    the category rules already inform which student fields exist/matter,
-    but this module consumes the raw StudentProfilePayload the same way
-    Stage 1 does, not a re-run of Stage 1's own verdict."""
-    query_text = _query_text(student)
-    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
+async def _search_universities(
+    engine: AsyncEngine,
+    settings: Settings,
+    student: StudentProfilePayload,
+    query_embedding: list[float],
+    *,
+    exclude_university_ids: set[str],
+    cap: int,
+) -> tuple[list[tuple[str, float]], dict[str, str]]:
+    """Hard-filter -> vector search -> dedupe-by-best-score-per-university ->
+    threshold-filter -> cap. Shared by the pure university_fallback path
+    (exclude_university_ids=set(), cap=UNIVERSITY_MAX_CANDIDATES) and the
+    alumni-path top-up (exclude_university_ids={universities already used
+    by an alumni match}, cap=remaining_slots).
 
-    candidate_map = await _hard_filter_alumni_candidates(engine, student)
-    alumni_matches = []
-    if candidate_map:
-        alumni_matches = await asyncio.to_thread(
-            _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
-        )
-    qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
+    The exclusion is applied to candidate_pool BEFORE _query_universities_raw_sync
+    is ever called -- excluded ids are never part of the Pinecone `$in`
+    filter, so an excluded (but high-scoring) university can never occupy
+    one of the UNIVERSITY_RAW_QUERY_TOP_K raw slots in the first place.
+    Filtering the *results* afterward instead would silently return fewer
+    real candidates than actually available (a top-scoring-but-excluded
+    university would waste a slot that a real, includable candidate could
+    have used) -- this was deliberately checked, not assumed.
 
-    if qualifying_alumni:
-        candidates = await _build_alumni_candidates(
-            engine, settings, query_embedding, qualifying_alumni, candidate_map
-        )
-        return await _finalize(settings, student, "alumni_precedent", candidates)
-
+    Returns (top_universities, candidate_pool) -- candidate_pool is already
+    exclusion-filtered, so it's safe to pass directly to
+    _build_fallback_candidates as its name lookup."""
     qualifying_universities = await _hard_filter_universities(engine, student)
+    candidate_pool = {
+        uid: name
+        for uid, name in qualifying_universities.items()
+        if uid not in exclude_university_ids
+    }
     top_universities: list[tuple[str, float]] = []
-    if qualifying_universities:
+    if candidate_pool:
         raw_matches = await asyncio.to_thread(
-            _query_universities_raw_sync,
-            settings,
-            query_embedding,
-            list(qualifying_universities.keys()),
+            _query_universities_raw_sync, settings, query_embedding, list(candidate_pool.keys())
         )
         best_by_university: dict[str, float] = {}
         for match in raw_matches:
@@ -387,13 +418,85 @@ async def search(
         ranked = sorted(best_by_university.items(), key=lambda kv: kv[1], reverse=True)
         top_universities = [
             (uid, score) for uid, score in ranked if score >= settings.university_match_threshold
-        ][:UNIVERSITY_MAX_CANDIDATES]
+        ][:cap]
+    return top_universities, candidate_pool
 
+
+async def search(
+    engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
+) -> MatchResult:
+    """Entry point -- POST /matching/search calls this directly. Does NOT
+    re-derive Stage 1's category matrix (widget.py's classify_profile) --
+    the category rules already inform which student fields exist/matter,
+    but this module consumes the raw StudentProfilePayload the same way
+    Stage 1 does, not a re-run of Stage 1's own verdict.
+
+    Alumni-led path now tops up to ALUMNI_TOP_K total candidates from the
+    university-wide pool when fewer than ALUMNI_TOP_K real alumni
+    candidates are found (1 or 2, not 0 and not the full 3) -- a
+    university already represented by an alumni match is excluded from
+    the top-up search (see _search_universities). path still reports
+    "alumni_precedent" for this mixed case (see MatchResult.path's field
+    description) -- per-candidate RankedCandidate.alumni_id distinguishes
+    which candidates are story-backed."""
+    query_text = _query_text(student)
+    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
+
+    candidate_map = await _hard_filter_alumni_candidates(engine, student)
+    alumni_matches = []
+    if candidate_map:
+        alumni_matches = await asyncio.to_thread(
+            _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
+        )
+    qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
+
+    alumni_candidates: list[CandidateInput] = []
+    if qualifying_alumni:
+        alumni_candidates = await _build_alumni_candidates(
+            engine, settings, query_embedding, qualifying_alumni, candidate_map
+        )
+
+    if alumni_candidates:
+        remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)
+        if remaining_slots > 0:
+            used_university_ids = {c.master_university_id for c in alumni_candidates}
+            top_universities, candidate_pool = await _search_universities(
+                engine,
+                settings,
+                student,
+                query_embedding,
+                exclude_university_ids=used_university_ids,
+                cap=remaining_slots,
+            )
+            if top_universities:
+                topup = await _build_fallback_candidates(
+                    engine,
+                    settings,
+                    query_embedding,
+                    top_universities,
+                    candidate_pool,
+                    start_index=len(alumni_candidates),
+                )
+                alumni_candidates.extend(topup)
+        return await _finalize(settings, student, "alumni_precedent", alumni_candidates)
+
+    # 0 qualifying alumni, OR every qualifying alumnus's story fetch failed
+    # (_build_alumni_candidates returned []) -- either way, don't give up on
+    # a real qualifying university pool over an unrelated alumni-side gap;
+    # fall through to the same pure fallback path.
+    top_universities, candidate_pool = await _search_universities(
+        engine,
+        settings,
+        student,
+        query_embedding,
+        exclude_university_ids=set(),
+        cap=UNIVERSITY_MAX_CANDIDATES,
+    )
     if not top_universities:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
 
     candidates = await _build_fallback_candidates(
-        engine, settings, query_embedding, top_universities, qualifying_universities
+        engine, settings, query_embedding, top_universities, candidate_pool, start_index=0
     )
     return await _finalize(settings, student, "university_fallback", candidates)
 
@@ -438,7 +541,15 @@ async def _build_fallback_candidates(
     query_embedding: list[float],
     top_universities: list[tuple[str, float]],
     qualifying_universities: dict[str, str],
+    *,
+    start_index: int = 0,
 ) -> list[CandidateInput]:
+    """start_index lets this continue an already-started index sequence --
+    needed when these candidates are appended after alumni candidates built
+    by _build_alumni_candidates (which independently starts its own list
+    from 0); without an offset, both builders would produce colliding
+    index=0 entries once concatenated, and rank_candidates' by_index
+    lookup depends on indices being unique."""
     candidates: list[CandidateInput] = []
     for master_university_id, _score in top_universities:
         chunks = await _fetch_grounding_chunks(
@@ -446,7 +557,7 @@ async def _build_fallback_candidates(
         )
         candidates.append(
             CandidateInput(
-                index=len(candidates),
+                index=start_index + len(candidates),
                 alumni_id=None,
                 master_university_id=master_university_id,
                 university_name=qualifying_universities[master_university_id],

@@ -193,6 +193,12 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
     monkeypatch.setattr(
         matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
     )
+    # only 1 of 3 alumni slots filled -- the top-up path now always checks
+    # the university pool; {} simulates none qualifying, keeping this test's
+    # single-candidate scenario intact
+    monkeypatch.setattr(
+        matching, "_hard_filter_universities", lambda engine, student: _async_return({})
+    )
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
@@ -304,6 +310,265 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
 
     university_ids = {c.master_university_id for c in captured["candidates"]}
     assert university_ids == {"uni-x", "uni-y"}  # exactly one candidate per university, not 3
+
+
+# ── alumni-led path tops up to ALUMNI_TOP_K from the university pool when
+# fewer than ALUMNI_TOP_K real alumni candidates are found ──
+
+
+def _patch_topup_common(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A great story.")
+    )
+    monkeypatch.setattr(
+        matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
+    )
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+
+
+def _capture_rank_candidates(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
+    async def _fake_rank(
+        llm: object, student: object, candidates: list[CandidateInput]
+    ) -> list[RankedCandidate]:
+        captured["candidates"] = candidates
+        return []
+
+    monkeypatch.setattr(matching, "rank_candidates", _fake_rank)
+
+
+def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1 of 3 alumni slots filled -- the other 2 should come from the
+    # university-wide pool, not be left empty
+    _patch_common(monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni's University")})
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.90)],
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-b": "Uni B", "uni-c": "Uni C"}),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("101", 0.90, {"master_university_id": "uni-b"}),
+            _FakeMatch("102", 0.88, {"master_university_id": "uni-c"}),
+        ],
+    )
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    assert result.path == "alumni_precedent"
+    candidates = captured["candidates"]
+    assert len(candidates) == 3
+    assert {c.alumni_id for c in candidates} == {"alm-abc", None}
+    assert {c.master_university_id for c in candidates} == {"uni-alumni", "uni-b", "uni-c"}
+
+
+def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2 of 3 alumni slots filled -- exactly 1 more should come from the
+    # university-wide pool, capped at 1 (not the pure-fallback cap of 5)
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-one": ("uni-alumni-1", "Alumni University One"),
+            "alm-two": ("uni-alumni-2", "Alumni University Two"),
+        },
+    )
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90), _FakeMatch("alm-two", 0.85)],
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {"uni-b": "Uni B", "uni-c": "Uni C", "uni-d": "Uni D"}
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("101", 0.90, {"master_university_id": "uni-b"}),
+            _FakeMatch("102", 0.88, {"master_university_id": "uni-c"}),
+            _FakeMatch("103", 0.86, {"master_university_id": "uni-d"}),
+        ],
+    )
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    candidates = captured["candidates"]
+    assert len(candidates) == 3  # 2 alumni + exactly 1 top-up, not all 3 qualifying universities
+    topup = [c for c in candidates if c.alumni_id is None]
+    assert len(topup) == 1
+    assert topup[0].master_university_id == "uni-b"  # the best-scoring qualifying university
+
+
+def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the critical dedup case: a university already represented by an
+    # alumni match must be excluded BEFORE the Pinecone query (never part
+    # of the $in filter), not filtered out of the results afterward --
+    # otherwise it could waste a top_k slot and silently return fewer real
+    # candidates than actually available
+    _patch_common(monkeypatch, alumni_candidates={"alm-abc": ("uni-shared", "Shared University")})
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.90)],
+    )
+    # the hard filter legitimately returns uni-shared too (it's a real
+    # qualifying university on its own merits) -- the topup logic must
+    # still exclude it
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {"uni-shared": "Shared University", "uni-b": "Uni B"}
+        ),
+    )
+    queried_ids: dict[str, Any] = {}
+
+    def _fake_query(settings: object, emb: object, ids: list[str]) -> list[Any]:
+        queried_ids["ids"] = ids
+        return [_FakeMatch("101", 0.99, {"master_university_id": "uni-b"})]
+
+    monkeypatch.setattr(matching, "_query_universities_raw_sync", _fake_query)
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    # excluded BEFORE the query -- uni-shared must never appear in the ids
+    # passed to Pinecone, not just be absent from the final results
+    assert "uni-shared" not in queried_ids["ids"]
+    university_ids = [c.master_university_id for c in captured["candidates"]]
+    assert university_ids.count("uni-shared") == 1  # only via the alumni candidate, never twice
+
+
+def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # _build_alumni_candidates and _build_fallback_candidates each
+    # independently index from their own local list -- without an offset,
+    # concatenating them would produce colliding index=0 entries, and
+    # rank_candidates' by_index lookup depends on indices being unique
+    _patch_common(monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University")})
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.90)],
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-b": "Uni B", "uni-c": "Uni C"}),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("101", 0.90, {"master_university_id": "uni-b"}),
+            _FakeMatch("102", 0.88, {"master_university_id": "uni-c"}),
+        ],
+    )
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    indices = sorted(c.index for c in captured["candidates"])
+    assert indices == [0, 1, 2]  # unique and contiguous, not colliding at 0
+
+
+def test_search_skips_topup_entirely_when_all_three_alumni_slots_are_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-one": ("uni-1", "Uni One"),
+            "alm-two": ("uni-2", "Uni Two"),
+            "alm-three": ("uni-3", "Uni Three"),
+        },
+    )
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("alm-one", 0.90),
+            _FakeMatch("alm-two", 0.88),
+            _FakeMatch("alm-three", 0.86),
+        ],
+    )
+
+    def _fail_if_called(engine: object, student: object) -> Any:
+        raise AssertionError("_hard_filter_universities must not be called when 3/3 slots filled")
+
+    monkeypatch.setattr(matching, "_hard_filter_universities", _fail_if_called)
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    assert len(captured["candidates"]) == 3
+
+
+def test_search_falls_through_to_university_fallback_when_every_alumni_story_fetch_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # today: if every qualifying alumnus's story fetch fails (e.g. deleted
+    # between the Pinecone search and this fetch), _build_alumni_candidates
+    # returns [] -- this must fall through to the pure university pool
+    # rather than giving up with no_match over an unrelated alumni-side gap
+    _patch_common(monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University")})
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.90)],
+    )
+    monkeypatch.setattr(matching, "get_alumni_story", lambda engine, alumni_id: _async_return(None))
+    monkeypatch.setattr(
+        matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-x": "Uni X"}),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [_FakeMatch("101", 0.90, {"master_university_id": "uni-x"})],
+    )
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    result = asyncio.run(search(engine=object(), settings=_FakeSettings(), student=_student()))  # type: ignore[arg-type]
+
+    assert result.path == "university_fallback"
+    assert len(captured["candidates"]) == 1
+    assert captured["candidates"][0].master_university_id == "uni-x"
 
 
 # ── _finalize -- never lose already-fetched candidates over an LLM failure ──
