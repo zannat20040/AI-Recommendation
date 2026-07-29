@@ -199,6 +199,16 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "real `university_name`" in normalized
     assert "internal identifiers" in normalized
 
+    # counselor tone/curation rules (2026-07-29 refinement): a first attempt
+    # at this rewrite let vague-but-jargon-free phrasing through ("meets
+    # their minimum grade requirement" -- technically not a raw label, but
+    # tells the student nothing) -- these guard against silently losing
+    # either the label-avoidance rule OR the substance it must preserve
+    assert "third-class Honours" in normalized  # a real negative-example label
+    assert "keeping its real strictness level" in normalized
+    assert "Curate for THIS student" in normalized
+    assert "not a list of disconnected facts" in normalized
+
 
 def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
     llm = _FakeLLM()

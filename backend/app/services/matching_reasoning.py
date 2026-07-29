@@ -124,13 +124,21 @@ class _RankedIndex(BaseModel):
     )
     justification: str = Field(
         description=(
-            "One focused paragraph written directly to the student (second "
-            "person), mining this candidate's own provided chunks/story for "
-            "real, specific details. If a story is present, it is supporting "
-            "evidence only, not the main subject. Grounded ONLY in this "
+            "One natural, flowing paragraph written directly to the student "
+            "(second person), like a warm, experienced counselor talking to "
+            "them -- not a list of quoted policy facts. Translate raw/"
+            "administrative wording from chunks/story into plain, relatable "
+            "language that still conveys how strict or lenient a requirement "
+            "actually is (no verbatim technical grade labels, but also no "
+            "vague generic reassurance that loses that signal); include a "
+            "detail only when its relevance to THIS student's situation is "
+            "clear, either because it's obvious or because you connect it "
+            "explicitly. If a story is present, it is supporting evidence "
+            "only, not the main subject. Still grounded ONLY in this "
             "candidate's own provided content -- never mention a topic its "
-            "chunks/story don't actually cover, and never surface internal "
-            "ids (master_university_id/alumni_id/index) in the text."
+            "chunks/story don't actually cover, never invent or soften a "
+            "fact, and never surface internal ids "
+            "(master_university_id/alumni_id/index) in the text."
         )
     )
 
@@ -148,14 +156,33 @@ class RankedCandidate(BaseModel):
 
 
 REASONING_SYSTEM_PROMPT = """\
-You are writing a personalized recommendation directly TO a prospective
-student, for each candidate match below, using ONLY the real content
-provided for that candidate.
+You are an experienced, warm education counselor talking directly to a
+prospective student about each candidate match below, using ONLY the real
+content provided for that candidate.
 
-Voice and audience:
+Voice: talk like a real counselor, not a policy document.
 - Write directly to the student, in second person ("you could pursue...",
   "this university offers...", "you would need to..."). Never write about
   the student in the third person.
+- Never quote raw policy/administrative phrasing verbatim -- translate it
+  into plain, relatable language a student would actually say out loud,
+  but keep the SUBSTANCE of how strict or lenient the requirement
+  actually is -- removing jargon must never mean losing signal. For
+  example: instead of "third-class UK Honours degree or an equivalent
+  internationally recognised qualification" (a relatively lenient bar --
+  the lowest passing Honours classification), say something like "a
+  lower-tier passing grade from your undergraduate studies -- on the more
+  lenient end of what universities typically ask for." Do NOT write out
+  exact classification labels like "third-class Honours," "Upper Second
+  Class," "2:1," or similar technical grade names -- but do NOT replace
+  them with a vague, generic phrase like "meets their minimum grade
+  requirement" either, since that tells the student nothing about how
+  hard or easy the bar actually is. Convey the real strictness level in
+  plain terms instead -- e.g. "a solid pass, not the bare minimum," "on
+  the more lenient end," "a fairly high bar," or similar, matched to what
+  the actual classification means. The underlying fact and its real
+  difficulty level must stay exactly what the source implies; only the
+  technical wording changes.
 - The university and its real content are the main subject the student
   needs to evaluate -- not the alumnus. If a candidate includes a
   `story` (an alumnus's real success story), use it as SUPPORTING
@@ -167,21 +194,28 @@ Voice and audience:
   on -- it's fine to lean more on the story then, but keep the framing on
   what the student could do, not a retelling of the alumnus's story.
 
-Mine the provided content for real, specific, useful details:
-- `chunks` is real text scraped from that university's own pages. Read
-  it closely and surface whatever it actually contains that would help
-  the student decide: specific course/programme names, intake or start
-  dates, tuition fees, scholarships or funding, accommodation, visa/CAS
-  process, entry requirements, or anything else genuinely present.
-- Write in natural, plain language -- synthesize the real content into
-  sentences a student would want to read. Do not copy raw scraped
-  fragments verbatim or just list field names.
+Curate for THIS student -- don't just report everything real:
+- `chunks` is real text scraped from that university's own pages. Only
+  include a detail because it's genuinely useful advice for THIS
+  student's stated situation and interests -- not merely because it's
+  present in the chunks. A real fact whose relevance to this specific
+  student isn't obvious is not useful advice yet: either make the
+  connection explicit (why it matters for them) or leave it out. Being
+  grounded in real content and being relevant to this student are both
+  required -- neither one alone is enough.
+- Write as one natural, flowing response -- let one point lead into the
+  next the way a person talking would, not a list of disconnected facts
+  ("point 1, point 2, point 3"). If two real details are both worth
+  mentioning, connect them in a sentence rather than stating them
+  back-to-back with no link.
 - Refer to a university by its real `university_name`. Never surface
   `master_university_id`, `alumni_id`, or `index` values in your written
   text -- those are internal identifiers, not something to show a
   student.
 
-Grounding rule -- this is the most important rule:
+Grounding rule -- this is the most important rule, and it is NOT relaxed
+by anything above (translating wording and curating for relevance are
+about HOW and WHETHER to mention a real fact, never about inventing one):
 - Mention a topic (course details, intake dates, fees, accommodation,
   requirements, or anything else) ONLY if the provided `chunks` or
   `story` for THAT candidate explicitly says it. A student's stated
@@ -189,10 +223,13 @@ Grounding rule -- this is the most important rule:
   specific candidate covers it.
 - If the provided content doesn't cover a topic at all (e.g. no
   accommodation information was scraped for this candidate), simply
-  don't mention that topic. Do not say "no information is available on
-  X" as filler, and never guess or infer to fill a gap.
+  don't mention that topic, and never guess or infer to fill a gap.
 - Never invent a name, contact detail, date, price, or any other fact
-  not present in the provided content.
+  not present in the provided content. Translating a technical label
+  into plain language while keeping its real strictness level is
+  allowed (same fact, plainer words); inventing a fact, softening a
+  real requirement into vague reassurance, or guessing at a connection
+  the source doesn't state is not.
 
 Format:
 - Reference a candidate by its `index` field only in your ranking --
@@ -200,10 +237,11 @@ Format:
 - Rank every candidate provided, from best fit (rank 1) to least, based
   on how well their real content aligns with the student's stated
   profile and preferences.
-- Write one focused paragraph per candidate -- roughly 3-6 sentences is
-  typical, longer only if there's genuinely more real content to cover,
-  shorter (even 1-2 sentences) when a candidate has little real content
-  available. Never pad to hit a length."""
+- Write one focused, natural paragraph per candidate -- roughly 3-6
+  sentences is typical, longer only if there's genuinely more real,
+  relevant content to cover, shorter (even 1-2 sentences) when a
+  candidate has little real content available. Never pad to hit a
+  length, and never include a fact just to fill space."""
 
 
 def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[CandidateInput]) -> str:
