@@ -159,6 +159,7 @@ class UniversityCreate(BaseModel):
     country: str | None = Field(default=None, max_length=100)
     city: str | None = Field(default=None, max_length=100)
     data_source: Literal["scraped", "excel_import"] = "scraped"
+    apply_url: str | None = None
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityCreate":
@@ -199,6 +200,7 @@ _REQUIREMENT_FIELDS = (
     "average_living_cost_annual_gbp",
     "available_intakes",
     "available_degrees",
+    "apply_url",
 )
 
 # TEXT[] columns need an explicit CAST when bound as a query parameter --
@@ -211,14 +213,16 @@ _ARRAY_REQUIREMENT_FIELDS = frozenset({"available_intakes", "available_degrees"}
 
 class UniversityRequirementsPatch(BaseModel):
     """Manual admin correction of university_metadata's requirement/cost/array
-    fields. 10 of these (everything except available_intakes/available_degrees)
-    the scrape/delta pipeline can also confirm; the two array fields are
-    manual-only for now -- app.services.metadata_delta.ExtractedUniversityMetadata
-    deliberately doesn't extract them yet (see migration f8c30b6a1e92). A field
-    omitted from the request is left untouched; a field explicitly sent as null
-    clears it back to "not yet verified" -- the two are distinguished via
-    model_dump(exclude_unset=True) in update_requirements, not by the Optional
-    type alone (every field defaults to None either way).
+    fields. 10 of these (everything except available_intakes/available_degrees/
+    apply_url) the scrape/delta pipeline can also confirm; those 3 are
+    manual-only -- app.services.metadata_delta.ExtractedUniversityMetadata
+    deliberately doesn't extract them (available_intakes/available_degrees:
+    see migration f8c30b6a1e92; apply_url: not derivable from scraped
+    content). A field omitted from the request is left untouched; a field
+    explicitly sent as null clears it back to "not yet verified" -- the two
+    are distinguished via model_dump(exclude_unset=True) in
+    update_requirements, not by the Optional type alone (every field
+    defaults to None either way).
     """
 
     min_ielts_required: float | None = None
@@ -233,6 +237,7 @@ class UniversityRequirementsPatch(BaseModel):
     average_living_cost_annual_gbp: int | None = None
     available_intakes: list[str] | None = None
     available_degrees: list[str] | None = None
+    apply_url: str | None = None
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRequirementsPatch":
@@ -253,7 +258,7 @@ _INSERT_UNIVERSITY = text("""
         min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
         average_tuition_fee_annual_gbp, average_living_cost_annual_gbp,
         scholarship_available, max_study_gap_years,
-        available_intakes, available_degrees, country, city, data_source
+        available_intakes, available_degrees, country, city, data_source, apply_url
     ) VALUES (
         :master_university_id, :university_name,
         :min_ielts_required, :min_pte_required, :min_ielts_equivalent_required,
@@ -261,7 +266,7 @@ _INSERT_UNIVERSITY = text("""
         :average_tuition_fee_annual_gbp, :average_living_cost_annual_gbp,
         :scholarship_available, :max_study_gap_years,
         CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[]), :country,
-        :city, :data_source
+        :city, :data_source, :apply_url
     )
     RETURNING last_updated
     """)

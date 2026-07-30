@@ -79,6 +79,26 @@ export const WidgetSubmissionResponseSchema = z.object({
 });
 export type WidgetSubmissionResponse = z.infer<typeof WidgetSubmissionResponseSchema>;
 
+// ── matching engine (Sprint 7 backend, widget-wired here) ──────────────
+
+export const RankedCandidateSchema = z.object({
+  alumni_id: z.string().nullable(),
+  master_university_id: z.string(),
+  university_name: z.string(),
+  apply_url: z.string().nullable(),
+  rank: z.number(),
+  justification: z.string(),
+});
+export type RankedCandidate = z.infer<typeof RankedCandidateSchema>;
+
+export const MatchResultSchema = z.object({
+  path: z.enum(["alumni_precedent", "university_fallback", "no_match"]),
+  ranked_candidates: z.array(RankedCandidateSchema),
+  reasoning_error: z.string().nullable(),
+  message: z.string().nullable(),
+});
+export type MatchResult = z.infer<typeof MatchResultSchema>;
+
 // ── document-upload flow (Phase 1 backend: submit-documents + the
 // review-screen finalize step) ──────────────────────────────
 
@@ -184,6 +204,24 @@ export async function submitProfile(
     throw new Error(`submit-profile failed (${response.status}): ${body}`);
   }
   return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
+}
+
+// Stage 2: called right after submitProfile/reviewSubmission returns
+// status="classified" -- same StudentProfilePayload shape both already
+// build, new endpoint. A failure here is caught by the caller and shown as
+// a plain "couldn't fetch matches" note, never sent to the hard error
+// screen -- the student already earned the Stage 1 result.
+export async function searchMatches(payload: StudentProfilePayload): Promise<MatchResult> {
+  const response = await fetch(`${apiUrl}/matching/search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`matching search failed (${response.status}): ${body}`);
+  }
+  return MatchResultSchema.parse(JSON.parse(body));
 }
 
 export async function submitDocuments(

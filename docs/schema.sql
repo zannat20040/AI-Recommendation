@@ -40,6 +40,8 @@ CREATE TABLE university_metadata (
     data_source                             VARCHAR(20) DEFAULT 'scraped',  -- scraped | excel_import;
                                                     -- lets a future real scrape detect-and-replace an
                                                     -- Excel-imported row instead of creating a duplicate.
+    apply_url                               TEXT,  -- nullable; staff-entered, surfaced as an
+                                                    -- "Apply now" link on a ranked match when present.
     last_updated                            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -313,6 +313,7 @@ _REQUIREMENTS_CURRENT_ROW = {
     "average_living_cost_annual_gbp": None,
     "available_intakes": None,
     "available_degrees": None,
+    "apply_url": None,
 }
 
 _REQUIREMENTS_FULL_ROW = _REQUIREMENTS_CURRENT_ROW | {
@@ -357,6 +358,35 @@ def test_update_requirements_supersedes_a_pending_row_for_the_same_field(
     audit_params = next(p for k, p in engine.calls if k == "insert_audit")
     assert audit_params["field_name"] == "min_ielts_required"
     assert json.loads(audit_params["proposed_changes"]) == {"current": 6.0, "proposed": 6.5}
+
+
+def test_update_requirements_accepts_apply_url_as_a_plain_non_array_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """apply_url is a plain string field, not one of the two TEXT[] columns
+    -- must go through update_requirements' plain `field = :field` branch,
+    not the CAST(...  AS TEXT[]) one _ARRAY_REQUIREMENT_FIELDS triggers."""
+    monkeypatch.setattr(
+        "app.services.universities.search_cache.invalidate_university",
+        lambda redis, master_university_id: _async_noop(),
+    )
+    engine = _UpdateRequirementsEngine(
+        dict(_REQUIREMENTS_CURRENT_ROW),
+        dict(_REQUIREMENTS_FULL_ROW) | {"apply_url": "https://example.ac.uk/apply"},
+    )
+    patch = UniversityRequirementsPatch(apply_url="https://example.ac.uk/apply")
+
+    result = asyncio.run(universities.update_requirements(engine, None, "uni-x", patch))  # type: ignore[arg-type]
+
+    update_params = next(p for k, p in engine.calls if k == "update_live")
+    assert update_params["apply_url"] == "https://example.ac.uk/apply"
+    audit_params = next(p for k, p in engine.calls if k == "insert_audit")
+    assert audit_params["field_name"] == "apply_url"
+    assert result.apply_url == "https://example.ac.uk/apply"
+
+
+async def _async_noop() -> None:
+    pass
 
 
 def test_update_requirements_patch_distinguishes_omitted_from_explicit_null() -> None:

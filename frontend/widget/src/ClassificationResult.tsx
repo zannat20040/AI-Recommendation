@@ -1,8 +1,8 @@
 import type { WidgetSubmissionResponse } from "./api";
 
 // Shared between the chat flow and the document-upload flow -- both end
-// with the exact same Stage 1 category summary, same honesty framing
-// about Stage 2 not existing yet.
+// with the exact same Stage 1 category summary. Stage 2 (MatchResults) is
+// rendered separately, right below this, once classified.
 const CATEGORY_BLURBS: Record<string, (r: WidgetSubmissionResponse) => string> = {
   A: () => "Your profile is complete -- we'll search for the best-matching universities directly.",
   B: (r) => {
@@ -69,8 +69,7 @@ export function ClassificationResult({ result }: { result: WidgetSubmissionRespo
   return (
     <>
       <p class="tw:font-semibold tw:text-white">
-        Thanks! We&apos;ve classified your profile. Full university matching is coming in a future
-        update — for now, here&apos;s your category summary:
+        Thanks! We&apos;ve classified your profile. Here&apos;s your category summary:
       </p>
       <ul class="tw:mt-2 tw:list-disc tw:space-y-1 tw:pl-4.5 tw:text-widget-ink/80">
         {result.assigned_categories.map((c) => (

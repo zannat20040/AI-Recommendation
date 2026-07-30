@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
-import { submitProfile, type WidgetSubmissionResponse } from "./api";
+import { searchMatches, submitProfile, type MatchResult, type WidgetSubmissionResponse } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList, validateSingleCountry } from "./countries";
+import { MatchResults } from "./MatchResults";
 import { PillRadioGroup, type PillOption } from "./PillRadioGroup";
 import { TagChipInput } from "./TagChipInput";
 import {
@@ -68,6 +69,9 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   const [phase, setPhase] = useState<Phase>("chatting");
   const [inputError, setInputError] = useState<string | null>(null);
   const [result, setResult] = useState<WidgetSubmissionResponse | null>(null);
+  const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
 
   const step = STEPS[stepId];
 
@@ -103,9 +107,21 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
 
   async function doSubmit(finalAnswers: Answers) {
     try {
-      const response = await submitProfile(buildPayload(finalAnswers));
+      const payload = buildPayload(finalAnswers);
+      const response = await submitProfile(payload);
       setResult(response);
       setPhase("result");
+      if (response.status === "classified") {
+        setMatchLoading(true);
+        try {
+          setMatchResult(await searchMatches(payload));
+        } catch (exc) {
+          console.error("matching search failed:", exc);
+          setMatchError("failed");
+        } finally {
+          setMatchLoading(false);
+        }
+      }
     } catch (exc) {
       // Plain language only, per the audience/language rules -- the raw
       // exception (HTTP status + backend body) is still logged for anyone
@@ -311,11 +327,11 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                 class={
                   m.from === "bot"
                     ? m.isError
-                      ? "tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-error-bg tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-message"
-                      : "tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-ink/85"
+                      ? "tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-error-bg tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-message tw:break-words"
+                      : "tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-ink/85 tw:break-words"
                     : m.skipped
-                      ? "tw:rounded-2xl tw:rounded-br-[4px] tw:border tw:border-dashed tw:border-white/15 tw:bg-white/5 tw:px-4 tw:py-2.25 tw:text-[12.5px] tw:font-semibold tw:italic tw:text-white/40"
-                      : "tw:rounded-2xl tw:rounded-br-[4px] tw:bg-widget-primary tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-white tw:shadow-[0_4px_14px_-6px_rgba(105,108,255,0.5)]"
+                      ? "tw:min-w-0 tw:rounded-2xl tw:rounded-br-[4px] tw:border tw:border-dashed tw:border-white/15 tw:bg-white/5 tw:px-4 tw:py-2.25 tw:text-[12.5px] tw:font-semibold tw:italic tw:text-white/40 tw:break-words"
+                      : "tw:min-w-0 tw:rounded-2xl tw:rounded-br-[4px] tw:bg-widget-primary tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-white tw:shadow-[0_4px_14px_-6px_rgba(105,108,255,0.5)] tw:break-words"
                 }
               >
                 {m.text}
@@ -327,8 +343,11 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
         {phase === "result" && result && (
           <div class="tw:flex tw:max-w-[92%] tw:items-end tw:gap-2">
             <BotAvatar />
-            <div class="tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-3 tw:text-[13.5px] tw:text-widget-ink/85">
+            <div class="tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-3 tw:text-[13.5px] tw:text-widget-ink/85 tw:break-words">
               <ClassificationResult result={result} />
+              {result.status === "classified" && (
+                <MatchResults loading={matchLoading} result={matchResult} error={matchError} />
+              )}
             </div>
           </div>
         )}

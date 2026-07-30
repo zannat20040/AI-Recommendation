@@ -115,6 +115,7 @@ class CandidateInput(BaseModel):
     alumni_id: str | None = None  # None for a university-fallback-only candidate
     master_university_id: str
     university_name: str  # university_metadata.university_name is NOT NULL -- always real
+    apply_url: str | None = None  # university_metadata.apply_url -- nullable, staff-entered
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
 
@@ -157,6 +158,7 @@ class RankedCandidate(BaseModel):
     alumni_id: str | None = None
     master_university_id: str
     university_name: str
+    apply_url: str | None = None
     rank: int
     justification: str
 
@@ -329,6 +331,7 @@ async def rank_candidates(
                 alumni_id=candidate.alumni_id,
                 master_university_id=candidate.master_university_id,
                 university_name=candidate.university_name,
+                apply_url=candidate.apply_url,
                 rank=item.rank,
                 justification=item.justification,
             )

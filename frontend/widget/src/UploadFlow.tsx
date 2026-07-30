@@ -3,15 +3,18 @@ import { useState } from "preact/hooks";
 import {
   CGPA_SCALES,
   reviewSubmission,
+  searchMatches,
   submitDocuments,
   type CgpaScale,
   type ExtractedFieldsResponse,
   type FieldSourceInfo,
+  type MatchResult,
   type ReviewSubmissionRequest,
   type WidgetSubmissionResponse,
 } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList, validateSingleCountry } from "./countries";
+import { MatchResults } from "./MatchResults";
 import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
 import { TagChipInput } from "./TagChipInput";
 import { WidgetShell } from "./WidgetShell";
@@ -166,6 +169,9 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   const [result, setResult] = useState<WidgetSubmissionResponse | null>(null);
+  const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   function set<K extends keyof ReviewForm>(key: K, value: ReviewForm[K]) {
@@ -416,6 +422,17 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       const response = await reviewSubmission(submissionId!, payload);
       setResult(response);
       setPhase("result");
+      if (response.status === "classified") {
+        setMatchLoading(true);
+        try {
+          setMatchResult(await searchMatches({ ...payload, name, email, phone }));
+        } catch (exc) {
+          console.error("matching search failed:", exc);
+          setMatchError("failed");
+        } finally {
+          setMatchLoading(false);
+        }
+      }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
       setPhase("error");
@@ -905,6 +922,9 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
         {phase === "result" && result && (
           <div class="tw:rounded-2xl tw:bg-widget-paper tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink/85">
             <ClassificationResult result={result} />
+            {result.status === "classified" && (
+              <MatchResults loading={matchLoading} result={matchResult} error={matchError} />
+            )}
           </div>
         )}
       </div>

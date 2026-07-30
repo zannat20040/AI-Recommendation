@@ -102,6 +102,7 @@ export const UniversityMetadataSchema = z
     average_living_cost_annual_gbp: z.number().nullable(),
     available_intakes: z.array(z.string()).nullable(),
     available_degrees: z.array(z.string()).nullable(),
+    apply_url: z.string().nullable(),
     last_updated: z.string(),
   })
   .passthrough();
@@ -430,10 +431,14 @@ export const api = {
     }),
   getUniversity: (id: string) =>
     request(UniversityDetailSchema, `/universities/${id}`),
-  // Manual admin correction of the 12 requirement/cost/array fields (10 of which
-  // the scrape/delta pipeline can also confirm; available_intakes/available_degrees
-  // are manual-only) -- distinct from that path (see backend update_requirements).
-  updateRequirements: (id: string, patch: Record<string, number | boolean | string[] | null>) =>
+  // Manual admin correction of the 13 requirement/cost/array/link fields (10 of
+  // which the scrape/delta pipeline can also confirm; available_intakes/
+  // available_degrees/apply_url are manual-only) -- distinct from that path
+  // (see backend update_requirements).
+  updateRequirements: (
+    id: string,
+    patch: Record<string, number | boolean | string[] | string | null>,
+  ) =>
     request(UniversityMetadataSchema, `/universities/${id}/requirements`, {
       method: "PATCH",
       body: JSON.stringify(patch),
