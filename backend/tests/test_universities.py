@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pycountry
 import pytest
 from fastapi.testclient import TestClient
 
@@ -152,6 +153,31 @@ def test_create_university_rejects_out_of_range_values(kwargs: dict) -> None:
         ("Russia", "Russian Federation"),
         ("USA", "United States"),
         ("Bangladesh", "Bangladesh"),
+        # Real gaps found during Sprint 9's Excel import (2026-07-30): both
+        # lookup() and search_fuzzy() failed on these common English names,
+        # not just one tier -- confirmed against the installed pycountry.
+        # Expected values for the 2 renamed-with-diacritics cases are derived
+        # from pycountry itself (by ISO alpha-2), not hardcoded as literal
+        # accented strings.
+        ("Turkey", pycountry.countries.get(alpha_2="TR").name),  # official UN rename, 2022
+        ("turkey", pycountry.countries.get(alpha_2="TR").name),
+        ("Swaziland", "Eswatini"),  # official rename, 2018
+        ("Cape Verde", "Cabo Verde"),  # official rename, 2013
+        ("Ivory Coast", pycountry.countries.get(alpha_2="CI").name),
+        ("Burma", "Myanmar"),
+        # "St. X"/"St X" abbreviation -- real-checked against all 7 actual
+        # Saint-prefixed pycountry names, not just Saint Kitts.
+        ("St. Kitts and Nevis", "Saint Kitts and Nevis"),
+        ("St Kitts and Nevis", "Saint Kitts and Nevis"),
+        ("St. Lucia", "Saint Lucia"),
+        ("St. Vincent and the Grenadines", "Saint Vincent and the Grenadines"),
+        ("St. Helena", "Saint Helena, Ascension and Tristan da Cunha"),
+        ("St. Pierre and Miquelon", "Saint Pierre and Miquelon"),
+        ("St. Martin", "Saint Martin (French part)"),
+        ("St. Barthelemy", pycountry.countries.get(alpha_2="BL").name),
+        # already-correct "Saint X" form must still resolve (the expansion
+        # regex only matches a leading "st"+separator, never "sa...")
+        ("Saint Kitts and Nevis", "Saint Kitts and Nevis"),
     ],
 )
 def test_validate_country_name_resolves_to_canonical_form(value: str, expected: str) -> None:
@@ -162,6 +188,15 @@ def test_validate_country_name_resolves_to_canonical_form(value: str, expected: 
 def test_validate_country_name_rejects_unrecognized_values(value: str) -> None:
     with pytest.raises(InvalidCountryError):
         validate_country_name(value)
+
+
+def test_validate_country_name_st_expansion_requires_a_separator() -> None:
+    """The "St."->"Saint " expansion only fires when "st" is followed by a
+    period or whitespace -- a word that merely starts with those two letters
+    (no real country does, but this guards the regex's word-boundary safety)
+    must still fail normally, not get mangled into nonsense."""
+    with pytest.raises(InvalidCountryError):
+        validate_country_name("Stateland")
 
 
 @pytest.mark.parametrize("value", ["a", "ab", "zz", "q", ""])

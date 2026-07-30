@@ -51,9 +51,12 @@ class ScrapeNotConfiguredError(Exception):
 
 
 class ChunkSource(BaseModel):
-    """One piece of content to chunk — a scraped page or a selected PDF section."""
+    """One piece of content to chunk — a scraped page, a selected PDF section,
+    or (Sprint 9, Excel bootstrap-import) a narrative blob built from an
+    imported Excel row. "excel" sets neither source_url nor pdf_id -- there
+    is no scraped page or uploaded file behind it."""
 
-    source_type: Literal["url", "pdf"]
+    source_type: Literal["url", "pdf", "excel"]
     content: str
     data_type: str | None = None
     source_url: str | None = None  # set when source_type = url
@@ -63,7 +66,7 @@ class ChunkSource(BaseModel):
 
 class StagedChunk(BaseModel):
     chunk_id: int
-    source_type: Literal["url", "pdf"] = "url"
+    source_type: Literal["url", "pdf", "excel"] = "url"
     source_url: str | None = None
     pdf_id: str | None = None
     pdf_section_id: int | None = None
@@ -360,10 +363,11 @@ def _vector_metadata(master_university_id: str, chunk: StagedChunk) -> dict[str,
         "source_type": chunk.source_type,
         "detected_program_tags": chunk.detected_program_tags,
     }
-    # Pinecone metadata values can't be null — set only the branch that applies
+    # Pinecone metadata values can't be null — set only the branch that applies.
+    # "excel" sets neither: an imported row has no source_url or pdf_id behind it.
     if chunk.source_type == "url":
         metadata["source_url"] = chunk.source_url or ""
-    else:
+    elif chunk.source_type == "pdf":
         metadata["pdf_id"] = chunk.pdf_id or ""
     return metadata
 

@@ -34,6 +34,12 @@ CREATE TABLE university_metadata (
                                                     -- an open question, not yet decided. Existing
                                                     -- rows are backfilled by hand, not by a migration
                                                     -- data statement.
+    city                                     VARCHAR(100),  -- nullable, same status as country
+                                                    -- above; populated by the Excel bootstrap-import
+                                                    -- pipeline, not yet by any other flow.
+    data_source                             VARCHAR(20) DEFAULT 'scraped',  -- scraped | excel_import;
+                                                    -- lets a future real scrape detect-and-replace an
+                                                    -- Excel-imported row instead of creating a duplicate.
     last_updated                            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -90,7 +96,7 @@ CREATE TABLE university_pdf_sections (
 CREATE TABLE university_chunks (
     chunk_id              SERIAL PRIMARY KEY,   -- reused directly as the Pinecone vector id
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    source_type           VARCHAR(10) NOT NULL DEFAULT 'url',  -- url | pdf
+    source_type           VARCHAR(10) NOT NULL DEFAULT 'url',  -- url | pdf | excel
     source_url            TEXT,                  -- null if source_type = pdf
     pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id),  -- null if source_type = url
     pdf_section_id        INT REFERENCES university_pdf_sections(id),  -- null if source_type = url;

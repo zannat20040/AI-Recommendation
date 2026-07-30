@@ -449,6 +449,53 @@ def test_insert_staging_chunks_bounds_tagging_concurrency(
     assert in_flight["max_seen"] <= scraping.CHUNK_TAGGING_CONCURRENCY
 
 
+# ── _vector_metadata: three-way source_type branch (Sprint 9 excel import) ──
+
+
+def test_vector_metadata_excel_source_sets_neither_source_url_nor_pdf_id() -> None:
+    """A two-way if/else here would incorrectly fall into the pdf branch for
+    any non-url source_type -- real bug this test guards against, found while
+    adding a third source_type ("excel") for the Excel bootstrap-import
+    pipeline."""
+    chunk = StagedChunk(chunk_id=1, source_type="excel", data_type=None, raw_chunked_data="content")
+
+    metadata = scraping._vector_metadata("uni-x", chunk)
+
+    assert "source_url" not in metadata
+    assert "pdf_id" not in metadata
+    assert metadata["source_type"] == "excel"
+
+
+def test_vector_metadata_url_source_still_sets_source_url() -> None:
+    chunk = StagedChunk(
+        chunk_id=1,
+        source_type="url",
+        source_url="https://x.ac.uk/fees",
+        data_type=None,
+        raw_chunked_data="content",
+    )
+
+    metadata = scraping._vector_metadata("uni-x", chunk)
+
+    assert metadata["source_url"] == "https://x.ac.uk/fees"
+    assert "pdf_id" not in metadata
+
+
+def test_vector_metadata_pdf_source_still_sets_pdf_id() -> None:
+    chunk = StagedChunk(
+        chunk_id=1,
+        source_type="pdf",
+        pdf_id="pdf-abc",
+        data_type=None,
+        raw_chunked_data="content",
+    )
+
+    metadata = scraping._vector_metadata("uni-x", chunk)
+
+    assert metadata["pdf_id"] == "pdf-abc"
+    assert "source_url" not in metadata
+
+
 def test_insert_selective_scrape_with_urls_only_skips_section_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

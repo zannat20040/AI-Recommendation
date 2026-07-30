@@ -1,6 +1,7 @@
 import json
+import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import pycountry
@@ -35,7 +36,44 @@ class InvalidCountryError(Exception):
 # so pycountry.lookup() doesn't recognize it, and it's too short (2 chars) to safely
 # route through the fuzzy tier below without reopening the false-positive problem that
 # tier exists to avoid (see the "ab"/"zz"/"q" cases in validate_country_name's tests).
-_KNOWN_ALIASES = {"uk": "United Kingdom"}
+#
+# The other 5 entries are real, verified gaps (Sprint 9 Excel-import, 2026-07-30):
+# pycountry's lookup() AND search_fuzzy() BOTH fail on these common English names,
+# not just one tier -- real-checked against the installed pycountry 26.2.16, not
+# assumed. Each maps to that exact package's current canonical name:
+# - "turkey" -> official UN rename, 2022 (pycountry's own name is now "Türkiye" --
+#   neither lookup() nor fuzzy search bridges the old common name to it at all).
+# - "swaziland" -> official rename, 2018 ("Eswatini").
+# - "cape verde" -> official rename, 2013 ("Cabo Verde").
+# - "ivory coast" / "burma" -> long-standing common English names for
+#   "Côte d'Ivoire" / "Myanmar" that pycountry's fuzzy tier doesn't reach either.
+# Real-checked systematically against ~20 other common/informal names (Holland,
+# Russia, Burma's neighbors, renamed states like Macedonia/Czech Republic) --
+# those already resolve correctly via lookup()/fuzzy without needing an alias;
+# this is not a blind patch of only the 2 originally-reported failures.
+_KNOWN_ALIASES = {
+    "uk": "United Kingdom",
+    # Derived from pycountry itself (by ISO alpha-2), not hardcoded as a
+    # literal accented string -- self-updating if pycountry's own data
+    # changes again, and avoids a source file carrying a literal non-ASCII
+    # value that a future copy/paste or encoding mishap could corrupt.
+    "turkey": pycountry.countries.get(alpha_2="TR").name,
+    "swaziland": "Eswatini",
+    "cape verde": "Cabo Verde",
+    "ivory coast": pycountry.countries.get(alpha_2="CI").name,
+    "burma": "Myanmar",
+}
+
+# "St. X"/"St X" is a common real-world abbreviation for "Saint X" -- real-
+# checked against all 7 actual Saint-prefixed pycountry names (Saint Kitts and
+# Nevis, Saint Lucia, Saint Vincent and the Grenadines, Saint Helena Ascension
+# and Tristan da Cunha, Saint Pierre and Miquelon, Saint Martin (French part),
+# Saint Barthélemy): EVERY one fails both lookup() and search_fuzzy() when
+# abbreviated, not just Saint Kitts. A general prefix expansion covers all 7
+# (and any future one) instead of hardcoding 7 aliases. Requires a space (or
+# period+space) after "st" so it never touches an unrelated word that merely
+# starts with those two letters.
+_ST_ABBREVIATION = re.compile(r"^st\.?\s+", re.IGNORECASE)
 
 
 def validate_country_name(value: str) -> str:
@@ -52,12 +90,13 @@ def validate_country_name(value: str) -> str:
         return alias
     if len(trimmed) < 3:
         raise InvalidCountryError(value)
+    expanded = _ST_ABBREVIATION.sub("Saint ", trimmed)
     try:
-        return pycountry.countries.lookup(trimmed).name
+        return pycountry.countries.lookup(expanded).name
     except LookupError:
         pass
     try:
-        return pycountry.countries.search_fuzzy(trimmed)[0].name
+        return pycountry.countries.search_fuzzy(expanded)[0].name
     except LookupError:
         raise InvalidCountryError(value) from None
 
@@ -118,6 +157,8 @@ class UniversityCreate(BaseModel):
     available_intakes: list[str] | None = None
     available_degrees: list[str] | None = None
     country: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100)
+    data_source: Literal["scraped", "excel_import"] = "scraped"
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityCreate":
@@ -212,14 +253,15 @@ _INSERT_UNIVERSITY = text("""
         min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
         average_tuition_fee_annual_gbp, average_living_cost_annual_gbp,
         scholarship_available, max_study_gap_years,
-        available_intakes, available_degrees, country
+        available_intakes, available_degrees, country, city, data_source
     ) VALUES (
         :master_university_id, :university_name,
         :min_ielts_required, :min_pte_required, :min_ielts_equivalent_required,
         :min_cgpa_required, :moi_allowed, :ielts_equivalent_allowed,
         :average_tuition_fee_annual_gbp, :average_living_cost_annual_gbp,
         :scholarship_available, :max_study_gap_years,
-        CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[]), :country
+        CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[]), :country,
+        :city, :data_source
     )
     RETURNING last_updated
     """)
