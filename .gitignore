@@ -30,3 +30,6 @@ dist/
 
 # Runtime file storage (uploaded PDFs) — never commit uploads
 backend/storage/
+
+# One-off import script report (real data, regenerable, not source)
+backend/import_report.json
