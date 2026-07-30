@@ -3,13 +3,14 @@ import { useState } from "preact/hooks";
 import {
   CGPA_SCALES,
   reviewSubmission,
-  searchMatches,
+  searchMatchesWithRetry,
   submitDocuments,
   type CgpaScale,
   type ExtractedFieldsResponse,
   type FieldSourceInfo,
   type MatchResult,
   type ReviewSubmissionRequest,
+  type StudentProfilePayload,
   type WidgetSubmissionResponse,
 } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
@@ -172,7 +173,26 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchError, setMatchError] = useState<string | null>(null);
+  // Kept so the "Try again" button (MatchResults.tsx) can re-run the exact
+  // same search after searchMatchesWithRetry's own automatic retry also
+  // fails -- never re-collected from the student, since they already
+  // provided it once.
+  const [matchPayload, setMatchPayload] = useState<StudentProfilePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function runMatchSearch(payload: StudentProfilePayload) {
+    setMatchPayload(payload);
+    setMatchLoading(true);
+    setMatchError(null);
+    try {
+      setMatchResult(await searchMatchesWithRetry(payload));
+    } catch (exc) {
+      console.error("matching search failed after retry:", exc);
+      setMatchError("failed");
+    } finally {
+      setMatchLoading(false);
+    }
+  }
 
   function set<K extends keyof ReviewForm>(key: K, value: ReviewForm[K]) {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -423,15 +443,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       setResult(response);
       setPhase("result");
       if (response.status === "classified") {
-        setMatchLoading(true);
-        try {
-          setMatchResult(await searchMatches({ ...payload, name, email, phone }));
-        } catch (exc) {
-          console.error("matching search failed:", exc);
-          setMatchError("failed");
-        } finally {
-          setMatchLoading(false);
-        }
+        await runMatchSearch({ ...payload, name, email, phone });
       }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -923,7 +935,12 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
           <div class="tw:rounded-2xl tw:bg-widget-paper tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink/85">
             <ClassificationResult result={result} />
             {result.status === "classified" && (
-              <MatchResults loading={matchLoading} result={matchResult} error={matchError} />
+              <MatchResults
+                loading={matchLoading}
+                result={matchResult}
+                error={matchError}
+                onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+              />
             )}
           </div>
         )}

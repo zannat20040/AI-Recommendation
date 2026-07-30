@@ -10,8 +10,11 @@ from app.services.matching_reasoning import (
     CandidateInput,
     ChunkContent,
     MatchReasoningError,
+    NearMissGap,
+    NearMissUniversity,
     RankedCandidate,
     _reasoning_user_prompt,
+    generate_improvement_advice,
     get_alumni_story,
     get_chunks_by_ids,
     rank_candidates,
@@ -182,10 +185,11 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
 
     normalized = " ".join(REASONING_SYSTEM_PROMPT.split())
 
-    # grounding rule -- unchanged in spirit from before this rewrite
+    # grounding rule -- unchanged in spirit across every rewrite
     assert "ONLY if the provided" in normalized
     assert "never guess or infer to fill a gap" in normalized
     assert "Never invent a name, contact detail, date, price" in normalized
+    assert "overclaiming certainty the content doesn't support" in normalized
 
     # student-facing second-person voice
     assert "second person" in normalized
@@ -209,14 +213,25 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "Curate for THIS student" in normalized
     assert "not a list of disconnected facts" in normalized
 
-    # confidence-calibration rules (round 2 of the tone refinement): the
-    # prompt previously hedged uniformly even on unambiguous facts (e.g.
-    # IELTS 7.0 vs. a stated 6.5 requirement) -- these guard against
-    # silently losing either the confident-on-certainty rule or its
-    # explicit tie-back into the grounding rule (never overclaiming)
-    assert "Match your confidence to how certain" in normalized
-    assert "overclaiming certainty the content doesn't support" in normalized
-    assert "Open each candidate's paragraph with a clear, personalized sense" in normalized
+    # tone rewrite (2026-07-31): address by name + reflect real profile back
+    # first, before explaining fit -- guards against a future edit silently
+    # dropping the two-part structure this whole rewrite was built around
+    assert "student_profile.name" in normalized
+    assert "reflecting something real and specific" in normalized
+    assert "never reads like a copy-pasted opener" in normalized
+
+    # explicit anti-jargon/anti-robotic list -- these are the literal words
+    # the user reported as robotic; guard against silently losing the list
+    assert '"threshold,"' in normalized
+    assert '"cohort,"' in normalized
+    assert '"placing you well above,"' in normalized
+
+    # honest-advisor-not-salesperson calibration, both directions: a
+    # borderline fit must not be oversold, AND a genuinely strong one must
+    # not be artificially hedged either -- guards against losing either half
+    assert "never a salesperson" in normalized
+    assert "this one's a closer call" in normalized
+    assert "should still sound like one -- confident and direct" in normalized
 
 
 def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
@@ -276,6 +291,32 @@ def test_rank_candidates_skips_a_hallucinated_index() -> None:
     assert result[0].alumni_id == "alm-only"
 
 
+def test_rank_candidates_backfills_an_omitted_index() -> None:
+    # gemini-3.1-flash-lite is documented elsewhere as unreliable at
+    # structured self-report -- if it ranks only 1 of 3 real candidates, the
+    # other 2 must still come back, not vanish (same class of real bug this
+    # was written to catch: "3 fetched, 1 returned").
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    llm = _FakeLLM(
+        result=_ReasoningResult(ranked=[_RankedIndex(index=1, rank=1, justification="Best fit.")])
+    )
+    candidates = [
+        _candidate(0, "alm-first"),
+        _candidate(1, "alm-second"),
+        _candidate(2, "alm-third"),
+    ]
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+
+    assert len(result) == 3  # none lost
+    assert result[0].alumni_id == "alm-second"  # the model's real ranking preserved
+    assert result[0].justification == "Best fit."
+    backfilled = {r.alumni_id: r for r in result[1:]}
+    assert set(backfilled) == {"alm-first", "alm-third"}
+    assert all(r.justification == "" for r in backfilled.values())
+    assert {r.rank for r in backfilled.values()} == {2, 3}  # no rank collision with the real one
+
+
 def test_rank_candidates_translates_rate_limit_error() -> None:
     llm = _FakeLLM(error=LLMRateLimitError("quota exceeded"))
     with pytest.raises(MatchReasoningError):
@@ -316,3 +357,76 @@ def test_reasoning_user_prompt_excludes_contact_pii() -> None:
     )
     assert "secret@example.com" not in prompt
     assert "999 999 9999" not in prompt
+
+
+def test_reasoning_user_prompt_includes_student_name() -> None:
+    # 2026-07-31 tone rewrite: the model must be able to address the student
+    # by name -- name is no longer excluded the way email/phone still are.
+    prompt = _reasoning_user_prompt(_student(name="Priya Sharma"), [_candidate(0)])
+    assert "Priya Sharma" in prompt
+
+
+# ── near-miss advisor mode -- generate_improvement_advice ──
+
+
+def _near_miss(uid: str, gap_field: str = "ielts") -> NearMissUniversity:
+    return NearMissUniversity(
+        master_university_id=uid,
+        university_name=f"University {uid}",
+        apply_url=None,
+        gaps=[NearMissGap(field=gap_field, required=6.5, student_has=5.5, gap_fraction=0.15)],
+    )
+
+
+def test_generate_improvement_advice_returns_none_without_calling_llm_for_empty_list() -> None:
+    llm = _FakeLLM()
+    result = asyncio.run(generate_improvement_advice(llm, _student(), []))  # type: ignore[arg-type]
+    assert result is None
+    assert llm.calls == []
+
+
+def test_generate_improvement_advice_returns_real_llm_text() -> None:
+    from app.services.matching_reasoning import _ImprovementAdvice
+
+    llm = _FakeLLM(result=_ImprovementAdvice(advice="Here's the honest gap and how to close it."))
+    result = asyncio.run(
+        generate_improvement_advice(llm, _student(name="Tanvir"), [_near_miss("uni-x")])  # type: ignore[arg-type]
+    )
+    assert result == "Here's the honest gap and how to close it."
+
+
+def test_generate_improvement_advice_returns_none_on_any_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # additive, no_match-only field -- a failure here must never break the
+    # response the caller already has (the honest NO_MATCH_MESSAGE), unlike
+    # rank_candidates' MatchReasoningError-raising contract.
+    llm = _FakeLLM(error=ValueError("simulated provider failure"))
+    with caplog.at_level(logging.WARNING, logger="app.services.matching_reasoning"):
+        result = asyncio.run(
+            generate_improvement_advice(llm, _student(), [_near_miss("uni-x")])  # type: ignore[arg-type]
+        )
+    assert result is None
+    assert any("improvement-advice call failed" in r.message for r in caplog.records)
+
+
+def test_advisor_user_prompt_excludes_contact_pii_includes_name() -> None:
+    from app.services.matching_reasoning import _advisor_user_prompt
+
+    prompt = _advisor_user_prompt(
+        _student(name="Priya Sharma", email="secret@example.com", phone="+1 999 999 9999"),
+        [_near_miss("uni-x")],
+    )
+    assert "Priya Sharma" in prompt
+    assert "secret@example.com" not in prompt
+    assert "999 999 9999" not in prompt
+
+
+def test_advisor_system_prompt_bans_overselling_and_guarantees() -> None:
+    from app.services.matching_reasoning import ADVISOR_SYSTEM_PROMPT
+
+    normalized = " ".join(ADVISOR_SYSTEM_PROMPT.split())
+    assert "Never claim or imply a university WILL accept" in normalized
+    assert "never a promise of admission" in normalized
+    assert "you are NEVER inferring, calculating, or guessing a gap yourself" in normalized
+    assert "never mention a gap or a university that isn't in the list given to you" in normalized

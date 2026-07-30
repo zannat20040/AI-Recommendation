@@ -19,6 +19,7 @@ once built.
 """
 
 import asyncio
+import logging
 from typing import Literal
 
 from pinecone import Pinecone
@@ -35,7 +36,10 @@ from app.services.matching_reasoning import (
     CandidateInput,
     ChunkContent,
     MatchReasoningError,
+    NearMissGap,
+    NearMissUniversity,
     RankedCandidate,
+    generate_improvement_advice,
     get_alumni_story,
     get_chunks_by_ids,
     rank_candidates,
@@ -60,6 +64,11 @@ ALUMNI_TOP_K = 3
 # best-scoring chunk, THEN cap at this many distinct universities.
 UNIVERSITY_RAW_QUERY_TOP_K = 30
 UNIVERSITY_MAX_CANDIDATES = 5
+# Near-miss advisor mode (no_match only): up to this many real universities
+# with a computable, real gap -- not an arbitrary cap of 3, per the real
+# scope decision behind this constant. Fewer are returned whenever fewer
+# genuinely have a computable gap.
+NEAR_MISS_MAX_CANDIDATES = 5
 # Context-gathering for one specific (already-qualifying) university's
 # content -- not itself a scored match, just grounding for the reasoning
 # call, so a modest fixed size rather than a tunable threshold. Real-
@@ -101,6 +110,8 @@ PROGRAM_TAG_MISMATCH_THRESHOLD = 60
 # for exactly this reason -- see docs/roadmap.md Sprint 8 Part B notes).
 PROGRAM_TAG_MISMATCH_PENALTY = 0.5
 
+logger = logging.getLogger(__name__)
+
 NO_MATCH_MESSAGE = (
     "No strong match was found among current alumni or university records for this profile."
 )
@@ -122,6 +133,17 @@ class MatchResult(BaseModel):
     ranked_candidates: list[RankedCandidate] = Field(default_factory=list)
     reasoning_error: str | None = None
     message: str | None = None
+    improvement_advice: str | None = Field(
+        default=None,
+        description=(
+            "Additive, no_match-only field (2026-07-31): real, honest advice "
+            "on the closest real near-miss universities and what specific, "
+            "real gap stands between the student and each -- populated only "
+            "when _find_near_miss_universities found at least one real, "
+            "computable gap. None whenever nothing genuinely close exists, "
+            "or the advice LLM call itself fails -- never force-generated."
+        ),
+    )
 
 
 # ── combined hard filter -- country/budget/CGPA/IELTS predicates are
@@ -137,15 +159,17 @@ class MatchResult(BaseModel):
 # interpolation-of-user-input. ──
 
 
-def _university_requirement_predicates(
+def _fixed_constraint_predicates(
     student: StudentProfilePayload, alias: str
 ) -> tuple[list[str], dict[str, object]]:
-    """Country/budget/CGPA/IELTS -- comparable against ANY university_metadata-
-    aliased table, so this is reused for both the alumni-joined query and
-    the direct fallback query. NULL semantics throughout match the existing
-    codebase-wide convention (docs/schema.sql's own comment on these
-    fields): NULL/unconfirmed means "don't filter on this dimension," never
-    a real threshold of zero."""
+    """Country/visa/budget -- real, non-improvable-by-the-student constraints
+    (a country preference or a past visa rejection isn't something more
+    study/test prep changes, and budget is a fixed limit, not a requirement
+    to clear). Split out from the academic half below (Sprint 9.5 near-miss
+    work) specifically so near-miss discovery can keep these as hard
+    exclusions while relaxing ONLY the academic predicates into gap
+    computations -- a near-miss university must still be a real, affordable,
+    visa-clean option, just one the student doesn't yet academically clear."""
     predicates: list[str] = []
     params: dict[str, object] = {}
 
@@ -169,6 +193,18 @@ def _university_requirement_predicates(
         )
         params["budget"] = student.budget_annual_gbp
 
+    return predicates, params
+
+
+def _academic_requirement_predicates(
+    student: StudentProfilePayload, alias: str
+) -> tuple[list[str], dict[str, object]]:
+    """CGPA/IELTS -- real, improvable-by-the-student academic bars (a near-
+    miss university can fail these and still be worth showing, with the real
+    gap surfaced, unlike the fixed constraints above)."""
+    predicates: list[str] = []
+    params: dict[str, object] = {}
+
     # CGPA: min_cgpa_required has no recorded scale (universities.py's own
     # _check_requirement_ranges comment: real values span 4.0/5.0/10.0/100-
     # point scales with nothing marking which). A value <=10 is ambiguous --
@@ -187,7 +223,11 @@ def _university_requirement_predicates(
     # IELTS: only comparable when the student's own test IS ielts -- no
     # cross-test conversion table exists in this codebase (that's exactly
     # why min_ielts_equivalent_required is its own separate field, not a
-    # PTE/TOEFL -> IELTS converter).
+    # PTE/TOEFL -> IELTS converter). Deliberate, same convention the
+    # near-miss gap computation below reuses: never infer a cross-test
+    # equivalence (IELTS-vs-PTE-required, or vice versa) -- if the
+    # student's test type doesn't match the field being checked, that
+    # dimension is simply not evaluated, not guessed at.
     if student.english_test is not None and student.english_test.test_type == "ielts":
         predicates.append(
             f"({alias}.min_ielts_required IS NULL "
@@ -196,6 +236,23 @@ def _university_requirement_predicates(
         params["student_ielts_score"] = student.english_test.score
 
     return predicates, params
+
+
+def _university_requirement_predicates(
+    student: StudentProfilePayload, alias: str
+) -> tuple[list[str], dict[str, object]]:
+    """Country/budget/CGPA/IELTS combined -- comparable against ANY
+    university_metadata-aliased table, so this is reused for both the
+    alumni-joined query and the direct fallback query. NULL semantics
+    throughout match the existing codebase-wide convention (docs/schema.sql's
+    own comment on these fields): NULL/unconfirmed means "don't filter on
+    this dimension," never a real threshold of zero. Composed from
+    _fixed_constraint_predicates + _academic_requirement_predicates -- see
+    each for why they're split (near-miss discovery uses only the fixed
+    half)."""
+    fixed_predicates, fixed_params = _fixed_constraint_predicates(student, alias)
+    academic_predicates, academic_params = _academic_requirement_predicates(student, alias)
+    return fixed_predicates + academic_predicates, {**fixed_params, **academic_params}
 
 
 def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], dict[str, object]]:
@@ -497,11 +554,11 @@ async def _search_universities(
         if uid not in exclude_university_ids
     }
     top_universities: list[tuple[str, float]] = []
+    best_by_university: dict[str, float] = {}
     if candidate_pool:
         raw_matches = await asyncio.to_thread(
             _query_universities_raw_sync, settings, query_embedding, list(candidate_pool.keys())
         )
-        best_by_university: dict[str, float] = {}
         for match in raw_matches:
             uid = match.metadata.get("master_university_id") if match.metadata else None
             if uid is None:
@@ -512,7 +569,216 @@ async def _search_universities(
         top_universities = [
             (uid, score) for uid, score in ranked if score >= settings.university_match_threshold
         ][:cap]
+        logger.info(
+            "university fallback search: %d hard-filter-qualifying (%d after exclusions), "
+            "%d raw Pinecone matches, %d distinct universities scored, %d cleared "
+            "threshold=%.2f (capped at %d)",
+            len(qualifying_universities),
+            len(candidate_pool),
+            len(raw_matches),
+            len(best_by_university),
+            len(
+                [s for s in best_by_university.values() if s >= settings.university_match_threshold]
+            ),
+            settings.university_match_threshold,
+            cap,
+        )
+    else:
+        logger.info(
+            "university fallback search: %d hard-filter-qualifying, 0 after exclusions -- "
+            "no vector query run",
+            len(qualifying_universities),
+        )
     return top_universities, candidate_pool
+
+
+# ── near-miss advisor mode (no_match only) -- real, deterministic gap
+# computation. The LLM (matching_reasoning.generate_improvement_advice)
+# never calculates or infers a gap; it only ever phrases the real numbers
+# computed here. ──
+
+
+def _cgpa_gap(
+    student: StudentProfilePayload, min_cgpa_required: float | None
+) -> NearMissGap | None:
+    """Same ambiguous-scale handling as _academic_requirement_predicates:
+    only ever a real, computable gap when min_cgpa_required is
+    unambiguously a percentage scale (>10) -- a <=10 value could be on any
+    of several real scales (4.0/5.0/10.0), and guessing which one risks
+    reporting a fabricated gap. None means "no real gap to report," not
+    "gap is zero.\" """
+    if min_cgpa_required is None or min_cgpa_required <= 10 or student.cgpa is None:
+        return None
+    student_pct = (student.cgpa / student.cgpa_scale) * 100
+    if student_pct >= min_cgpa_required:
+        return None
+    return NearMissGap(
+        field="cgpa",
+        required=min_cgpa_required,
+        student_has=student_pct,
+        gap_fraction=(min_cgpa_required - student_pct) / min_cgpa_required,
+    )
+
+
+def _ielts_gap(
+    student: StudentProfilePayload, min_ielts_required: float | None
+) -> NearMissGap | None:
+    """Deliberate, same exact-test-type-only discipline as
+    _academic_requirement_predicates's IELTS predicate: only ever compared
+    when the student's own test IS ielts. No cross-test conversion table
+    exists in this codebase (min_ielts_equivalent_required is a separate,
+    unrelated field) -- a student who took PTE/TOEFL gets no ielts gap
+    reported for a university that only states min_ielts_required, rather
+    than the code guessing an equivalence."""
+    if min_ielts_required is None or student.english_test is None:
+        return None
+    if student.english_test.test_type != "ielts":
+        return None
+    if student.english_test.score >= min_ielts_required:
+        return None
+    return NearMissGap(
+        field="ielts",
+        required=min_ielts_required,
+        student_has=student.english_test.score,
+        gap_fraction=(min_ielts_required - student.english_test.score) / min_ielts_required,
+    )
+
+
+def _pte_gap(student: StudentProfilePayload, min_pte_required: float | None) -> NearMissGap | None:
+    """Same exact-test-type-only discipline as _ielts_gap -- a PTE
+    requirement is never compared against an IELTS/TOEFL score, and never
+    inferred via a cross-test equivalence."""
+    if min_pte_required is None or student.english_test is None:
+        return None
+    if student.english_test.test_type != "pte":
+        return None
+    if student.english_test.score >= min_pte_required:
+        return None
+    return NearMissGap(
+        field="pte",
+        required=min_pte_required,
+        student_has=student.english_test.score,
+        gap_fraction=(min_pte_required - student.english_test.score) / min_pte_required,
+    )
+
+
+async def _fetch_near_miss_pool(
+    engine: AsyncEngine, student: StudentProfilePayload, exclude_university_ids: set[str]
+) -> dict[str, tuple[str, str | None, float | None, float | None, float | None]]:
+    """Universities passing only the FIXED constraints (country/visa/budget)
+    -- deliberately NOT excluding on CGPA/IELTS, so a real academic gap can
+    be computed instead of silently excluded (see _fixed_constraint_predicates
+    vs _academic_requirement_predicates). Returns {master_university_id:
+    (university_name, apply_url, min_cgpa_required, min_ielts_required,
+    min_pte_required)}."""
+    predicates, params = _fixed_constraint_predicates(student, alias="um")
+    where = " AND ".join(predicates) if predicates else "TRUE"
+    sql = text(
+        f"SELECT um.master_university_id, um.university_name, um.apply_url, "
+        f"um.min_cgpa_required, um.min_ielts_required, um.min_pte_required "
+        f"FROM university_metadata um WHERE {where}"
+    )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(sql, params)).all()
+    return {
+        row.master_university_id: (
+            row.university_name,
+            row.apply_url,
+            row.min_cgpa_required,
+            row.min_ielts_required,
+            row.min_pte_required,
+        )
+        for row in rows
+        if row.master_university_id not in exclude_university_ids
+    }
+
+
+async def _find_near_miss_universities(
+    engine: AsyncEngine,
+    settings: Settings,
+    student: StudentProfilePayload,
+    query_embedding: list[float],
+    exclude_university_ids: set[str],
+) -> list[NearMissUniversity]:
+    """Real, deterministic near-miss discovery for the no_match advisor
+    path -- never inferred by the LLM. A near-miss university can carry
+    either or both real gap types:
+    1. Academic requirement gaps (cgpa/ielts/pte) -- computed directly from
+       real university_metadata values against the student's own real
+       numbers (_cgpa_gap/_ielts_gap/_pte_gap above).
+    2. A content_match_score gap -- the same real vector search the normal
+       fallback path runs, but surfacing a university whose real best score
+       sits under university_match_threshold instead of discarding it (real
+       finding, 2026-07-31: most real no_match cases in this dataset are
+       this kind, not an academic-requirement gap -- see docs/roadmap.md).
+
+    Only called from the true no_match branch, so a university with ZERO
+    real gaps here cannot occur in practice: it would mean a university
+    passing every constraint _hard_filter_universities also checks, with a
+    real score already >= threshold -- which would have already produced a
+    non-empty top_universities result upstream. The `if gaps` guard below is
+    a defensive safety net, not something expected to ever trigger.
+
+    Ranked by each university's WORST (largest) real gap_fraction across its
+    failing dimensions, ascending -- the smallest real bottleneck first,
+    i.e. most achievable. Capped at NEAR_MISS_MAX_CANDIDATES, not fewer if
+    more are genuinely close."""
+    pool = await _fetch_near_miss_pool(engine, student, exclude_university_ids)
+    if not pool:
+        logger.info("near-miss search: 0 universities pass fixed constraints")
+        return []
+
+    raw_matches = await asyncio.to_thread(
+        _query_universities_raw_sync, settings, query_embedding, list(pool.keys())
+    )
+    best_by_university: dict[str, float] = {}
+    for match in raw_matches:
+        uid = match.metadata.get("master_university_id") if match.metadata else None
+        if uid is None:
+            continue
+        if uid not in best_by_university or match.score > best_by_university[uid]:
+            best_by_university[uid] = match.score
+
+    near_misses: list[NearMissUniversity] = []
+    for uid, (name, apply_url, min_cgpa, min_ielts, min_pte) in pool.items():
+        gaps = [
+            gap
+            for gap in (
+                _cgpa_gap(student, min_cgpa),
+                _ielts_gap(student, min_ielts),
+                _pte_gap(student, min_pte),
+            )
+            if gap is not None
+        ]
+        score = best_by_university.get(uid)
+        if score is not None and score < settings.university_match_threshold:
+            gaps.append(
+                NearMissGap(
+                    field="content_match_score",
+                    required=settings.university_match_threshold,
+                    student_has=score,
+                    gap_fraction=(settings.university_match_threshold - score)
+                    / settings.university_match_threshold,
+                )
+            )
+        if gaps:
+            near_misses.append(
+                NearMissUniversity(
+                    master_university_id=uid, university_name=name, apply_url=apply_url, gaps=gaps
+                )
+            )
+
+    near_misses.sort(key=lambda u: max(g.gap_fraction for g in u.gaps))
+    result = near_misses[:NEAR_MISS_MAX_CANDIDATES]
+    logger.info(
+        "near-miss search: %d pass fixed constraints, %d with a real computable gap, "
+        "returning %d (capped at %d)",
+        len(pool),
+        len(near_misses),
+        len(result),
+        NEAR_MISS_MAX_CANDIDATES,
+    )
+    return result
 
 
 async def _compute_path_and_candidates(
@@ -549,6 +815,14 @@ async def _compute_path_and_candidates(
             _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
         )
     qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
+    logger.info(
+        "alumni search: %d hard-filter-qualifying, %d Pinecone matches, %d cleared "
+        "threshold=%.2f",
+        len(candidate_map),
+        len(alumni_matches),
+        len(qualifying_alumni),
+        settings.alumni_match_threshold,
+    )
 
     alumni_candidates: list[CandidateInput] = []
     if qualifying_alumni:
@@ -580,6 +854,11 @@ async def _compute_path_and_candidates(
                     start_index=len(alumni_candidates),
                 )
                 alumni_candidates.extend(topup)
+        logger.info(
+            "resolved path=alumni_precedent, %d total candidates (%d alumni-backed)",
+            len(alumni_candidates),
+            sum(1 for c in alumni_candidates if c.alumni_id is not None),
+        )
         return "alumni_precedent", alumni_candidates, qualifying_university_ids
 
     # 0 qualifying alumni, OR every qualifying alumnus's story fetch failed
@@ -596,11 +875,13 @@ async def _compute_path_and_candidates(
     )
     qualifying_university_ids |= set(candidate_pool.keys())
     if not top_universities:
+        logger.info("resolved path=no_match, 0 candidates")
         return "no_match", [], qualifying_university_ids
 
     candidates = await _build_fallback_candidates(
         engine, settings, query_embedding, top_universities, candidate_pool, student, start_index=0
     )
+    logger.info("resolved path=university_fallback, %d total candidates", len(candidates))
     return "university_fallback", candidates, qualifying_university_ids
 
 
@@ -638,8 +919,31 @@ async def search(
         await search_cache.set(redis, key, path, candidates, qualifying_university_ids)
 
     if path == "no_match":
-        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+        return await _finalize_no_match(engine, settings, student)
     return await _finalize(settings, student, path, candidates)
+
+
+async def _finalize_no_match(
+    engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
+) -> MatchResult:
+    """Near-miss/improvement-advice is deliberately NOT part of the cached
+    (path, candidates) pre-reasoning result -- same "reasoning-adjacent work
+    always runs fresh" convention as _finalize's own ranking call. Recomputes
+    a fresh query_embedding regardless of whether the no_match path itself
+    was a cache hit -- a cheap, single embed call, and the alternative would
+    require widening what search_cache.py stores for a rare (cache-hit AND
+    no_match) combination."""
+    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, _query_text(student))
+    near_misses = await _find_near_miss_universities(
+        engine, settings, student, query_embedding, exclude_university_ids=set()
+    )
+    improvement_advice = None
+    if near_misses:
+        llm = get_structured_llm(settings)
+        improvement_advice = await generate_improvement_advice(llm, student, near_misses)
+    return MatchResult(
+        path="no_match", message=NO_MATCH_MESSAGE, improvement_advice=improvement_advice
+    )
 
 
 async def _build_alumni_candidates(
@@ -650,10 +954,35 @@ async def _build_alumni_candidates(
     candidate_map: dict[str, tuple[str, str, str | None]],
     student: StudentProfilePayload,
 ) -> list[CandidateInput]:
+    """Real finding, 2026-07-31: 2+ real alumni can share the same real
+    master_university_id (confirmed via a real query -- uni-9812a0febccb
+    has exactly 2 today, the only university in the system that does).
+    qualifying_alumni is already Pinecone-score-descending (a plain top_k
+    query, never re-sorted), so the first match encountered for a given
+    university is its real best-scoring one -- every later match for the
+    SAME university is skipped here, not built into a second CandidateInput.
+
+    Deliberately checked AFTER a successful story fetch, not before: if the
+    best-scoring alumnus's story is missing (deleted between the hard
+    filter and this fetch), the university isn't marked used yet, so a
+    second, lower-scoring alumnus at the SAME real university can still
+    stand in -- real resilience, not just dedup.
+
+    Without this, the SAME real university could appear as two separate
+    ranked_candidates entries (confirmed real bug: rendered as "1. test 2"
+    and "2. test 2" in the widget, and as a real React duplicate-key
+    console error in MatchResults.tsx, since master_university_id is the
+    list key there). The freed-up slot flows into the existing top-up
+    mechanism unchanged (_compute_path_and_candidates's
+    remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)), since
+    top-up already excludes any university already used here."""
     candidates: list[CandidateInput] = []
+    used_university_ids: set[str] = set()
     for match in qualifying_alumni:
         alumni_id = match.id
         master_university_id, university_name, apply_url = candidate_map[alumni_id]
+        if master_university_id in used_university_ids:
+            continue
         story = await get_alumni_story(engine, alumni_id)
         if story is None:
             # this alumni_id no longer exists (e.g. deleted between the hard
@@ -675,6 +1004,7 @@ async def _build_alumni_candidates(
                 chunks=chunks,
             )
         )
+        used_university_ids.add(master_university_id)
     return candidates
 
 

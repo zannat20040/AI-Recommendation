@@ -1,5 +1,11 @@
 import { useState } from "preact/hooks";
-import { searchMatches, submitProfile, type MatchResult, type WidgetSubmissionResponse } from "./api";
+import {
+  searchMatchesWithRetry,
+  submitProfile,
+  type MatchResult,
+  type StudentProfilePayload,
+  type WidgetSubmissionResponse,
+} from "./api";
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList, validateSingleCountry } from "./countries";
 import { MatchResults } from "./MatchResults";
@@ -72,8 +78,27 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchError, setMatchError] = useState<string | null>(null);
+  // Kept so the "Try again" button (MatchResults.tsx) can re-run the exact
+  // same search after searchMatchesWithRetry's own automatic retry also
+  // fails -- never re-collected from the student, since they already
+  // provided it once.
+  const [matchPayload, setMatchPayload] = useState<StudentProfilePayload | null>(null);
 
   const step = STEPS[stepId];
+
+  async function runMatchSearch(payload: StudentProfilePayload) {
+    setMatchPayload(payload);
+    setMatchLoading(true);
+    setMatchError(null);
+    try {
+      setMatchResult(await searchMatchesWithRetry(payload));
+    } catch (exc) {
+      console.error("matching search failed after retry:", exc);
+      setMatchError("failed");
+    } finally {
+      setMatchLoading(false);
+    }
+  }
 
   function advance(displayText: string, patch: Answers) {
     const merged = { ...answers, ...patch };
@@ -112,15 +137,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
       setResult(response);
       setPhase("result");
       if (response.status === "classified") {
-        setMatchLoading(true);
-        try {
-          setMatchResult(await searchMatches(payload));
-        } catch (exc) {
-          console.error("matching search failed:", exc);
-          setMatchError("failed");
-        } finally {
-          setMatchLoading(false);
-        }
+        await runMatchSearch(payload);
       }
     } catch (exc) {
       // Plain language only, per the audience/language rules -- the raw
@@ -346,7 +363,12 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
             <div class="tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-3 tw:text-[13.5px] tw:text-widget-ink/85 tw:break-words">
               <ClassificationResult result={result} />
               {result.status === "classified" && (
-                <MatchResults loading={matchLoading} result={matchResult} error={matchError} />
+                <MatchResults
+                  loading={matchLoading}
+                  result={matchResult}
+                  error={matchError}
+                  onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+                />
               )}
             </div>
           </div>

@@ -96,6 +96,10 @@ export const MatchResultSchema = z.object({
   ranked_candidates: z.array(RankedCandidateSchema),
   reasoning_error: z.string().nullable(),
   message: z.string().nullable(),
+  // Additive, no_match-only (2026-07-31): real, honest advice on the
+  // closest real near-miss universities -- null whenever nothing genuinely
+  // close exists, or the advice call itself failed. Never force-generated.
+  improvement_advice: z.string().nullable(),
 });
 export type MatchResult = z.infer<typeof MatchResultSchema>;
 
@@ -222,6 +226,25 @@ export async function searchMatches(payload: StudentProfilePayload): Promise<Mat
     throw new Error(`matching search failed (${response.status}): ${body}`);
   }
   return MatchResultSchema.parse(JSON.parse(body));
+}
+
+const SEARCH_MATCHES_RETRY_DELAY_MS = 1500;
+
+// 2026-07-31: a real "Failed to fetch" was seen twice in manual testing but
+// never reproduced under automated re-verification -- real root cause
+// unconfirmed (transient, per the investigation), so this adds resilience
+// instead of chasing it further before the demo. One silent automatic
+// retry after a short delay; if that ALSO fails, the error propagates to
+// the caller as before, which shows a manual "Try again" button (see
+// MatchResults.tsx) rather than a dead end.
+export async function searchMatchesWithRetry(payload: StudentProfilePayload): Promise<MatchResult> {
+  try {
+    return await searchMatches(payload);
+  } catch (exc) {
+    console.error("matching search failed, retrying once:", exc);
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_MATCHES_RETRY_DELAY_MS));
+    return await searchMatches(payload);
+  }
 }
 
 export async function submitDocuments(

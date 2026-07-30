@@ -8,12 +8,17 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services import matching
 from app.services.matching import (
+    NEAR_MISS_MAX_CANDIDATES,
     PER_CANDIDATE_CHUNK_TOP_K,
     PROGRAM_TAG_MISMATCH_PENALTY,
     PROGRAM_TAG_MISMATCH_THRESHOLD,
     MatchResult,
     _alumni_row_predicates,
+    _cgpa_gap,
     _desired_program_text,
+    _find_near_miss_universities,
+    _ielts_gap,
+    _pte_gap,
     _query_text,
     _rerank_grounding_chunks,
     _university_requirement_predicates,
@@ -115,6 +120,184 @@ def test_alumni_row_predicates_nationality_and_residence() -> None:
     assert "alumni_current_residence_country" in joined
     assert params["student_nationality"] == "bangladesh"
     assert params["student_residence"] == "united kingdom"
+
+
+# ── near-miss gap math -- pure functions, real deterministic computation,
+# never inferred by an LLM. Real Step 1 finding (2026-07-31): only 5/242 real
+# universities have min_cgpa_required set, 4 of those on the ambiguous <=10
+# scale -- these tests cover both the real-gap and the ambiguous-skip cases. ──
+
+
+def test_cgpa_gap_none_when_scale_ambiguous() -> None:
+    # <=10 could be a 4.0/5.0/10.0-point scale -- real data shows most
+    # universities' min_cgpa_required sits here (e.g. Greenwich's real 2.8) --
+    # guessing the scale risks reporting a fabricated gap, so this must
+    # stay None, never a computed value.
+    student = _student(cgpa=2.0, cgpa_scale=4.0)  # 50% -- would "fail" a 2.8 IF percentage
+    assert _cgpa_gap(student, min_cgpa_required=2.8) is None
+
+
+def test_cgpa_gap_none_when_student_meets_requirement() -> None:
+    student = _student(cgpa=3.8, cgpa_scale=4.0)  # 95%
+    assert _cgpa_gap(student, min_cgpa_required=50.0) is None  # real Ulster-shaped value
+
+
+def test_cgpa_gap_real_value_when_scale_unambiguous_and_falls_short() -> None:
+    student = _student(cgpa=1.6, cgpa_scale=4.0)  # 40%
+    gap = _cgpa_gap(student, min_cgpa_required=50.0)  # real Ulster-shaped value
+    assert gap is not None
+    assert gap.field == "cgpa"
+    assert gap.required == 50.0
+    assert gap.student_has == pytest.approx(40.0)
+    assert gap.gap_fraction == pytest.approx((50.0 - 40.0) / 50.0)
+
+
+def test_cgpa_gap_none_when_no_requirement_or_no_student_cgpa() -> None:
+    assert _cgpa_gap(_student(cgpa=2.0, cgpa_scale=4.0), min_cgpa_required=None) is None
+    assert _cgpa_gap(_student(cgpa=None), min_cgpa_required=50.0) is None
+
+
+def test_ielts_gap_only_when_student_test_type_is_ielts() -> None:
+    # exact-test-type-only, no cross-test inference (confirmed design choice)
+    pte_student = _student(english_test=EnglishTestSchema(test_type="pte", score=50.0))
+    assert _ielts_gap(pte_student, min_ielts_required=6.5) is None
+
+    no_test_student = _student()
+    assert _ielts_gap(no_test_student, min_ielts_required=6.5) is None
+
+
+def test_ielts_gap_real_value_when_short() -> None:
+    student = _student(english_test=EnglishTestSchema(test_type="ielts", score=5.5))
+    gap = _ielts_gap(student, min_ielts_required=6.5)
+    assert gap is not None
+    assert gap.field == "ielts"
+    assert gap.required == 6.5
+    assert gap.student_has == 5.5
+    assert gap.gap_fraction == pytest.approx((6.5 - 5.5) / 6.5)
+
+
+def test_ielts_gap_none_when_meets_or_exceeds() -> None:
+    student = _student(english_test=EnglishTestSchema(test_type="ielts", score=7.0))
+    assert _ielts_gap(student, min_ielts_required=6.5) is None
+    exact = _student(english_test=EnglishTestSchema(test_type="ielts", score=6.5))
+    assert _ielts_gap(exact, min_ielts_required=6.5) is None  # exact match -- zero gap, not a "gap"
+
+
+def test_pte_gap_only_when_student_test_type_is_pte() -> None:
+    # same exact-test-type-only discipline as ielts -- an IELTS score is
+    # never compared against a PTE requirement
+    ielts_student = _student(english_test=EnglishTestSchema(test_type="ielts", score=7.0))
+    assert _pte_gap(ielts_student, min_pte_required=59.0) is None
+
+
+def test_pte_gap_real_value_when_short() -> None:
+    student = _student(english_test=EnglishTestSchema(test_type="pte", score=50.0))
+    gap = _pte_gap(student, min_pte_required=59.0)
+    assert gap is not None
+    assert gap.field == "pte"
+    assert gap.required == 59.0
+    assert gap.student_has == 50.0
+    assert gap.gap_fraction == pytest.approx((59.0 - 50.0) / 59.0)
+
+
+def test_find_near_miss_universities_ranks_by_smallest_real_gap_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # uni-big-gap: fails CGPA by a lot (large gap_fraction), real score
+    # already clears threshold (no content gap) -- should rank LAST.
+    # uni-small-gap: fails CGPA by only a little -- should rank FIRST.
+    # uni-content-only: passes CGPA entirely, real score just under
+    # threshold -- a real content_match_score-only near-miss, middle gap.
+    monkeypatch.setattr(
+        matching,
+        "_fetch_near_miss_pool",
+        lambda engine, student, exclude_university_ids: _async_return(
+            {
+                "uni-big-gap": ("Big Gap Uni", None, 80.0, None, None),  # student 40% vs req 80%
+                "uni-small-gap": ("Small Gap Uni", None, 42.0, None, None),  # student 40% vs 42%
+                "uni-content-only": ("Content Only Uni", None, None, None, None),
+            }
+        ),
+    )
+
+    def _fake_raw_query(settings, query_embedding, university_ids):
+        return [
+            SimpleNamespace(id="1", score=0.90, metadata={"master_university_id": "uni-big-gap"}),
+            SimpleNamespace(id="2", score=0.91, metadata={"master_university_id": "uni-small-gap"}),
+            SimpleNamespace(
+                id="3", score=0.80, metadata={"master_university_id": "uni-content-only"}
+            ),  # 0.85 required -- real, small-ish content gap
+        ]
+
+    monkeypatch.setattr(matching, "_query_universities_raw_sync", _fake_raw_query)
+
+    student = _student(cgpa=1.6, cgpa_scale=4.0)  # 40%
+    result = asyncio.run(
+        _find_near_miss_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=student,
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+        )
+    )
+
+    assert [u.master_university_id for u in result] == [
+        "uni-small-gap",
+        "uni-content-only",
+        "uni-big-gap",
+    ]
+    assert result[0].gaps[0].field == "cgpa"
+    assert result[0].gaps[0].gap_fraction == pytest.approx((42.0 - 40.0) / 42.0)
+    assert result[2].gaps[0].gap_fraction == pytest.approx((80.0 - 40.0) / 80.0)
+
+
+def test_find_near_miss_universities_caps_at_near_miss_max_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = {
+        f"uni-{i}": (f"Uni {i}", None, 50.0, None, None)
+        for i in range(NEAR_MISS_MAX_CANDIDATES + 3)
+    }
+    monkeypatch.setattr(
+        matching,
+        "_fetch_near_miss_pool",
+        lambda engine, student, exclude_university_ids: _async_return(pool),
+    )
+    monkeypatch.setattr(matching, "_query_universities_raw_sync", lambda *a: [])
+
+    student = _student(cgpa=1.6, cgpa_scale=4.0)  # 40% -- fails every university's 50% requirement
+    result = asyncio.run(
+        _find_near_miss_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=student,
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+        )
+    )
+
+    assert len(result) == NEAR_MISS_MAX_CANDIDATES  # not arbitrarily fewer
+
+
+def test_find_near_miss_universities_empty_pool_returns_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        matching,
+        "_fetch_near_miss_pool",
+        lambda engine, student, exclude_university_ids: _async_return({}),
+    )
+    result = asyncio.run(
+        _find_near_miss_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=_student(),
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+        )
+    )
+    assert result == []
 
 
 # ── Sprint 8 Part B: fuzzy program-match re-rank (never a hard Pinecone filter) ──
@@ -274,6 +457,12 @@ def test_search_returns_no_match_when_nothing_qualifies(monkeypatch: pytest.Monk
     monkeypatch.setattr(
         matching, "_hard_filter_universities", lambda engine, student: _async_return({})
     )
+    # no_match now also runs a real near-miss search (_finalize_no_match) --
+    # nothing genuinely qualifies here either, so it returns no near-misses
+    # and improvement_advice stays None.
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
     result = asyncio.run(  # type: ignore[arg-type]
         search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
@@ -391,6 +580,46 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     assert result.path == "university_fallback"
     assert result.ranked_candidates[0].master_university_id == "uni-x"
     assert result.ranked_candidates[0].university_name == "Uni X"
+
+
+def test_search_dedupes_alumni_candidates_by_university_keeping_best_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # real bug, confirmed 2026-07-31: 2+ real alumni can share the same real
+    # master_university_id (live dev DB: uni-9812a0febccb has exactly 2) --
+    # this must never produce two separate ranked_candidates entries for
+    # the same real university (real symptom: rendered as "1. test 2" /
+    # "2. test 2" in the widget, plus a real React duplicate-key error).
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-best": ("uni-dup", "Duplicate University", None),
+            "alm-second": ("uni-dup", "Duplicate University", None),
+        },
+    )
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        # Pinecone returns score-descending -- alm-best is the real best match
+        lambda settings, emb, ids: [_FakeMatch("alm-best", 0.95), _FakeMatch("alm-second", 0.90)],
+    )
+    # no other real university available for top-up -- isolates the dedup
+    # behavior from the separately-tested top-up mechanics
+    monkeypatch.setattr(
+        matching, "_hard_filter_universities", lambda engine, student: _async_return({})
+    )
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
+
+    candidates = captured["candidates"]
+    assert len(candidates) == 1  # alm-second never became a second "uni-dup" entry
+    assert candidates[0].alumni_id == "alm-best"  # the real higher-scoring one kept
+    assert candidates[0].master_university_id == "uni-dup"
 
 
 def test_search_threads_apply_url_from_hard_filter_into_candidates(
