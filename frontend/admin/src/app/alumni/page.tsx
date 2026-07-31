@@ -157,6 +157,15 @@ export default function AlumniPage() {
   >(null);
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
   const [stored, setStored] = useState<StoredAlumni | null>(null);
+  // For the "Recently stored" table's Admission details column only --
+  // existing_outcome carries master_university_id, not a display name/
+  // country, so this is resolved against the same real /universities data
+  // the Review Modal's own university picker already uses.
+  const [universities, setUniversities] = useState<UniversitySummary[]>([]);
+
+  useEffect(() => {
+    api.listUniversities().then(setUniversities).catch(() => setUniversities([]));
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -483,6 +492,8 @@ export default function AlumniPage() {
             onRemerge={remergeBatch}
             addingBatchIds={addingBatchIds}
             showActionButton
+            showAdmissionDetails={false}
+            universities={universities}
           />
         )}
       </section>
@@ -493,7 +504,7 @@ export default function AlumniPage() {
           subtitle="A document discovered after storage can be added here — it reopens the batch for review (see it above once added) and amends the existing record instead of creating a duplicate, unless that record's profile has since been deleted (marked below), in which case confirming an outcome creates a new one."
         />
         {recentlyStored === null ? (
-          <BatchTableSkeleton rows={2} />
+          <BatchTableSkeleton rows={2} showAdmissionDetails />
         ) : recentlyStored.length === 0 ? (
           <p className="px-6.5 py-6 text-sm italic text-ink-muted/50">Nothing stored yet.</p>
         ) : (
@@ -506,6 +517,8 @@ export default function AlumniPage() {
             onDelete={deleteProfile}
             addingBatchIds={addingBatchIds}
             showActionButton={false}
+            showAdmissionDetails
+            universities={universities}
           />
         )}
       </section>
@@ -600,19 +613,34 @@ const SKELETON_ROW_CHIP_WIDTHS = [
   ["w-36", "w-16", "w-20", "w-24"],
 ];
 
-function BatchTableSkeleton({ rows = 3 }: { rows?: number }) {
+// Recently stored's "Admission details" column needs the extra grid track
+// -- Awaiting review has no real outcome to show yet (existing_outcome is
+// only ever populated once a batch has actually been stored), so that
+// table keeps its original 5-column layout.
+const GRID_COLS_BASE = "grid-cols-[1.7fr_90px_110px_130px_1fr]";
+const GRID_COLS_WITH_ADMISSION = "grid-cols-[1.4fr_80px_95px_1.3fr_120px_1fr]";
+
+function BatchTableSkeleton({
+  rows = 3,
+  showAdmissionDetails = false,
+}: {
+  rows?: number;
+  showAdmissionDetails?: boolean;
+}) {
+  const gridCols = showAdmissionDetails ? GRID_COLS_WITH_ADMISSION : GRID_COLS_BASE;
   return (
     <div className="flex flex-col" aria-busy="true" aria-label="Loading batches">
-      <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50">
+      <div className={`grid ${gridCols} gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50`}>
         <span>Documents</span>
         <span>PII stripped</span>
         <span>Extraction</span>
+        {showAdmissionDetails && <span>Admission details</span>}
         <span>Status</span>
         <span className="text-right">Action</span>
       </div>
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className={`px-6.5 py-4.5 ${i < rows - 1 ? "border-b border-line/30" : ""}`}>
-          <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] items-start gap-3.5">
+          <div className={`grid ${gridCols} items-start gap-3.5`}>
             <div className="flex flex-wrap gap-1.5">
               {SKELETON_ROW_CHIP_WIDTHS[i % SKELETON_ROW_CHIP_WIDTHS.length].map((w, j) => (
                 <SkeletonBlock key={j} className={`h-6 ${w}`} />
@@ -620,6 +648,13 @@ function BatchTableSkeleton({ rows = 3 }: { rows?: number }) {
             </div>
             <SkeletonBlock className="h-4 w-14" />
             <SkeletonBlock className="h-4 w-20" />
+            {showAdmissionDetails && (
+              <div className="flex flex-col gap-1.5">
+                <SkeletonBlock className="h-4 w-28" />
+                <SkeletonBlock className="h-3.5 w-20" />
+                <SkeletonBlock className="h-3.5 w-16" />
+              </div>
+            )}
             <SkeletonBlock className="h-6 w-24 rounded-full" />
             <div className="flex justify-end gap-1.5">
               <SkeletonBlock className="h-8 w-20 rounded-full" />
@@ -628,6 +663,39 @@ function BatchTableSkeleton({ rows = 3 }: { rows?: number }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+// The three real, stored-outcome fields (docs/roadmap.md alumni Review
+// Modal already shows/edits these same columns) -- master_university_id
+// resolved against the /universities list since existing_outcome only
+// carries the id, not a display name/country. null/not-found is shown
+// plainly ("Not set") rather than a blank line, per spec -- covers both a
+// genuinely never-set outcome (existing_outcome itself null, e.g. a
+// stored batch whose alumni profile was later hard-deleted) and a real
+// outcome whose university isn't in the fetched list for some reason.
+function AdmissionDetailsCell({
+  batch,
+  universities,
+}: {
+  batch: StagedBatch;
+  universities: UniversitySummary[];
+}) {
+  const outcome = batch.existing_outcome;
+  const university = outcome
+    ? universities.find((u) => u.master_university_id === outcome.master_university_id)
+    : undefined;
+  const universityLine = university
+    ? `${university.university_name} (${university.country ?? "Not set"})`
+    : "Not set";
+  const courseLine = outcome?.enrolled_course || "Not set";
+  const intakeLine = outcome?.intake || "Not set";
+  return (
+    <div className="flex flex-col gap-0.5 pt-0.5 text-[12.5px] leading-snug">
+      <span className="font-semibold text-ink">{universityLine}</span>
+      <span className="text-ink-muted">{courseLine}</span>
+      <span className="text-ink-muted">{intakeLine}</span>
     </div>
   );
 }
@@ -641,6 +709,8 @@ function BatchTable({
   onDelete,
   addingBatchIds,
   showActionButton,
+  showAdmissionDetails,
+  universities,
 }: {
   batches: StagedBatch[];
   onReview: (batch: StagedBatch) => void;
@@ -650,13 +720,17 @@ function BatchTable({
   onDelete?: (batch: StagedBatch) => void;
   addingBatchIds: Set<string>;
   showActionButton: boolean;
+  showAdmissionDetails: boolean;
+  universities: UniversitySummary[];
 }) {
+  const gridCols = showAdmissionDetails ? GRID_COLS_WITH_ADMISSION : GRID_COLS_BASE;
   return (
     <div className="flex flex-col">
-      <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50">
+      <div className={`grid ${gridCols} gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50`}>
         <span>Documents</span>
         <span>PII stripped</span>
         <span>Extraction</span>
+        {showAdmissionDetails && <span>Admission details</span>}
         <span>Status</span>
         <span className="text-right">Action</span>
       </div>
@@ -671,7 +745,7 @@ function BatchTable({
             key={batch.batch_id}
             className={`px-6.5 py-4.5 ${i < batches.length - 1 ? "border-b border-line/30" : ""}`}
           >
-            <div className="grid grid-cols-[1.7fr_90px_110px_130px_1fr] items-start gap-3.5">
+            <div className={`grid ${gridCols} items-start gap-3.5`}>
               <div>
                 <div className="flex flex-wrap gap-1.5">
                   {batch.documents.map((doc, docIndex) => (
@@ -700,6 +774,9 @@ function BatchTable({
                   </span>
                 )}
               </span>
+              {showAdmissionDetails && (
+                <AdmissionDetailsCell batch={batch} universities={universities} />
+              )}
               <div className="pt-0.5">
                 {showActionButton ? (
                   <span className="inline-flex w-fit items-center whitespace-nowrap rounded-full border border-health-amber/35 bg-health-amber/14 px-2.5 py-1 text-[11px] font-bold text-health-amber">
