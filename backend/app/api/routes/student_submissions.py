@@ -102,3 +102,26 @@ async def admin_get_submission(request: Request, submission_id: str) -> Submissi
         return await service.get_submission(request.app.state.clients.engine, submission_id)
     except SubmissionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@admin_submissions_router.get("/submissions/{submission_id}/documents/{document_id}")
+async def admin_get_document(request: Request, submission_id: str, document_id: str) -> Response:
+    """Streams the real original uploaded file back -- same service call
+    and same Response shape as crm_get_document above (separate route,
+    same underlying data, mirroring the existing admin_get_submission/
+    crm_get_submission split elsewhere in this file: one namespace per
+    consumer, same shared secret, no duplicated logic below the route)."""
+    try:
+        data, filename, media_type = await service.get_submission_document_bytes(
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            submission_id,
+            document_id,
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

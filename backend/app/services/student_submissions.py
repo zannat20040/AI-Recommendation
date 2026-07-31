@@ -70,8 +70,8 @@ class SubmissionNotFoundError(Exception):
 
 
 class DocumentNotFoundError(Exception):
-    def __init__(self, document_id: str) -> None:
-        super().__init__(f"document {document_id!r} does not exist for this submission")
+    def __init__(self, document_id: str, detail: str | None = None) -> None:
+        super().__init__(detail or f"document {document_id!r} does not exist for this submission")
         self.document_id = document_id
 
 
@@ -792,7 +792,16 @@ async def list_submissions(engine: AsyncEngine) -> list[SubmissionSummary]:
 async def get_submission_document_bytes(
     engine: AsyncEngine, settings: Settings, submission_id: str, document_id: str
 ) -> tuple[bytes, str, str]:
-    """Returns (bytes, original_filename, guessed_media_type)."""
+    """Returns (bytes, original_filename, guessed_media_type).
+
+    Real finding (2026-07-31): most historical student-submission
+    documents' physical files are no longer present on the real dev disk
+    (199/212 real rows, confirmed via a real directory listing) -- only
+    the row survives. `load_pdf_bytes` raises a raw FileNotFoundError in
+    that case, which would otherwise 500 both this function's real
+    callers (crm_get_document, admin_get_document) instead of a clean
+    404 -- translated into the same DocumentNotFoundError the missing-row
+    case already uses, with an accurate detail message."""
     async with engine.connect() as conn:
         row = (
             await conn.execute(
@@ -802,7 +811,13 @@ async def get_submission_document_bytes(
         ).first()
     if row is None:
         raise DocumentNotFoundError(document_id)
-    data = await load_pdf_bytes(settings, row.storage_path)
+    try:
+        data = await load_pdf_bytes(settings, row.storage_path)
+    except FileNotFoundError as exc:
+        raise DocumentNotFoundError(
+            document_id,
+            detail=f"document {document_id!r} exists but its original file is no longer available",
+        ) from exc
     media_type = mimetypes.guess_type(row.original_filename)[0] or "application/octet-stream"
     return data, row.original_filename, media_type
 

@@ -24,6 +24,7 @@ from app.services.alumni_extraction import (
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
 from app.services.llm import LLMOutputError
 from app.services.student_submissions import (
+    DocumentNotFoundError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
@@ -144,6 +145,19 @@ async def _scenario() -> None:
         )
         assert data == b"some transcript text"
         assert filename == "transcript.txt"
+
+        # ── real fix, 2026-07-31: real dev-disk audit found most historical
+        # student-submission documents' physical files are gone (199/212
+        # real rows) while their DB rows still exist -- confirm the missing-
+        # file case raises the same DocumentNotFoundError as a missing row,
+        # never a raw, unhandled FileNotFoundError that would 500 the real
+        # download route ──
+        document_id = detail.documents[0].document_id
+        real_file_path = Path(settings.pdf_storage_dir) / "student-submissions" / document_id
+        assert real_file_path.exists()  # confirm it's really there before deleting it
+        real_file_path.unlink()
+        with pytest.raises(DocumentNotFoundError):
+            await get_submission_document_bytes(engine, settings, submission_id, document_id)
 
         # ── review screen finalize: student corrects the cgpa and fills
         # in the preference fields that were always meant to be manual ──

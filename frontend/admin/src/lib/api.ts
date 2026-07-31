@@ -406,6 +406,65 @@ async function request<T>(
   return schema.parse(body);
 }
 
+// student_submissions (2026-07-31): the real backend routes for this data
+// (/admin/submissions*) are gated by a static shared secret that must
+// NEVER reach the browser (see app/api/routes/student_submissions.py's
+// own docstring) -- unlike every other admin call above, which hits
+// NEXT_PUBLIC_API_URL directly. These instead hit this Next.js app's OWN
+// server-side proxy routes (src/app/api/submissions/...), which attach
+// the secret server-side and are the only thing allowed to know it.
+// requestLocal fetches a same-origin, relative path -- no API_URL prefix.
+async function requestLocal<T>(schema: z.ZodType<T>, path: string): Promise<T> {
+  const response = await fetch(path);
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const rawDetail =
+      body !== null && typeof body === "object" && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : undefined;
+    throw new ApiError(typeof rawDetail === "string" ? rawDetail : `${response.status} ${response.statusText}`);
+  }
+  return schema.parse(body);
+}
+
+export const SubmissionSummarySchema = z.object({
+  submission_id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  counsellor_verified: z.boolean(),
+  consent_to_contact: z.boolean(),
+  created_at: z.string(),
+  stale: z.boolean(),
+});
+export type SubmissionSummary = z.infer<typeof SubmissionSummarySchema>;
+
+export const SubmissionDocumentInfoSchema = z.object({
+  document_id: z.string(),
+  original_filename: z.string(),
+  document_type: z.string().nullable(),
+  extraction_error: z.string().nullable(),
+  uploaded_at: z.string(),
+});
+export type SubmissionDocumentInfo = z.infer<typeof SubmissionDocumentInfoSchema>;
+
+// Passthrough -- this mirrors the full real SubmissionDetail response
+// (previous_major, cgpa, nationality, scholarship_required, etc.), but
+// the submissions page only actually renders a handful of fields plus
+// `documents`; passthrough avoids re-declaring every column just to
+// satisfy strict parsing.
+export const SubmissionDetailSchema = z
+  .object({
+    submission_id: z.string(),
+    name: z.string(),
+    email: z.string(),
+    phone: z.string(),
+    counsellor_verified: z.boolean(),
+    created_at: z.string(),
+    documents: z.array(SubmissionDocumentInfoSchema),
+  })
+  .passthrough();
+export type SubmissionDetail = z.infer<typeof SubmissionDetailSchema>;
+
 const AnyReport = z.object({}).passthrough();
 
 export const UniversityCreatedSchema = z
@@ -603,4 +662,11 @@ export const api = {
     request(DeleteAlumniProfileReportSchema, `/alumni/${alumniId}`, {
       method: "DELETE",
     }),
+
+  // student_submissions (2026-07-31): via this app's own proxy routes, not
+  // the real backend directly -- see requestLocal's comment above.
+  listSubmissions: () =>
+    requestLocal(z.array(SubmissionSummarySchema), "/api/submissions"),
+  getSubmission: (submissionId: string) =>
+    requestLocal(SubmissionDetailSchema, `/api/submissions/${submissionId}`),
 };

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.student_submissions import (
+    DocumentNotFoundError,
     ExtractedFieldsResponse,
     NoDocumentsError,
     ReviewSubmissionRequest,
@@ -194,6 +195,75 @@ def test_admin_submissions_route_shares_the_same_secret_gate(
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/submissions")
     assert response.status_code == 401
+
+
+# ── admin document download (2026-07-31): real original file, same
+# service call and Response shape as crm_get_document above ──
+
+
+def test_admin_document_route_shares_the_same_secret_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/submissions/sub-x/documents/doc-x")
+    assert response.status_code == 401
+
+
+def test_admin_get_document_streams_real_bytes_with_correct_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_document_bytes(
+        engine: object, settings: object, submission_id: str, document_id: str
+    ) -> tuple[bytes, str, str]:
+        assert submission_id == "sub-x"
+        assert document_id == "doc-x"
+        return b"%PDF-1.4 real bytes", "transcript.pdf", "application/pdf"
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submissions.get_submission_document_bytes",
+            fake_get_document_bytes,
+        )
+        response = client.get(
+            "/admin/submissions/sub-x/documents/doc-x",
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 200
+    assert response.content == b"%PDF-1.4 real bytes"
+    assert response.headers["content-type"] == "application/pdf"
+    assert 'filename="transcript.pdf"' in response.headers["content-disposition"]
+
+
+def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_document_bytes(
+        engine: object, settings: object, submission_id: str, document_id: str
+    ) -> tuple[bytes, str, str]:
+        raise DocumentNotFoundError(document_id)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submissions.get_submission_document_bytes",
+            fake_get_document_bytes,
+        )
+        response = client.get(
+            "/admin/submissions/sub-x/documents/doc-missing",
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 404
+
+
+def test_document_not_found_error_uses_custom_detail_when_given() -> None:
+    # real fix (2026-07-31): the missing-physical-file case reuses this
+    # same exception but with an accurate message, not the missing-row one
+    default = DocumentNotFoundError("doc-x")
+    assert "does not exist for this submission" in str(default)
+
+    custom = DocumentNotFoundError("doc-x", detail="doc-x exists but its file is gone")
+    assert str(custom) == "doc-x exists but its file is gone"
+    assert custom.document_id == "doc-x"
 
 
 # ── /widget/submit-documents: public, no secret gate, but exercises
