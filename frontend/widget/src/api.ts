@@ -57,6 +57,12 @@ export type StudentProfilePayload = {
   // student directly. Purely a persistence-correlation detail, zero
   // effect on classification or matching itself.
   submission_id?: string | null;
+  // Mandatory admin-triage signal (2026-08-01): "Would you like a
+  // counsellor to reach out to you directly?", asked as the last question
+  // in both flows. Distinct from consent_to_contact (upload flow's
+  // optional contact-screen checkbox) -- this drives /leads page priority,
+  // never read by classify_profile()/check_minimum_threshold().
+  priority: "high" | "low";
 };
 
 const CategoryLetterSchema = z.enum(["A", "B", "C", "D"]);
@@ -229,6 +235,7 @@ export type ReviewSubmissionRequest = {
   scholarship_required?: boolean | null;
   nationality?: string | null;
   current_residence_country?: string | null;
+  priority: "high" | "low";
 };
 
 // The embedding page sets this (data-api-url on the mount element) since the

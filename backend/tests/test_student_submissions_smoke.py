@@ -31,6 +31,7 @@ from app.services.student_submissions import (
     SubmitDocumentsMetadata,
     get_submission,
     get_submission_document_bytes,
+    list_leads,
     list_records,
     list_submissions,
     persist_ai_response,
@@ -191,6 +192,7 @@ async def _scenario() -> None:
                 # student corrects this on the review screen too -- proves
                 # the update path threads it, not just the initial insert
                 scholarship_required=True,
+                priority="high",
             ),
         )
         assert review_result.status == "classified"
@@ -204,6 +206,7 @@ async def _scenario() -> None:
         assert reviewed.previous_education_fully_english is True  # student's edited value
         assert reviewed.moi_accepted is False  # overridden from the extracted True
         assert reviewed.scholarship_required is True  # overridden from the initial False
+        assert reviewed.priority == "high"  # set for the first time by review_submission
 
         # ── verify + list, including the staleness computation ──
         await set_counsellor_verified(engine, submission_id, True)
@@ -347,6 +350,7 @@ def test_submit_documents_with_qualitative_grade_only() -> None:
                     cgpa=None,
                     grade_descriptor="First Class",
                     desired_degree_level="masters",
+                    priority="low",
                 ),
             )
             assert review_result.status == "classified"
@@ -385,6 +389,7 @@ def test_review_submission_raises_not_found_for_unknown_id() -> None:
                         previous_degree_level="BSc",
                         cgpa=3.0,
                         desired_degree_level="masters",
+                        priority="low",
                     ),
                 )
         finally:
@@ -493,6 +498,7 @@ async def _persist_chat_submission_scenario() -> None:
         nationality="Bangladesh",
         current_residence_country="United Kingdom",
         scholarship_required=True,
+        priority="high",
     )
     try:
         # chat flow has no documents table row at all -- confirms this
@@ -510,6 +516,7 @@ async def _persist_chat_submission_scenario() -> None:
         assert detail.publications_count == 1
         assert detail.nationality == "Bangladesh"
         assert detail.scholarship_required is True
+        assert detail.priority == "high"
         assert detail.consent_to_contact is False  # no consent checkbox exists in the chat flow
         assert detail.documents == []  # real: chat flow never uploads a document
     finally:
@@ -537,6 +544,7 @@ async def _persist_ai_response_scenario() -> None:
         previous_degree_level="BSc",
         desired_degree_level="MSc",
         grade_descriptor="Merit",
+        priority="low",
     )
     real_response_json = (
         '{"path": "university_fallback", "opening_message": "Real opening.", '
@@ -613,6 +621,7 @@ async def _list_records_and_review_scenario() -> None:
         previous_degree_level="BSc",
         desired_degree_level="MSc",
         grade_descriptor="Merit",
+        priority="low",
     )
     real_response_json = (
         '{"path": "university_fallback", "opening_message": "Real opening.", '
@@ -670,6 +679,84 @@ def test_list_records_and_review_real_postgres_round_trip() -> None:
     asyncio.run(_list_records_and_review_scenario())
 
 
+# ── Feature 2 (2026-08-01): /admin/leads -- one row per STUDENT, real
+# Postgres, covering both a real suggestion and a real "no suggestion" ──
+
+
+async def _list_leads_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    sub_with_suggestion = f"sub-smoke-{uuid4().hex[:8]}"
+    sub_without_suggestion = f"sub-smoke-{uuid4().hex[:8]}"
+    profile_with = StudentProfilePayload(
+        name="Lead With Suggestion",
+        email="lead-with@example.com",
+        phone="+44 7911 000666",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+        priority="high",
+    )
+    profile_without = StudentProfilePayload(
+        name="Lead Without Suggestion",
+        email="lead-without@example.com",
+        phone="+44 7911 000777",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+        priority="low",
+    )
+    real_response_json = (
+        '{"path": "university_fallback", "opening_message": "Real opening.", '
+        '"closing_advice": "Real closing.", "ranked_candidates": '
+        '[{"master_university_id": "uni-x", "university_name": "Greenwich", '
+        '"alumni_id": null, "meets_threshold": false, "rank": 1, '
+        '"justification": "Real breakdown."}, '
+        '{"master_university_id": "uni-y", "university_name": "Brunel", '
+        '"alumni_id": null, "meets_threshold": false, "rank": 2, '
+        '"justification": "Real breakdown."}], '
+        '"reasoning_error": null, "message": null, "improvement_advice": null, '
+        '"data_quality_note": null}'
+    )
+    try:
+        await persist_chat_submission(engine, sub_with_suggestion, profile_with)
+        await persist_ai_response(engine, sub_with_suggestion, real_response_json)
+        # deliberately NO ai_response for this one -- a real lead that
+        # hasn't had a matching search stored yet
+        await persist_chat_submission(engine, sub_without_suggestion, profile_without)
+
+        leads = await list_leads(engine)
+        lead_with = next(lead for lead in leads if lead.submission_id == sub_with_suggestion)
+        lead_without = next(
+            lead for lead in leads if lead.submission_id == sub_without_suggestion
+        )
+
+        assert lead_with.name == "Lead With Suggestion"
+        assert lead_with.priority == "high"
+        assert lead_with.priority_label == "High"
+        assert lead_with.review_status is None
+        assert lead_with.review_status_label == "Unreviewed"
+        assert lead_with.suggested_universities == ["Greenwich", "Brunel"]
+
+        assert lead_without.priority == "low"
+        assert lead_without.priority_label == "Low"
+        assert lead_without.suggested_universities == []
+    finally:
+        async with engine.begin() as conn:
+            for sub_id in (sub_with_suggestion, sub_without_suggestion):
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": sub_id},
+                )
+        await engine.dispose()
+
+
+def test_list_leads_real_postgres_round_trip() -> None:
+    asyncio.run(_list_leads_scenario())
+
+
 async def _set_ai_response_review_status_raises_for_unknown_id_scenario() -> None:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -699,6 +786,7 @@ async def _get_submission_includes_ai_responses_scenario() -> None:
         previous_degree_level="BSc",
         desired_degree_level="MSc",
         grade_descriptor="Merit",
+        priority="low",
     )
     real_response_json = (
         '{"path": "no_match", "opening_message": "Real opening.", '

@@ -45,6 +45,7 @@ from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_docu
 from app.services.display_labels import (
     candidate_confidence_label,
     path_label,
+    priority_label,
     review_status_label,
 )
 from app.services.llm import LLMRateLimitError, get_structured_llm
@@ -292,6 +293,11 @@ class SubmissionDetail(BaseModel):
     scholarship_required: bool | None
     nationality: str | None
     current_residence_country: str | None
+    # Nullable: NULL for any submission created before this column existed,
+    # or a document-upload submission still sitting at submit_documents()'s
+    # draft stage (review_submission is what actually sets a real value) --
+    # see StudentProfilePayload's own docstring for what this drives.
+    priority: str | None
     ai_reasoning: str | None
     ai_model_used: str | None
     recommended_university_ids: list[str]
@@ -363,6 +369,33 @@ class RecordListItem(BaseModel):
     ranked_candidates: list[RecordCandidateSummary]
 
 
+class LeadListItem(BaseModel):
+    """Admin lead-management list view (Feature 2, 2026-08-01) -- ONE ROW
+    PER STUDENT (submission_id), unlike RecordListItem's one-row-per-AI-
+    response shape: a lead is a person to follow up with, not an individual
+    recommendation run to audit. Only the most recent AI response (if any)
+    is consulted for suggested_universities -- a retried /matching/search
+    doesn't multiply a lead into several rows the way it does on /records.
+
+    suggested_universities is names only (no confidence/justification, per
+    spec) -- empty list means either no AI response has ever been stored
+    for this submission, or one was stored with zero ranked_candidates
+    (e.g. a real no_match with no near-miss universities either); the
+    frontend renders both cases as "No suggestion", since the distinction
+    isn't actionable for lead triage."""
+
+    submission_id: str
+    name: str
+    email: str
+    phone: str
+    review_status: str | None
+    review_status_label: str
+    priority: str | None
+    priority_label: str
+    created_at: datetime
+    suggested_universities: list[str]
+
+
 class ReviewAiResponseRequest(BaseModel):
     review_status: Literal["approved", "flagged"]
 
@@ -415,6 +448,9 @@ class ReviewSubmissionRequest(BaseModel):
     scholarship_required: bool | None = None
     nationality: str | None = Field(default=None, max_length=100)
     current_residence_country: str | None = Field(default=None, max_length=100)
+    # Mandatory admin-triage signal (2026-08-01) -- see StudentProfilePayload's
+    # own docstring for why this is distinct from consent_to_contact.
+    priority: Literal["high", "low"]
 
 
 # ── storage (reuses pdf_sources.load_pdf_bytes for reads; writes are
@@ -441,14 +477,15 @@ _INSERT_SUBMISSION = text("""
         visa_rejection_history, previous_education_fully_english, moi_accepted,
         cgpa_scale, desired_degree_level, desired_course,
         budget_annual_gbp, preferred_countries, intake_preference, scholarship_required,
-        nationality, current_residence_country
+        nationality, current_residence_country, priority
     ) VALUES (
         :submission_id, :previous_major, :previous_degree_level, :cgpa, :grade_descriptor,
         :english_test_type, :english_test_score, :work_experience_years, :publications_count,
         CAST(:visa_rejection_history AS TEXT[]), :previous_education_fully_english,
         :moi_accepted, :cgpa_scale, :desired_degree_level,
         :desired_course, :budget_annual_gbp, CAST(:preferred_countries AS TEXT[]),
-        :intake_preference, :scholarship_required, :nationality, :current_residence_country
+        :intake_preference, :scholarship_required, :nationality, :current_residence_country,
+        :priority
     )
     """)
 
@@ -501,7 +538,8 @@ _UPDATE_SUBMISSION_REVIEW = text("""
         intake_preference = :intake_preference,
         scholarship_required = :scholarship_required,
         nationality = :nationality,
-        current_residence_country = :current_residence_country
+        current_residence_country = :current_residence_country,
+        priority = :priority
     WHERE submission_id = :submission_id
     RETURNING submission_id
     """)
@@ -566,6 +604,25 @@ _SELECT_RECORDS_LIST = text("""
     JOIN student_submissions s ON s.submission_id = ai.submission_id
     JOIN student_submission_contacts c ON c.submission_id = ai.submission_id
     ORDER BY ai.created_at DESC
+    """)
+
+# Feature 2 (2026-08-01): one row per STUDENT, not per AI response --
+# LEFT JOIN LATERAL so a submission with zero stored AI responses still
+# appears (real lead, just nothing to suggest yet), and only the single
+# most recent response (if more than one real retry exists) is consulted.
+_SELECT_LEADS_LIST = text("""
+    SELECT s.submission_id, c.name, c.email, c.phone, s.priority, s.created_at,
+           ai.review_status, ai.response_json
+    FROM student_submissions s
+    JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+    LEFT JOIN LATERAL (
+        SELECT review_status, response_json
+        FROM student_submission_ai_responses
+        WHERE submission_id = s.submission_id
+        ORDER BY created_at DESC
+        LIMIT 1
+    ) ai ON true
+    ORDER BY s.created_at DESC
     """)
 
 _UPDATE_AI_RESPONSE_REVIEW_STATUS = text("""
@@ -775,6 +832,11 @@ async def submit_documents(
             work_experience=work_experience,
             nationality=profile.alumni_nationality,
             current_residence_country=profile.alumni_current_residence_country,
+            # not yet known -- the review screen is where this is actually
+            # asked (see ReviewSubmissionRequest). Never read by
+            # classify_profile()/check_minimum_threshold(), so this draft-
+            # only placeholder has zero effect on this classification.
+            priority="low",
         )
         classification = classify_profile(student_payload)
 
@@ -805,6 +867,9 @@ async def submit_documents(
                 "scholarship_required": metadata.scholarship_required,
                 "nationality": profile.alumni_nationality,
                 "current_residence_country": profile.alumni_current_residence_country,
+                # not yet known at upload time -- review_submission's own
+                # UPDATE sets the real value once the student answers it
+                "priority": None,
             },
         )
         await conn.execute(
@@ -869,6 +934,7 @@ async def review_submission(
             work_experience=review.work_experience,
             nationality=review.nationality,
             current_residence_country=review.current_residence_country,
+            priority=review.priority,
         )
     )
 
@@ -901,6 +967,7 @@ async def review_submission(
                 "scholarship_required": review.scholarship_required,
                 "nationality": review.nationality,
                 "current_residence_country": review.current_residence_country,
+                "priority": review.priority,
             },
         )
     return classification
@@ -1051,6 +1118,7 @@ async def persist_chat_submission(
                     "scholarship_required": profile.scholarship_required,
                     "nationality": profile.nationality,
                     "current_residence_country": profile.current_residence_country,
+                    "priority": profile.priority,
                 },
             )
             await conn.execute(
@@ -1161,6 +1229,36 @@ async def list_records(engine: AsyncEngine) -> list[RecordListItem]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_RECORDS_LIST)).all()
     return [_record_from_row(r) for r in rows]
+
+
+def _lead_from_row(row: Any) -> LeadListItem:
+    # response_json is None when this submission has no stored AI response
+    # at all yet -- "No suggestion" on the frontend, same as a real
+    # response with an empty ranked_candidates list (see LeadListItem's
+    # own docstring for why both cases are treated identically here).
+    names = (
+        [c.get("university_name", "") for c in row.response_json.get("ranked_candidates", [])]
+        if row.response_json is not None
+        else []
+    )
+    return LeadListItem(
+        submission_id=row.submission_id,
+        name=row.name,
+        email=row.email,
+        phone=row.phone,
+        review_status=row.review_status,
+        review_status_label=review_status_label(row.review_status),
+        priority=row.priority,
+        priority_label=priority_label(row.priority),
+        created_at=row.created_at,
+        suggested_universities=names,
+    )
+
+
+async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
+    return [_lead_from_row(r) for r in rows]
 
 
 async def set_ai_response_review_status(

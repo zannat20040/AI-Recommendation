@@ -124,6 +124,12 @@ type ReviewForm = {
   scholarship_required: boolean;
   nationality: string;
   current_residence_country: string;
+  // Mandatory (unlike every other boolean field on this form): a plain
+  // checkbox can't distinguish "unanswered" from "answered No", so this is
+  // tri-state and starts null -- handleReviewSubmit blocks submission until
+  // it's explicitly set. Distinct from the contact screen's own optional
+  // `consent` checkbox.
+  priority: "high" | "low" | null;
 };
 
 function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
@@ -156,6 +162,7 @@ function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
     scholarship_required: false,
     nationality: extracted.nationality ?? "",
     current_residence_country: extracted.current_residence_country ?? "",
+    priority: null,
   };
 }
 
@@ -405,6 +412,10 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
     const preferredCountries = form.preferred_countries;
 
+    if (form.priority === null) {
+      errors.priority = "Please select an option.";
+    }
+
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
       return;
@@ -440,6 +451,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       scholarship_required: form.scholarship_required,
       nationality: nationalityValue,
       current_residence_country: residenceValue,
+      priority: form.priority!,
     });
   }
 
@@ -927,6 +939,39 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               />
               Would you need a scholarship to help fund your studies?
             </label>
+
+            <div>
+              <FieldLabel>Would you like a counsellor to reach out to you directly?</FieldLabel>
+              <div class="tw:flex tw:gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => set("priority", "high")}
+                  class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
+                    form.priority === "high"
+                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
+                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
+                  }`}
+                >
+                  Yes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => set("priority", "low")}
+                  class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
+                    form.priority === "low"
+                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
+                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
+                  }`}
+                >
+                  No
+                </button>
+              </div>
+              {formErrors.priority && (
+                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
+                  {formErrors.priority}
+                </p>
+              )}
+            </div>
 
             <button
               type="submit"

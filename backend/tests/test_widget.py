@@ -20,6 +20,7 @@ _CORE_FIELDS = {
     "cgpa": 3.5,
     "cgpa_scale": 4.0,
     "desired_degree_level": "masters",
+    "priority": "low",
 }
 
 

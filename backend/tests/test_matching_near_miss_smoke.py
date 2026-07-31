@@ -96,6 +96,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             cgpa=2.0,
             cgpa_scale=4.0,  # 50% -- real, independently computable
             desired_degree_level="MSc",
+            priority="low",
         )
 
         result = await matching._find_near_miss_universities(

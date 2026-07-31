@@ -46,6 +46,7 @@ _CORE_FIELDS = {
     "previous_major": "Computer Science",
     "previous_degree_level": "BSc",
     "desired_degree_level": "masters",
+    "priority": "low",
 }
 
 

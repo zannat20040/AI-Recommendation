@@ -9,6 +9,7 @@ from app.services.student_submissions import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
     ExtractedFieldsResponse,
+    LeadListItem,
     NoDocumentsError,
     RecordListItem,
     ReviewAiResponseResponse,
@@ -88,6 +89,7 @@ def test_review_submission_request_accepts_nationality_fields() -> None:
         desired_degree_level="masters",
         nationality="Bangladeshi",
         current_residence_country="United Kingdom",
+        priority="low",
     )
     assert review.nationality == "Bangladeshi"
     assert review.current_residence_country == "United Kingdom"
@@ -98,6 +100,7 @@ def test_review_submission_request_defaults_nationality_fields_to_none() -> None
         previous_major="Computer Science",
         previous_degree_level="BSc",
         desired_degree_level="masters",
+        priority="low",
     )
     assert review.nationality is None
     assert review.current_residence_country is None
@@ -132,6 +135,7 @@ def test_review_submission_request_accepts_scholarship_required() -> None:
         previous_degree_level="BSc",
         desired_degree_level="masters",
         scholarship_required=True,
+        priority="low",
     )
     assert review.scholarship_required is True
 
@@ -141,6 +145,7 @@ def test_review_submission_request_defaults_scholarship_required_to_none() -> No
         previous_major="Computer Science",
         previous_degree_level="BSc",
         desired_degree_level="masters",
+        priority="low",
     )
     assert review.scholarship_required is None
 
@@ -320,6 +325,60 @@ def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPa
     )
 
 
+# ── admin leads list (Feature 2, 2026-08-01) -- one row per student ──
+
+
+def test_admin_leads_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/leads")
+    assert response.status_code == 401
+
+
+def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    lead_with_suggestion = LeadListItem(
+        submission_id="sub-x",
+        name="Jane Doe",
+        email="jane@example.com",
+        phone="+1 234 567 8900",
+        review_status=None,
+        review_status_label="Unreviewed",
+        priority="high",
+        priority_label="High",
+        created_at="2026-08-01T12:00:00",  # type: ignore[arg-type]
+        suggested_universities=["Greenwich", "Brunel"],
+    )
+    lead_with_no_suggestion = LeadListItem(
+        submission_id="sub-y",
+        name="John Roe",
+        email="john@example.com",
+        phone="+1 234 567 8901",
+        review_status=None,
+        review_status_label="Unreviewed",
+        priority=None,
+        priority_label="Low",
+        created_at="2026-08-01T12:05:00",  # type: ignore[arg-type]
+        suggested_universities=[],
+    )
+
+    async def fake_list_leads(engine: object) -> list[LeadListItem]:
+        return [lead_with_suggestion, lead_with_no_suggestion]
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr("app.services.student_submissions.list_leads", fake_list_leads)
+        response = client.get("/admin/leads", headers={"X-Shared-Secret": "top-secret"})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 2
+    assert body[0]["priority"] == "high"
+    assert body[0]["priority_label"] == "High"
+    assert body[0]["suggested_universities"] == ["Greenwich", "Brunel"]
+    assert body[1]["priority"] is None
+    assert body[1]["priority_label"] == "Low"
+    assert body[1]["suggested_universities"] == []
+
+
 def test_admin_review_ai_response_route_shares_the_same_secret_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -468,6 +527,7 @@ def _review_payload(**overrides: object) -> dict[str, object]:
         "cgpa": 3.7,
         "cgpa_scale": 4.0,
         "desired_degree_level": "masters",
+        "priority": "low",
         **overrides,
     }
 

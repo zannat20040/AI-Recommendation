@@ -34,7 +34,8 @@ export type StepId =
   | "nationality"
   | "current_residence_country"
   | "visa_rejection_history"
-  | "contact_info";
+  | "contact_info"
+  | "counsellor_contact";
 
 type TextStep = {
   kind: "text";
@@ -324,6 +325,16 @@ export const STEPS: Record<StepId, Step> = {
       "matches, what's the best email and phone number to reach you at?",
     commit: (email, phone, a) => ({ ...a, email, phone }),
   },
+  // Mandatory (no Skip button ever renders for a yesno step -- see
+  // ChatFlow.tsx's showSkip guard), unlike consent_to_contact on the
+  // upload flow's contact screen, which is a distinct, optional concept.
+  // Drives the admin /leads page's triage priority, never read by
+  // classify_profile()/check_minimum_threshold()/evaluate_category_matrix.
+  counsellor_contact: {
+    kind: "yesno",
+    prompt: "Would you like a counsellor to reach out to you directly?",
+    commit: (value, a) => ({ ...a, priority: value ? "high" : "low" }),
+  },
 };
 
 export const FIRST_STEP: StepId = "name";
@@ -381,6 +392,8 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "visa_rejection_history":
       return "contact_info";
     case "contact_info":
+      return "counsellor_contact";
+    case "counsellor_contact":
       return "submit";
   }
 }
@@ -429,5 +442,9 @@ export function buildPayload(answers: Answers): StudentProfilePayload {
     work_experience: answers.work_experience ?? null,
     nationality: answers.nationality ?? null,
     current_residence_country: answers.current_residence_country ?? null,
+    // mandatory yesno step (counsellor_contact) always sets this before
+    // submit is reachable -- "low" fallback only matters if buildPayload is
+    // ever called before that step runs (never true in the real flow).
+    priority: answers.priority ?? "low",
   };
 }

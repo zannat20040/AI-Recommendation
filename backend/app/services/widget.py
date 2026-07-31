@@ -143,6 +143,14 @@ class StudentProfilePayload(BaseModel):
     # classification). None for a request that never went through Stage 1
     # first (defensive; every real widget call does).
     submission_id: str | None = None
+    # Admin lead-triage signal (2026-08-01): "Would you like a counsellor to
+    # reach out to you directly?", asked as the LAST, mandatory question in
+    # both flows -- distinct from student_submission_contacts.
+    # consent_to_contact (the upload flow's separate, optional contact-
+    # screen opt-in). Drives the admin /leads page's priority column only;
+    # never read by classify_profile()/check_minimum_threshold()/
+    # evaluate_category_matrix.
+    priority: Literal["high", "low"]
 
 
 class ThresholdCheckResult(BaseModel):
