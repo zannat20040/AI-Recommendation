@@ -467,3 +467,166 @@ def test_compute_path_never_attempts_approved_tier_when_alumni_already_fills_thr
 def test_match_result_accepts_approved_prior_suggestion_path() -> None:
     result = matching.MatchResult(path="approved_prior_suggestion", ranked_candidates=[])
     assert result.path == "approved_prior_suggestion"
+
+
+# ── the literal 3-tier sequence WITHIN the alumni-led branch: 1-2 real
+# alumni found -> approved-corpus tops up the remaining slots -> fallback
+# only fills whatever's STILL missing after that. Not just the 0-alumni
+# case above -- this is the exact "mixed fill" shape the spec requires. ──
+
+
+def _patch_alumni_build_common(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A story."))
+    monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
+
+
+def test_compute_path_fills_remaining_alumni_slots_from_approved_corpus_before_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1 real alumnus + 2 real approved-corpus candidates = 3 total --
+    university_fallback must never even be called."""
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+        },
+    )
+    _patch_alumni_build_common(monkeypatch)
+    monkeypatch.setattr(
+        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_approved_recommendations",
+        lambda engine, student: _async_return(
+            {
+                "apr-1": ("uni-approved-1", "Approved Uni 1", None, None, None, None, None, None),
+                "apr-2": ("uni-approved-2", "Approved Uni 2", None, None, None, None, None, None),
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_approved_recommendations_sync",
+        lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90), _FakeMatch("apr-2", 0.85)],
+    )
+
+    def _fail_if_called(engine: object, student: object) -> Any:
+        raise AssertionError(
+            "university_fallback must not run -- approved-corpus already filled all 3 slots"
+        )
+
+    monkeypatch.setattr(matching, "_hard_filter_universities", _fail_if_called)
+
+    path, candidates, _qualifying_ids = asyncio.run(
+        matching._compute_path_and_candidates(object(), _FakeSettings(), _student())  # type: ignore[arg-type]
+    )
+
+    assert path == "alumni_precedent"  # most-specific tier present still wins
+    assert len(candidates) == 3
+    assert {c.master_university_id for c in candidates} == {
+        "uni-alumni",
+        "uni-approved-1",
+        "uni-approved-2",
+    }
+    alumni_backed = [c for c in candidates if c.master_university_id == "uni-alumni"]
+    assert alumni_backed[0].alumni_id == "alm-one"
+    approved_backed = [c for c in candidates if c.master_university_id != "uni-alumni"]
+    assert all(c.alumni_id is None and c.story is None for c in approved_backed)
+
+
+def test_compute_path_three_way_mix_alumni_approved_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1 real alumnus + 1 real approved-corpus candidate + 1 real fallback
+    candidate = 3 total -- all three tiers contributing to a single
+    response, exactly the sequencing the spec requires end to end."""
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+        },
+    )
+    _patch_alumni_build_common(monkeypatch)
+    monkeypatch.setattr(
+        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_approved_recommendations",
+        lambda engine, student: _async_return(
+            {"apr-1": ("uni-approved", "Approved Uni", None, None, None, None, None, None)}
+        ),
+    )
+    monkeypatch.setattr(
+        matching, "_query_approved_recommendations_sync", lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90)]
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-fallback": ("Fallback Uni", None, None)}),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [_FakeMatch("1", 0.90, {"master_university_id": "uni-fallback"})],
+    )
+
+    path, candidates, _qualifying_ids = asyncio.run(
+        matching._compute_path_and_candidates(object(), _FakeSettings(), _student())  # type: ignore[arg-type]
+    )
+
+    assert path == "alumni_precedent"
+    assert len(candidates) == 3
+    assert {c.master_university_id for c in candidates} == {
+        "uni-alumni",
+        "uni-approved",
+        "uni-fallback",
+    }
+
+
+def test_compute_path_falls_through_to_fallback_when_approved_topup_raises_in_alumni_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failure injection at the OTHER insertion point: 1 real alumnus found,
+    approved-corpus top-up raises -- must fall through to the exact same
+    pre-existing university_fallback top-up (cap=2 remaining slots, not the
+    unrelated 5-cap pure-fallback branch), never propagate."""
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+        },
+    )
+    _patch_alumni_build_common(monkeypatch)
+    monkeypatch.setattr(
+        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+    )
+
+    def _raise_pinecone_error(engine: object, student: object) -> Any:
+        raise RuntimeError("simulated Pinecone connection error")
+
+    monkeypatch.setattr(matching, "_hard_filter_approved_recommendations", _raise_pinecone_error)
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {"uni-b": ("Uni B", None, None), "uni-c": ("Uni C", None, None)}
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("101", 0.90, {"master_university_id": "uni-b"}),
+            _FakeMatch("102", 0.88, {"master_university_id": "uni-c"}),
+        ],
+    )
+
+    path, candidates, _qualifying_ids = asyncio.run(
+        matching._compute_path_and_candidates(object(), _FakeSettings(), _student())  # type: ignore[arg-type]
+    )
+
+    assert path == "alumni_precedent"
+    assert len(candidates) == 3  # 1 alumni + 2 from the EXISTING fallback top-up, unaffected
+    assert {c.master_university_id for c in candidates} == {"uni-alumni", "uni-b", "uni-c"}

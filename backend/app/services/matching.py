@@ -1170,29 +1170,29 @@ async def _compute_path_and_candidates(
     compute can share the exact same downstream handling (_finalize, the
     no_match short-circuit).
 
-    Alumni-led path tops up to ALUMNI_TOP_K total candidates from the
-    university-wide pool when fewer than ALUMNI_TOP_K real alumni
-    candidates are found (1 or 2, not 0 and not the full 3) -- a
-    university already represented by an alumni match is excluded from
-    the top-up search (see _search_universities). Unchanged by the 3rd
-    tier below -- it only ever runs once alumni_candidates comes back
-    genuinely empty.
+    Alumni-led path tops up to ALUMNI_TOP_K total candidates when fewer
+    than ALUMNI_TOP_K real alumni candidates are found (1 or 2, not 0 and
+    not the full 3) -- the literal alumni -> approved -> fallback sequence
+    applies to THIS top-up too, not just the 0-real-alumni case below: the
+    approved-recommendation tier is tried first for the remaining slots,
+    and university_fallback only fills whatever's still missing after
+    that. A university already used by an alumni OR approved-corpus match
+    is excluded from every later step in the chain.
 
-    3rd tier (approved_prior_suggestion): only attempted when ZERO real
-    alumni candidates exist. Targets the SAME ALUMNI_TOP_K=3 total slots
-    the alumni-led path targets, topped up by university_fallback for
-    whatever's still missing -- mirroring the alumni tier's own top-up
-    shape exactly, rather than the separate UNIVERSITY_MAX_CANDIDATES=5
-    pure-fallback cap below. Wrapped in try/except: ANY failure (empty
-    corpus, Pinecone error, embedding failure) falls straight through to
-    the EXACT SAME pure-fallback branch this codebase has always had for
-    the 0-real-alumni case -- CRITICAL, real-verified isolation, not just
-    claimed (see test_matching.py's failure-injection test). This is also
-    why that pure-fallback branch below is completely untouched by this
-    change: it's reached in EXACTLY the same real circumstance as before
-    this tier existed (0 alumni AND 0 approved-recommendation candidates),
-    with the exact same cap=UNIVERSITY_MAX_CANDIDATES=5 it always had --
-    never silently narrowed to 3 as a side effect of adding this tier.
+    3rd tier (approved_prior_suggestion): reached in TWO places -- as a
+    top-up inside the alumni-led branch above (1 or 2 real alumni already
+    found), and as its own led-path below (0 real alumni). Both share the
+    same real closeness-check/dedup logic (_search_approved_recommendations)
+    and the same isolation discipline: wrapped in try/except, ANY failure
+    (empty corpus, Pinecone error, embedding failure) falls straight
+    through to the EXACT SAME university_fallback behavior this codebase
+    had before this tier existed -- CRITICAL, real-verified isolation, not
+    just claimed (see test_matching_approved_corpus.py's failure-injection
+    tests, one per insertion point). This is also why the PURE fallback
+    branch below (0 alumni, 0 approved-recommendation) is completely
+    untouched by this change: reached in EXACTLY the same real circumstance
+    as before this tier existed, same cap=UNIVERSITY_MAX_CANDIDATES=5 it
+    always had -- never silently narrowed to 3 as a side effect.
 
     Returns (path, candidates, qualifying_university_ids) -- the third
     element is every master_university_id that was a hard-filter-qualifying
@@ -1230,26 +1230,59 @@ async def _compute_path_and_candidates(
         remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)
         if remaining_slots > 0:
             used_university_ids = {c.master_university_id for c in alumni_candidates}
-            top_universities, candidate_pool = await _search_universities(
-                engine,
-                settings,
-                student,
-                query_embedding,
-                exclude_university_ids=used_university_ids,
-                cap=remaining_slots,
-            )
-            qualifying_university_ids |= set(candidate_pool.keys())
-            if top_universities:
-                topup = await _build_fallback_candidates(
+
+            # 3rd tier (docs/roadmap.md §9.15): try the approved-recommendation
+            # corpus for these remaining slots BEFORE university_fallback --
+            # the literal alumni -> approved -> fallback sequence applies
+            # here too, not just the 0-real-alumni case below. Same
+            # try/except isolation: any failure here must fall through to
+            # the EXACT SAME university_fallback top-up this branch has
+            # always had, never raise or change its cap/behavior.
+            try:
+                approved_topup, approved_university_ids = await _search_approved_recommendations(
                     engine,
                     settings,
-                    query_embedding,
-                    top_universities,
-                    candidate_pool,
                     student,
-                    start_index=len(alumni_candidates),
+                    query_embedding,
+                    exclude_university_ids=used_university_ids,
+                    cap=remaining_slots,
                 )
-                alumni_candidates.extend(topup)
+                qualifying_university_ids |= approved_university_ids
+            except Exception as exc:
+                logger.warning(
+                    "approved-recommendation top-up failed (%s: %s) -- falling through to the "
+                    "existing university_fallback top-up, unaffected",
+                    type(exc).__name__,
+                    exc,
+                )
+                approved_topup = []
+
+            if approved_topup:
+                alumni_candidates.extend(approved_topup)
+                used_university_ids |= {c.master_university_id for c in approved_topup}
+                remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)
+
+            if remaining_slots > 0:
+                top_universities, candidate_pool = await _search_universities(
+                    engine,
+                    settings,
+                    student,
+                    query_embedding,
+                    exclude_university_ids=used_university_ids,
+                    cap=remaining_slots,
+                )
+                qualifying_university_ids |= set(candidate_pool.keys())
+                if top_universities:
+                    topup = await _build_fallback_candidates(
+                        engine,
+                        settings,
+                        query_embedding,
+                        top_universities,
+                        candidate_pool,
+                        student,
+                        start_index=len(alumni_candidates),
+                    )
+                    alumni_candidates.extend(topup)
         logger.info(
             "resolved path=alumni_precedent, %d total candidates (%d alumni-backed)",
             len(alumni_candidates),
