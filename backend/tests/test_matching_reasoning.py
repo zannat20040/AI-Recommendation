@@ -182,6 +182,7 @@ def _candidate(index: int, alumni_id: str | None = None) -> CandidateInput:
     return CandidateInput(
         index=index,
         alumni_id=alumni_id,
+        source="alumni" if alumni_id is not None else "fallback",
         master_university_id="uni-live-greenwich",
         university_name="University of Greenwich",
         story="A story.",
@@ -350,6 +351,7 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
     assert result.ranked_candidates == [
         RankedCandidate(
             alumni_id="alm-second",
+            source="alumni",
             master_university_id="uni-live-greenwich",
             university_name="University of Greenwich",
             rank=1,
@@ -357,6 +359,7 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
         ),
         RankedCandidate(
             alumni_id="alm-first",
+            source="alumni",
             master_university_id="uni-live-greenwich",
             university_name="University of Greenwich",
             rank=2,
@@ -383,6 +386,7 @@ def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
         CandidateInput(
             index=0,
             alumni_id="alm-x",
+            source="alumni",
             master_university_id="uni-live-greenwich",
             university_name="University of Greenwich",
             scholarship_available=True,
@@ -393,6 +397,7 @@ def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
         CandidateInput(
             index=1,
             alumni_id="alm-y",
+            source="alumni",
             master_university_id="uni-other",
             university_name="Other University",
             scholarship_available=False,
@@ -682,6 +687,7 @@ def test_correct_confidence_voice_anchors_in_alumni_precedent_when_present() -> 
 
     with_alumni = RankedCandidate(
         alumni_id="alm-x",
+        source="alumni",
         master_university_id="uni-x",
         university_name="Uni X",
         meets_threshold=True,

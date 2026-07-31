@@ -19,16 +19,24 @@ function BookingBlock() {
   );
 }
 
-// Part C (2026-07-31): honest, visible label distinguishing an alumni-
-// backed candidate from a university-only (fallback/topped-up) one --
-// alumni_id is already the real source of truth (RankedCandidate), just
-// surfaced in the UI now instead of staying an internal-only signal.
+// Part C (2026-07-31): honest, visible label distinguishing which of the
+// 3 matching tiers a SPECIFIC candidate actually came from. Widened
+// 2026-08-02 (real bug fix): alumni_id alone used to be enough (only 2
+// tiers existed), but a single response can now genuinely mix all three --
+// an approved-corpus candidate was showing the generic fallback label,
+// with no way for a student/counsellor to know it was a real,
+// counsellor-approved precedent, not a plain semantic-similarity guess.
+// `source` (RankedCandidate) is the real source of truth now, not alumni_id.
 function SourceLabel({ candidate }: { candidate: RankedCandidate }) {
+  const text =
+    candidate.source === "alumni"
+      ? "Based on a similar real student's outcome"
+      : candidate.source === "approved_corpus"
+        ? "Based on a similar counsellor-approved recommendation"
+        : "Based on matching your profile against university data";
   return (
     <p class="tw:mt-1 tw:text-[11px] tw:font-semibold tw:uppercase tw:tracking-wide tw:text-widget-ink/40">
-      {candidate.alumni_id
-        ? "Based on a similar real student's outcome"
-        : "Based on matching your profile against university data"}
+      {text}
     </p>
   );
 }

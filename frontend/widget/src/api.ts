@@ -120,6 +120,11 @@ export const RankedCandidateSchema = z.object({
   // live 242-university dataset, ZERO universities cleared the real
   // threshold -- false is the PRIMARY real-world case, not a rare one.
   meets_threshold: z.boolean(),
+  // 3rd matching tier (2026-08-02, real bug fix): which tier produced THIS
+  // specific candidate -- alumni_id alone can no longer distinguish a real
+  // approved-corpus candidate from a real plain-fallback one (both have
+  // alumni_id=null) now that a single response can mix all three tiers.
+  source: z.enum(["alumni", "approved_corpus", "fallback"]),
   rank: z.number(),
   justification: z.string(),
 });

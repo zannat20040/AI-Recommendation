@@ -145,6 +145,18 @@ class CandidateInput(BaseModel):
     meets_threshold: bool = True
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
+    # 3rd matching tier (docs/roadmap.md §9.15, real bug fix 2026-08-02):
+    # which tier actually produced this SPECIFIC candidate -- separate from
+    # alumni_id, which only distinguishes alumni-backed vs not. Needed once
+    # a single response can genuinely mix all three tiers (an alumni match,
+    # an approved-recommendation match, AND a plain fallback top-up all in
+    # one ranked_candidates list) -- alumni_id alone can no longer tell a
+    # real approved-corpus candidate apart from a real plain-fallback one
+    # (both have alumni_id=None). Defaults to "fallback", the correct value
+    # for every candidate built before this field existed (a university-
+    # fallback-only candidate is exactly what alumni_id=None always meant
+    # pre-3rd-tier).
+    source: Literal["alumni", "approved_corpus", "fallback"] = "fallback"
 
 
 class _RankedIndex(BaseModel):
@@ -254,6 +266,9 @@ class RankedCandidate(BaseModel):
     apply_url: str | None = None
     scholarship_available: bool | None = None
     meets_threshold: bool = True
+    # see CandidateInput.source's own docstring -- threaded straight through
+    # by _build_ranked_candidates, never recomputed here.
+    source: Literal["alumni", "approved_corpus", "fallback"] = "fallback"
     rank: int
     justification: str
 
@@ -712,6 +727,7 @@ def _build_ranked_candidates(
                 apply_url=candidate.apply_url,
                 scholarship_available=candidate.scholarship_available,
                 meets_threshold=candidate.meets_threshold,
+                source=candidate.source,
                 rank=item.rank,
                 justification=item.justification,
             )
@@ -738,6 +754,7 @@ def _build_ranked_candidates(
                 apply_url=candidate.apply_url,
                 scholarship_available=candidate.scholarship_available,
                 meets_threshold=candidate.meets_threshold,
+                source=candidate.source,
                 rank=next_rank,
                 justification="",
             )

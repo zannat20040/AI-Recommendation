@@ -43,6 +43,7 @@ from app.services.alumni_extraction import (
 from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_documents
 from app.services.display_labels import (
     candidate_confidence_label,
+    candidate_source_label,
     path_label,
     priority_label,
     review_status_label,
@@ -230,7 +231,15 @@ class RecordCandidateSummary(BaseModel):
     confidence_label (2026-08-01, plain-language display pass, roadmap.md
     §9.17 follow-up): the display_labels.py mapping for meets_threshold --
     additive, meets_threshold itself is untouched and still the source of
-    truth; this is purely a human-readable string alongside it."""
+    truth; this is purely a human-readable string alongside it.
+
+    source/source_label (2026-08-02, real bug fix): which of the 3 matching
+    tiers produced THIS specific candidate -- alumni_id alone can no longer
+    tell a real approved-corpus candidate apart from a real plain-fallback
+    one (both have alumni_id=None) now that a single response can mix all
+    three. Defaults to "alumni" or "fallback" (never "approved_corpus") for
+    any response_json stored before this field existed -- see
+    _parse_ranked_candidates' own comment for why that default is safe."""
 
     university_name: str
     meets_threshold: bool
@@ -238,6 +247,8 @@ class RecordCandidateSummary(BaseModel):
     rank: int
     justification: str
     alumni_id: str | None = None
+    source: str = "fallback"
+    source_label: str = "Based on matching the student's profile against university data"
 
 
 class SubmissionAiResponseDetail(BaseModel):
@@ -1193,17 +1204,28 @@ def _parse_ranked_candidates(response: dict[str, Any]) -> list[RecordCandidateSu
     # no json.loads needed. Shared by _record_from_row (list_records) and
     # get_submission's own ai_responses field (Phase 4) so both read
     # paths parse the same real JSON shape identically.
-    return [
-        RecordCandidateSummary(
-            university_name=c.get("university_name", ""),
-            meets_threshold=c.get("meets_threshold", False),
-            confidence_label=candidate_confidence_label(c.get("meets_threshold", False)),
-            rank=c.get("rank", 0),
-            justification=c.get("justification", ""),
-            alumni_id=c.get("alumni_id"),
+    result = []
+    for c in response.get("ranked_candidates", []):
+        # real bug fix (2026-08-02): response_json stored before `source`
+        # existed has no such key at all -- alumni_id is still the real,
+        # correct signal for THOSE old rows (the approved-corpus tier
+        # didn't exist yet, so "not alumni" only ever meant "fallback"
+        # back then). A response stored AFTER this field shipped always
+        # has a real source value; this default never overrides one.
+        source = c.get("source") or ("alumni" if c.get("alumni_id") else "fallback")
+        result.append(
+            RecordCandidateSummary(
+                university_name=c.get("university_name", ""),
+                meets_threshold=c.get("meets_threshold", False),
+                confidence_label=candidate_confidence_label(c.get("meets_threshold", False)),
+                rank=c.get("rank", 0),
+                justification=c.get("justification", ""),
+                alumni_id=c.get("alumni_id"),
+                source=source,
+                source_label=candidate_source_label(source),
+            )
         )
-        for c in response.get("ranked_candidates", [])
-    ]
+    return result
 
 
 def _record_from_row(row: Any) -> RecordListItem:

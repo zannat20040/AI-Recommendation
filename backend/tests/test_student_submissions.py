@@ -18,6 +18,7 @@ from app.services.student_submissions import (
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    _parse_ranked_candidates,
     submit_documents,
 )
 from app.services.widget import WidgetSubmissionResponse
@@ -272,6 +273,72 @@ def test_document_not_found_error_uses_custom_detail_when_given() -> None:
     custom = DocumentNotFoundError("doc-x", detail="doc-x exists but its file is gone")
     assert str(custom) == "doc-x exists but its file is gone"
     assert custom.document_id == "doc-x"
+
+
+# ── _parse_ranked_candidates: source/source_label (2026-08-02 real bug
+# fix) -- a single response can mix all three matching tiers, so alumni_id
+# alone can no longer tell an approved-corpus candidate from a fallback one ──
+
+
+def test_parse_ranked_candidates_reads_explicit_source() -> None:
+    response = {
+        "ranked_candidates": [
+            {
+                "university_name": "Uni X",
+                "meets_threshold": False,
+                "rank": 1,
+                "justification": "ok",
+                "alumni_id": None,
+                "source": "approved_corpus",
+            }
+        ]
+    }
+    result = _parse_ranked_candidates(response)
+    assert result[0].source == "approved_corpus"
+    assert (
+        result[0].source_label
+        == "Based on a similar student's counsellor-approved recommendation"
+    )
+
+
+def test_parse_ranked_candidates_defaults_missing_source_to_alumni_when_alumni_id_present() -> None:
+    # real backward-compat case: response_json stored before `source`
+    # existed has no such key at all -- alumni_id is still the correct
+    # real signal for those old rows (approved-corpus didn't exist yet).
+    response = {
+        "ranked_candidates": [
+            {
+                "university_name": "Uni X",
+                "meets_threshold": True,
+                "rank": 1,
+                "justification": "ok",
+                "alumni_id": "alm-x",
+            }
+        ]
+    }
+    result = _parse_ranked_candidates(response)
+    assert result[0].source == "alumni"
+    assert result[0].source_label == "Based on a similar student's outcome"
+
+
+def test_parse_ranked_candidates_defaults_missing_source_to_fallback_when_no_alumni_id() -> None:
+    response = {
+        "ranked_candidates": [
+            {
+                "university_name": "Uni X",
+                "meets_threshold": False,
+                "rank": 1,
+                "justification": "ok",
+                "alumni_id": None,
+            }
+        ]
+    }
+    result = _parse_ranked_candidates(response)
+    assert result[0].source == "fallback"
+    assert (
+        result[0].source_label
+        == "Based on matching the student's profile against university data"
+    )
 
 
 # ── admin records list + per-recommendation approve/flag (Phase 2 of the

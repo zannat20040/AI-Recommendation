@@ -692,6 +692,7 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
                 ranked_candidates=[
                     RankedCandidate(
                         alumni_id="alm-abc",
+                        source="alumni",
                         master_university_id="uni-live-greenwich",
                         university_name="University of Greenwich",
                         rank=1,
@@ -1485,6 +1486,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
                 CandidateInput(
                     index=0,
                     alumni_id="alm-x",
+                    source="alumni",
                     master_university_id="uni-x",
                     university_name="Uni X",
                     story="s",
@@ -1505,6 +1507,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
                 ranked_candidates=[
                     RankedCandidate(
                         alumni_id="alm-x",
+                        source="alumni",
                         master_university_id="uni-x",
                         university_name="Uni X",
                         rank=1,
@@ -1569,6 +1572,7 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
         CandidateInput(
             index=0,
             alumni_id="alm-x",
+            source="alumni",
             master_university_id="uni-x",
             university_name="Uni X",
             story="s",
@@ -1613,6 +1617,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
         CandidateInput(
             index=0,
             alumni_id="alm-x",
+            source="alumni",
             master_university_id="uni-x",
             university_name="Uni X",
             story="s",
@@ -1644,6 +1649,7 @@ def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyP
         CandidateInput(
             index=0,
             alumni_id="alm-x",
+            source="alumni",
             master_university_id="uni-x",
             university_name="Uni X",
             story="s",

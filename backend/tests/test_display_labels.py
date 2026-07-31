@@ -1,5 +1,6 @@
 from app.services.display_labels import (
     candidate_confidence_label,
+    candidate_source_label,
     path_label,
     review_status_label,
 )
@@ -46,3 +47,32 @@ def test_candidate_confidence_label_true_is_strong_match() -> None:
 def test_candidate_confidence_label_false_reuses_the_exact_student_facing_phrase() -> None:
     # verbatim match to widget/src/MatchResults.tsx's CandidateCard wording
     assert candidate_confidence_label(False) == "Other option to consider"
+
+
+# ── candidate_source_label (2026-08-02 real bug fix): reuses path_label's
+# own real strings, never a second independently-maintained wording ──
+
+
+def test_candidate_source_label_alumni_matches_path_label() -> None:
+    assert candidate_source_label("alumni") == path_label("alumni_precedent")
+    assert candidate_source_label("alumni") == "Based on a similar student's outcome"
+
+
+def test_candidate_source_label_approved_corpus_matches_path_label() -> None:
+    assert candidate_source_label("approved_corpus") == path_label("approved_prior_suggestion")
+    assert (
+        candidate_source_label("approved_corpus")
+        == "Based on a similar student's counsellor-approved recommendation"
+    )
+
+
+def test_candidate_source_label_fallback_matches_path_label() -> None:
+    assert candidate_source_label("fallback") == path_label("university_fallback")
+    assert (
+        candidate_source_label("fallback")
+        == "Based on matching the student's profile against university data"
+    )
+
+
+def test_candidate_source_label_falls_back_to_raw_value_for_unrecognized_source() -> None:
+    assert candidate_source_label("something_new") == "something_new"

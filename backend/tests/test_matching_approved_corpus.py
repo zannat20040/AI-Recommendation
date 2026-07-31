@@ -187,6 +187,7 @@ def test_search_approved_recommendations_dedupes_best_score_per_university(
     assert len(candidates) == 2  # never 3 -- apr-2 correctly deduped away
     assert qualifying_ids == {"uni-x", "uni-y"}
     assert all(c.alumni_id is None and c.story is None for c in candidates)
+    assert all(c.source == "approved_corpus" for c in candidates)
 
 
 def test_search_approved_recommendations_excludes_universities_already_used(
@@ -222,6 +223,46 @@ def test_search_approved_recommendations_excludes_universities_already_used(
     )
     assert {c.master_university_id for c in candidates} == {"uni-new"}
     assert qualifying_ids == {"uni-new"}  # uni-used never even hard-filter-qualifying-reported here
+
+
+def test_search_approved_recommendations_start_index_offsets_candidate_indices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real bug fix regression guard: without this offset, candidates built
+    here always start at index=0, colliding with already-built candidates
+    (e.g. alumni) once concatenated in the mixed-fill top-up case -- caught
+    live via a real HTTP round-trip (a duplicated candidate, a missing
+    one), since rank_candidates' by_index dict silently drops/overwrites
+    whichever candidate shares an index with another."""
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_approved_recommendations",
+        lambda engine, student: _async_return(
+            {
+                "apr-1": ("uni-x", "Uni X", None, None, None, None, None, None),
+                "apr-2": ("uni-y", "Uni Y", None, None, None, None, None, None),
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_approved_recommendations_sync",
+        lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90), _FakeMatch("apr-2", 0.85)],
+    )
+    monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
+
+    candidates, _qualifying_ids = asyncio.run(
+        _search_approved_recommendations(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),  # type: ignore[arg-type]
+            student=_student(),
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+            cap=APPROVED_RECOMMENDATION_TOP_K,
+            start_index=2,  # simulates 2 alumni candidates already built (index 0, 1)
+        )
+    )
+    assert [c.index for c in candidates] == [2, 3]
 
 
 def test_search_approved_recommendations_only_includes_matches_clearing_threshold(
@@ -533,6 +574,15 @@ def test_compute_path_fills_remaining_alumni_slots_from_approved_corpus_before_f
     assert alumni_backed[0].alumni_id == "alm-one"
     approved_backed = [c for c in candidates if c.master_university_id != "uni-alumni"]
     assert all(c.alumni_id is None and c.story is None for c in approved_backed)
+    # real regression guard (2026-08-02): _search_approved_recommendations
+    # used to always start its OWN index numbering at 0, colliding with
+    # alumni_candidates' own indices once concatenated -- invisible to a
+    # plain len()/set-membership check on this list, only surfacing once
+    # rank_candidates' by_index dict silently drops/overwrites a collided
+    # candidate. Caught live via a real HTTP round-trip (a duplicated
+    # candidate, a missing one) -- assert directly on indices so this
+    # class of bug fails here too, not just in production.
+    assert len({c.index for c in candidates}) == len(candidates)
 
 
 def test_compute_path_three_way_mix_alumni_approved_and_fallback(
@@ -583,6 +633,7 @@ def test_compute_path_three_way_mix_alumni_approved_and_fallback(
         "uni-approved",
         "uni-fallback",
     }
+    assert len({c.index for c in candidates}) == len(candidates)
 
 
 def test_compute_path_falls_through_to_fallback_when_approved_topup_raises_in_alumni_branch(

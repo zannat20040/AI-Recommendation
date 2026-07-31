@@ -51,6 +51,28 @@ def priority_label(priority: str | None) -> str:
     return "Low"
 
 
+_CANDIDATE_SOURCE_TO_PATH = {
+    "alumni": "alumni_precedent",
+    "approved_corpus": "approved_prior_suggestion",
+    "fallback": "university_fallback",
+}
+
+
+def candidate_source_label(source: str) -> str:
+    """Real bug fix (2026-08-02): a single response can now genuinely mix
+    all three matching tiers (alumni-backed, approved-corpus-backed, and
+    plain-fallback candidates all in one ranked_candidates list), so the
+    RESPONSE-level path_label alone is no longer enough to tell a
+    counsellor/student which tier a SPECIFIC candidate actually came from --
+    before this, a real approved-corpus candidate was showing the generic
+    fallback label, with no way to know it was a real, admin-approved
+    precedent. Reuses path_label's own real strings (never a second,
+    independently-maintained wording) -- a candidate's source is
+    conceptually the exact same three tiers a response's overall `path`
+    already names, just at per-candidate granularity."""
+    return path_label(_CANDIDATE_SOURCE_TO_PATH.get(source, source))
+
+
 def candidate_confidence_label(meets_threshold: bool) -> str:
     """ "Strong match", not "Confirmed match" -- deliberately avoids implying
     a guarantee, consistent with the honest-hedging philosophy already built

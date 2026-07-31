@@ -490,6 +490,11 @@ export const RecordCandidateSummarySchema = z.object({
   rank: z.number(),
   justification: z.string(),
   alumni_id: z.string().nullable(),
+  // 2026-08-02 real bug fix: which of the 3 matching tiers produced THIS
+  // specific candidate -- alumni_id alone can't distinguish a real
+  // approved-corpus candidate from a plain fallback one anymore (both null).
+  source: z.string(),
+  source_label: z.string(),
 });
 export type RecordCandidateSummary = z.infer<typeof RecordCandidateSummarySchema>;
 

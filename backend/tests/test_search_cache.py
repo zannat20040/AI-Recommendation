@@ -81,6 +81,7 @@ def test_get_set_round_trip_real_redis() -> None:
             CandidateInput(
                 index=0,
                 alumni_id="alm-x",
+                source="alumni",
                 master_university_id="uni-x",
                 university_name="Uni X",
                 story="s",

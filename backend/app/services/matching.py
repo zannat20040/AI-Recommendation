@@ -867,6 +867,7 @@ async def _search_approved_recommendations(
     *,
     exclude_university_ids: set[str],
     cap: int,
+    start_index: int = 0,
 ) -> tuple[list[CandidateInput], set[str]]:
     """3rd matching tier (docs/roadmap.md §9.15) -- hard-filter -> vector
     search -> dedupe-by-best-score-per-university -> cap, same real shape as
@@ -888,6 +889,19 @@ async def _search_approved_recommendations(
     -- the corpus text (approved_corpus._build_embeddable_text) is built
     from the same _query_text phrasing the live query embedding uses, so
     they share a semantic space; no separate embed call needed.
+
+    start_index (real bug fix, 2026-08-02): mirrors _build_fallback_candidates'
+    own parameter EXACTLY, for the exact same reason -- this function's own
+    `candidates` list independently starts numbering from 0, so when these
+    candidates are appended after already-built alumni candidates (the
+    mixed-fill top-up case in _compute_path_and_candidates), omitting this
+    offset produces COLLIDING index values once concatenated. Real,
+    confirmed bug: caught via a live HTTP round-trip showing a duplicated
+    candidate and a missing one -- rank_candidates' `by_index` dict
+    (matching_reasoning.py) silently drops/overwrites whichever candidate
+    shares an index with another. Defaults to 0, correct for this
+    function's OTHER call site (the 0-real-alumni led-path), where nothing
+    else has been built yet.
 
     Returns (candidates, qualifying_university_ids) -- the second element
     is every master_university_id that passed this tier's OWN hard filter
@@ -949,7 +963,7 @@ async def _search_approved_recommendations(
         )
         candidates.append(
             CandidateInput(
-                index=len(candidates),
+                index=start_index + len(candidates),
                 alumni_id=None,  # never alumni-backed -- see MatchResult.path's own docstring
                 master_university_id=master_university_id,
                 university_name=university_name,
@@ -961,6 +975,7 @@ async def _search_approved_recommendations(
                 story=None,  # a real precedent, not a fabricated narrative -- see
                 # approved_corpus._build_embeddable_text's own docstring for why
                 chunks=chunks,
+                source="approved_corpus",
             )
         )
         used_university_ids.add(master_university_id)
@@ -1246,6 +1261,7 @@ async def _compute_path_and_candidates(
                     query_embedding,
                     exclude_university_ids=used_university_ids,
                     cap=remaining_slots,
+                    start_index=len(alumni_candidates),
                 )
                 qualifying_university_ids |= approved_university_ids
             except Exception as exc:
@@ -1639,6 +1655,7 @@ async def _build_alumni_candidates(
                 ),
                 story=story,
                 chunks=chunks,
+                source="alumni",
             )
         )
         used_university_ids.add(master_university_id)
@@ -1685,6 +1702,7 @@ async def _build_fallback_candidates(
                 meets_threshold=meets_threshold,
                 story=None,
                 chunks=chunks,
+                source="fallback",
             )
         )
     return candidates
@@ -1758,6 +1776,7 @@ async def _finalize(
                 apply_url=c.apply_url,
                 scholarship_available=c.scholarship_available,
                 meets_threshold=c.meets_threshold,
+                source=c.source,
                 rank=i + 1,
                 justification="",
             )
