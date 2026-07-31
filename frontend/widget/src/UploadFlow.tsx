@@ -127,8 +127,10 @@ type ReviewForm = {
   // Mandatory (unlike every other boolean field on this form): a plain
   // checkbox can't distinguish "unanswered" from "answered No", so this is
   // tri-state and starts null -- handleReviewSubmit blocks submission until
-  // it's explicitly set. Distinct from the contact screen's own optional
-  // `consent` checkbox.
+  // it's explicitly set. The ONE real "should a counsellor reach out"
+  // signal for this flow (2026-08-01 consolidation) -- the contact
+  // screen's old standalone opt-in checkbox asked the same real question
+  // and has been removed.
   priority: "high" | "low" | null;
 };
 
@@ -172,7 +174,6 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [consent, setConsent] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
 
   const [submissionId, setSubmissionId] = useState<string | null>(null);
@@ -283,7 +284,15 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
         name: uploadName,
         email: uploadEmail,
         phone: uploadPhone,
-        consent_to_contact: consent,
+        // Consolidated (2026-08-01): the standalone opt-in checkbox that
+        // used to live on this contact screen is gone -- the review
+        // screen's single mandatory "Would you like a counsellor to reach
+        // out to you directly?" toggle is now the ONE real signal (see
+        // priority on ReviewSubmissionRequest), asked once, after the
+        // student has actually seen their full profile. This field can't
+        // be answered yet at this point in the flow, so it's always false
+        // here.
+        consent_to_contact: false,
         cgpa_scale: 4,
         desired_degree_level: "", // collected on the review screen instead --
         // it can never come from a document, same reasoning as budget/
@@ -563,19 +572,6 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                 class={CONTACT_INPUT_CLASSES}
               />
             </div>
-            <label class="tw:mb-2 tw:flex tw:items-start tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent((e.target as HTMLInputElement).checked)}
-                class="tw:mt-0.5 tw:h-4 tw:w-4 tw:accent-widget-primary"
-              />
-              I&apos;d like a counsellor to reach out to me directly
-            </label>
-            <p class="tw:mb-5 tw:text-xs tw:font-medium tw:text-white/35">
-              Optional — leaving this unchecked doesn&apos;t block anything; we&apos;ll still
-              process your documents and show you your results either way.
-            </p>
             {contactError && (
               <p class="tw:mb-3 tw:text-xs tw:font-semibold tw:text-widget-error-tint">{contactError}</p>
             )}

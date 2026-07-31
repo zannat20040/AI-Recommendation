@@ -14,8 +14,7 @@ module always leaves that table empty; nothing here computes
 ai_reasoning/ai_model_used either.
 
 Data is ALWAYS persisted regardless of consent or classification outcome
-(explicit decision) -- consent_to_contact only affects counsellor
-follow-up priority, never storage. Raw documents ARE kept, unlike the
+(explicit decision). Raw documents ARE kept, unlike the
 alumni pipeline's "never store raw documents" policy: this is a live
 student's own materials for counsellor review, not a stripped-forever
 third-party historical record.
@@ -103,6 +102,12 @@ class SubmitDocumentsMetadata(BaseModel):
     name: str = Field(max_length=255)
     email: EmailStr
     phone: str = Field(max_length=30)
+    # Always False from the widget (2026-08-01 consolidation): the
+    # standalone opt-in checkbox that used to set this on the contact
+    # screen is gone -- the review screen's single mandatory `priority`
+    # toggle (ReviewSubmissionRequest) is the one real "should a counsellor
+    # reach out" signal now. Kept as a real, distinct DB column rather than
+    # removed outright.
     consent_to_contact: bool = False
 
     cgpa_scale: CgpaScale = 4.0
@@ -1079,9 +1084,9 @@ async def persist_chat_submission(
     reusing the EXACT same _INSERT_SUBMISSION/_INSERT_CONTACT statements
     the document-upload flow already writes with, so both flows land in
     the same real tables/shape. consent_to_contact is False here (never
-    True) -- the chat flow has no consent checkbox at all, unlike the
-    upload flow's explicit opt-in; defaulting to True would overclaim
-    consent that was never actually asked for."""
+    True) -- neither flow has a real consent checkbox anymore (2026-08-01
+    consolidation, see SubmitDocumentsMetadata's own docstring); defaulting
+    to True would overclaim consent that was never actually asked for."""
     try:
         async with engine.begin() as conn:
             await conn.execute(

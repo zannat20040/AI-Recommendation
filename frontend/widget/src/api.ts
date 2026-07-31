@@ -156,15 +156,20 @@ export type MatchResult = z.infer<typeof MatchResultSchema>;
 // review-screen finalize step) ──────────────────────────────
 
 // What the widget sends when a student picks "Upload your documents" --
-// contact info + consent, plus the preference/manual fields that are
-// always just placeholders here (blank/default) since the review screen
-// is where a student actually fills them in; see student_submissions.py's
+// contact info, plus the preference/manual fields that are always just
+// placeholders here (blank/default) since the review screen is where a
+// student actually fills them in; see student_submissions.py's
 // SubmitDocumentsMetadata docstring for why cgpa_scale/desired_degree_level
 // live here at all despite being manual-only fields.
 export type SubmitDocumentsMetadata = {
   name: string;
   email: string;
   phone: string;
+  // Always false from the widget now (2026-08-01 consolidation) -- the
+  // standalone opt-in checkbox that used to set this on the contact screen
+  // is gone; the review screen's single mandatory priority toggle is the
+  // one real "should a counsellor reach out" signal. Kept (not removed)
+  // since it's still a real, distinct DB column this flow writes to.
   consent_to_contact: boolean;
   cgpa_scale: CgpaScale;
   desired_degree_level: string;
