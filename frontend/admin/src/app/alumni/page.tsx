@@ -590,8 +590,8 @@ function DocChip({
         : undefined;
   return (
     <span
-      title={title}
-      className={`whitespace-nowrap rounded-lg border px-2.5 py-1 font-mono text-[11.5px] font-semibold ${cls}`}
+      title={title ?? doc.original_filename}
+      className={`inline-block max-w-65 truncate rounded-lg border px-2.5 py-1 font-mono text-[11.5px] font-semibold align-top ${cls}`}
     >
       {doc.original_filename}
     </span>
@@ -617,8 +617,18 @@ const SKELETON_ROW_CHIP_WIDTHS = [
 // -- Awaiting review has no real outcome to show yet (existing_outcome is
 // only ever populated once a batch has actually been stored), so that
 // table keeps its original 5-column layout.
-const GRID_COLS_BASE = "grid-cols-[1.7fr_90px_110px_130px_1fr]";
-const GRID_COLS_WITH_ADMISSION = "grid-cols-[1.4fr_80px_95px_1.3fr_120px_1fr]";
+// minmax(0, Nfr), not a bare Nfr -- a bare fr track (and its grid item)
+// refuses to shrink below its CONTENT's min-content width by default, so a
+// single long, unbreakable chip (a long filename) or a long university
+// name silently grows its column past its fair share and pushes every
+// later column sideways, independently per row -- exactly the "columns
+// don't line up with the header" bug this fixes. Every grid item that can
+// hold long unbreakable text also needs its own min-w-0 (see the
+// Documents/AdmissionDetailsCell wrappers below) since a grid ITEM's
+// default min-width is also "auto", separate from the track's own sizing.
+const GRID_COLS_BASE = "grid-cols-[minmax(0,1.7fr)_90px_110px_130px_minmax(0,1fr)]";
+const GRID_COLS_WITH_ADMISSION =
+  "grid-cols-[minmax(0,1.4fr)_80px_95px_minmax(0,1.3fr)_120px_minmax(0,1fr)]";
 // Fixed px tracks + fr columns don't have anywhere to shrink TO on a narrow
 // viewport -- below this width the row itself scrolls horizontally
 // (overflow-x-auto on the wrapper below) instead of columns overlapping or
@@ -702,7 +712,7 @@ function AdmissionDetailsCell({
   const courseLine = outcome?.enrolled_course || "Not set";
   const intakeLine = outcome?.intake || "Not set";
   return (
-    <div className="flex flex-col gap-0.5 pt-0.5 text-[12.5px] leading-snug">
+    <div className="flex min-w-0 flex-col gap-0.5 pt-0.5 text-[12.5px] leading-snug">
       <span className="font-semibold text-ink">{universityLine}</span>
       <span className="text-ink-muted">{courseLine}</span>
       <span className="text-ink-muted">{intakeLine}</span>
@@ -758,7 +768,7 @@ function BatchTable({
             className={`px-6.5 py-4.5 ${i < batches.length - 1 ? "border-b border-line/30" : ""}`}
           >
             <div className={`grid ${gridCols} items-start gap-3.5`}>
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap gap-1.5">
                   {batch.documents.map((doc, docIndex) => (
                     <DocChip
