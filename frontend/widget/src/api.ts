@@ -247,6 +247,17 @@ export async function searchMatchesWithRetry(payload: StudentProfilePayload): Pr
   }
 }
 
+// 2026-07-31: real-timed via curl against the live backend with a realistic
+// PDF -- the real redact -> extract -> merge pipeline (up to 3 sequential
+// real LLM calls) took 2m48s end to end. No client-side timeout existed
+// before this (confirmed: fetch() had no AbortController at all), so
+// whatever implicit timeout the browser/OS was applying around the
+// ~2-minute mark was the real cause of "Failed to fetch" here, not a CORS
+// or backend problem -- the backend was very likely still working (and
+// succeeding) after the browser had already given up. Set generously above
+// the real observed worst case, not tuned to the exact number.
+const SUBMIT_DOCUMENTS_TIMEOUT_MS = 5 * 60 * 1000;
+
 export async function submitDocuments(
   files: File[],
   metadata: SubmitDocumentsMetadata,
@@ -255,10 +266,18 @@ export async function submitDocuments(
   for (const file of files) form.append("files", file);
   form.append("metadata", JSON.stringify(metadata));
 
-  const response = await fetch(`${apiUrl}/widget/submit-documents`, {
-    method: "POST",
-    body: form,
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), SUBMIT_DOCUMENTS_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(`${apiUrl}/widget/submit-documents`, {
+      method: "POST",
+      body: form,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
   const body = await response.text();
   if (!response.ok) {
     throw new Error(`submit-documents failed (${response.status}): ${body}`);

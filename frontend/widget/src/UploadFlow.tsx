@@ -574,7 +574,10 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
           <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
             <Spinner />
             <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">
-              Analyzing your documents... this can take a moment.
+              Analyzing your documents...
+            </p>
+            <p class="tw:text-[13px] tw:font-medium tw:text-white/50">
+              This can take a few minutes for larger files -- please don&apos;t close this window.
             </p>
           </div>
         )}

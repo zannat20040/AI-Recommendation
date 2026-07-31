@@ -22,6 +22,7 @@ third-party historical record.
 """
 
 import asyncio
+import logging
 import mimetypes
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +54,8 @@ from app.services.widget import (
     classify_profile,
     validate_phone_format,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class NoDocumentsError(Exception):
@@ -474,8 +477,39 @@ async def submit_documents(
                         upload_id=document_id, original_filename=filename, profile=extracted
                     )
                 )
-            except LLMRateLimitError as exc:
-                extraction_error = str(exc)
+            except LLMRateLimitError:
+                extraction_error = (
+                    "we couldn't automatically read this document right now (high demand) -- "
+                    "please review and fill in the fields below manually"
+                )
+            except Exception as exc:
+                # Real, confirmed crash (2026-07-31): gemini-3.1-flash-lite is
+                # documented elsewhere in this codebase as unreliable at
+                # structured self-report, and a real LLMOutputError here
+                # ("gemini returned no parsed DocumentExtraction output") was
+                # propagating uncaught, 500ing the WHOLE request over ONE
+                # document's extraction failing -- same class of bug
+                # rank_candidates/generate_improvement_advice already guard
+                # against for the reasoning call. Broad on purpose, same
+                # justification: this call's real failure shapes aren't
+                # limited to LLMOutputError (a broken API key raises a
+                # provider-specific exception outside this codebase's own
+                # exception types entirely -- real-verified elsewhere this
+                # session). Degrades this ONE document via the existing
+                # document_errors/extraction_error mechanism -- the student
+                # still reaches the review screen and can fill in every
+                # field manually, same as the text-extraction-failure and
+                # merge-failure paths already handle per-record isolation.
+                logger.warning(
+                    "document extraction failed for %r (%s: %s) -- degrading to manual review",
+                    filename,
+                    type(exc).__name__,
+                    exc,
+                )
+                extraction_error = (
+                    "we couldn't automatically read this document -- please review and fill in "
+                    "the fields below manually"
+                )
 
         if extraction_error is not None:
             document_errors[filename] = extraction_error

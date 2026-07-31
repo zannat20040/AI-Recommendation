@@ -22,6 +22,7 @@ from app.services.alumni_extraction import (
     ExtractedAlumniProfile,
 )
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
+from app.services.llm import LLMOutputError
 from app.services.student_submissions import (
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
@@ -364,3 +365,77 @@ def test_review_submission_raises_not_found_for_unknown_id() -> None:
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+async def _degraded_extraction_scenario() -> None:
+    """Real, confirmed crash (2026-07-31): extract_profile raising
+    LLMOutputError ("gemini returned no parsed DocumentExtraction output" --
+    a real failure seen in production logs, gemini-3.1-flash-lite is
+    documented elsewhere in this codebase as unreliable at structured
+    self-report) previously propagated uncaught and 500'd the whole
+    request. Must now degrade to a real, usable response: the student still
+    reaches the review screen with a clear, honest per-document message,
+    never a crash."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+
+    async def fake_extract_profile_raises(llm: object, redacted_text: str) -> DocumentExtraction:
+        raise LLMOutputError("gemini returned no parsed DocumentExtraction output")
+
+    async def fake_merge_documents_empty(llm: object, documents: list[object]) -> MergedProfile:
+        # the one document's extraction failed -- nothing real to merge
+        assert documents == []
+        return MergedProfile(profile=ExtractedAlumniProfile(), field_sources={})
+
+    import app.services.student_submissions as module
+
+    original_extract = module.extract_profile
+    original_merge = module.merge_documents
+    module.extract_profile = fake_extract_profile_raises
+    module.merge_documents = fake_merge_documents_empty
+
+    submission_id: str | None = None
+    try:
+        metadata = SubmitDocumentsMetadata(
+            name="Jane Doe",
+            email="jane@example.com",
+            phone="+1 234 567 8900",
+            desired_degree_level="masters",
+        )
+        # the real assertion: this must NOT raise (it used to, with a raw
+        # LLMOutputError propagating as a 500)
+        response = await submit_documents(
+            engine, settings, [("transcript.txt", b"some transcript text")], metadata
+        )
+        submission_id = response.submission_id
+
+        assert response.document_errors == {
+            "transcript.txt": (
+                "we couldn't automatically read this document -- please review and fill in "
+                "the fields below manually"
+            )
+        }
+        # nothing extracted -- an honest, empty-but-valid profile, not a crash
+        assert response.extracted_fields.previous_major is None
+        assert response.classification.status == "incomplete"
+
+        # the submission itself still persisted for real -- the student's
+        # document isn't lost just because extraction failed
+        detail = await get_submission(engine, submission_id)
+        assert detail.name == "Jane Doe"
+        assert len(detail.documents) == 1
+        assert detail.documents[0].original_filename == "transcript.txt"
+    finally:
+        module.extract_profile = original_extract
+        module.merge_documents = original_merge
+        if submission_id is not None:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": submission_id},
+                )
+        await engine.dispose()
+
+
+def test_submit_documents_degrades_gracefully_when_extraction_raises_llm_output_error() -> None:
+    asyncio.run(_degraded_extraction_scenario())
