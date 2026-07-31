@@ -619,6 +619,13 @@ const SKELETON_ROW_CHIP_WIDTHS = [
 // table keeps its original 5-column layout.
 const GRID_COLS_BASE = "grid-cols-[1.7fr_90px_110px_130px_1fr]";
 const GRID_COLS_WITH_ADMISSION = "grid-cols-[1.4fr_80px_95px_1.3fr_120px_1fr]";
+// Fixed px tracks + fr columns don't have anywhere to shrink TO on a narrow
+// viewport -- below this width the row itself scrolls horizontally
+// (overflow-x-auto on the wrapper below) instead of columns overlapping or
+// getting clipped. Chosen as roughly the narrowest width every column still
+// reads cleanly at, not an arbitrary round number.
+const TABLE_MIN_WIDTH = "min-w-[820px]";
+const TABLE_MIN_WIDTH_WITH_ADMISSION = "min-w-[960px]";
 
 function BatchTableSkeleton({
   rows = 3,
@@ -628,41 +635,44 @@ function BatchTableSkeleton({
   showAdmissionDetails?: boolean;
 }) {
   const gridCols = showAdmissionDetails ? GRID_COLS_WITH_ADMISSION : GRID_COLS_BASE;
+  const minWidth = showAdmissionDetails ? TABLE_MIN_WIDTH_WITH_ADMISSION : TABLE_MIN_WIDTH;
   return (
-    <div className="flex flex-col" aria-busy="true" aria-label="Loading batches">
-      <div className={`grid ${gridCols} gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50`}>
-        <span>Documents</span>
-        <span>PII stripped</span>
-        <span>Extraction</span>
-        {showAdmissionDetails && <span>Admission details</span>}
-        <span>Status</span>
-        <span className="text-right">Action</span>
-      </div>
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className={`px-6.5 py-4.5 ${i < rows - 1 ? "border-b border-line/30" : ""}`}>
-          <div className={`grid ${gridCols} items-start gap-3.5`}>
-            <div className="flex flex-wrap gap-1.5">
-              {SKELETON_ROW_CHIP_WIDTHS[i % SKELETON_ROW_CHIP_WIDTHS.length].map((w, j) => (
-                <SkeletonBlock key={j} className={`h-6 ${w}`} />
-              ))}
-            </div>
-            <SkeletonBlock className="h-4 w-14" />
-            <SkeletonBlock className="h-4 w-20" />
-            {showAdmissionDetails && (
-              <div className="flex flex-col gap-1.5">
-                <SkeletonBlock className="h-4 w-28" />
-                <SkeletonBlock className="h-3.5 w-20" />
-                <SkeletonBlock className="h-3.5 w-16" />
+    <div className="overflow-x-auto" aria-busy="true" aria-label="Loading batches">
+      <div className={`flex flex-col ${minWidth}`}>
+        <div className={`grid ${gridCols} gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50`}>
+          <span>Documents</span>
+          <span>PII stripped</span>
+          <span>Extraction</span>
+          {showAdmissionDetails && <span>Admission details</span>}
+          <span>Status</span>
+          <span className="text-right">Action</span>
+        </div>
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className={`px-6.5 py-4.5 ${i < rows - 1 ? "border-b border-line/30" : ""}`}>
+            <div className={`grid ${gridCols} items-start gap-3.5`}>
+              <div className="flex flex-wrap gap-1.5">
+                {SKELETON_ROW_CHIP_WIDTHS[i % SKELETON_ROW_CHIP_WIDTHS.length].map((w, j) => (
+                  <SkeletonBlock key={j} className={`h-6 ${w}`} />
+                ))}
               </div>
-            )}
-            <SkeletonBlock className="h-6 w-24 rounded-full" />
-            <div className="flex justify-end gap-1.5">
-              <SkeletonBlock className="h-8 w-20 rounded-full" />
-              <SkeletonBlock className="h-8 w-8 rounded-full" />
+              <SkeletonBlock className="h-4 w-14" />
+              <SkeletonBlock className="h-4 w-20" />
+              {showAdmissionDetails && (
+                <div className="flex flex-col gap-1.5">
+                  <SkeletonBlock className="h-4 w-28" />
+                  <SkeletonBlock className="h-3.5 w-20" />
+                  <SkeletonBlock className="h-3.5 w-16" />
+                </div>
+              )}
+              <SkeletonBlock className="h-6 w-24 rounded-full" />
+              <div className="flex justify-end gap-1.5">
+                <SkeletonBlock className="h-8 w-20 rounded-full" />
+                <SkeletonBlock className="h-8 w-8 rounded-full" />
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   );
 }
@@ -724,8 +734,10 @@ function BatchTable({
   universities: UniversitySummary[];
 }) {
   const gridCols = showAdmissionDetails ? GRID_COLS_WITH_ADMISSION : GRID_COLS_BASE;
+  const minWidth = showAdmissionDetails ? TABLE_MIN_WIDTH_WITH_ADMISSION : TABLE_MIN_WIDTH;
   return (
-    <div className="flex flex-col">
+    <div className="overflow-x-auto">
+    <div className={`flex flex-col ${minWidth}`}>
       <div className={`grid ${gridCols} gap-3.5 border-b border-line/40 px-6.5 py-3 text-[10.5px] font-bold uppercase tracking-wide text-ink-muted/50`}>
         <span>Documents</span>
         <span>PII stripped</span>
@@ -906,6 +918,7 @@ function BatchTable({
           </div>
         );
       })}
+    </div>
     </div>
   );
 }
