@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ApiError, api, type SubmissionDetail } from "@/lib/api";
+import { IconDownload } from "@/components/icons";
 
 // Extracted from the (now-removed) /submissions page's own DocumentsPanel
 // (Feature 3, 2026-08-01) -- same real mechanism reused as-is: fetches the
@@ -41,22 +42,23 @@ export function DocumentsPanel({ submissionId }: { submissionId: string }) {
   }
 
   return (
-    <ul className="space-y-1.5 py-2">
+    <ul className="flex flex-col gap-3 py-1">
       {detail.documents.map((doc) => (
         <li
           key={doc.document_id}
-          className="flex items-center justify-between rounded-badge border border-line bg-surface-subtle px-3 py-2 text-sm"
+          className="flex items-center justify-between gap-3 rounded-2xl bg-surface px-5 py-4"
         >
           <div className="min-w-0">
-            <p className="truncate text-ink">{doc.original_filename}</p>
+            <p className="truncate text-sm font-medium text-ink/90">{doc.original_filename}</p>
             {doc.extraction_error && (
               <p className="truncate text-xs text-status-red">{doc.extraction_error}</p>
             )}
           </div>
           <a
             href={`/api/submissions/${submissionId}/documents/${doc.document_id}`}
-            className="ml-3 shrink-0 font-medium text-brand hover:text-brand-tint"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-brand/40 px-4 py-2 text-sm font-semibold text-brand-tint outline-none hover:bg-brand/10 focus-visible:ring-2 focus-visible:ring-brand"
           >
+            <IconDownload className="h-3.5 w-3.5" />
             Download
           </a>
         </li>
