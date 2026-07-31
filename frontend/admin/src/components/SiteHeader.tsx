@@ -6,8 +6,8 @@ import { usePathname } from "next/navigation";
 const NAV_LINKS = [
   { href: "/", label: "Universities" },
   { href: "/alumni", label: "Alumni" },
-  { href: "/submissions", label: "Submissions" },
   { href: "/records", label: "Records" },
+  { href: "/leads", label: "Leads" },
 ] as const;
 
 export function SiteHeader() {

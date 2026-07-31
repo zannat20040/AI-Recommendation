@@ -19,6 +19,7 @@ from app.services import student_submissions as service
 from app.services.student_submissions import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
+    LeadListItem,
     RecordListItem,
     ReviewAiResponseRequest,
     ReviewAiResponseResponse,
@@ -137,6 +138,14 @@ async def admin_list_records(request: Request) -> list[RecordListItem]:
     one row per stored AI recommendation (not per record) -- see
     RecordListItem's own docstring for why."""
     return await service.list_records(request.app.state.clients.engine)
+
+
+@admin_submissions_router.get("/leads", response_model=list[LeadListItem])
+async def admin_list_leads(request: Request) -> list[LeadListItem]:
+    """Feature 2 (2026-08-01) lead-management list -- one row per student,
+    distinct from /records's one-row-per-AI-response shape. See
+    LeadListItem's own docstring."""
+    return await service.list_leads(request.app.state.clients.engine)
 
 
 @admin_submissions_router.patch(

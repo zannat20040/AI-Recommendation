@@ -432,17 +432,6 @@ async function requestLocal<T>(schema: z.ZodType<T>, path: string, init?: Reques
   return schema.parse(body);
 }
 
-export const SubmissionSummarySchema = z.object({
-  submission_id: z.string(),
-  name: z.string(),
-  email: z.string(),
-  counsellor_verified: z.boolean(),
-  consent_to_contact: z.boolean(),
-  created_at: z.string(),
-  stale: z.boolean(),
-});
-export type SubmissionSummary = z.infer<typeof SubmissionSummarySchema>;
-
 export const SubmissionDocumentInfoSchema = z.object({
   document_id: z.string(),
   original_filename: z.string(),
@@ -524,6 +513,26 @@ export const RecordListItemSchema = z.object({
   ranked_candidates: z.array(RecordCandidateSummarySchema),
 });
 export type RecordListItem = z.infer<typeof RecordListItemSchema>;
+
+// Feature 2 (2026-08-01): one row PER STUDENT (submission_id), unlike
+// RecordListItem's one-row-per-AI-response shape -- see the backend's
+// LeadListItem docstring. suggested_universities is names only (no
+// confidence/justification, per spec); empty means "No suggestion" either
+// because no AI response has ever been stored, or one was stored with zero
+// ranked_candidates -- the frontend treats both the same way.
+export const LeadListItemSchema = z.object({
+  submission_id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  phone: z.string(),
+  review_status: z.string().nullable(),
+  review_status_label: z.string(),
+  priority: z.string().nullable(),
+  priority_label: z.string(),
+  created_at: z.string(),
+  suggested_universities: z.array(z.string()),
+});
+export type LeadListItem = z.infer<typeof LeadListItemSchema>;
 
 export const ReviewAiResponseResponseSchema = z.object({
   ai_response_id: z.number(),
@@ -733,8 +742,10 @@ export const api = {
 
   // student_submissions (2026-07-31): via this app's own proxy routes, not
   // the real backend directly -- see requestLocal's comment above.
-  listSubmissions: () =>
-    requestLocal(z.array(SubmissionSummarySchema), "/api/submissions"),
+  // (listSubmissions was removed with the /submissions page, Feature 3
+  // 2026-08-01 -- /leads now covers document access via getSubmission
+  // below + DocumentsPanel, and the underlying backend endpoints are
+  // untouched.)
   getSubmission: (submissionId: string) =>
     requestLocal(SubmissionDetailSchema, `/api/submissions/${submissionId}`),
 
@@ -746,4 +757,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ review_status: reviewStatus }),
     }),
+
+  // Feature 2 (2026-08-01): lead-management list -- distinct page/data
+  // shape from /records, same proxy-route reasoning.
+  listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
 };

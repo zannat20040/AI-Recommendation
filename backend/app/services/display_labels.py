@@ -38,6 +38,18 @@ def review_status_label(review_status: str | None) -> str:
     return "Unreviewed"
 
 
+def priority_label(priority: str | None) -> str:
+    """NULL covers both a submission created before the priority column
+    existed and (document-upload flow only) one still sitting at its
+    submit_documents() draft stage, before the review screen actually asks
+    this question. Displayed as "Low" -- the safe, non-urgent default --
+    rather than a separate "Unknown" label; this is a display simplification
+    only, never written back as a real stored "low" answer."""
+    if priority == "high":
+        return "High"
+    return "Low"
+
+
 def candidate_confidence_label(meets_threshold: bool) -> str:
     """ "Strong match", not "Confirmed match" -- deliberately avoids implying
     a guarantee, consistent with the honest-hedging philosophy already built
