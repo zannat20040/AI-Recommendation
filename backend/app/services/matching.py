@@ -120,6 +120,45 @@ PROGRAM_TAG_MISMATCH_THRESHOLD = 60
 # for exactly this reason -- see docs/roadmap.md Sprint 8 Part B notes).
 PROGRAM_TAG_MISMATCH_PENALTY = 0.5
 
+# ── Fix 2 (2026-07-31): real student-vs-alumnus closeness check, replacing
+# the previous unconditional meets_threshold=True for every alumni-backed
+# candidate. Real, confirmed trust/safety gap: the vector-similarity score
+# that gates alumni_precedent (ALUMNI_MATCH_THRESHOLD, above) is computed
+# from _query_text()'s major/degree-level/country/nationality TEXT --
+# CGPA/grade is never part of that text, so clearing the semantic bar has
+# never meant "this student's real credentials resemble this alumnus's."
+# These constants/functions are the real, additive check on top of that
+# existing bar, never a replacement for it. ──
+
+# No cgpa_scale is stored for alumni_cgpa (extracted verbatim from real
+# documents on whatever scale the source document itself used -- see
+# alumni_extraction.py's own docstring). Real distributional calibration
+# (the same method used for university_match_threshold -- measuring a real
+# score distribution across many real rows) isn't possible here: the real
+# alumni corpus is only 2-3 rows deep, nowhere near enough to measure a
+# real distribution against. This is a REASONED estimate instead: ~10
+# percentage points is roughly one real grade-classification band in the
+# systems this platform sees (e.g. UK Second-Upper vs Second-Lower is
+# about a 10-point band; on a 4.0 scale, 10% of 100 is 0.4 GPA points --
+# genuinely a different grade tier, not noise). Close enough that a real
+# alumnus's precedent still honestly applies; far enough that a wildly
+# weaker student can't borrow a stronger alumnus's confidence.
+ALUMNI_CGPA_CLOSENESS_MARGIN_PCT = 10.0
+# English test closeness margins, one per test type -- deliberately NOT a
+# cross-test conversion (that's exactly what _ielts_gap/_pte_gap already
+# refuse to do elsewhere in this module); each margin is reasoned
+# independently against that test's OWN real reporting granularity/
+# published concordance tables, never against another test's number:
+# - IELTS: 0.5 -- the smallest real band IELTS itself reports; half a band
+#   is the natural "still close" unit on this scale.
+# - PTE: 5.0 points -- published IELTS<->PTE concordance tables place
+#   roughly 10 PTE points per 1.0 IELTS band, so 5 PTE is approximately
+#   the same half-band distance.
+# - TOEFL: 6.0 points -- published concordance tables place roughly 10-12
+#   TOEFL points per 1.0 IELTS band, so 6 is approximately the same
+#   half-band distance.
+ALUMNI_ENGLISH_CLOSENESS_MARGIN: dict[str, float] = {"ielts": 0.5, "pte": 5.0, "toefl": 6.0}
+
 logger = logging.getLogger(__name__)
 
 NO_MATCH_MESSAGE = (
@@ -337,25 +376,41 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
 
 async def _hard_filter_alumni_candidates(
     engine: AsyncEngine, student: StudentProfilePayload
-) -> dict[str, tuple[str, str, str | None, bool | None]]:
+) -> dict[
+    str,
+    tuple[str, str, str | None, bool | None, float | None, str | None, str | None, float | None],
+]:
     """Returns {alumni_id: (master_university_id, university_name, apply_url,
-    scholarship_available)} for every candidate passing the combined filter
-    and currently pinecone_status='synced' (an 'orphaned' row has no live
-    vector to similarity-match against yet -- confirmed nothing existing
-    checks this at read time). master_university_id/university_name/
-    apply_url/scholarship_available are returned alongside the id (not just
+    scholarship_available, alumni_cgpa, alumni_grade_descriptor,
+    alumni_english_test_type, alumni_english_test_score)} for every
+    candidate passing the combined filter and currently
+    pinecone_status='synced' (an 'orphaned' row has no live vector to
+    similarity-match against yet -- confirmed nothing existing checks this
+    at read time). master_university_id/university_name/apply_url/
+    scholarship_available are returned alongside the id (not just
     alumni_id) because the alumni Pinecone index's metadata holds ONLY
     alumni_id (CLAUDE.md) -- the admitting university has to come from here,
     there's nowhere else to get it once Pinecone returns a match. These cost
     nothing extra to read here -- university_metadata is already joined for
-    the hard filter itself."""
+    the hard filter itself.
+
+    Fix 2 (2026-07-31, real trust/safety refinement): alumni_cgpa/
+    alumni_grade_descriptor/alumni_english_test_type/alumni_english_test_score
+    are new here -- _build_alumni_candidates needs them to compute a REAL
+    student-vs-alumnus closeness check (see _alumni_meets_threshold below)
+    instead of the previous unconditional meets_threshold=True. Already
+    real/valid by the time they reach here -- _alumni_row_predicates' own
+    defensive BETWEEN 0 AND 100 (cgpa) / per-test-type range check (English
+    score) already excludes a garbage value at the SQL level; only
+    presence/closeness is decided in Python."""
     uni_predicates, uni_params = _university_requirement_predicates(student, alias="um")
     alumni_predicates, alumni_params = _alumni_row_predicates(student)
     predicates = ["ap.pinecone_status = 'synced'", *alumni_predicates, *uni_predicates]
     params = {**alumni_params, **uni_params}
     sql = text(f"""
         SELECT ap.alumni_id, ap.master_university_id, um.university_name, um.apply_url,
-               um.scholarship_available
+               um.scholarship_available, ap.alumni_cgpa, ap.alumni_grade_descriptor,
+               ap.alumni_english_test_type, ap.alumni_english_test_score
         FROM alumni_profiles ap
         JOIN university_metadata um ON um.master_university_id = ap.master_university_id
         WHERE {" AND ".join(predicates)}
@@ -368,6 +423,10 @@ async def _hard_filter_alumni_candidates(
             row.university_name,
             row.apply_url,
             row.scholarship_available,
+            row.alumni_cgpa,
+            row.alumni_grade_descriptor,
+            row.alumni_english_test_type,
+            row.alumni_english_test_score,
         )
         for row in rows
     }
@@ -883,9 +942,7 @@ async def _compute_path_and_candidates(
     query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
 
     candidate_map = await _hard_filter_alumni_candidates(engine, student)
-    qualifying_university_ids = {
-        uid for uid, _name, _apply_url, _scholarship_available in candidate_map.values()
-    }
+    qualifying_university_ids = {uid for uid, *_rest in candidate_map.values()}
     alumni_matches = []
     if candidate_map:
         alumni_matches = await asyncio.to_thread(
@@ -1033,12 +1090,96 @@ async def _finalize_no_match(
     )
 
 
+# ── Fix 2 (2026-07-31): real alumni-candidate closeness check ──
+
+
+def _infer_cgpa_percentage(cgpa: float) -> float:
+    """alumni_cgpa has no stored scale (see this module's constants-block
+    comment above) -- rather than guess an arbitrary one, this picks the
+    SMALLEST scale from the platform's own already-recognized closed set
+    (CgpaScale: 4.0/5.0/10.0/100.0 -- widget.py) that the raw value fits
+    under: 3.6 -> 4.0 scale (90%), 8.5 -> 10.0 scale (85%), 72 -> 100.0
+    scale (72%). Not perfectly certain (a 3.6 COULD genuinely be a 5.0-scale
+    value in some real systems) -- but grounded in scales this platform
+    already models, not an invented one, and this only ever feeds a soft
+    tone-calibration signal (meets_threshold), never a hard filter or a raw
+    number shown to the student."""
+    for scale in (4.0, 5.0, 10.0, 100.0):
+        if cgpa <= scale:
+            return (cgpa / scale) * 100
+    return cgpa  # unreachable in practice -- the SQL defensive check already bounds this to <=100
+
+
+def _alumni_cgpa_is_close(student: StudentProfilePayload, alumni_cgpa: float | None) -> bool:
+    """False whenever either side's real numeric CGPA is missing -- a
+    missing value is "cannot confirm closeness," never treated as
+    automatically close. alumni_cgpa's own validity (not garbage) is
+    already SQL-guaranteed by _alumni_row_predicates' defensive BETWEEN 0
+    AND 100 check before a row ever reaches this function; only presence
+    and closeness are decided here. A qualitative-only alumni_grade_
+    descriptor (no numeric alumni_cgpa) or a qualitative-only student
+    grade_descriptor genuinely cannot be compared numerically -- no
+    cross-system grade crosswalk exists anywhere in this codebase, and
+    inventing one here would be exactly the kind of silent, ungrounded
+    guess this fix exists to remove. Those cases fall through to False --
+    the honest, conservative direction to err on."""
+    if alumni_cgpa is None or student.cgpa is None:
+        return False
+    student_pct = (student.cgpa / student.cgpa_scale) * 100
+    alumni_pct = _infer_cgpa_percentage(alumni_cgpa)
+    return student_pct >= alumni_pct - ALUMNI_CGPA_CLOSENESS_MARGIN_PCT
+
+
+def _alumni_english_is_close(
+    student: StudentProfilePayload,
+    alumni_english_test_type: str | None,
+    alumni_english_test_score: float | None,
+) -> bool:
+    """True whenever this dimension simply doesn't apply -- either side
+    lacks a real, same-test-type score to compare, so English never
+    independently vetoes a match it has no real data for (the CGPA check
+    above remains the primary gate in that case). False ONLY when both
+    sides genuinely HAVE a same-type test and the student's real score
+    sits meaningfully below the alumnus's -- same exact-test-type-only
+    discipline as _ielts_gap/_pte_gap, never a cross-test conversion."""
+    if alumni_english_test_type is None or alumni_english_test_score is None:
+        return True
+    if student.english_test is None or student.english_test.test_type != alumni_english_test_type:
+        return True
+    margin = ALUMNI_ENGLISH_CLOSENESS_MARGIN.get(alumni_english_test_type)
+    if margin is None:
+        return True  # 'other' test type -- no real published scale to compare against
+    return student.english_test.score >= alumni_english_test_score - margin
+
+
+def _alumni_meets_threshold(
+    student: StudentProfilePayload,
+    alumni_cgpa: float | None,
+    alumni_english_test_type: str | None,
+    alumni_english_test_score: float | None,
+) -> bool:
+    """Fix 2 (2026-07-31): the real, additive check replacing the previous
+    unconditional True for every alumni-backed candidate. True only when
+    the student's own real academic profile is genuinely close to THIS
+    alumnus's -- CGPA/grade closeness is the primary gate; English test
+    closeness (when both sides have a comparable score) can independently
+    veto it, but its absence never does."""
+    return _alumni_cgpa_is_close(student, alumni_cgpa) and _alumni_english_is_close(
+        student, alumni_english_test_type, alumni_english_test_score
+    )
+
+
 async def _build_alumni_candidates(
     engine: AsyncEngine,
     settings: Settings,
     query_embedding: list[float],
     qualifying_alumni: list,
-    candidate_map: dict[str, tuple[str, str, str | None, bool | None]],
+    candidate_map: dict[
+        str,
+        tuple[
+            str, str, str | None, bool | None, float | None, str | None, str | None, float | None
+        ],
+    ],
     student: StudentProfilePayload,
 ) -> list[CandidateInput]:
     """Real finding, 2026-07-31: 2+ real alumni can share the same real
@@ -1067,9 +1208,16 @@ async def _build_alumni_candidates(
     used_university_ids: set[str] = set()
     for match in qualifying_alumni:
         alumni_id = match.id
-        master_university_id, university_name, apply_url, scholarship_available = candidate_map[
-            alumni_id
-        ]
+        (
+            master_university_id,
+            university_name,
+            apply_url,
+            scholarship_available,
+            alumni_cgpa,
+            _alumni_grade_descriptor,
+            alumni_english_test_type,
+            alumni_english_test_score,
+        ) = candidate_map[alumni_id]
         if master_university_id in used_university_ids:
             continue
         story = await get_alumni_story(engine, alumni_id)
@@ -1090,10 +1238,14 @@ async def _build_alumni_candidates(
                 university_name=university_name,
                 apply_url=apply_url,
                 scholarship_available=scholarship_available,
-                # always True -- alumni_match_threshold is never relaxed by
-                # Part A's fill logic, only the university fallback/topup
-                # fill is (see _search_universities)
-                meets_threshold=True,
+                # Fix 2 (2026-07-31): a real, computed closeness check --
+                # clearing the semantic/vector similarity bar (above) never
+                # meant the student's real CGPA/grade/English score was
+                # anywhere close to this alumnus's; see
+                # _alumni_meets_threshold's own docstring.
+                meets_threshold=_alumni_meets_threshold(
+                    student, alumni_cgpa, alumni_english_test_type, alumni_english_test_score
+                ),
                 story=story,
                 chunks=chunks,
             )

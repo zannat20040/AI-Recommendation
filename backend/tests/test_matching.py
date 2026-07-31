@@ -13,11 +13,15 @@ from app.services.matching import (
     PROGRAM_TAG_MISMATCH_PENALTY,
     PROGRAM_TAG_MISMATCH_THRESHOLD,
     MatchResult,
+    _alumni_cgpa_is_close,
+    _alumni_english_is_close,
+    _alumni_meets_threshold,
     _alumni_row_predicates,
     _cgpa_gap,
     _desired_program_text,
     _find_near_miss_universities,
     _ielts_gap,
+    _infer_cgpa_percentage,
     _pte_gap,
     _query_text,
     _rerank_grounding_chunks,
@@ -201,6 +205,140 @@ def test_pte_gap_real_value_when_short() -> None:
     assert gap.required == 59.0
     assert gap.student_has == 50.0
     assert gap.gap_fraction == pytest.approx((59.0 - 50.0) / 59.0)
+
+
+# ── Fix 2 (2026-07-31): real student-vs-alumnus closeness check -- pure
+# functions, real deterministic computation, replacing the previous
+# unconditional meets_threshold=True for every alumni-backed candidate ──
+
+
+def test_infer_cgpa_percentage_picks_smallest_fitting_recognized_scale() -> None:
+    assert _infer_cgpa_percentage(3.6) == pytest.approx(90.0)  # fits 4.0 scale
+    assert _infer_cgpa_percentage(8.5) == pytest.approx(85.0)  # too big for 4.0/5.0, fits 10.0
+    assert _infer_cgpa_percentage(72.0) == pytest.approx(72.0)  # only fits 100.0
+    assert _infer_cgpa_percentage(4.0) == pytest.approx(100.0)  # exact boundary -- fits 4.0 scale
+
+
+def test_alumni_cgpa_is_close_true_when_student_matches_or_exceeds() -> None:
+    # alumnus at 3.6/4.0 (90%), student at 3.8/4.0 (95%) -- clears with room to spare
+    student = _student(cgpa=3.8, cgpa_scale=4.0)
+    assert _alumni_cgpa_is_close(student, alumni_cgpa=3.6) is True
+
+
+def test_alumni_cgpa_is_close_true_within_real_margin() -> None:
+    # alumnus at 3.6/4.0 (90%), student at 3.24/4.0 (81%) -- 9 points below,
+    # inside the real 10-point closeness margin
+    student = _student(cgpa=3.24, cgpa_scale=4.0)
+    assert _alumni_cgpa_is_close(student, alumni_cgpa=3.6) is True
+
+
+def test_alumni_cgpa_is_close_false_when_genuinely_far() -> None:
+    # real new case: alumnus at 3.8/4.0 (95%), student at 2.0/4.0 (50%) --
+    # 45 points below, nowhere near the real 10-point margin
+    student = _student(cgpa=2.0, cgpa_scale=4.0)
+    assert _alumni_cgpa_is_close(student, alumni_cgpa=3.8) is False
+
+
+def test_alumni_cgpa_is_close_false_when_either_side_missing() -> None:
+    assert _alumni_cgpa_is_close(_student(cgpa=None), alumni_cgpa=3.6) is False
+    assert _alumni_cgpa_is_close(_student(cgpa=3.6, cgpa_scale=4.0), alumni_cgpa=None) is False
+    # qualitative-only on both sides -- no numeric crosswalk exists, never
+    # silently treated as close
+    assert (
+        _alumni_cgpa_is_close(_student(grade_descriptor="Third Class"), alumni_cgpa=None) is False
+    )
+
+
+def test_alumni_english_is_close_true_when_no_comparable_data() -> None:
+    # alumnus has no test at all -- English never independently vetoes a
+    # match it has no real data for
+    assert _alumni_english_is_close(_student(), None, None) is True
+    # alumnus has ielts, student has none -- not comparable, doesn't veto
+    assert _alumni_english_is_close(_student(), "ielts", 7.0) is True
+    # different test types -- no cross-test conversion, doesn't veto
+    mismatched = _student(english_test=EnglishTestSchema(test_type="pte", score=70.0))
+    assert _alumni_english_is_close(mismatched, "ielts", 7.0) is True
+
+
+def test_alumni_english_is_close_true_within_real_per_test_margin() -> None:
+    ielts_close = _student(english_test=EnglishTestSchema(test_type="ielts", score=6.5))
+    assert _alumni_english_is_close(ielts_close, "ielts", 7.0) is True  # 0.5 band, within margin
+    pte_close = _student(english_test=EnglishTestSchema(test_type="pte", score=60.0))
+    assert _alumni_english_is_close(pte_close, "pte", 65.0) is True  # 5 points, within margin
+
+
+def test_alumni_english_is_close_false_when_genuinely_far() -> None:
+    ielts_far = _student(english_test=EnglishTestSchema(test_type="ielts", score=5.5))
+    assert _alumni_english_is_close(ielts_far, "ielts", 7.0) is False  # 1.5 bands short
+
+
+def test_alumni_meets_threshold_true_when_cgpa_close_and_no_english_data() -> None:
+    student = _student(cgpa=3.7, cgpa_scale=4.0)
+    assert (
+        _alumni_meets_threshold(
+            student, alumni_cgpa=3.6, alumni_english_test_type=None, alumni_english_test_score=None
+        )
+        is True
+    )
+
+
+def test_alumni_meets_threshold_true_when_both_cgpa_and_english_close() -> None:
+    student = _student(
+        cgpa=3.7, cgpa_scale=4.0, english_test=EnglishTestSchema(test_type="ielts", score=6.5)
+    )
+    assert (
+        _alumni_meets_threshold(
+            student,
+            alumni_cgpa=3.6,
+            alumni_english_test_type="ielts",
+            alumni_english_test_score=7.0,
+        )
+        is True
+    )
+
+
+def test_alumni_meets_threshold_false_when_english_far_even_if_cgpa_close() -> None:
+    # real, additive veto: CGPA alone being close is no longer sufficient
+    # once a real, comparable English score exists and is genuinely far
+    student = _student(
+        cgpa=3.7, cgpa_scale=4.0, english_test=EnglishTestSchema(test_type="ielts", score=5.0)
+    )
+    assert (
+        _alumni_meets_threshold(
+            student,
+            alumni_cgpa=3.6,
+            alumni_english_test_type="ielts",
+            alumni_english_test_score=7.0,
+        )
+        is False
+    )
+
+
+def test_alumni_meets_threshold_false_when_cgpa_far_regardless_of_english() -> None:
+    student = _student(
+        cgpa=2.0, cgpa_scale=4.0, english_test=EnglishTestSchema(test_type="ielts", score=7.0)
+    )
+    assert (
+        _alumni_meets_threshold(
+            student,
+            alumni_cgpa=3.8,
+            alumni_english_test_type="ielts",
+            alumni_english_test_score=7.0,
+        )
+        is False
+    )
+
+
+def test_alumni_meets_threshold_false_for_garbage_profile_no_cgpa_no_english() -> None:
+    # the real, original bug case: a student with no real academic data at
+    # all must never be scored as a confirmed match
+    garbage = _student(cgpa=None, english_test=None, grade_descriptor="Third Class")
+    assert (
+        _alumni_meets_threshold(
+            garbage, alumni_cgpa=None, alumni_english_test_type=None, alumni_english_test_score=None
+        )
+        is False
+    )
 
 
 def test_find_near_miss_universities_ranks_by_smallest_real_gap_first(
@@ -431,7 +569,22 @@ class _FakeMatch:
 def _patch_common(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    alumni_candidates: dict[str, tuple[str, str, str | None, bool | None]] | None = None,
+    alumni_candidates: (
+        dict[
+            str,
+            tuple[
+                str,
+                str,
+                str | None,
+                bool | None,
+                float | None,
+                str | None,
+                str | None,
+                float | None,
+            ],
+        ]
+        | None
+    ) = None,
 ) -> None:
     monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
     monkeypatch.setattr(
@@ -499,7 +652,16 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-live-greenwich", "University of Greenwich", None, None)
+            "alm-abc": (
+                "uni-live-greenwich",
+                "University of Greenwich",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         },
     )
     monkeypatch.setattr(
@@ -555,7 +717,16 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-live-greenwich", "University of Greenwich", None, None)
+            "alm-abc": (
+                "uni-live-greenwich",
+                "University of Greenwich",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         },
     )
     # below threshold -- doesn't qualify
@@ -618,8 +789,8 @@ def test_search_dedupes_alumni_candidates_by_university_keeping_best_score(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-best": ("uni-dup", "Duplicate University", None, None),
-            "alm-second": ("uni-dup", "Duplicate University", None, None),
+            "alm-best": ("uni-dup", "Duplicate University", None, None, None, None, None, None),
+            "alm-second": ("uni-dup", "Duplicate University", None, None, None, None, None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -656,7 +827,16 @@ def test_search_threads_apply_url_from_hard_filter_into_candidates(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni University", "https://alumni-uni.ac.uk/apply", None)
+            "alm-abc": (
+                "uni-alumni",
+                "Alumni University",
+                "https://alumni-uni.ac.uk/apply",
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         },
     )
     _patch_topup_common(monkeypatch)
@@ -701,7 +881,9 @@ def test_search_threads_scholarship_available_from_hard_filter_into_candidates(
     (True/False), not just the None default."""
     _patch_common(
         monkeypatch,
-        alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, True)},
+        alumni_candidates={
+            "alm-abc": ("uni-alumni", "Alumni University", None, True, None, None, None, None)
+        },
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -990,7 +1172,9 @@ def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
     # university-wide pool, not be left empty
     _patch_common(
         monkeypatch,
-        alumni_candidates={"alm-abc": ("uni-alumni", "Alumni's University", None, None)},
+        alumni_candidates={
+            "alm-abc": ("uni-alumni", "Alumni's University", None, None, None, None, None, None)
+        },
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -1035,8 +1219,26 @@ def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-alumni-1", "Alumni University One", None, None),
-            "alm-two": ("uni-alumni-2", "Alumni University Two", None, None),
+            "alm-one": (
+                "uni-alumni-1",
+                "Alumni University One",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            "alm-two": (
+                "uni-alumni-2",
+                "Alumni University Two",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1088,7 +1290,10 @@ def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
     # otherwise it could waste a top_k slot and silently return fewer real
     # candidates than actually available
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-shared", "Shared University", None, None)}
+        monkeypatch,
+        alumni_candidates={
+            "alm-abc": ("uni-shared", "Shared University", None, None, None, None, None, None)
+        },
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -1135,7 +1340,10 @@ def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candid
     # concatenating them would produce colliding index=0 entries, and
     # rank_candidates' by_index lookup depends on indices being unique
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, None)}
+        monkeypatch,
+        alumni_candidates={
+            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None)
+        },
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -1175,9 +1383,9 @@ def test_search_skips_topup_entirely_when_all_three_alumni_slots_are_filled(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-1", "Uni One", None, None),
-            "alm-two": ("uni-2", "Uni Two", None, None),
-            "alm-three": ("uni-3", "Uni Three", None, None),
+            "alm-one": ("uni-1", "Uni One", None, None, None, None, None, None),
+            "alm-two": ("uni-2", "Uni Two", None, None, None, None, None, None),
+            "alm-three": ("uni-3", "Uni Three", None, None, None, None, None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1213,7 +1421,10 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
     # returns [] -- this must fall through to the pure university pool
     # rather than giving up with no_match over an unrelated alumni-side gap
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, None)}
+        monkeypatch,
+        alumni_candidates={
+            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None)
+        },
     )
     monkeypatch.setattr(
         matching,

@@ -130,10 +130,18 @@ class CandidateInput(BaseModel):
     # realistic profile tested against the live 242-university dataset,
     # ZERO universities cleared university_match_threshold=0.85 (real
     # scores cluster at 0.81-0.84) -- meets_threshold=False is now the
-    # PRIMARY case most students will see, not a rare edge case. Always
-    # True for an alumni-backed candidate (alumni_id is not None) -- the
-    # real alumni_match_threshold is never relaxed, only the university
-    # fallback/topup fill is.
+    # PRIMARY case most students will see, not a rare edge case.
+    #
+    # Fix 2 (2026-07-31, real trust/safety refinement): for an alumni-backed
+    # candidate this is NO LONGER unconditionally True just because the
+    # semantic/vector similarity score cleared alumni_match_threshold --
+    # real, confirmed gap: that score is computed from major/degree-level/
+    # country/nationality TEXT (_query_text in matching.py), which never
+    # includes CGPA/grade at all. This now also requires the student's own
+    # real CGPA/grade/English score to be genuinely close to THIS alumnus's
+    # (see matching.py's _alumni_meets_threshold) -- a garbage or wildly
+    # weaker student profile no longer borrows a strong alumnus's confidence
+    # just because the topic-level text happened to match.
     meets_threshold: bool = True
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
