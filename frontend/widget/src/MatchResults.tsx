@@ -83,7 +83,7 @@ export function MatchResults({
             <p class="tw:font-semibold tw:text-white">
               {candidate.rank}. {candidate.university_name}
             </p>
-            <p class="tw:mt-1 tw:text-widget-ink/80">
+            <p class="tw:mt-1 tw:whitespace-pre-line tw:text-widget-ink/80">
               {candidate.justification || "Details unavailable for this match right now."}
             </p>
             {candidate.apply_url && (

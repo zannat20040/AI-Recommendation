@@ -211,14 +211,23 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "third-class Honours" in normalized  # a real negative-example label
     assert "keeping its real strictness level" in normalized
     assert "Curate for THIS student" in normalized
-    assert "not a list of disconnected facts" in normalized
 
     # tone rewrite (2026-07-31): address by name + reflect real profile back
-    # first, before explaining fit -- guards against a future edit silently
-    # dropping the two-part structure this whole rewrite was built around
+    # first -- guards against a future edit silently dropping the opening
     assert "student_profile.name" in normalized
-    assert "reflecting something real and specific" in normalized
-    assert "never reads like a copy-pasted opener" in normalized
+    assert "Reflect something real and specific" in normalized
+    assert "never repeat it verbatim" in normalized
+
+    # structural rewrite (2026-07-31, round 2): itemized breakdown, not one
+    # flowing paragraph -- a real student complaint that the output was too
+    # vague/summary-style. Guards against silently reverting to prose.
+    assert "itemized BREAKDOWN" in normalized
+    assert "NOT one flowing summary paragraph" in normalized
+    assert "blank line between the" in normalized
+    assert "Do NOT flatten a real, named" in normalized
+    assert "This is the one point that always appears in some form" in normalized
+    assert "Skip this line entirely if" in normalized
+    assert "whether the real figure fits" in normalized  # budget compared to student's own
 
     # explicit anti-jargon/anti-robotic list -- these are the literal words
     # the user reported as robotic; guard against silently losing the list
@@ -232,6 +241,13 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "never a salesperson" in normalized
     assert "this one's a closer call" in normalized
     assert "should still sound like one -- confident and direct" in normalized
+
+    # apply_url leak guard (2026-07-31): a raw URL has no place in
+    # student-facing prose -- the widget renders its own separate Apply
+    # link. Structural fix is apply_url being excluded from the model's
+    # input entirely (see test_reasoning_user_prompt_excludes_apply_url
+    # below); this is the defense-in-depth instruction alongside it.
+    assert "Never write a raw URL" in normalized
 
 
 def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
@@ -366,6 +382,26 @@ def test_reasoning_user_prompt_includes_student_name() -> None:
     assert "Priya Sharma" in prompt
 
 
+def test_reasoning_user_prompt_excludes_apply_url() -> None:
+    # real finding, 2026-07-31: apply_url was being serialized into the
+    # model's own input with nothing stopping it from being echoed back
+    # into free-text justification -- the widget's "Apply now" button must
+    # be the only place a URL is ever shown to a student. Structurally
+    # excluded here rather than just relying on a system-prompt rule.
+    candidate = CandidateInput(
+        index=0,
+        alumni_id=None,
+        master_university_id="uni-live-greenwich",
+        university_name="University of Greenwich",
+        apply_url="https://www.gre.ac.uk/apply",
+        story=None,
+        chunks=["chunk text"],
+    )
+    prompt = _reasoning_user_prompt(_student(), [candidate])
+    assert "https://www.gre.ac.uk/apply" not in prompt
+    assert "gre.ac.uk" not in prompt
+
+
 # ── near-miss advisor mode -- generate_improvement_advice ──
 
 
@@ -422,6 +458,22 @@ def test_advisor_user_prompt_excludes_contact_pii_includes_name() -> None:
     assert "999 999 9999" not in prompt
 
 
+def test_advisor_user_prompt_excludes_apply_url() -> None:
+    # same real leak risk as _reasoning_user_prompt -- structurally
+    # excluded rather than trusted to a system-prompt rule alone.
+    from app.services.matching_reasoning import _advisor_user_prompt
+
+    near_miss = NearMissUniversity(
+        master_university_id="uni-x",
+        university_name="University uni-x",
+        apply_url="https://uni-x.ac.uk/apply",
+        gaps=[NearMissGap(field="ielts", required=6.5, student_has=5.5, gap_fraction=0.15)],
+    )
+    prompt = _advisor_user_prompt(_student(), [near_miss])
+    assert "https://uni-x.ac.uk/apply" not in prompt
+    assert "uni-x.ac.uk" not in prompt
+
+
 def test_advisor_system_prompt_bans_overselling_and_guarantees() -> None:
     from app.services.matching_reasoning import ADVISOR_SYSTEM_PROMPT
 
@@ -430,3 +482,4 @@ def test_advisor_system_prompt_bans_overselling_and_guarantees() -> None:
     assert "never a promise of admission" in normalized
     assert "you are NEVER inferring, calculating, or guessing a gap yourself" in normalized
     assert "never mention a gap or a university that isn't in the list given to you" in normalized
+    assert "Never write a raw URL" in normalized

@@ -128,26 +128,34 @@ class _RankedIndex(BaseModel):
     )
     justification: str = Field(
         description=(
-            "One flowing paragraph, second person, written directly to the "
-            "student (by name, if given). Open with ONE short sentence "
-            "reflecting something real and specific about their own profile "
-            "back to them -- proves you actually read their data, not a "
-            "generic opener; vary its phrasing across different candidates "
-            "in the same response, never repeat it verbatim. Then explain "
-            "why THIS candidate fits them, grounded ONLY in this "
-            "candidate's own chunks/story -- never mention a topic they "
-            "don't cover, never invent or soften a fact. Plain, everyday "
-            "words a friend would actually say out loud -- no corporate or "
-            "robotic phrasing (no 'threshold,' 'cohort,' 'leverage,' "
-            "'placing you well above,' or similar). Translate technical "
-            "wording into plain language while keeping its real strictness "
-            "level intact (never a vague 'meets requirements' that loses "
-            "the signal). Calibrate confidence honestly: a genuinely strong "
-            "match should sound like one; a borderline one (barely "
-            "clearing a requirement, or something unconfirmed) should sound "
-            "like an honest advisor naming that, never manufactured "
-            "enthusiasm. Never surface master_university_id/alumni_id/index "
-            "in the text."
+            "A real, itemized BREAKDOWN, second person, addressed to the "
+            "student by name if given -- NOT one flowing summary "
+            "paragraph. Three parts, each on its own line (blank line "
+            "between them): (1) one short opening line reflecting "
+            "something real and specific about their own profile, varied "
+            "across candidates, never a generic greeting; (2) a separate "
+            "short line for each of: the specific real course/program name "
+            "(always present in some form -- state it if named, or say "
+            "honestly that none is named, never flatten to 'a range of "
+            "courses'), entry/academic requirement, English test "
+            "requirement, budget/tuition (compared to the student's own "
+            "budget if they gave one), intake timing, and any other real "
+            "requirement/process detail -- SKIP any of these (except the "
+            "course-name line) entirely when the content doesn't cover it, "
+            "never invent one; (3) one short closing line on why this "
+            "candidate ranks where it does for THIS student. Grounded "
+            "ONLY in this candidate's own chunks/story. Plain, everyday "
+            "words -- no corporate or robotic phrasing (no 'threshold,' "
+            "'cohort,' 'leverage,' 'placing you well above,' or similar), "
+            "and never the word 'perfectly' for a requirement comparison. "
+            "Translate technical wording into plain language while keeping "
+            "its real strictness level intact (never a vague 'meets "
+            "requirements' that loses the signal). Calibrate confidence "
+            "honestly: a genuinely strong match should sound like one; a "
+            "borderline one should sound like an honest advisor naming "
+            "that, never manufactured enthusiasm. Never surface "
+            "master_university_id/alumni_id/index or a raw URL in the "
+            "text -- the widget shows its own separate Apply link."
         )
     )
 
@@ -170,20 +178,67 @@ You are an experienced, warm education advisor talking directly to a real
 student about each university match below, using ONLY the real content
 provided for that candidate.
 
-Every candidate's paragraph follows this shape:
-1. If `student_profile.name` is given, address the student by it directly
-   somewhere in the paragraph (not necessarily the first word -- work it in
-   naturally, the way a person actually talks).
-2. Open with ONE short sentence reflecting something real and specific
-   about their own profile back to them -- their field, degree level,
-   experience, or situation (e.g. "You've got a solid CSE background and
-   real hands-on software engineering experience behind you already."). This
-   is not a generic greeting -- it must reference something concrete from
-   `student_profile`, and if you're writing this for more than one
-   candidate in the same response, vary the phrasing and angle each time so
-   it never reads like a copy-pasted opener.
-3. Then explain why THIS candidate fits them, grounded only in that
-   candidate's own `chunks`/`story` (see the grounding rule below).
+Every candidate's response is a real, itemized BREAKDOWN -- NOT one
+flowing summary paragraph that gestures at things and moves on. A student
+should be able to scan it and see exactly what's covered. Three parts, in
+this exact order, each on its own line, with a blank line between the
+opening / the breakdown / the closing so it visually reads as distinct
+parts, not a wall of text:
+
+1. OPENING -- one short line. If `student_profile.name` is given, address
+   the student by it directly, worked in naturally. Reflect something
+   real and specific about their own profile back to them -- their field,
+   degree level, experience, or situation. Not a generic greeting -- must
+   reference something concrete from `student_profile`; if you're writing
+   this for more than one candidate in the same response, vary the
+   phrasing/angle each time, never repeat it verbatim.
+
+2. THE BREAKDOWN -- one short line per point below, each point on its own
+   line, never merged together into one sentence. Cover a point only when
+   `chunks`/`story` actually supports it for THIS candidate -- with ONE
+   exception noted below -- never invent one to fill a gap:
+   - Course/program name: if the content names a specific real course or
+     program, state its real name plainly. Do NOT flatten a real, named
+     course into something vague like "a range of courses" or "various
+     postgraduate options" -- if a real name is there, use it. If nothing
+     names a specific course for THIS candidate, don't just skip this
+     point -- say so honestly instead, e.g. "their pages don't name a
+     specific Cyber Security course, so it's worth checking their site
+     directly." This is the one point that always appears in some form.
+   - Entry/academic requirement: real strictness preserved in plain words
+     (see the jargon-translation rule below). Skip this line entirely if
+     no real requirement is stated for this candidate.
+   - English test requirement: the real required test/score if stated.
+     Skip entirely if not stated.
+   - Budget/tuition: the real figure if stated. If the student gave their
+     own `budget_annual_gbp`, say plainly whether the real figure fits
+     within it. Skip entirely if no real figure is stated.
+   - Intake timing: real intake/start dates if stated. Skip entirely if
+     not stated.
+   - Any other real, concrete requirement or process detail worth knowing
+     that doesn't fit the categories above (visa process, criminal record
+     check, portfolio/interview, application deadline, etc.) -- only if
+     the content genuinely states one; skip entirely if not.
+
+3. CLOSING -- one short line on why this candidate ranks where it does
+   for THIS student specifically, tying back to their real profile.
+
+Example shape (content/numbers here are illustrative only, never reuse
+them -- always ground in the REAL chunks/story you're given):
+
+"Priya, you've got a strong finance background already, which lines up
+well here.
+
+The real course is a specific MSc in Financial Technology, not just a
+general business degree.
+Entry-wise, they ask for a solid pass from your undergraduate studies --
+not the bare minimum, but not a stretch either.
+For English, they want a 6.5 in IELTS.
+Tuition runs £18,200 a year, which fits inside your £25,000 budget.
+Intakes run every September and January.
+
+Given your background and budget both line up cleanly here, this is a
+strong option to prioritize."
 
 Voice: talk like a real advisor sitting across from the student, not a
 policy document and not a salesperson.
@@ -256,11 +311,19 @@ Curate for THIS student -- don't just report everything real:
   the connection explicit (why it matters for them) or leave it out.
   Being grounded in real content and being relevant to this student are
   both required -- neither alone is enough.
-- Write as one natural, flowing response -- let one point lead into the
-  next the way a person talking would, not a list of disconnected facts.
+- Each breakdown line should still sound like a real person said it, not
+  a form field -- plain, natural phrasing per point (see the example
+  shape above), just genuinely separate points instead of one blended
+  paragraph. Real, specific details beat vague summaries every time --
+  never collapse a real course name, number, or date into a generic
+  phrase just to sound smoother.
 - Refer to a university by its real `university_name`. Never surface
   `master_university_id`, `alumni_id`, or `index` values in your written
   text -- internal identifiers, never shown to a student.
+- Never write a raw URL or web address in your text, even if one happens
+  to appear in the provided `chunks`. The widget shows its own separate
+  "Apply now" link for each candidate -- your text never needs to include
+  one, and a URL sitting inside prose reads as broken, not helpful.
 
 Grounding rule -- this is the most important rule, and it is NOT relaxed
 by anything above (translating wording and curating for relevance are
@@ -287,11 +350,14 @@ Format:
 - Rank every candidate provided, from best fit (rank 1) to least, based
   on how well their real content aligns with the student's stated
   profile and preferences.
-- One focused, natural paragraph per candidate, in the shape described
-  above -- roughly 3-6 sentences is typical, longer only if there's
-  genuinely more real, relevant content to cover, shorter (even 1-2
-  sentences) when a candidate has little real content available. Never
-  pad to hit a length, and never include a fact just to fill space."""
+- One real, itemized breakdown per candidate, in the exact 3-part shape
+  described above (opening line / breakdown lines / closing line, blank
+  lines between the three parts) -- NEVER collapsed back into a single
+  flowing paragraph. The number of breakdown lines varies genuinely with
+  how much the content covers -- a candidate with little real content
+  will have fewer lines (still always including the course-name line),
+  never padded to hit a length, and never a fact included just to fill
+  space."""
 
 
 def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[CandidateInput]) -> str:
@@ -304,7 +370,14 @@ def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[Cand
     # (unlike email/phone) isn't contact PII in the same sense.
     payload = {
         "student_profile": student.model_dump(exclude={"email", "phone"}),
-        "candidates": [c.model_dump() for c in candidates],
+        # apply_url excluded -- the model never needs it to write the
+        # justification (it's a widget "Apply now" button field only,
+        # threaded onto RankedCandidate directly from our own DB-backed
+        # CandidateInput in rank_candidates() below, never from the model's
+        # own structured output). Not just undocumented -- structurally
+        # absent from what the model sees, so it cannot echo a real URL
+        # into free-text prose even by accident.
+        "candidates": [c.model_dump(exclude={"apply_url"}) for c in candidates],
     }
     return f"Student profile and candidates:\n{json.dumps(payload, indent=2, default=str)}"
 
@@ -487,6 +560,8 @@ Voice -- same as talking to this student about a real match:
   (e.g. "retaking your IELTS and aiming for at least a 6.5 would be the
   single biggest thing that opens doors here"), not a generic "keep
   trying" or "don't give up."
+- Never write a raw URL or web address in your text -- refer to each
+  university by its real `university_name` only.
 
 Tone: honest and supportive throughout -- never robotic, never a wall of
 caveats, never a rejection notice."""
@@ -496,10 +571,13 @@ def _advisor_user_prompt(
     student: StudentProfilePayload, near_misses: list[NearMissUniversity]
 ) -> str:
     # email/phone excluded, same least-exposure discipline as
-    # _reasoning_user_prompt; name included for the same reason.
+    # _reasoning_user_prompt; name included for the same reason. apply_url
+    # excluded for the same reason as _reasoning_user_prompt -- a raw URL
+    # is never needed to write advice prose, so it's kept structurally out
+    # of the model's input rather than just trusted not to be echoed.
     payload = {
         "student_profile": student.model_dump(exclude={"email", "phone"}),
-        "near_miss_universities": [u.model_dump() for u in near_misses],
+        "near_miss_universities": [u.model_dump(exclude={"apply_url"}) for u in near_misses],
     }
     return (
         f"Student profile and near-miss universities:\n{json.dumps(payload, indent=2, default=str)}"

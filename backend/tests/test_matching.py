@@ -28,6 +28,8 @@ from app.services.matching_reasoning import (
     CandidateInput,
     ChunkContent,
     MatchReasoningError,
+    NearMissGap,
+    NearMissUniversity,
     RankedCandidate,
 )
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
@@ -443,6 +445,16 @@ def _patch_common(
     monkeypatch.setattr(
         matching.search_cache, "set", lambda redis, key, path, candidates, uids: _async_return(None)
     )
+    # THIN_RESULT_CANDIDATE_COUNT extension: _finalize now also runs a real
+    # near-miss search whenever a real result has 1 candidate -- several
+    # tests here deliberately end up with exactly 1 (topup/dedup edge
+    # cases), which isn't what they're testing. Default to "found nothing
+    # near-miss-worthy" so those tests aren't forced to reason about a real
+    # DB/Pinecone call that's incidental to what they actually assert;
+    # tests that DO care about this behavior override it below.
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
 
 def _async_return(value: Any) -> Any:
@@ -670,6 +682,10 @@ def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.Monkey
     """The reasoning-failure unranked path (_finalize) must not drop
     apply_url either -- same real-data-loss risk class as university_name."""
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
     async def _fake_rank(
         llm: object, student: object, candidates: list[CandidateInput]
@@ -690,7 +706,7 @@ def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.Monkey
     ]
 
     result = asyncio.run(
-        matching._finalize(_FakeSettings(), _student(), "university_fallback", candidates)  # type: ignore[arg-type]
+        matching._finalize(object(), _FakeSettings(), _student(), "university_fallback", candidates)  # type: ignore[arg-type]
     )
 
     assert result.ranked_candidates[0].apply_url == "https://uni-x.ac.uk/apply"
@@ -1068,6 +1084,13 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
             ]
         ),
     )
+    # this scenario's real result has exactly 1 candidate -- _finalize now
+    # runs a real near-miss search for that case (THIN_RESULT_CANDIDATE_COUNT),
+    # incidental to what this test actually verifies (cache-hit dedup).
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
     async def _scenario() -> None:
         redis = Redis.from_url(RealSettings().redis_url)
@@ -1090,7 +1113,9 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
 
 
 def test_finalize_returns_no_match_for_empty_candidates() -> None:
-    result = asyncio.run(matching._finalize(_FakeSettings(), _student(), "alumni_precedent", []))  # type: ignore[arg-type]
+    result = asyncio.run(
+        matching._finalize(object(), _FakeSettings(), _student(), "alumni_precedent", [])  # type: ignore[arg-type]
+    )
     assert result == MatchResult(path="no_match", message=matching.NO_MATCH_MESSAGE)
 
 
@@ -1098,6 +1123,10 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
     async def _fake_rank(
         llm: object, student: object, candidates: list[CandidateInput]
@@ -1117,13 +1146,128 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     ]
 
     result = asyncio.run(
-        matching._finalize(_FakeSettings(), _student(), "alumni_precedent", candidates)  # type: ignore[arg-type]
+        matching._finalize(object(), _FakeSettings(), _student(), "alumni_precedent", candidates)  # type: ignore[arg-type]
     )
 
     assert result.path == "alumni_precedent"
     assert result.reasoning_error == "rate limited"
     assert result.ranked_candidates[0].alumni_id == "alm-x"
     assert result.ranked_candidates[0].university_name == "Uni X"
+
+
+# ── _finalize -- THIN_RESULT_CANDIDATE_COUNT extension: a real result this
+# thin also gets near-miss advice, not just a true no_match ──
+
+
+def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching,
+        "rank_candidates",
+        lambda llm, student, candidates: _async_return(
+            [
+                RankedCandidate(
+                    alumni_id=None,
+                    master_university_id="uni-x",
+                    university_name="Uni X",
+                    rank=1,
+                    justification="Good fit.",
+                )
+            ]
+        ),
+    )
+    near_miss = NearMissUniversity(
+        master_university_id="uni-close",
+        university_name="Close Uni",
+        apply_url=None,
+        gaps=[NearMissGap(field="cgpa", required=80.0, student_has=75.0, gap_fraction=0.0625)],
+    )
+    captured_exclude: dict[str, Any] = {}
+
+    def _fake_find_near_miss(engine, settings, student, query_embedding, exclude_university_ids):
+        captured_exclude["ids"] = exclude_university_ids
+        return _async_return([near_miss])
+
+    monkeypatch.setattr(matching, "_find_near_miss_universities", _fake_find_near_miss)
+    monkeypatch.setattr(
+        matching,
+        "generate_improvement_advice",
+        lambda llm, student, near_misses: _async_return(
+            "Close Uni is within reach if your grade rises a bit."
+        ),
+    )
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id=None,
+            master_university_id="uni-x",
+            university_name="Uni X",
+            story=None,
+            chunks=[],
+        )
+    ]
+
+    result = asyncio.run(
+        matching._finalize(object(), _FakeSettings(), _student(), "university_fallback", candidates)  # type: ignore[arg-type]
+    )
+
+    assert result.improvement_advice == "Close Uni is within reach if your grade rises a bit."
+    # the already-found real candidate must never be re-suggested as its own near-miss
+    assert captured_exclude["ids"] == {"uni-x"}
+
+
+def test_finalize_leaves_improvement_advice_none_for_a_multi_candidate_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+
+    def _fail_if_called(*args: object, **kwargs: object) -> Any:
+        raise AssertionError("_find_near_miss_universities must not run for a non-thin result")
+
+    monkeypatch.setattr(matching, "_find_near_miss_universities", _fail_if_called)
+    monkeypatch.setattr(
+        matching,
+        "rank_candidates",
+        lambda llm, student, candidates: _async_return(
+            [
+                RankedCandidate(
+                    alumni_id=None,
+                    master_university_id=c.master_university_id,
+                    university_name=c.university_name,
+                    rank=i + 1,
+                    justification="Good fit.",
+                )
+                for i, c in enumerate(candidates)
+            ]
+        ),
+    )
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id=None,
+            master_university_id="uni-x",
+            university_name="Uni X",
+            story=None,
+            chunks=[],
+        ),
+        CandidateInput(
+            index=1,
+            alumni_id=None,
+            master_university_id="uni-y",
+            university_name="Uni Y",
+            story=None,
+            chunks=[],
+        ),
+    ]
+
+    result = asyncio.run(
+        matching._finalize(object(), _FakeSettings(), _student(), "university_fallback", candidates)  # type: ignore[arg-type]
+    )
+
+    assert result.improvement_advice is None
 
 
 # ── route ──

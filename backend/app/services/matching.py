@@ -69,6 +69,16 @@ UNIVERSITY_MAX_CANDIDATES = 5
 # scope decision behind this constant. Fewer are returned whenever fewer
 # genuinely have a computable gap.
 NEAR_MISS_MAX_CANDIDATES = 5
+# Real, single-result-case extension (2026-07-31): a real result with only
+# this many (or fewer) ranked candidates also gets near-miss advice
+# alongside its real match(es), not just a true no_match -- a lone ranked
+# candidate otherwise reads to the student like a complete, exhaustive
+# result rather than the thin real pool it actually is. Deliberately just
+# 1, not "anything under UNIVERSITY_MAX_CANDIDATES" -- 2-3 real ranked
+# options is already a normal result, not the thin case this session
+# confirmed (real data: single-alumni/single-university results with real
+# fallback scores sitting under threshold for everything else).
+THIN_RESULT_CANDIDATE_COUNT = 1
 # Context-gathering for one specific (already-qualifying) university's
 # content -- not itself a scored match, just grounding for the reasoning
 # call, so a modest fixed size rather than a tunable threshold. Real-
@@ -136,12 +146,17 @@ class MatchResult(BaseModel):
     improvement_advice: str | None = Field(
         default=None,
         description=(
-            "Additive, no_match-only field (2026-07-31): real, honest advice "
-            "on the closest real near-miss universities and what specific, "
-            "real gap stands between the student and each -- populated only "
-            "when _find_near_miss_universities found at least one real, "
-            "computable gap. None whenever nothing genuinely close exists, "
-            "or the advice LLM call itself fails -- never force-generated."
+            "Additive field (2026-07-31): real, honest advice on the "
+            "closest real near-miss universities and what specific, real "
+            "gap stands between the student and each -- populated for a "
+            "true no_match, AND for a real but THIN result (see "
+            "THIN_RESULT_CANDIDATE_COUNT -- e.g. a single real ranked "
+            "candidate), so a lone match doesn't silently read as a "
+            "complete result. Populated only when _find_near_miss_universities "
+            "found at least one real, computable gap among universities NOT "
+            "already present in ranked_candidates. None whenever the result "
+            "isn't thin, nothing genuinely close exists, or the advice LLM "
+            "call itself fails -- never force-generated."
         ),
     )
 
@@ -920,7 +935,7 @@ async def search(
 
     if path == "no_match":
         return await _finalize_no_match(engine, settings, student)
-    return await _finalize(settings, student, path, candidates)
+    return await _finalize(engine, settings, student, path, candidates)
 
 
 async def _finalize_no_match(
@@ -1044,7 +1059,38 @@ async def _build_fallback_candidates(
     return candidates
 
 
+async def _thin_result_advice(
+    engine: AsyncEngine,
+    settings: Settings,
+    llm,
+    student: StudentProfilePayload,
+    candidates: list[CandidateInput],
+) -> str | None:
+    """THIN_RESULT_CANDIDATE_COUNT extension of near-miss advisor mode: a
+    real result this thin still deserves honest "here's what's close"
+    guidance, not just a true no_match. Excludes every university already
+    present in `candidates` so a near-miss never just re-suggests the same
+    real match the student already got. Recomputes a fresh query_embedding
+    (same "reasoning-adjacent work always runs fresh, cheap single embed
+    call" convention as _finalize_no_match) -- deliberately not threaded
+    through from _compute_path_and_candidates, since that would require
+    widening it (and search_cache.py's cache) for what's normally a no-op
+    path. None whenever the result isn't thin, or no real near-miss gap
+    exists -- never force-generated."""
+    if len(candidates) > THIN_RESULT_CANDIDATE_COUNT:
+        return None
+    exclude_university_ids = {c.master_university_id for c in candidates}
+    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, _query_text(student))
+    near_misses = await _find_near_miss_universities(
+        engine, settings, student, query_embedding, exclude_university_ids=exclude_university_ids
+    )
+    if not near_misses:
+        return None
+    return await generate_improvement_advice(llm, student, near_misses)
+
+
 async def _finalize(
+    engine: AsyncEngine,
     settings: Settings,
     student: StudentProfilePayload,
     path: Literal["alumni_precedent", "university_fallback"],
@@ -1076,5 +1122,12 @@ async def _finalize(
             )
             for i, c in enumerate(candidates)
         ]
-        return MatchResult(path=path, ranked_candidates=unranked, reasoning_error=str(exc))
-    return MatchResult(path=path, ranked_candidates=ranked)
+        improvement_advice = await _thin_result_advice(engine, settings, llm, student, candidates)
+        return MatchResult(
+            path=path,
+            ranked_candidates=unranked,
+            reasoning_error=str(exc),
+            improvement_advice=improvement_advice,
+        )
+    improvement_advice = await _thin_result_advice(engine, settings, llm, student, candidates)
+    return MatchResult(path=path, ranked_candidates=ranked, improvement_advice=improvement_advice)
