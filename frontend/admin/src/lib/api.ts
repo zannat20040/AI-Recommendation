@@ -452,11 +452,14 @@ export const SubmissionDocumentInfoSchema = z.object({
 });
 export type SubmissionDocumentInfo = z.infer<typeof SubmissionDocumentInfoSchema>;
 
-// Passthrough -- this mirrors the full real SubmissionDetail response
-// (previous_major, cgpa, nationality, scholarship_required, etc.), but
-// the submissions page only actually renders a handful of fields plus
-// `documents`; passthrough avoids re-declaring every column just to
-// satisfy strict parsing.
+// Passthrough -- this mirrors the full real SubmissionDetail response.
+// Fix B (2026-08-01, /records "View profile" panel): the real academic/
+// preference fields a student could have answered are now explicitly
+// typed here (previously left to passthrough's untyped catch-all) so the
+// student-data-only panel can render each one, correctly typed, with its
+// own label -- still .passthrough() for anything not listed (e.g.
+// ai_reasoning/recommended_university_ids, §9.15-reserved and always
+// null/empty today).
 export const SubmissionDetailSchema = z
   .object({
     submission_id: z.string(),
@@ -466,22 +469,42 @@ export const SubmissionDetailSchema = z
     counsellor_verified: z.boolean(),
     created_at: z.string(),
     documents: z.array(SubmissionDocumentInfoSchema),
+    previous_major: z.string().nullable(),
+    previous_degree_level: z.string().nullable(),
+    cgpa: z.number().nullable(),
+    grade_descriptor: z.string().nullable(),
+    english_test_type: z.string().nullable(),
+    english_test_score: z.number().nullable(),
+    work_experience_years: z.number().nullable(),
+    nationality: z.string().nullable(),
+    current_residence_country: z.string().nullable(),
+    budget_annual_gbp: z.number().nullable(),
+    desired_degree_level: z.string().nullable(),
+    desired_course: z.string().nullable(),
+    preferred_countries: z.array(z.string()),
+    scholarship_required: z.boolean().nullable(),
+    visa_rejection_history: z.array(z.string()),
   })
   .passthrough();
 export type SubmissionDetail = z.infer<typeof SubmissionDetailSchema>;
 
-// Admin lead-visibility Phase 2: one row per stored AI recommendation
-// (not per lead) -- see the backend's LeadListItem docstring for why.
-export const LeadCandidateSummarySchema = z.object({
+// Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01): one
+// row per stored AI recommendation (not per record) -- see the backend's
+// RecordListItem docstring for why. path_label/review_status_label/
+// confidence_label are the plain-language display_labels.py mapping --
+// additive, the raw path/review_status/meets_threshold values are always
+// still present too.
+export const RecordCandidateSummarySchema = z.object({
   university_name: z.string(),
   meets_threshold: z.boolean(),
+  confidence_label: z.string(),
   rank: z.number(),
   justification: z.string(),
   alumni_id: z.string().nullable(),
 });
-export type LeadCandidateSummary = z.infer<typeof LeadCandidateSummarySchema>;
+export type RecordCandidateSummary = z.infer<typeof RecordCandidateSummarySchema>;
 
-export const LeadListItemSchema = z.object({
+export const RecordListItemSchema = z.object({
   ai_response_id: z.number(),
   submission_id: z.string(),
   name: z.string(),
@@ -491,17 +514,22 @@ export const LeadListItemSchema = z.object({
   desired_course: z.string().nullable(),
   created_at: z.string(),
   review_status: z.string().nullable(),
+  review_status_label: z.string(),
   path: z.string(),
+  path_label: z.string(),
   opening_message: z.string().nullable(),
   closing_advice: z.string().nullable(),
-  ranked_candidates: z.array(LeadCandidateSummarySchema),
+  improvement_advice: z.string().nullable(),
+  data_quality_note: z.string().nullable(),
+  ranked_candidates: z.array(RecordCandidateSummarySchema),
 });
-export type LeadListItem = z.infer<typeof LeadListItemSchema>;
+export type RecordListItem = z.infer<typeof RecordListItemSchema>;
 
 export const ReviewAiResponseResponseSchema = z.object({
   ai_response_id: z.number(),
   submission_id: z.string(),
   review_status: z.string().nullable(),
+  review_status_label: z.string(),
 });
 export type ReviewAiResponseResponse = z.infer<typeof ReviewAiResponseResponseSchema>;
 
@@ -710,8 +738,9 @@ export const api = {
   getSubmission: (submissionId: string) =>
     requestLocal(SubmissionDetailSchema, `/api/submissions/${submissionId}`),
 
-  // Admin lead-visibility Phase 2 -- same proxy-route reasoning as above.
-  listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+  // Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01) --
+  // same proxy-route reasoning as above.
+  listRecords: () => requestLocal(z.array(RecordListItemSchema), "/api/records"),
   reviewAiResponse: (aiResponseId: number, reviewStatus: "approved" | "flagged") =>
     requestLocal(ReviewAiResponseResponseSchema, `/api/ai-responses/${aiResponseId}/review`, {
       method: "PATCH",

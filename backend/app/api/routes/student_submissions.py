@@ -19,7 +19,7 @@ from app.services import student_submissions as service
 from app.services.student_submissions import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
-    LeadListItem,
+    RecordListItem,
     ReviewAiResponseRequest,
     ReviewAiResponseResponse,
     SubmissionDetail,
@@ -131,11 +131,12 @@ async def admin_get_document(request: Request, submission_id: str, document_id: 
     )
 
 
-@admin_submissions_router.get("/leads", response_model=list[LeadListItem])
-async def admin_list_leads(request: Request) -> list[LeadListItem]:
-    """Admin lead-visibility Phase 2: one row per stored AI recommendation
-    (not per lead) -- see LeadListItem's own docstring for why."""
-    return await service.list_leads(request.app.state.clients.engine)
+@admin_submissions_router.get("/records", response_model=list[RecordListItem])
+async def admin_list_records(request: Request) -> list[RecordListItem]:
+    """Admin record-visibility Phase 2 (renamed from /leads, 2026-08-01):
+    one row per stored AI recommendation (not per record) -- see
+    RecordListItem's own docstring for why."""
+    return await service.list_records(request.app.state.clients.engine)
 
 
 @admin_submissions_router.patch(

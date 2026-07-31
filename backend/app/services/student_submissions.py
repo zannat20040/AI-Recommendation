@@ -42,6 +42,11 @@ from app.services.alumni_extraction import (
     extract_profile,
 )
 from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_documents
+from app.services.display_labels import (
+    candidate_confidence_label,
+    path_label,
+    review_status_label,
+)
 from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pdf_sources import load_pdf_bytes
@@ -211,13 +216,19 @@ class SubmissionDocumentInfo(BaseModel):
     uploaded_at: datetime
 
 
-class LeadCandidateSummary(BaseModel):
+class RecordCandidateSummary(BaseModel):
     """List-view slice of RankedCandidate (matching_reasoning.py) -- just
-    what the admin leads list needs to judge a recommendation at a glance,
-    not the full candidate shape."""
+    what the admin records list needs to judge a recommendation at a
+    glance, not the full candidate shape.
+
+    confidence_label (2026-08-01, plain-language display pass, roadmap.md
+    §9.17 follow-up): the display_labels.py mapping for meets_threshold --
+    additive, meets_threshold itself is untouched and still the source of
+    truth; this is purely a human-readable string alongside it."""
 
     university_name: str
     meets_threshold: bool
+    confidence_label: str
     rank: int
     justification: str
     alumni_id: str | None = None
@@ -225,21 +236,27 @@ class LeadCandidateSummary(BaseModel):
 
 class SubmissionAiResponseDetail(BaseModel):
     """Phase 4 (CRM API, 2026-07-31): the real stored recommendation(s)
-    for THIS submission -- what GET /admin/leads already exposes across
-    ALL leads flattened into one list, scoped down to a single
+    for THIS submission -- what GET /admin/records already exposes across
+    ALL records flattened into one list, scoped down to a single
     submission_id here so a CRM/admin caller who already has one doesn't
-    have to fetch and filter the whole leads list themselves. A list, not
-    a single object: a lead who retried /matching/search has more than
-    one real row, oldest first."""
+    have to fetch and filter the whole records list themselves. A list,
+    not a single object: a record that retried /matching/search has more
+    than one real row, oldest first.
+
+    path_label/review_status_label (2026-08-01): same display_labels.py
+    mapping RecordListItem uses -- see that model's own docstring."""
 
     ai_response_id: int
     created_at: datetime
     review_status: str | None
+    review_status_label: str
     path: str
+    path_label: str
     opening_message: str | None
     closing_advice: str | None
     improvement_advice: str | None
-    ranked_candidates: list[LeadCandidateSummary]
+    data_quality_note: str | None
+    ranked_candidates: list[RecordCandidateSummary]
 
 
 class SubmissionDetail(BaseModel):
@@ -302,20 +319,30 @@ class SubmissionSummary(BaseModel):
     stale: bool
 
 
-class LeadListItem(BaseModel):
-    """Admin lead-review list view (Phase 2 of the lead-visibility plan):
-    one row PER STORED AI RESPONSE, not per lead -- a lead who retried
-    /matching/search (the widget's own "Try again") has multiple real
-    recommendation rows, each independently reviewable, since
-    review_status lives on student_submission_ai_responses, not on
+class RecordListItem(BaseModel):
+    """Admin record-review list view (renamed from LeadListItem, 2026-08-01
+    -- this dataset feeds the future approved-corpus work, roadmap.md
+    §9.15, so "records" reflects that better than "leads" and avoids
+    confusion with the separate /submissions page, which is document-
+    download only). One row PER STORED AI RESPONSE, not per record -- a
+    record that retried /matching/search (the widget's own "Try again")
+    has multiple real recommendation rows, each independently reviewable,
+    since review_status lives on student_submission_ai_responses, not on
     student_submissions (that table's own counsellor_verified covers the
-    whole lead, a separate, coarser concept).
+    whole record, a separate, coarser concept).
 
     Built from response_json's own dict shape via plain .get() access
     rather than importing MatchResult/RankedCandidate from matching.py --
     same decoupling reasoning as persist_ai_response's docstring, and
     tolerates an older/newer response_json shape gracefully instead of a
-    hard schema dependency."""
+    hard schema dependency.
+
+    path_label/review_status_label/improvement_advice/data_quality_note
+    (2026-08-01, plain-language display pass): the display_labels.py
+    mapping, plus two fields this model was real-confirmed to be missing
+    despite SubmissionAiResponseDetail already having them (same
+    underlying response_json, same real gap) -- both meaningful admin-
+    review signals, now included here too."""
 
     ai_response_id: int
     submission_id: str
@@ -326,10 +353,14 @@ class LeadListItem(BaseModel):
     desired_course: str | None
     created_at: datetime
     review_status: str | None
+    review_status_label: str
     path: str
+    path_label: str
     opening_message: str | None
     closing_advice: str | None
-    ranked_candidates: list[LeadCandidateSummary]
+    improvement_advice: str | None
+    data_quality_note: str | None
+    ranked_candidates: list[RecordCandidateSummary]
 
 
 class ReviewAiResponseRequest(BaseModel):
@@ -340,6 +371,7 @@ class ReviewAiResponseResponse(BaseModel):
     ai_response_id: int
     submission_id: str
     review_status: str | None
+    review_status_label: str
 
 
 class ReviewSubmissionRequest(BaseModel):
@@ -495,8 +527,8 @@ _SELECT_RECOMMENDATIONS_FOR_SUBMISSION = text("""
     """)
 
 # Phase 4 (CRM API): scoped down to one submission_id, oldest first --
-# same underlying table as _SELECT_LEADS_LIST below, just filtered
-# instead of joined across every lead.
+# same underlying table as _SELECT_RECORDS_LIST below, just filtered
+# instead of joined across every record.
 _SELECT_AI_RESPONSES_FOR_SUBMISSION = text("""
     SELECT id AS ai_response_id, response_json, review_status, created_at
     FROM student_submission_ai_responses
@@ -524,9 +556,9 @@ _UPDATE_COUNSELLOR_VERIFIED = text("""
     RETURNING submission_id
     """)
 
-# Admin lead-visibility Phase 2: one row per real AI response (not per
-# lead) -- see LeadListItem's own docstring for why.
-_SELECT_LEADS_LIST = text("""
+# Admin record-visibility Phase 2: one row per real AI response (not per
+# record) -- see RecordListItem's own docstring for why.
+_SELECT_RECORDS_LIST = text("""
     SELECT ai.id AS ai_response_id, ai.submission_id, ai.response_json, ai.review_status,
            ai.created_at, c.name, c.email,
            s.previous_major, s.desired_degree_level, s.desired_course
@@ -910,10 +942,13 @@ async def get_submission(engine: AsyncEngine, submission_id: str) -> SubmissionD
                 ai_response_id=r.ai_response_id,
                 created_at=r.created_at,
                 review_status=r.review_status,
+                review_status_label=review_status_label(r.review_status),
                 path=r.response_json.get("path", "unknown"),
+                path_label=path_label(r.response_json.get("path", "unknown")),
                 opening_message=r.response_json.get("opening_message"),
                 closing_advice=r.response_json.get("closing_advice"),
                 improvement_advice=r.response_json.get("improvement_advice"),
+                data_quality_note=r.response_json.get("data_quality_note"),
                 ranked_candidates=_parse_ranked_candidates(r.response_json),
             )
             for r in ai_response_rows
@@ -1075,20 +1110,21 @@ async def set_counsellor_verified(
         raise SubmissionNotFoundError(submission_id)
 
 
-# ── admin lead-visibility Phase 2: leads list + per-recommendation
+# ── admin record-visibility Phase 2: records list + per-recommendation
 # approve/flag ─────────────────────────────────────────────
 
 
-def _parse_ranked_candidates(response: dict[str, Any]) -> list[LeadCandidateSummary]:
+def _parse_ranked_candidates(response: dict[str, Any]) -> list[RecordCandidateSummary]:
     # response_json comes back from asyncpg already parsed into a plain
     # dict (real-confirmed elsewhere in this codebase's smoke tests) --
-    # no json.loads needed. Shared by _lead_from_row (list_leads) and
+    # no json.loads needed. Shared by _record_from_row (list_records) and
     # get_submission's own ai_responses field (Phase 4) so both read
     # paths parse the same real JSON shape identically.
     return [
-        LeadCandidateSummary(
+        RecordCandidateSummary(
             university_name=c.get("university_name", ""),
             meets_threshold=c.get("meets_threshold", False),
+            confidence_label=candidate_confidence_label(c.get("meets_threshold", False)),
             rank=c.get("rank", 0),
             justification=c.get("justification", ""),
             alumni_id=c.get("alumni_id"),
@@ -1097,9 +1133,10 @@ def _parse_ranked_candidates(response: dict[str, Any]) -> list[LeadCandidateSumm
     ]
 
 
-def _lead_from_row(row: Any) -> LeadListItem:
+def _record_from_row(row: Any) -> RecordListItem:
     response = row.response_json
-    return LeadListItem(
+    path = response.get("path", "unknown")
+    return RecordListItem(
         ai_response_id=row.ai_response_id,
         submission_id=row.submission_id,
         name=row.name,
@@ -1109,17 +1146,21 @@ def _lead_from_row(row: Any) -> LeadListItem:
         desired_course=row.desired_course,
         created_at=row.created_at,
         review_status=row.review_status,
-        path=response.get("path", "unknown"),
+        review_status_label=review_status_label(row.review_status),
+        path=path,
+        path_label=path_label(path),
         opening_message=response.get("opening_message"),
         closing_advice=response.get("closing_advice"),
+        improvement_advice=response.get("improvement_advice"),
+        data_quality_note=response.get("data_quality_note"),
         ranked_candidates=_parse_ranked_candidates(response),
     )
 
 
-async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
+async def list_records(engine: AsyncEngine) -> list[RecordListItem]:
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
-    return [_lead_from_row(r) for r in rows]
+        rows = (await conn.execute(_SELECT_RECORDS_LIST)).all()
+    return [_record_from_row(r) for r in rows]
 
 
 async def set_ai_response_review_status(
@@ -1135,5 +1176,8 @@ async def set_ai_response_review_status(
     if row is None:
         raise AiResponseNotFoundError(ai_response_id)
     return ReviewAiResponseResponse(
-        ai_response_id=row.id, submission_id=row.submission_id, review_status=row.review_status
+        ai_response_id=row.id,
+        submission_id=row.submission_id,
+        review_status=row.review_status,
+        review_status_label=review_status_label(row.review_status),
     )

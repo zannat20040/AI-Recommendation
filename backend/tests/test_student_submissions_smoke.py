@@ -31,7 +31,7 @@ from app.services.student_submissions import (
     SubmitDocumentsMetadata,
     get_submission,
     get_submission_document_bytes,
-    list_leads,
+    list_records,
     list_submissions,
     persist_ai_response,
     persist_chat_submission,
@@ -597,17 +597,17 @@ def test_persist_ai_response_never_raises_on_missing_submission() -> None:
     asyncio.run(_persist_ai_response_never_raises_on_missing_submission_scenario())
 
 
-# ── admin lead-visibility Phase 2: leads list + per-recommendation
-# approve/flag, against real Postgres ─────────────────────────
+# ── admin record-visibility Phase 2: records list + per-recommendation
+# approve/flag, against real Postgres (renamed from /leads 2026-08-01) ──
 
 
-async def _list_leads_and_review_scenario() -> None:
+async def _list_records_and_review_scenario() -> None:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     submission_id = f"sub-smoke-{uuid4().hex[:8]}"
     profile = StudentProfilePayload(
-        name="Smoke Test Lead",
-        email="smoke-test-lead@example.com",
+        name="Smoke Test Record",
+        email="smoke-test-record@example.com",
         phone="+44 7911 000444",
         previous_major="Computer Science",
         previous_degree_level="BSc",
@@ -620,30 +620,43 @@ async def _list_leads_and_review_scenario() -> None:
         '[{"master_university_id": "uni-x", "university_name": "Uni X", '
         '"alumni_id": null, "meets_threshold": false, "rank": 1, '
         '"justification": "Real breakdown."}], '
-        '"reasoning_error": null, "message": null, "improvement_advice": null}'
+        '"reasoning_error": null, "message": null, "improvement_advice": null, '
+        '"data_quality_note": null}'
     )
     try:
         await persist_chat_submission(engine, submission_id, profile)
         await persist_ai_response(engine, submission_id, real_response_json)
 
-        leads = await list_leads(engine)
-        this_lead = next(lead for lead in leads if lead.submission_id == submission_id)
-        assert this_lead.name == "Smoke Test Lead"
-        assert this_lead.email == "smoke-test-lead@example.com"
-        assert this_lead.path == "university_fallback"
-        assert this_lead.opening_message == "Real opening."
-        assert this_lead.review_status is None
-        assert len(this_lead.ranked_candidates) == 1
-        assert this_lead.ranked_candidates[0].university_name == "Uni X"
-        assert this_lead.ranked_candidates[0].meets_threshold is False
+        records = await list_records(engine)
+        this_record = next(r for r in records if r.submission_id == submission_id)
+        assert this_record.name == "Smoke Test Record"
+        assert this_record.email == "smoke-test-record@example.com"
+        assert this_record.path == "university_fallback"
+        assert (
+            this_record.path_label
+            == "Based on matching the student's profile against university data"
+        )
+        assert this_record.opening_message == "Real opening."
+        assert this_record.review_status is None
+        assert this_record.review_status_label == "Unreviewed"
+        assert this_record.improvement_advice is None
+        assert this_record.data_quality_note is None
+        assert len(this_record.ranked_candidates) == 1
+        assert this_record.ranked_candidates[0].university_name == "Uni X"
+        assert this_record.ranked_candidates[0].meets_threshold is False
+        assert this_record.ranked_candidates[0].confidence_label == "Other option to consider"
 
-        reviewed = await set_ai_response_review_status(engine, this_lead.ai_response_id, "approved")
+        reviewed = await set_ai_response_review_status(
+            engine, this_record.ai_response_id, "approved"
+        )
         assert reviewed.review_status == "approved"
+        assert reviewed.review_status_label == "Approved"
         assert reviewed.submission_id == submission_id
 
-        leads_after = await list_leads(engine)
-        this_lead_after = next(lead for lead in leads_after if lead.submission_id == submission_id)
-        assert this_lead_after.review_status == "approved"
+        records_after = await list_records(engine)
+        this_record_after = next(r for r in records_after if r.submission_id == submission_id)
+        assert this_record_after.review_status == "approved"
+        assert this_record_after.review_status_label == "Approved"
     finally:
         async with engine.begin() as conn:
             await conn.execute(
@@ -653,8 +666,8 @@ async def _list_leads_and_review_scenario() -> None:
         await engine.dispose()
 
 
-def test_list_leads_and_review_real_postgres_round_trip() -> None:
-    asyncio.run(_list_leads_and_review_scenario())
+def test_list_records_and_review_real_postgres_round_trip() -> None:
+    asyncio.run(_list_records_and_review_scenario())
 
 
 async def _set_ai_response_review_status_raises_for_unknown_id_scenario() -> None:

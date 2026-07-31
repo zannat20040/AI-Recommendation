@@ -9,8 +9,8 @@ from app.services.student_submissions import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
     ExtractedFieldsResponse,
-    LeadListItem,
     NoDocumentsError,
+    RecordListItem,
     ReviewAiResponseResponse,
     ReviewSubmissionRequest,
     SubmissionDetail,
@@ -269,19 +269,19 @@ def test_document_not_found_error_uses_custom_detail_when_given() -> None:
     assert custom.document_id == "doc-x"
 
 
-# ── admin leads list + per-recommendation approve/flag (Phase 2 of the
-# admin lead-visibility plan, 2026-07-31) ────────────────────
+# ── admin records list + per-recommendation approve/flag (Phase 2 of the
+# admin record-visibility plan, renamed from /leads 2026-08-01) ──────
 
 
-def test_admin_leads_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_admin_records_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        response = client.get("/admin/leads")
+        response = client.get("/admin/records")
     assert response.status_code == 401
 
 
-def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    lead = LeadListItem(
+def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = RecordListItem(
         ai_response_id=1,
         submission_id="sub-x",
         name="Jane Doe",
@@ -291,25 +291,33 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
         desired_course=None,
         created_at="2026-07-31T12:00:00",  # type: ignore[arg-type]
         review_status=None,
+        review_status_label="Unreviewed",
         path="university_fallback",
+        path_label="Based on matching the student's profile against university data",
         opening_message="Hi Jane, ...",
         closing_advice="Good luck!",
+        improvement_advice=None,
+        data_quality_note=None,
         ranked_candidates=[],
     )
 
-    async def fake_list_leads(engine: object) -> list[LeadListItem]:
-        return [lead]
+    async def fake_list_records(engine: object) -> list[RecordListItem]:
+        return [record]
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.list_leads", fake_list_leads)
-        response = client.get("/admin/leads", headers={"X-Shared-Secret": "top-secret"})
+        monkeypatch.setattr("app.services.student_submissions.list_records", fake_list_records)
+        response = client.get("/admin/records", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 200
     body = response.json()
     assert len(body) == 1
     assert body[0]["ai_response_id"] == 1
     assert body[0]["review_status"] is None
+    assert body[0]["review_status_label"] == "Unreviewed"
     assert body[0]["path"] == "university_fallback"
+    assert (
+        body[0]["path_label"] == "Based on matching the student's profile against university data"
+    )
 
 
 def test_admin_review_ai_response_route_shares_the_same_secret_gate(
@@ -330,7 +338,10 @@ def test_admin_review_ai_response_approves_with_correct_secret(
         assert ai_response_id == 1
         assert review_status == "approved"
         return ReviewAiResponseResponse(
-            ai_response_id=1, submission_id="sub-x", review_status="approved"
+            ai_response_id=1,
+            submission_id="sub-x",
+            review_status="approved",
+            review_status_label="Approved",
         )
 
     with TestClient(app) as client:
@@ -349,6 +360,7 @@ def test_admin_review_ai_response_approves_with_correct_secret(
         "ai_response_id": 1,
         "submission_id": "sub-x",
         "review_status": "approved",
+        "review_status_label": "Approved",
     }
 
 

@@ -206,6 +206,18 @@ def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
         monkeypatch.setattr(
             matching, "_query_universities_raw_sync", fake_query_universities_raw_sync
         )
+        # real, confirmed gap (2026-08-01): this test never mocked the
+        # ALUMNI-index query -- harmless as long as the shared dev DB had
+        # zero real alumni matching this test's hard-coded student profile,
+        # but a real alumnus added later that DOES match (a real UK-admitted
+        # student, no fee/CGPA/IELTS requirements set on that university)
+        # sent this test's dimension-1 [0.0] stub embedding straight to the
+        # real Pinecone alumni index -- a genuine 1024-dim index, hence the
+        # real "Vector dimension 1 does not match the dimension of the
+        # index 1024" error. This test is about the UNIVERSITY-fallback
+        # cache path specifically, so an empty alumni result is correct here,
+        # not just a workaround.
+        monkeypatch.setattr(matching, "_query_alumni_candidates_sync", lambda *a, **kw: [])
         monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
         monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
         monkeypatch.setattr(
