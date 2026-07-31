@@ -1585,6 +1585,78 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     assert result.ranked_candidates[0].university_name == "Uni X"
 
 
+def test_finalize_threads_data_quality_note_from_ranking_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # roadmap.md §9.17: sourced from the SAME reasoning call as
+    # ranked_candidates -- confirms MatchResult actually carries it, not
+    # just RankingResult itself (already covered in test_matching_reasoning.py)
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
+    monkeypatch.setattr(
+        matching,
+        "rank_candidates",
+        lambda llm, student, candidates: _async_return(
+            RankingResult(
+                opening_message="Hi.",
+                ranked_candidates=[],
+                closing_advice="Bye.",
+                data_quality_note="Some of the information in your profile doesn't look valid.",
+            )
+        ),
+    )
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id="alm-x",
+            master_university_id="uni-x",
+            university_name="Uni X",
+            story="s",
+            chunks=[],
+        )
+    ]
+
+    result = asyncio.run(
+        matching._finalize(object(), _FakeSettings(), _student(), "alumni_precedent", candidates)  # type: ignore[arg-type]
+    )
+
+    assert result.data_quality_note == "Some of the information in your profile doesn't look valid."
+
+
+def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
+    monkeypatch.setattr(
+        matching,
+        "rank_candidates",
+        lambda llm, student, candidates: _async_return(
+            RankingResult(opening_message="Hi.", ranked_candidates=[], closing_advice="Bye.")
+        ),
+    )
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id="alm-x",
+            master_university_id="uni-x",
+            university_name="Uni X",
+            story="s",
+            chunks=[],
+        )
+    ]
+
+    result = asyncio.run(
+        matching._finalize(object(), _FakeSettings(), _student(), "alumni_precedent", candidates)  # type: ignore[arg-type]
+    )
+
+    assert result.data_quality_note is None
+
+
 # ── _finalize -- THIN_RESULT_CANDIDATE_COUNT extension: a real result this
 # thin also gets near-miss advice, not just a true no_match ──
 

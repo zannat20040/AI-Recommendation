@@ -165,6 +165,85 @@ def test_threshold_accepts_non_latin_script_free_text() -> None:
     assert result.passed is True
 
 
+# ── gibberish check (roadmap.md §9.17): name/previous_major/desired_course
+# only -- a real, narrow zero-vowel/zero-consonant regex, not an academic-
+# quality judgment ──────────────────────────────────
+
+
+def test_threshold_flags_a_real_repro_case_gibberish_name() -> None:
+    # the exact real repro case tonight: a keyboard-mash name with zero vowels
+    result = check_minimum_threshold(_profile(name="bdsfh"))
+    assert result.passed is False
+    assert any("bdsfh" in p for p in result.problems)
+
+
+def test_threshold_flags_gibberish_previous_major() -> None:
+    result = check_minimum_threshold(_profile(previous_major="qwzxcvbn"))
+    assert result.passed is False
+    assert any("qwzxcvbn" in p for p in result.problems)
+
+
+def test_threshold_flags_gibberish_desired_course() -> None:
+    result = check_minimum_threshold(_profile(desired_course="Scxyz"))
+    assert result.passed is False
+    assert any("Scxyz" in p for p in result.problems)
+
+
+def test_threshold_flags_one_garbled_token_inside_a_real_multi_word_value() -> None:
+    # a single garbled word inside an otherwise-real value must still be
+    # caught, not waved through because the rest of the field looks fine
+    result = check_minimum_threshold(_profile(previous_major="Computer Scxyz"))
+    assert result.passed is False
+    assert any("Scxyz" in p for p in result.problems)
+
+
+def test_threshold_does_not_flag_real_short_words_or_acronyms() -> None:
+    # BSc/Merit are real, short, legitimate values -- must never be
+    # mistaken for gibberish just because they don't look like common
+    # English prose
+    result = check_minimum_threshold(
+        _profile(previous_degree_level="BSc", grade_descriptor="Merit")
+    )
+    assert result.passed is True
+
+
+def test_threshold_does_not_flag_real_multi_word_free_text() -> None:
+    result = check_minimum_threshold(
+        _profile(
+            name="Zannatul Ferdousi", previous_major="Computer Science", desired_course="MSc AI"
+        )
+    )
+    assert result.passed is True
+
+
+def test_threshold_never_flags_weak_but_genuine_answers_as_gibberish() -> None:
+    # CRITICAL distinction (roadmap.md §9.17): "Third Class"/MOI-only/a
+    # blank optional field are real, legitimate, weak answers -- this check
+    # is about whether input TEXT is genuine language, never an academic-
+    # quality judgment. None of these may ever trigger a gibberish problem.
+    result = check_minimum_threshold(
+        _profile(
+            cgpa=None,
+            grade_descriptor="Third Class",
+            english_test=None,
+            moi_accepted=True,
+        )
+    )
+    assert result.passed is True
+    assert result.problems == []
+
+
+def test_threshold_still_accepts_non_latin_script_name_and_course() -> None:
+    # confirms the gibberish check itself (not just the pre-existing letter
+    # check) correctly exempts non-Latin scripts -- a naive vowel/consonant
+    # heuristic would otherwise misfire on every real Bengali/Arabic/etc.
+    # word, since none of their letters are a/e/i/o/u
+    result = check_minimum_threshold(
+        _profile(name="জান্নাতুল ফেরদৌসী", desired_course="কম্পিউটার বিজ্ঞান")
+    )
+    assert result.passed is True
+
+
 def test_threshold_exempts_intake_preference_from_the_letter_rule() -> None:
     # a bare year is a legitimate, if incomplete, answer -- not garbage
     result = check_minimum_threshold(_profile(intake_preference="2026"))

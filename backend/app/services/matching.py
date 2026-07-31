@@ -220,6 +220,22 @@ class MatchResult(BaseModel):
             "call itself fails -- never force-generated."
         ),
     )
+    data_quality_note: str | None = Field(
+        default=None,
+        description=(
+            "Complementary to widget.py's regex-based _looks_like_gibberish "
+            "check (roadmap.md §9.17): that check runs BEFORE this call ever "
+            "happens and catches the clearest cases (e.g. zero-vowel "
+            "keyboard-mash); this field is the reasoning call's own judgment "
+            "on subtler cases the regex can't reliably catch (a mix of "
+            "vowels and consonants that still isn't a real word). Sourced "
+            "from the SAME single reasoning call as ranked_candidates, never "
+            "a second LLM call. None in the normal case -- see "
+            "RankingResult.data_quality_note's own docstring for the exact "
+            "grounding rule (student's OWN input text only, never a "
+            "judgment about weak-but-real answers)."
+        ),
+    )
 
 
 # ── combined hard filter -- country/budget/CGPA/IELTS predicates are
@@ -1386,4 +1402,5 @@ async def _finalize(
         opening_message=ranking_result.opening_message,
         closing_advice=ranking_result.closing_advice,
         improvement_advice=improvement_advice,
+        data_quality_note=ranking_result.data_quality_note,
     )

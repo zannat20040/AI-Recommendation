@@ -135,6 +135,14 @@ export const MatchResultSchema = z.object({
   // closest real near-miss universities -- null whenever nothing genuinely
   // close exists, or the advice call itself failed. Never force-generated.
   improvement_advice: z.string().nullable(),
+  // Complementary to Stage 1's own regex-based gibberish check (widget.py's
+  // _looks_like_gibberish, roadmap.md §9.17): this is the reasoning call's
+  // own judgment on subtler cases the regex can't reliably catch. null in
+  // the normal case -- only set when the student's OWN input text (name/
+  // major/course, never the university content) looks like nonsensical
+  // keyboard-mash rather than real information. Never set for a weak-but-
+  // real answer ("Third Class," MOI-only, a blank field).
+  data_quality_note: z.string().nullable(),
 });
 export type MatchResult = z.infer<typeof MatchResultSchema>;
 

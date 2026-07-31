@@ -220,6 +220,31 @@ class _ReasoningResult(BaseModel):
             "breakdown here -- stay general. One or two sentences."
         )
     )
+    data_quality_note: str | None = Field(
+        default=None,
+        description=(
+            "None in the normal case -- only set when the STUDENT'S OWN "
+            "stated profile fields (student_profile.name, previous_major, "
+            "desired_course, etc. -- never the candidates' own real "
+            "chunks/story content) look like nonsensical, garbled text "
+            "rather than real information (e.g. random keyboard-mash like "
+            "'hdghseee', not a real word in any language). When you "
+            "detect this, set an honest, kind message here, e.g. 'Some of "
+            "the information in your profile doesn't look complete or "
+            "valid -- your recommendations may not be accurate as a "
+            "result. Please double-check your details and try again for "
+            "the best results.' CRITICAL, never confuse this with a "
+            "WEAK-but-real answer: 'Third Class,' a blank/skipped field, "
+            "relying on an MOI letter instead of an English test score, a "
+            "low CGPA, or any other honest, legitimate answer must NEVER "
+            "set this field -- those are real, valid information, just "
+            "not strong ones, and belong entirely in the normal per-"
+            "candidate breakdown/overall-fit framing above, never flagged "
+            "here. This field is ONLY about whether the input text itself "
+            "is genuine language, never a judgment about how strong or "
+            "weak that genuine information is."
+        ),
+    )
 
 
 class RankedCandidate(BaseModel):
@@ -238,12 +263,16 @@ You are an experienced, warm education advisor talking directly to a real
 student about their university options, using ONLY the real content
 provided for each candidate below.
 
-Your response has three parts, each its own field, each written EXACTLY
-ONCE where noted -- never blend them together, never repeat opening/
-closing content inside a candidate's own breakdown:
+Your response has three required parts plus one optional one, each its
+own field, each written EXACTLY ONCE where noted -- never blend them
+together, never repeat opening/closing content inside a candidate's own
+breakdown:
 1. `opening_message` -- ONCE for the whole response.
 2. `ranked[].justification` -- one real, itemized BREAKDOWN PER candidate.
 3. `closing_advice` -- ONCE for the whole response.
+4. `data_quality_note` -- OPTIONAL, left unset in the normal case. See its
+   own section below -- only about whether the STUDENT'S OWN input text
+   is genuine language, never about how strong or weak real information is.
 
 ═══ 1. OPENING MESSAGE (once, whole response) ═══
 One short message. If `student_profile.name` is given, address the
@@ -399,6 +428,43 @@ concrete next step (e.g. reviewing specific requirements directly,
 strengthening a specific weak point, broadening their search). One or
 two sentences, not a full paragraph.
 
+═══ 4. DATA QUALITY NOTE (optional, once, whole response) ═══
+Leave `data_quality_note` unset in the normal case -- this is the
+exception, not something every response needs.
+
+Look at `student_profile`'s own fields ONLY (name, previous_major,
+desired_course, previous_degree_level, grade_descriptor, nationality,
+etc.) -- never the candidates' real chunks/story content, which is a
+completely separate concern. Ask: does this look like genuine language a
+real person typed, or does it look like meaningless keyboard-mash / random
+characters that aren't a real word in any language?
+
+Set `data_quality_note` ONLY when you genuinely believe one or more of
+these fields is nonsensical text, not real information. When you do, write
+an honest, kind, non-alarming message, e.g.: "Some of the information in
+your profile doesn't look complete or valid -- your recommendations may
+not be accurate as a result. Please double-check your details and try
+again for the best results." Keep it short, one or two sentences, and
+never name the specific field or repeat the nonsensical text back to the
+student.
+
+CRITICAL -- what this is NOT, and must never trigger on:
+- A weak-but-real academic answer: "Third Class," a low CGPA, relying on
+  an MOI letter instead of an English test score, no scholarship, a blank
+  or skipped optional field. These are honest, legitimate answers -- they
+  belong in the normal per-candidate breakdown and overall-fit framing
+  above, and must NEVER set data_quality_note. This field is about whether
+  the input TEXT ITSELF is genuine language, never a judgment about how
+  strong or weak genuine information is.
+- A real name, major, or course you simply don't recognize or that sounds
+  unusual to you -- unfamiliarity is not evidence of nonsense. Real names
+  and real course titles from any part of the world can look unfamiliar
+  without being fake. Only flag text that looks like actual random
+  character mashing (e.g. "hdghseee," "xkqzwpl") -- not merely unfamiliar,
+  short, or foreign-sounding.
+When in doubt, leave it unset -- a missed real case is far less harmful
+than wrongly telling a real student their real information looks invalid.
+
 Voice: talk like a real advisor sitting across from the student, not a
 policy document and not a salesperson.
 - Write directly to the student, in second person ("you could pursue...",
@@ -553,11 +619,15 @@ class RankingResult(BaseModel):
     produced by the SAME single structured-output call as the per-
     candidate rankings -- never a second LLM call, never split apart
     after the fact. Empty strings (never None) for the empty-candidates
-    defensive branch below, matching ranked_candidates=[] there."""
+    defensive branch below, matching ranked_candidates=[] there.
+    data_quality_note (2026-07-31, complementary to widget.py's regex-based
+    _looks_like_gibberish check) stays None in that same defensive branch
+    -- there's no student profile text for the model to have judged."""
 
     opening_message: str
     ranked_candidates: list[RankedCandidate]
     closing_advice: str
+    data_quality_note: str | None = None
 
 
 # Real bug, confirmed repeatedly via real E2E verification (2026-07-31,
@@ -742,6 +812,7 @@ async def rank_candidates(
         opening_message=result.opening_message,
         ranked_candidates=ranked,
         closing_advice=result.closing_advice,
+        data_quality_note=result.data_quality_note,
     )
 
 

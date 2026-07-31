@@ -308,6 +308,17 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     assert "anchor the confidence there instead of in course" in normalized
     assert "This hedging voice belongs ONLY here" in normalized
 
+    # data_quality_note (roadmap.md §9.17): the complementary LLM-based
+    # gibberish check -- guards against silently losing the field's own
+    # existence in the prompt, AND the critical distinction that a weak-
+    # but-real answer must never trigger it.
+    assert "DATA QUALITY NOTE" in normalized
+    assert "data_quality_note" in normalized
+    assert "Leave `data_quality_note` unset in the normal case" in normalized
+    assert "must NEVER set data_quality_note" in normalized
+    assert "unfamiliarity is not evidence of nonsense" in normalized
+    assert "When in doubt, leave it unset" in normalized
+
 
 def test_rank_candidates_returns_empty_result_without_calling_llm_for_no_candidates() -> None:
     llm = _FakeLLM()
@@ -397,6 +408,40 @@ def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
     assert (
         by_id["alm-y"].meets_threshold is False
     )  # meets_threshold also threads through the backfill path
+
+
+def test_rank_candidates_threads_data_quality_note_through() -> None:
+    # roadmap.md §9.17: the complementary LLM-based check, sourced from the
+    # SAME single reasoning call -- confirms the field actually threads
+    # through rank_candidates() into RankingResult, not just declared on
+    # the schema and forgotten.
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    llm = _FakeLLM(
+        result=_ReasoningResult(
+            opening_message="Opening.",
+            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            closing_advice="Closing.",
+            data_quality_note="Some of the information in your profile doesn't look valid.",
+        )
+    )
+    result = asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
+    assert result.data_quality_note == "Some of the information in your profile doesn't look valid."
+
+
+def test_rank_candidates_data_quality_note_defaults_to_none() -> None:
+    # the normal, real-data case -- must stay None, not force-generated
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    llm = _FakeLLM(
+        result=_ReasoningResult(
+            opening_message="Opening.",
+            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            closing_advice="Closing.",
+        )
+    )
+    result = asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
+    assert result.data_quality_note is None
 
 
 def test_rank_candidates_skips_a_hallucinated_index() -> None:

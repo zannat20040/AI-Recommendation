@@ -33,6 +33,19 @@ function SourceLabel({ candidate }: { candidate: RankedCandidate }) {
   );
 }
 
+// Complementary to Stage 1's own regex-based gibberish check (widget.py's
+// _looks_like_gibberish, roadmap.md §9.17): a gentle notice, not an error --
+// the student's real result still renders below it. Rendered above
+// opening_message in both branches below since data_quality_note is sourced
+// from the SAME reasoning call that also produces opening_message/closing_advice.
+function DataQualityNote({ note }: { note: string }) {
+  return (
+    <div class="tw:mb-3 tw:rounded-lg tw:border tw:border-widget-ink/20 tw:bg-widget-ink/5 tw:p-3">
+      <p class="tw:text-widget-ink/80">{note}</p>
+    </div>
+  );
+}
+
 // Part A (2026-07-31): a real result now ALWAYS fills to its target count
 // (3 alumni-path / 5 fallback-path) -- most/all candidates in a typical
 // real response are meets_threshold=false (real investigation: every
@@ -125,6 +138,7 @@ export function MatchResults({
   if (result.path === "no_match" || result.ranked_candidates.length === 0) {
     return (
       <div class="tw:mt-4">
+        {result.data_quality_note && <DataQualityNote note={result.data_quality_note} />}
         {result.opening_message && (
           <p class="tw:font-semibold tw:text-white">{result.opening_message}</p>
         )}
@@ -152,6 +166,7 @@ export function MatchResults({
 
   return (
     <div class="tw:mt-4">
+      {result.data_quality_note && <DataQualityNote note={result.data_quality_note} />}
       <p class="tw:font-semibold tw:text-white">
         {result.opening_message || "Your best-fit universities:"}
       </p>
