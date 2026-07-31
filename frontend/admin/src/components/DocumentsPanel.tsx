@@ -46,7 +46,7 @@ export function DocumentsPanel({ submissionId }: { submissionId: string }) {
       {detail.documents.map((doc) => (
         <li
           key={doc.document_id}
-          className="flex items-center justify-between gap-3 rounded-2xl bg-surface px-5 py-4"
+          className="flex items-center justify-between gap-3 rounded-2xl bg-paper px-5 py-4"
         >
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-ink/90">{doc.original_filename}</p>
