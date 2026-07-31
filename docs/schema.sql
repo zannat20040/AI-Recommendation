@@ -512,3 +512,37 @@ CREATE TABLE student_submission_documents (
                                                     -- file is still kept for a human to read
     uploaded_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 3rd matching tier corpus (migration b6f3e08c9a17, §9.15 picked up once
+-- real approved rows existed): shaped like alumni_profiles closely enough
+-- to reuse matching.py's existing alumni-side hard-filter/closeness-check
+-- code paths -- NOT student_submission_recommendations above (a different,
+-- still-unbuilt mechanism). One row per (approved ai_response, one of its
+-- ranked_candidates' universities) -- review_status is set on the WHOLE
+-- response, not per-candidate, so one approval can seed several real
+-- precedents. cgpa_percentage is pre-normalized at write time using the
+-- SOURCE student's own real, known cgpa_scale -- unlike alumni_cgpa (no
+-- stored scale at all), no scale-inference guess is needed here.
+CREATE TABLE approved_recommendations (
+    id                          VARCHAR(50) PRIMARY KEY,
+    source_ai_response_id       INTEGER NOT NULL
+        REFERENCES student_submission_ai_responses(id) ON DELETE CASCADE,
+    submission_id                VARCHAR(50) NOT NULL
+        REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
+    master_university_id             VARCHAR(50) NOT NULL
+        REFERENCES university_metadata(master_university_id),
+    previous_major              VARCHAR(255),
+    previous_degree_level       VARCHAR(100),
+    cgpa_percentage             FLOAT,
+    grade_descriptor            VARCHAR(255),
+    english_test_type           VARCHAR(20),
+    english_test_score          FLOAT,
+    nationality                 VARCHAR(100),
+    current_residence_country   VARCHAR(100),
+    pinecone_status             VARCHAR(20) DEFAULT 'synced',  -- synced | orphaned, same convention
+                                                                -- as alumni_profiles
+    created_at                  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (source_ai_response_id, master_university_id)
+);
+CREATE INDEX idx_approved_recommendations_pinecone_status ON approved_recommendations (pinecone_status);
+CREATE INDEX idx_approved_recommendations_master_university_id ON approved_recommendations (master_university_id);

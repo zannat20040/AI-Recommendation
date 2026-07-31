@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     pinecone_api_key: str = ""
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"
+    # 3rd matching tier (docs/roadmap.md §9.15, picked up once real approved
+    # rows exist): a real, separate index rather than a namespace within
+    # the alumni index -- same real-checked cosine/1024-dim shape as the
+    # other two, metadata stays id-only (this table's own id, never
+    # GPA/IELTS/budget fields) matching the alumni index's own discipline.
+    pinecone_approved_corpus_index: str = "approved-recommendations"
     firecrawl_api_key: str = ""
     firecrawl_base_url: str = "https://api.firecrawl.dev"
     llm_provider: str = "gemini"

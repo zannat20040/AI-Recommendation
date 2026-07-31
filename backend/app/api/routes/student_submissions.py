@@ -11,11 +11,15 @@ routes MUST proxy the request through its own backend -- never call them
 directly from browser-side JS.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 from app.core.auth import require_shared_secret
 from app.services import student_submissions as service
+from app.services.approved_corpus import (
+    orphan_approved_recommendations_for_ai_response,
+    sync_approved_recommendation,
+)
 from app.services.student_submissions import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
@@ -152,14 +156,40 @@ async def admin_list_leads(request: Request) -> list[LeadListItem]:
     "/ai-responses/{ai_response_id}/review", response_model=ReviewAiResponseResponse
 )
 async def admin_review_ai_response(
-    request: Request, ai_response_id: int, payload: ReviewAiResponseRequest
+    request: Request,
+    ai_response_id: int,
+    payload: ReviewAiResponseRequest,
+    background_tasks: BackgroundTasks,
 ) -> ReviewAiResponseResponse:
     """Approve/flag ONE stored recommendation -- distinct from
     verify_submission above, which sets counsellor_verified on the whole
-    lead."""
+    lead.
+
+    3rd matching tier (docs/roadmap.md §9.15): an Approve fires a real
+    fire-and-forget corpus-sync background task (same BackgroundTasks
+    pattern as /matching/search's own persist_ai_response call) -- runs
+    AFTER this response is already built, never slows or blocks the
+    counsellor's own action. A Flag orphans any corpus rows a PRIOR
+    approval of this same response already synced, so a now-disavowed
+    recommendation stops influencing future matches (see
+    orphan_approved_recommendations_for_ai_response's own docstring)."""
     try:
-        return await service.set_ai_response_review_status(
+        result = await service.set_ai_response_review_status(
             request.app.state.clients.engine, ai_response_id, payload.review_status
         )
     except AiResponseNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if payload.review_status == "approved":
+        background_tasks.add_task(
+            sync_approved_recommendation,
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            ai_response_id,
+        )
+    else:
+        background_tasks.add_task(
+            orphan_approved_recommendations_for_ai_response,
+            request.app.state.clients.engine,
+            ai_response_id,
+        )
+    return result

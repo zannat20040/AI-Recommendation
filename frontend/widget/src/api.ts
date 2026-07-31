@@ -126,7 +126,19 @@ export const RankedCandidateSchema = z.object({
 export type RankedCandidate = z.infer<typeof RankedCandidateSchema>;
 
 export const MatchResultSchema = z.object({
-  path: z.enum(["alumni_precedent", "university_fallback", "no_match"]),
+  // approved_prior_suggestion (2026-08-02, 3rd matching tier, docs/roadmap.md
+  // §9.15): a real, counsellor-approved precedent, one tier down from a
+  // real alumni outcome. Renders identically to the other real-match paths
+  // on the widget side -- no dedicated UI treatment needed, same as how
+  // alumni_precedent/university_fallback already don't distinguish
+  // themselves visually beyond ClassificationResult's plain per-candidate
+  // display.
+  path: z.enum([
+    "alumni_precedent",
+    "approved_prior_suggestion",
+    "university_fallback",
+    "no_match",
+  ]),
   ranked_candidates: z.array(RankedCandidateSchema),
   reasoning_error: z.string().nullable(),
   message: z.string().nullable(),

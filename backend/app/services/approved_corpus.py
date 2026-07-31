@@ -1,0 +1,303 @@
+"""3rd matching tier corpus (docs/roadmap.md §9.15) -- turns a counsellor's
+APPROVED recommendation into real, searchable precedent for future
+students, ahead of the generic university-wide fallback. Picked up now that
+real `approved` rows exist (deferred earlier this session for exactly that
+reason).
+
+Mirrors alumni.py's own storage-split discipline closely on purpose: a real
+Postgres row (`approved_recommendations`, shaped like alumni_profiles) plus
+a real Pinecone embedding, `pinecone_status` tracking whether the two are
+actually in sync -- see that table's own migration docstring
+(b6f3e08c9a17) for why it's a new table, not student_submission_recommendations.
+
+Both entry points here (`sync_approved_recommendation`,
+`orphan_approved_recommendations_for_ai_response`) are fire-and-forget
+BackgroundTasks callables -- called from the admin review route AFTER its
+own response has already been built, same discipline as
+student_submissions.py's persist_ai_response/persist_chat_submission:
+never awaited by the request itself, never allowed to raise back into a
+background task. A failure here means a real approval simply doesn't (yet)
+become a searchable precedent -- it never blocks or slows the counsellor's
+own approve/flag action, and never touches the ai_response/review_status
+row itself.
+"""
+
+import asyncio
+import logging
+from uuid import uuid4
+
+from pinecone import Pinecone
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services.matching import _query_text
+from app.services.widget import StudentProfilePayload
+
+logger = logging.getLogger(__name__)
+
+_SELECT_AI_RESPONSE_FOR_SYNC = text("""
+    SELECT ai.submission_id, ai.response_json
+    FROM student_submission_ai_responses ai
+    WHERE ai.id = :ai_response_id
+    """)
+
+_SELECT_SUBMISSION_FOR_SYNC = text("""
+    SELECT s.previous_major, s.previous_degree_level, s.cgpa, s.cgpa_scale,
+           s.grade_descriptor, s.english_test_type, s.english_test_score,
+           s.nationality, s.current_residence_country, s.desired_degree_level,
+           s.desired_course, s.preferred_countries
+    FROM student_submissions s
+    WHERE s.submission_id = :submission_id
+    """)
+
+_SELECT_UNIVERSITY_NAME = text(
+    "SELECT university_name FROM university_metadata WHERE master_university_id = :id"
+)
+
+_UPSERT_APPROVED_RECOMMENDATION = text("""
+    INSERT INTO approved_recommendations (
+        id, source_ai_response_id, submission_id, master_university_id,
+        previous_major, previous_degree_level, cgpa_percentage, grade_descriptor,
+        english_test_type, english_test_score, nationality, current_residence_country,
+        pinecone_status
+    ) VALUES (
+        :id, :source_ai_response_id, :submission_id, :master_university_id,
+        :previous_major, :previous_degree_level, :cgpa_percentage, :grade_descriptor,
+        :english_test_type, :english_test_score, :nationality, :current_residence_country,
+        :pinecone_status
+    )
+    ON CONFLICT (source_ai_response_id, master_university_id) DO UPDATE SET
+        previous_major = EXCLUDED.previous_major,
+        previous_degree_level = EXCLUDED.previous_degree_level,
+        cgpa_percentage = EXCLUDED.cgpa_percentage,
+        grade_descriptor = EXCLUDED.grade_descriptor,
+        english_test_type = EXCLUDED.english_test_type,
+        english_test_score = EXCLUDED.english_test_score,
+        nationality = EXCLUDED.nationality,
+        current_residence_country = EXCLUDED.current_residence_country,
+        pinecone_status = EXCLUDED.pinecone_status
+    RETURNING id
+    """)
+
+_SELECT_CORPUS_IDS_FOR_AI_RESPONSE = text(
+    "SELECT id FROM approved_recommendations WHERE source_ai_response_id = :ai_response_id"
+)
+
+_MARK_ORPHANED_BY_AI_RESPONSE = text(
+    "UPDATE approved_recommendations SET pinecone_status = 'orphaned' "
+    "WHERE source_ai_response_id = :ai_response_id"
+)
+
+
+def _build_embeddable_text(student: StudentProfilePayload, university_name: str) -> str:
+    """The corpus side of the vector search -- must live in the SAME
+    semantic space as the live query embedding (matching.py's own
+    `_query_text`, built from the searching student's profile), or cosine
+    similarity between the two would be meaningless. Reused directly
+    (never re-implemented) for exactly that reason, then one real,
+    deterministic sentence about the approved university is appended --
+    no LLM call, no invented narrative (unlike an alumni success story):
+    the real signal this tier offers is "a counsellor already vetted this
+    university for a similar student," not a fabricated outcome."""
+    return (
+        f"{_query_text(student)} "
+        f"A counsellor reviewed and approved a recommendation for {university_name} "
+        "for a student with this profile."
+    )
+
+
+def _upsert_corpus_embedding_sync(settings: Settings, corpus_id: str, text_: str) -> None:
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    embeddings = pinecone.inference.embed(
+        model=settings.pinecone_embed_model,
+        inputs=[text_],
+        parameters={"input_type": "passage", "truncate": "END"},
+    )
+    pinecone.Index(settings.pinecone_approved_corpus_index).upsert(
+        vectors=[
+            {
+                "id": corpus_id,
+                "values": embeddings[0].values,
+                # same "id-only metadata" discipline as the alumni index
+                # (CLAUDE.md) -- every real field lives in Postgres alone.
+                "metadata": {"corpus_id": corpus_id},
+            }
+        ]
+    )
+
+
+async def sync_approved_recommendation(
+    engine: AsyncEngine, settings: Settings, ai_response_id: int
+) -> None:
+    """Fired on Approve (admin_review_ai_response route), via BackgroundTasks.
+    One `approved_recommendations` row per real candidate university in the
+    approved response's OWN ranked_candidates -- review_status is set on the
+    whole response, not per-candidate, so one approval can seed several real
+    precedents at once, each independently searchable later.
+
+    Never raises -- see this module's own docstring for why. Per-candidate
+    isolation mirrors _build_alumni_candidates' own "one bad row never sinks
+    the others" discipline: a Pinecone failure for ONE university doesn't
+    stop the rest of this response's candidates from being synced."""
+    try:
+        async with engine.connect() as conn:
+            ai_row = (
+                await conn.execute(_SELECT_AI_RESPONSE_FOR_SYNC, {"ai_response_id": ai_response_id})
+            ).first()
+        if ai_row is None:
+            logger.warning(
+                "approved-corpus sync skipped: ai_response_id=%r no longer exists", ai_response_id
+            )
+            return
+        candidates = ai_row.response_json.get("ranked_candidates", [])
+        if not candidates:
+            logger.info(
+                "approved-corpus sync: ai_response_id=%r approved with zero ranked_candidates, "
+                "nothing to seed",
+                ai_response_id,
+            )
+            return
+
+        async with engine.connect() as conn:
+            sub_row = (
+                await conn.execute(
+                    _SELECT_SUBMISSION_FOR_SYNC, {"submission_id": ai_row.submission_id}
+                )
+            ).first()
+        if sub_row is None:
+            logger.warning(
+                "approved-corpus sync skipped: submission_id=%r no longer exists for "
+                "ai_response_id=%r",
+                ai_row.submission_id,
+                ai_response_id,
+            )
+            return
+
+        cgpa_percentage = (
+            (sub_row.cgpa / sub_row.cgpa_scale) * 100
+            if sub_row.cgpa is not None and sub_row.cgpa_scale
+            else None
+        )
+        # Only the fields _query_text actually reads -- name/email/phone are
+        # required by the schema but never touch the embedded text (matching
+        # StudentProfilePayload's own real requirements; dummy contact
+        # values, never persisted or shown anywhere).
+        student = StudentProfilePayload(
+            name="approved-corpus",
+            email="approved-corpus@example.com",
+            phone="+10000000000",
+            previous_major=sub_row.previous_major or "",
+            previous_degree_level=sub_row.previous_degree_level or "",
+            desired_degree_level=sub_row.desired_degree_level or "",
+            desired_course=sub_row.desired_course,
+            preferred_countries=sub_row.preferred_countries or [],
+            nationality=sub_row.nationality,
+            current_residence_country=sub_row.current_residence_country,
+            priority="low",
+        )
+
+        for candidate in candidates:
+            master_university_id = candidate.get("master_university_id")
+            if not master_university_id:
+                continue
+            async with engine.connect() as conn:
+                uni_row = (
+                    await conn.execute(
+                        _SELECT_UNIVERSITY_NAME, {"id": master_university_id}
+                    )
+                ).first()
+            if uni_row is None:
+                # a university referenced by this old response was deleted
+                # since -- skip just this one candidate, never the batch
+                continue
+
+            corpus_id = f"apr-{uuid4().hex[:12]}"
+            embeddable_text = _build_embeddable_text(student, uni_row.university_name)
+
+            pinecone_status = "synced"
+            try:
+                await asyncio.to_thread(
+                    _upsert_corpus_embedding_sync, settings, corpus_id, embeddable_text
+                )
+            except Exception as exc:
+                pinecone_status = "orphaned"
+                logger.warning(
+                    "approved-corpus embedding upsert failed for ai_response_id=%r, "
+                    "university=%r (%s: %s) -- row saved as orphaned, retried on next approve",
+                    ai_response_id,
+                    master_university_id,
+                    type(exc).__name__,
+                    exc,
+                )
+
+            async with engine.begin() as conn:
+                await conn.execute(
+                    _UPSERT_APPROVED_RECOMMENDATION,
+                    {
+                        "id": corpus_id,
+                        "source_ai_response_id": ai_response_id,
+                        "submission_id": ai_row.submission_id,
+                        "master_university_id": master_university_id,
+                        "previous_major": sub_row.previous_major,
+                        "previous_degree_level": sub_row.previous_degree_level,
+                        "cgpa_percentage": cgpa_percentage,
+                        "grade_descriptor": sub_row.grade_descriptor,
+                        "english_test_type": sub_row.english_test_type,
+                        "english_test_score": sub_row.english_test_score,
+                        "nationality": sub_row.nationality,
+                        "current_residence_country": sub_row.current_residence_country,
+                        "pinecone_status": pinecone_status,
+                    },
+                )
+    except Exception as exc:
+        logger.warning(
+            "approved-corpus sync failed entirely for ai_response_id=%r (%s: %s) -- "
+            "the approval itself was unaffected, this precedent is simply not searchable yet",
+            ai_response_id,
+            type(exc).__name__,
+            exc,
+        )
+
+
+async def orphan_approved_recommendations_for_ai_response(
+    engine: AsyncEngine, ai_response_id: int
+) -> None:
+    """Fired on Flag (admin_review_ai_response route) -- a real trust/safety
+    corollary of "flagged/unreviewed records never enter the corpus": if a
+    response that was PREVIOUSLY approved (and thus already synced into the
+    corpus) gets flagged later, its corpus rows must stop being searchable
+    too, or a now-disavowed recommendation would keep influencing future
+    matches. Soft-delete only (pinecone_status='orphaned'), same convention
+    as alumni's own orphan handling -- the real Pinecone vectors are left in
+    place (no delete-on-flag path exists for this tier, mirroring how an
+    orphaned alumni row's vector isn't deleted either), simply excluded at
+    read time by matching.py's own 'synced'-only hard-filter gate. A no-op,
+    not an error, when this ai_response_id was never approved (no corpus
+    rows exist for it) -- confirmed via a real row-count check, not assumed
+    from the UPDATE's own silence."""
+    try:
+        async with engine.begin() as conn:
+            existing = (
+                await conn.execute(
+                    _SELECT_CORPUS_IDS_FOR_AI_RESPONSE, {"ai_response_id": ai_response_id}
+                )
+            ).all()
+            if not existing:
+                return
+            await conn.execute(
+                _MARK_ORPHANED_BY_AI_RESPONSE, {"ai_response_id": ai_response_id}
+            )
+        logger.info(
+            "approved-corpus: %d row(s) orphaned for ai_response_id=%r (flagged after approval)",
+            len(existing),
+            ai_response_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            "approved-corpus orphan-on-flag failed for ai_response_id=%r (%s: %s) -- "
+            "the flag action itself was unaffected",
+            ai_response_id,
+            type(exc).__name__,
+            exc,
+        )

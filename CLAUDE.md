@@ -1,7 +1,7 @@
 # ShabujGlobal AI University Recommendation System
 
 ## Stack
-- Backend: FastAPI (Python), PostgreSQL, Pinecone (2 indexes: university, alumni), Redis, Celery, MongoDB (logs only)
+- Backend: FastAPI (Python), PostgreSQL, Pinecone (3 indexes: university, alumni, approved-recommendations), Redis, Celery, MongoDB (logs only)
 - Frontend: Next.js + Tailwind, admin panel and student widget are separate apps in the same repo
 - See /docs/schema.sql for the full database schema — don't regenerate it, extend it.
 

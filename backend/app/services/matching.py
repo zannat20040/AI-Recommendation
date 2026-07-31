@@ -159,6 +159,15 @@ ALUMNI_CGPA_CLOSENESS_MARGIN_PCT = 10.0
 #   half-band distance.
 ALUMNI_ENGLISH_CLOSENESS_MARGIN: dict[str, float] = {"ielts": 0.5, "pte": 5.0, "toefl": 6.0}
 
+# 3rd matching tier (docs/roadmap.md §9.15, picked up now that real approved
+# rows exist): same dual-purpose shape as ALUMNI_TOP_K -- both the Pinecone
+# top_k for this tier's own query AND its total candidate-slot target,
+# mirroring how the alumni-led path targets 3 total. Deliberately the SAME
+# number as ALUMNI_TOP_K, not a separately-tunable one: this tier sits in
+# the exact same "how many precedent-backed candidates before topping up
+# with the generic pool" role the alumni tier already occupies.
+APPROVED_RECOMMENDATION_TOP_K = ALUMNI_TOP_K
+
 logger = logging.getLogger(__name__)
 
 NO_MATCH_MESSAGE = (
@@ -167,16 +176,26 @@ NO_MATCH_MESSAGE = (
 
 
 class MatchResult(BaseModel):
-    path: Literal["alumni_precedent", "university_fallback", "no_match"] = Field(
+    path: Literal[
+        "alumni_precedent", "approved_prior_suggestion", "university_fallback", "no_match"
+    ] = Field(
         description=(
             '"alumni_precedent" means at least one candidate in '
             "ranked_candidates is alumni-backed -- NOT that every candidate "
             "is. A mixed result (1-2 real alumni matches topped up with "
             "university-only candidates to reach the cap of 3) still "
-            'reports "alumni_precedent" here. Per-candidate '
-            "RankedCandidate.alumni_id (already nullable) is the source of "
-            "truth for which specific candidates are story-backed vs. "
-            "university-only."
+            'reports "alumni_precedent" here. "approved_prior_suggestion" '
+            "(docs/roadmap.md §9.15) is the same kind of mixed-result "
+            "reporting one tier down: it fires only when zero real alumni "
+            "candidates exist, at least one real approved-recommendation "
+            "precedent was found, and is reported even when THAT result is "
+            "itself topped up with university-only candidates to reach the "
+            "cap of 3. Per-candidate RankedCandidate.alumni_id (already "
+            "nullable) is the source of truth for which specific candidates "
+            "are story-backed vs. university-only -- approved-recommendation-"
+            "backed candidates are NOT alumni-backed (alumni_id stays None "
+            "for them too), since they carry no real alumnus outcome, just "
+            "a counsellor-vetted precedent."
         )
     )
     ranked_candidates: list[RankedCandidate] = Field(default_factory=list)
@@ -471,6 +490,90 @@ async def _hard_filter_universities(
     }
 
 
+# ── 3rd matching tier: approved-recommendation corpus (docs/roadmap.md
+# §9.15) -- same hard-filter/search/closeness-check shape as the alumni
+# tier above, restricted to app/services/approved_corpus.py's real,
+# counsellor-approved precedent rows instead of real alumni outcomes. ──
+
+
+def _approved_recommendation_row_predicates(
+    student: StudentProfilePayload,
+) -> tuple[list[str], dict[str, object]]:
+    """Mirrors _alumni_row_predicates exactly (defensive value-range
+    exclusion + optional nationality/residence confirmed-mismatch
+    exclusion) -- no master_university_id-not-null check needed here
+    (unlike alumni_profiles, this table's own NOT NULL constraint already
+    guarantees it, since every row is written FROM a specific approved
+    candidate university, never a bare profile with no outcome yet)."""
+    predicates = [
+        "(ar.cgpa_percentage IS NULL OR ar.cgpa_percentage BETWEEN 0 AND 100)",
+        "(ar.english_test_score IS NULL OR ("
+        "(ar.english_test_type = 'ielts' AND ar.english_test_score BETWEEN 0 AND 9) OR "
+        "(ar.english_test_type = 'pte' AND ar.english_test_score BETWEEN 10 AND 90) OR "
+        "(ar.english_test_type = 'toefl' AND ar.english_test_score BETWEEN 0 AND 120) OR "
+        "ar.english_test_type = 'other'))",
+    ]
+    params: dict[str, object] = {}
+
+    if student.nationality:
+        predicates.append(
+            "(ar.nationality IS NULL OR LOWER(TRIM(ar.nationality)) = :student_nationality)"
+        )
+        params["student_nationality"] = student.nationality.lower().strip()
+
+    if student.current_residence_country:
+        predicates.append(
+            "(ar.current_residence_country IS NULL "
+            "OR LOWER(TRIM(ar.current_residence_country)) = :student_residence)"
+        )
+        params["student_residence"] = student.current_residence_country.lower().strip()
+
+    return predicates, params
+
+
+async def _hard_filter_approved_recommendations(
+    engine: AsyncEngine, student: StudentProfilePayload
+) -> dict[
+    str,
+    tuple[str, str, str | None, bool | None, float | None, str | None, str | None, float | None],
+]:
+    """Returns {corpus_id: (master_university_id, university_name, apply_url,
+    scholarship_available, cgpa_percentage, grade_descriptor,
+    english_test_type, english_test_score)} -- deliberately the SAME shape
+    as _hard_filter_alumni_candidates, so meets_threshold below can reuse
+    the exact same real closeness-check functions the alumni tier already
+    uses. Only currently pinecone_status='synced' rows qualify (same
+    "orphaned = no live vector to match against, or since-disavowed by a
+    later flag" gate as alumni_profiles)."""
+    uni_predicates, uni_params = _university_requirement_predicates(student, alias="um")
+    corpus_predicates, corpus_params = _approved_recommendation_row_predicates(student)
+    predicates = ["ar.pinecone_status = 'synced'", *corpus_predicates, *uni_predicates]
+    params = {**corpus_params, **uni_params}
+    sql = text(f"""
+        SELECT ar.id, ar.master_university_id, um.university_name, um.apply_url,
+               um.scholarship_available, ar.cgpa_percentage, ar.grade_descriptor,
+               ar.english_test_type, ar.english_test_score
+        FROM approved_recommendations ar
+        JOIN university_metadata um ON um.master_university_id = ar.master_university_id
+        WHERE {" AND ".join(predicates)}
+        """)
+    async with engine.connect() as conn:
+        rows = (await conn.execute(sql, params)).all()
+    return {
+        row.id: (
+            row.master_university_id,
+            row.university_name,
+            row.apply_url,
+            row.scholarship_available,
+            row.cgpa_percentage,
+            row.grade_descriptor,
+            row.english_test_type,
+            row.english_test_score,
+        )
+        for row in rows
+    }
+
+
 # ── query text + embedding -- the student side of the vector search.
 # "input_type": "query" (the e5 model's search-query mode) is used
 # deliberately, distinct from the "passage" mode both existing embed call
@@ -524,6 +627,20 @@ def _query_alumni_candidates_sync(
         vector=query_embedding,
         filter={"alumni_id": {"$in": candidate_ids}},
         top_k=ALUMNI_TOP_K,
+        include_metadata=True,
+    )
+    return result.matches
+
+
+def _query_approved_recommendations_sync(
+    settings: Settings, query_embedding: list[float], candidate_ids: list[str]
+):
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    index = pinecone.Index(settings.pinecone_approved_corpus_index)
+    result = index.query(
+        vector=query_embedding,
+        filter={"corpus_id": {"$in": candidate_ids}},
+        top_k=APPROVED_RECOMMENDATION_TOP_K,
         include_metadata=True,
     )
     return result.matches
@@ -742,6 +859,114 @@ async def _search_universities(
     return top_universities, candidate_pool
 
 
+async def _search_approved_recommendations(
+    engine: AsyncEngine,
+    settings: Settings,
+    student: StudentProfilePayload,
+    query_embedding: list[float],
+    *,
+    exclude_university_ids: set[str],
+    cap: int,
+) -> tuple[list[CandidateInput], set[str]]:
+    """3rd matching tier (docs/roadmap.md §9.15) -- hard-filter -> vector
+    search -> dedupe-by-best-score-per-university -> cap, same real shape as
+    _search_universities, restricted to real counsellor-approved precedent
+    rows (approved_corpus.py) instead of the university-wide corpus.
+
+    UNLIKE _search_universities' Part A "always fill to cap regardless of
+    threshold" behavior: this tier only ever includes candidates that
+    genuinely clear alumni_match_threshold (reused deliberately, not a new
+    uncalibrated number -- this corpus is the same KIND of comparison as
+    alumni_precedent, "does a similar prior student's profile really
+    resemble this one," not the raw content-similarity comparison
+    university_match_threshold calibrates for). A real shortfall here is
+    expected and fine -- the caller falls through to university_fallback
+    for whatever's still missing, exactly like the alumni tier's own
+    top-up.
+
+    Reuses the SAME query_embedding already computed for this search() call
+    -- the corpus text (approved_corpus._build_embeddable_text) is built
+    from the same _query_text phrasing the live query embedding uses, so
+    they share a semantic space; no separate embed call needed.
+
+    Returns (candidates, qualifying_university_ids) -- the second element
+    is every master_university_id that passed this tier's OWN hard filter
+    (used for search_cache.py's invalidation index, same convention as
+    _search_universities' candidate_pool), not just the ones that became
+    real candidates."""
+    candidate_map = await _hard_filter_approved_recommendations(engine, student)
+    candidate_pool = {
+        corpus_id: data
+        for corpus_id, data in candidate_map.items()
+        if data[0] not in exclude_university_ids
+    }
+    qualifying_university_ids = {data[0] for data in candidate_pool.values()}
+    if not candidate_pool:
+        logger.info(
+            "approved-recommendation search: %d hard-filter-qualifying, 0 after exclusions -- "
+            "no vector query run",
+            len(candidate_map),
+        )
+        return [], qualifying_university_ids
+
+    matches = await asyncio.to_thread(
+        _query_approved_recommendations_sync, settings, query_embedding, list(candidate_pool.keys())
+    )
+    qualifying = [m for m in matches if m.score >= settings.alumni_match_threshold]
+    logger.info(
+        "approved-recommendation search: %d hard-filter-qualifying (%d after exclusions), "
+        "%d Pinecone matches, %d cleared threshold=%.2f",
+        len(candidate_map),
+        len(candidate_pool),
+        len(matches),
+        len(qualifying),
+        settings.alumni_match_threshold,
+    )
+
+    candidates: list[CandidateInput] = []
+    used_university_ids: set[str] = set()
+    # qualifying is already Pinecone-score-descending (a plain top_k query,
+    # never re-sorted) -- same "first match for a university is its real
+    # best-scoring one" dedup discipline as _build_alumni_candidates.
+    for match in qualifying:
+        if len(candidates) >= cap:
+            break
+        corpus_id = match.id
+        (
+            master_university_id,
+            university_name,
+            apply_url,
+            scholarship_available,
+            cgpa_percentage,
+            _grade_descriptor,
+            english_test_type,
+            english_test_score,
+        ) = candidate_pool[corpus_id]
+        if master_university_id in used_university_ids:
+            continue
+        chunks = await _fetch_grounding_chunks(
+            engine, settings, query_embedding, master_university_id, student
+        )
+        candidates.append(
+            CandidateInput(
+                index=len(candidates),
+                alumni_id=None,  # never alumni-backed -- see MatchResult.path's own docstring
+                master_university_id=master_university_id,
+                university_name=university_name,
+                apply_url=apply_url,
+                scholarship_available=scholarship_available,
+                meets_threshold=_prior_recommendation_meets_threshold(
+                    student, cgpa_percentage, english_test_type, english_test_score
+                ),
+                story=None,  # a real precedent, not a fabricated narrative -- see
+                # approved_corpus._build_embeddable_text's own docstring for why
+                chunks=chunks,
+            )
+        )
+        used_university_ids.add(master_university_id)
+    return candidates, qualifying_university_ids
+
+
 # ── near-miss advisor mode (no_match only) -- real, deterministic gap
 # computation. The LLM (matching_reasoning.generate_improvement_advice)
 # never calculates or infers a gap; it only ever phrases the real numbers
@@ -934,19 +1159,40 @@ async def _find_near_miss_universities(
 async def _compute_path_and_candidates(
     engine: AsyncEngine, settings: Settings, student: StudentProfilePayload
 ) -> tuple[
-    Literal["alumni_precedent", "university_fallback", "no_match"], list[CandidateInput], set[str]
+    Literal["alumni_precedent", "approved_prior_suggestion", "university_fallback", "no_match"],
+    list[CandidateInput],
+    set[str],
 ]:
     """The pre-reasoning computation search() caches (Sprint 8 Part A) --
-    hard filter, alumni/university vector search, alumni-path top-up, and
-    the pure fallback path. Split out from search() so a cache hit and a
-    fresh compute can share the exact same downstream handling (_finalize,
-    the no_match short-circuit).
+    hard filter, alumni/university vector search, alumni-path top-up, the
+    3rd-tier approved-recommendation path (docs/roadmap.md §9.15), and the
+    pure fallback path. Split out from search() so a cache hit and a fresh
+    compute can share the exact same downstream handling (_finalize, the
+    no_match short-circuit).
 
     Alumni-led path tops up to ALUMNI_TOP_K total candidates from the
     university-wide pool when fewer than ALUMNI_TOP_K real alumni
     candidates are found (1 or 2, not 0 and not the full 3) -- a
     university already represented by an alumni match is excluded from
-    the top-up search (see _search_universities).
+    the top-up search (see _search_universities). Unchanged by the 3rd
+    tier below -- it only ever runs once alumni_candidates comes back
+    genuinely empty.
+
+    3rd tier (approved_prior_suggestion): only attempted when ZERO real
+    alumni candidates exist. Targets the SAME ALUMNI_TOP_K=3 total slots
+    the alumni-led path targets, topped up by university_fallback for
+    whatever's still missing -- mirroring the alumni tier's own top-up
+    shape exactly, rather than the separate UNIVERSITY_MAX_CANDIDATES=5
+    pure-fallback cap below. Wrapped in try/except: ANY failure (empty
+    corpus, Pinecone error, embedding failure) falls straight through to
+    the EXACT SAME pure-fallback branch this codebase has always had for
+    the 0-real-alumni case -- CRITICAL, real-verified isolation, not just
+    claimed (see test_matching.py's failure-injection test). This is also
+    why that pure-fallback branch below is completely untouched by this
+    change: it's reached in EXACTLY the same real circumstance as before
+    this tier existed (0 alumni AND 0 approved-recommendation candidates),
+    with the exact same cap=UNIVERSITY_MAX_CANDIDATES=5 it always had --
+    never silently narrowed to 3 as a side effect of adding this tier.
 
     Returns (path, candidates, qualifying_university_ids) -- the third
     element is every master_university_id that was a hard-filter-qualifying
@@ -1013,8 +1259,66 @@ async def _compute_path_and_candidates(
 
     # 0 qualifying alumni, OR every qualifying alumnus's story fetch failed
     # (_build_alumni_candidates returned []) -- either way, don't give up on
-    # a real qualifying university pool over an unrelated alumni-side gap;
-    # fall through to the same pure fallback path.
+    # a real qualifying university pool over an unrelated alumni-side gap.
+    # 3rd tier (docs/roadmap.md §9.15): try the approved-recommendation
+    # corpus before falling all the way through to pure fallback. Isolated
+    # in its own try/except -- ANY failure here (empty corpus, Pinecone
+    # error, embedding failure) must fall through to the exact same
+    # pre-existing pure-fallback behavior below, never raise or degrade it.
+    approved_candidates: list[CandidateInput] = []
+    try:
+        approved_candidates, approved_university_ids = await _search_approved_recommendations(
+            engine,
+            settings,
+            student,
+            query_embedding,
+            exclude_university_ids=set(),
+            cap=APPROVED_RECOMMENDATION_TOP_K,
+        )
+        qualifying_university_ids |= approved_university_ids
+    except Exception as exc:
+        logger.warning(
+            "approved-recommendation tier failed (%s: %s) -- falling through to the existing "
+            "university_fallback behavior, unaffected",
+            type(exc).__name__,
+            exc,
+        )
+        approved_candidates = []
+
+    if approved_candidates:
+        remaining_slots = APPROVED_RECOMMENDATION_TOP_K - len(approved_candidates)
+        if remaining_slots > 0:
+            used_university_ids = {c.master_university_id for c in approved_candidates}
+            top_universities, candidate_pool = await _search_universities(
+                engine,
+                settings,
+                student,
+                query_embedding,
+                exclude_university_ids=used_university_ids,
+                cap=remaining_slots,
+            )
+            qualifying_university_ids |= set(candidate_pool.keys())
+            if top_universities:
+                topup = await _build_fallback_candidates(
+                    engine,
+                    settings,
+                    query_embedding,
+                    top_universities,
+                    candidate_pool,
+                    student,
+                    start_index=len(approved_candidates),
+                )
+                approved_candidates.extend(topup)
+        logger.info(
+            "resolved path=approved_prior_suggestion, %d total candidates",
+            len(approved_candidates),
+        )
+        return "approved_prior_suggestion", approved_candidates, qualifying_university_ids
+
+    # approved-recommendation tier contributed nothing (empty, errored, or
+    # nothing passed its own hard-filter/vector threshold) -- the ORIGINAL
+    # pure fallback path, completely unchanged from before this tier existed,
+    # same cap=UNIVERSITY_MAX_CANDIDATES=5 it always had.
     top_universities, candidate_pool = await _search_universities(
         engine,
         settings,
@@ -1146,6 +1450,24 @@ def _alumni_cgpa_is_close(student: StudentProfilePayload, alumni_cgpa: float | N
     return student_pct >= alumni_pct - ALUMNI_CGPA_CLOSENESS_MARGIN_PCT
 
 
+def _prior_recommendation_cgpa_is_close(
+    student: StudentProfilePayload, prior_cgpa_percentage: float | None
+) -> bool:
+    """Same real margin and comparison as _alumni_cgpa_is_close (reused,
+    not duplicated: ALUMNI_CGPA_CLOSENESS_MARGIN_PCT), but WITHOUT
+    _infer_cgpa_percentage's scale-guessing step -- approved_recommendations
+    stores an already-normalized percentage, computed at corpus-write time
+    from the source student's own real, KNOWN cgpa_scale
+    (student_submissions.cgpa_scale). alumni_cgpa has no stored scale at
+    all, which is the ONLY reason _infer_cgpa_percentage's guess exists;
+    reusing that guess here would be strictly worse than the real data
+    already available, not genuine code reuse."""
+    if prior_cgpa_percentage is None or student.cgpa is None:
+        return False
+    student_pct = (student.cgpa / student.cgpa_scale) * 100
+    return student_pct >= prior_cgpa_percentage - ALUMNI_CGPA_CLOSENESS_MARGIN_PCT
+
+
 def _alumni_english_is_close(
     student: StudentProfilePayload,
     alumni_english_test_type: str | None,
@@ -1183,6 +1505,26 @@ def _alumni_meets_threshold(
     return _alumni_cgpa_is_close(student, alumni_cgpa) and _alumni_english_is_close(
         student, alumni_english_test_type, alumni_english_test_score
     )
+
+
+def _prior_recommendation_meets_threshold(
+    student: StudentProfilePayload,
+    prior_cgpa_percentage: float | None,
+    prior_english_test_type: str | None,
+    prior_english_test_score: float | None,
+) -> bool:
+    """The approved-recommendation tier's own real closeness check --
+    _prior_recommendation_cgpa_is_close (above) for CGPA, and
+    _alumni_english_is_close REUSED DIRECTLY (unchanged, zero adaptation
+    needed: it's already generic over "some other real person's English
+    test data," not alumni-specific in its actual logic despite the
+    function name) for the English dimension. Same AND-combination as
+    _alumni_meets_threshold -- CGPA closeness is the primary gate; English
+    closeness (only when both sides have a comparable score) can
+    independently veto it, but its absence never does."""
+    return _prior_recommendation_cgpa_is_close(
+        student, prior_cgpa_percentage
+    ) and _alumni_english_is_close(student, prior_english_test_type, prior_english_test_score)
 
 
 async def _build_alumni_candidates(
@@ -1355,7 +1697,7 @@ async def _finalize(
     engine: AsyncEngine,
     settings: Settings,
     student: StudentProfilePayload,
-    path: Literal["alumni_precedent", "university_fallback"],
+    path: Literal["alumni_precedent", "approved_prior_suggestion", "university_fallback"],
     candidates: list[CandidateInput],
 ) -> MatchResult:
     if not candidates:

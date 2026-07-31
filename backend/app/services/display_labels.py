@@ -14,6 +14,7 @@ logic/tests, since nothing here is imported by or affects that module.
 
 _PATH_LABELS = {
     "alumni_precedent": "Based on a similar student's outcome",
+    "approved_prior_suggestion": "Based on a similar student's counsellor-approved recommendation",
     "university_fallback": "Based on matching the student's profile against university data",
     "no_match": "No strong match was found",
 }
