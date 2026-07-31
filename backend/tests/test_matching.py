@@ -31,6 +31,7 @@ from app.services.matching_reasoning import (
     NearMissGap,
     NearMissUniversity,
     RankedCandidate,
+    RankingResult,
 )
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
@@ -430,7 +431,7 @@ class _FakeMatch:
 def _patch_common(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    alumni_candidates: dict[str, tuple[str, str, str | None]] | None = None,
+    alumni_candidates: dict[str, tuple[str, str, str | None, bool | None]] | None = None,
 ) -> None:
     monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
     monkeypatch.setattr(
@@ -497,7 +498,9 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
 ) -> None:
     _patch_common(
         monkeypatch,
-        alumni_candidates={"alm-abc": ("uni-live-greenwich", "University of Greenwich", None)},
+        alumni_candidates={
+            "alm-abc": ("uni-live-greenwich", "University of Greenwich", None, None)
+        },
     )
     monkeypatch.setattr(
         matching,
@@ -521,15 +524,19 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
         matching,
         "rank_candidates",
         lambda llm, student, candidates: _async_return(
-            [
-                RankedCandidate(
-                    alumni_id="alm-abc",
-                    master_university_id="uni-live-greenwich",
-                    university_name="University of Greenwich",
-                    rank=1,
-                    justification="Good fit.",
-                )
-            ]
+            RankingResult(
+                opening_message="",
+                ranked_candidates=[
+                    RankedCandidate(
+                        alumni_id="alm-abc",
+                        master_university_id="uni-live-greenwich",
+                        university_name="University of Greenwich",
+                        rank=1,
+                        justification="Good fit.",
+                    )
+                ],
+                closing_advice="",
+            )
         ),
     )
 
@@ -547,7 +554,9 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
 ) -> None:
     _patch_common(
         monkeypatch,
-        alumni_candidates={"alm-abc": ("uni-live-greenwich", "University of Greenwich", None)},
+        alumni_candidates={
+            "alm-abc": ("uni-live-greenwich", "University of Greenwich", None, None)
+        },
     )
     # below threshold -- doesn't qualify
     monkeypatch.setattr(
@@ -558,7 +567,7 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return({"uni-x": ("Uni X", None)}),
+        lambda engine, student: _async_return({"uni-x": ("Uni X", None, None)}),
     )
     monkeypatch.setattr(
         matching,
@@ -573,15 +582,19 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
         matching,
         "rank_candidates",
         lambda llm, student, candidates: _async_return(
-            [
-                RankedCandidate(
-                    alumni_id=None,
-                    master_university_id="uni-x",
-                    university_name="Uni X",
-                    rank=1,
-                    justification="Good fit.",
-                )
-            ]
+            RankingResult(
+                opening_message="",
+                ranked_candidates=[
+                    RankedCandidate(
+                        alumni_id=None,
+                        master_university_id="uni-x",
+                        university_name="Uni X",
+                        rank=1,
+                        justification="Good fit.",
+                    )
+                ],
+                closing_advice="",
+            )
         ),
     )
 
@@ -605,8 +618,8 @@ def test_search_dedupes_alumni_candidates_by_university_keeping_best_score(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-best": ("uni-dup", "Duplicate University", None),
-            "alm-second": ("uni-dup", "Duplicate University", None),
+            "alm-best": ("uni-dup", "Duplicate University", None, None),
+            "alm-second": ("uni-dup", "Duplicate University", None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -643,7 +656,7 @@ def test_search_threads_apply_url_from_hard_filter_into_candidates(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni University", "https://alumni-uni.ac.uk/apply")
+            "alm-abc": ("uni-alumni", "Alumni University", "https://alumni-uni.ac.uk/apply", None)
         },
     )
     _patch_topup_common(monkeypatch)
@@ -656,7 +669,7 @@ def test_search_threads_apply_url_from_hard_filter_into_candidates(
         matching,
         "_hard_filter_universities",
         lambda engine, student: _async_return(
-            {"uni-fallback": ("Fallback University", "https://fallback-uni.ac.uk/apply")}
+            {"uni-fallback": ("Fallback University", "https://fallback-uni.ac.uk/apply", None)}
         ),
     )
     monkeypatch.setattr(
@@ -676,6 +689,50 @@ def test_search_threads_apply_url_from_hard_filter_into_candidates(
     by_uni = {c.master_university_id: c.apply_url for c in captured["candidates"]}
     assert by_uni["uni-alumni"] == "https://alumni-uni.ac.uk/apply"
     assert by_uni["uni-fallback"] == "https://fallback-uni.ac.uk/apply"
+
+
+def test_search_threads_scholarship_available_from_hard_filter_into_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """scholarship_available flows university_metadata -> _hard_filter_* ->
+    CandidateInput exactly like apply_url/university_name -- 2026-07-31,
+    first time this column is wired into the matching pipeline at all.
+    Covers both the alumni-led and fallback builders, and both real values
+    (True/False), not just the None default."""
+    _patch_common(
+        monkeypatch,
+        alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, True)},
+    )
+    _patch_topup_common(monkeypatch)
+    monkeypatch.setattr(
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-abc", 0.90)],
+    )
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {"uni-fallback": ("Fallback University", None, False)}
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("101", 0.90, {"master_university_id": "uni-fallback"})
+        ],
+    )
+    captured: dict[str, Any] = {}
+    _capture_rank_candidates(monkeypatch, captured)
+
+    asyncio.run(  # type: ignore[arg-type]
+        search(engine=object(), settings=_FakeSettings(), redis=object(), student=_student())
+    )
+
+    by_uni = {c.master_university_id: c.scholarship_available for c in captured["candidates"]}
+    assert by_uni["uni-alumni"] is True
+    assert by_uni["uni-fallback"] is False
 
 
 def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -722,7 +779,9 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return({"uni-x": ("Uni X", None), "uni-y": ("Uni Y", None)}),
+        lambda engine, student: _async_return(
+            {"uni-x": ("Uni X", None, None), "uni-y": ("Uni Y", None, None)}
+        ),
     )
     monkeypatch.setattr(
         matching,
@@ -739,9 +798,9 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
 
     async def _fake_rank(
         llm: object, student: object, candidates: list[CandidateInput]
-    ) -> list[RankedCandidate]:
+    ) -> RankingResult:
         captured["candidates"] = candidates
-        return []
+        return RankingResult(opening_message="", ranked_candidates=[], closing_advice="")
 
     monkeypatch.setattr(matching, "rank_candidates", _fake_rank)
 
@@ -751,6 +810,153 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
 
     university_ids = {c.master_university_id for c in captured["candidates"]}
     assert university_ids == {"uni-x", "uni-y"}  # exactly one candidate per university, not 3
+
+
+# ── Part A (2026-07-31): ALWAYS fill to the target count -- real
+# investigation confirmed every realistic profile against the live
+# 242-university dataset scored ZERO universities at/above
+# university_match_threshold=0.85, so this fill behavior is the PRIMARY
+# real-world case, not a rare edge case. ──
+
+
+def test_search_universities_fills_below_threshold_to_reach_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {
+                "uni-a": ("Uni A", None, None),
+                "uni-b": ("Uni B", None, None),
+                "uni-c": ("Uni C", None, None),
+                "uni-d": ("Uni D", None, None),
+                "uni-e": ("Uni E", None, None),
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("1", 0.90, {"master_university_id": "uni-a"}),  # clears 0.85
+            _FakeMatch("2", 0.86, {"master_university_id": "uni-b"}),  # clears 0.85
+            _FakeMatch("3", 0.83, {"master_university_id": "uni-c"}),  # real score, below
+            _FakeMatch("4", 0.81, {"master_university_id": "uni-d"}),  # real score, below
+            _FakeMatch("5", 0.79, {"master_university_id": "uni-e"}),  # real score, below
+        ],
+    )
+
+    top_universities, _candidate_pool = asyncio.run(
+        matching._search_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=_student(),
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+            cap=5,
+        )
+    )
+
+    assert len(top_universities) == 5  # ALWAYS fills to cap, never stops at the 2 real clears
+    by_uid = {uid: meets for uid, _score, meets in top_universities}
+    assert by_uid["uni-a"] is True
+    assert by_uid["uni-b"] is True
+    assert by_uid["uni-c"] is False
+    assert by_uid["uni-d"] is False
+    assert by_uid["uni-e"] is False
+    # cleared candidates still sort ahead of filled ones, both internally
+    # sorted by real score descending
+    assert [uid for uid, _s, _m in top_universities] == [
+        "uni-a",
+        "uni-b",
+        "uni-c",
+        "uni-d",
+        "uni-e",
+    ]
+
+
+def test_search_universities_returns_fewer_than_cap_when_pool_itself_is_smaller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # honest limitation, not a bug: only 2 real universities were ever
+    # scored at all (e.g. the chunk-grained raw top_k pool didn't surface
+    # more distinct universities) -- "always fill to cap" can't invent a
+    # 3rd real candidate that was never scored.
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return(
+            {"uni-a": ("Uni A", None, None), "uni-b": ("Uni B", None, None)}
+        ),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [
+            _FakeMatch("1", 0.80, {"master_university_id": "uni-a"}),
+            _FakeMatch("2", 0.79, {"master_university_id": "uni-b"}),
+        ],
+    )
+
+    top_universities, _candidate_pool = asyncio.run(
+        matching._search_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=_student(),
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+            cap=5,
+        )
+    )
+
+    assert len(top_universities) == 2  # not padded to 5 -- nothing more was real/available
+    assert all(meets is False for _uid, _score, meets in top_universities)
+
+
+def test_compute_path_and_candidates_still_returns_university_fallback_when_all_below_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the real headline finding this Part A fixes: previously this exact
+    # shape (real candidates exist, none clear threshold) produced
+    # path="no_match" with 0 candidates -- now it must still return real,
+    # honestly-flagged candidates.
+    _patch_common(monkeypatch, alumni_candidates={})
+    monkeypatch.setattr(
+        matching,
+        "_hard_filter_universities",
+        lambda engine, student: _async_return({"uni-x": ("Uni X", None, None)}),
+    )
+    monkeypatch.setattr(
+        matching,
+        "_query_universities_raw_sync",
+        lambda settings, emb, ids: [_FakeMatch("1", 0.83, {"master_university_id": "uni-x"})],
+    )
+    monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
+
+    path, candidates, _qualifying_ids = asyncio.run(
+        matching._compute_path_and_candidates(object(), _FakeSettings(), _student())  # type: ignore[arg-type]
+    )
+
+    assert path == "university_fallback"  # never no_match -- a real candidate exists
+    assert len(candidates) == 1
+    assert candidates[0].meets_threshold is False
+
+
+def test_compute_path_and_candidates_no_match_only_when_pool_is_genuinely_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_common(monkeypatch, alumni_candidates={})
+    monkeypatch.setattr(
+        matching, "_hard_filter_universities", lambda engine, student: _async_return({})
+    )
+
+    path, candidates, _qualifying_ids = asyncio.run(
+        matching._compute_path_and_candidates(object(), _FakeSettings(), _student())  # type: ignore[arg-type]
+    )
+
+    assert path == "no_match"
+    assert candidates == []
 
 
 # ── alumni-led path tops up to ALUMNI_TOP_K from the university pool when
@@ -770,9 +976,9 @@ def _patch_topup_common(monkeypatch: pytest.MonkeyPatch) -> None:
 def _capture_rank_candidates(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
     async def _fake_rank(
         llm: object, student: object, candidates: list[CandidateInput]
-    ) -> list[RankedCandidate]:
+    ) -> RankingResult:
         captured["candidates"] = candidates
-        return []
+        return RankingResult(opening_message="", ranked_candidates=[], closing_advice="")
 
     monkeypatch.setattr(matching, "rank_candidates", _fake_rank)
 
@@ -783,7 +989,8 @@ def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
     # 1 of 3 alumni slots filled -- the other 2 should come from the
     # university-wide pool, not be left empty
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni's University", None)}
+        monkeypatch,
+        alumni_candidates={"alm-abc": ("uni-alumni", "Alumni's University", None, None)},
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -794,7 +1001,9 @@ def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return({"uni-b": ("Uni B", None), "uni-c": ("Uni C", None)}),
+        lambda engine, student: _async_return(
+            {"uni-b": ("Uni B", None, None), "uni-c": ("Uni C", None, None)}
+        ),
     )
     monkeypatch.setattr(
         matching,
@@ -826,8 +1035,8 @@ def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-alumni-1", "Alumni University One", None),
-            "alm-two": ("uni-alumni-2", "Alumni University Two", None),
+            "alm-one": ("uni-alumni-1", "Alumni University One", None, None),
+            "alm-two": ("uni-alumni-2", "Alumni University Two", None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -840,7 +1049,11 @@ def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
         matching,
         "_hard_filter_universities",
         lambda engine, student: _async_return(
-            {"uni-b": ("Uni B", None), "uni-c": ("Uni C", None), "uni-d": ("Uni D", None)}
+            {
+                "uni-b": ("Uni B", None, None),
+                "uni-c": ("Uni C", None, None),
+                "uni-d": ("Uni D", None, None),
+            }
         ),
     )
     monkeypatch.setattr(
@@ -875,7 +1088,7 @@ def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
     # otherwise it could waste a top_k slot and silently return fewer real
     # candidates than actually available
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-shared", "Shared University", None)}
+        monkeypatch, alumni_candidates={"alm-abc": ("uni-shared", "Shared University", None, None)}
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -890,7 +1103,7 @@ def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
         matching,
         "_hard_filter_universities",
         lambda engine, student: _async_return(
-            {"uni-shared": ("Shared University", None), "uni-b": ("Uni B", None)}
+            {"uni-shared": ("Shared University", None, None), "uni-b": ("Uni B", None, None)}
         ),
     )
     queried_ids: dict[str, Any] = {}
@@ -922,7 +1135,7 @@ def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candid
     # concatenating them would produce colliding index=0 entries, and
     # rank_candidates' by_index lookup depends on indices being unique
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None)}
+        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, None)}
     )
     _patch_topup_common(monkeypatch)
     monkeypatch.setattr(
@@ -933,7 +1146,9 @@ def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candid
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return({"uni-b": ("Uni B", None), "uni-c": ("Uni C", None)}),
+        lambda engine, student: _async_return(
+            {"uni-b": ("Uni B", None, None), "uni-c": ("Uni C", None, None)}
+        ),
     )
     monkeypatch.setattr(
         matching,
@@ -960,9 +1175,9 @@ def test_search_skips_topup_entirely_when_all_three_alumni_slots_are_filled(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-1", "Uni One", None),
-            "alm-two": ("uni-2", "Uni Two", None),
-            "alm-three": ("uni-3", "Uni Three", None),
+            "alm-one": ("uni-1", "Uni One", None, None),
+            "alm-two": ("uni-2", "Uni Two", None, None),
+            "alm-three": ("uni-3", "Uni Three", None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -998,7 +1213,7 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
     # returns [] -- this must fall through to the pure university pool
     # rather than giving up with no_match over an unrelated alumni-side gap
     _patch_common(
-        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None)}
+        monkeypatch, alumni_candidates={"alm-abc": ("uni-alumni", "Alumni University", None, None)}
     )
     monkeypatch.setattr(
         matching,
@@ -1012,7 +1227,7 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
     monkeypatch.setattr(
         matching,
         "_hard_filter_universities",
-        lambda engine, student: _async_return({"uni-x": ("Uni X", None)}),
+        lambda engine, student: _async_return({"uni-x": ("Uni X", None, None)}),
     )
     monkeypatch.setattr(
         matching,
@@ -1073,15 +1288,19 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
         matching,
         "rank_candidates",
         lambda llm, student, candidates: _async_return(
-            [
-                RankedCandidate(
-                    alumni_id="alm-x",
-                    master_university_id="uni-x",
-                    university_name="Uni X",
-                    rank=1,
-                    justification="ok",
-                )
-            ]
+            RankingResult(
+                opening_message="",
+                ranked_candidates=[
+                    RankedCandidate(
+                        alumni_id="alm-x",
+                        master_university_id="uni-x",
+                        university_name="Uni X",
+                        rank=1,
+                        justification="ok",
+                    )
+                ],
+                closing_advice="",
+            )
         ),
     )
     # this scenario's real result has exactly 1 candidate -- _finalize now
@@ -1168,15 +1387,19 @@ def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
         matching,
         "rank_candidates",
         lambda llm, student, candidates: _async_return(
-            [
-                RankedCandidate(
-                    alumni_id=None,
-                    master_university_id="uni-x",
-                    university_name="Uni X",
-                    rank=1,
-                    justification="Good fit.",
-                )
-            ]
+            RankingResult(
+                opening_message="",
+                ranked_candidates=[
+                    RankedCandidate(
+                        alumni_id=None,
+                        master_university_id="uni-x",
+                        university_name="Uni X",
+                        rank=1,
+                        justification="Good fit.",
+                    )
+                ],
+                closing_advice="",
+            )
         ),
     )
     near_miss = NearMissUniversity(
@@ -1196,7 +1419,7 @@ def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
         matching,
         "generate_improvement_advice",
         lambda llm, student, near_misses: _async_return(
-            "Close Uni is within reach if your grade rises a bit."
+            SimpleNamespace(advice="Close Uni is within reach if your grade rises a bit.")
         ),
     )
     candidates = [
@@ -1232,16 +1455,20 @@ def test_finalize_leaves_improvement_advice_none_for_a_multi_candidate_result(
         matching,
         "rank_candidates",
         lambda llm, student, candidates: _async_return(
-            [
-                RankedCandidate(
-                    alumni_id=None,
-                    master_university_id=c.master_university_id,
-                    university_name=c.university_name,
-                    rank=i + 1,
-                    justification="Good fit.",
-                )
-                for i, c in enumerate(candidates)
-            ]
+            RankingResult(
+                opening_message="",
+                ranked_candidates=[
+                    RankedCandidate(
+                        alumni_id=None,
+                        master_university_id=c.master_university_id,
+                        university_name=c.university_name,
+                        rank=i + 1,
+                        justification="Good fit.",
+                    )
+                    for i, c in enumerate(candidates)
+                ],
+                closing_advice="",
+            )
         ),
     )
     candidates = [

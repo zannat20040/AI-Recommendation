@@ -21,6 +21,7 @@ export type StepId =
   | "desired_course"
   | "preferred_countries"
   | "budget_annual_gbp"
+  | "scholarship_required"
   | "intake_preference"
   | "has_english_test"
   | "english_test_type"
@@ -202,6 +203,11 @@ export const STEPS: Record<StepId, Step> = {
     commit: (value, a) => ({ ...a, budget_annual_gbp: value }),
     skip: (a) => ({ ...a, budget_annual_gbp: null }),
   },
+  scholarship_required: {
+    kind: "yesno",
+    prompt: "Would you need a scholarship to help fund your studies?",
+    commit: (value, a) => ({ ...a, scholarship_required: value }),
+  },
   intake_preference: {
     kind: "text",
     prompt: "Any preferred intake (e.g. September 2026)? (optional)",
@@ -345,6 +351,8 @@ export function nextStepId(current: StepId, answers: Answers): StepId | "submit"
     case "preferred_countries":
       return "budget_annual_gbp";
     case "budget_annual_gbp":
+      return "scholarship_required";
+    case "scholarship_required":
       return "intake_preference";
     case "intake_preference":
       return "has_english_test";
@@ -412,6 +420,7 @@ export function buildPayload(answers: Answers): StudentProfilePayload {
     desired_course: answers.desired_course ?? null,
     preferred_countries: answers.preferred_countries ?? [],
     budget_annual_gbp: answers.budget_annual_gbp ?? null,
+    scholarship_required: answers.scholarship_required ?? null,
     intake_preference: answers.intake_preference ?? null,
     english_test: answers.english_test ?? null,
     previous_education_fully_english: answers.previous_education_fully_english ?? false,

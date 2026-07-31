@@ -120,6 +120,18 @@ class StudentProfilePayload(BaseModel):
     # re-validated here.
     nationality: str | None = Field(default=None, max_length=100)
     current_residence_country: str | None = Field(default=None, max_length=100)
+    # Whether the student would need a scholarship to fund their studies --
+    # a live student's stated NEED, distinct from (and unrelated to)
+    # alumni_got_scholarship, which records an alumni's real OUTCOME
+    # (whether one was actually awarded) after the fact. Nullable, not a
+    # plain bool like moi_accepted/previous_education_fully_english: those
+    # two are always explicitly answered by the chat flow itself, while
+    # this field can also arrive via the document-upload review form (never
+    # extracted from a document -- see student_submissions.py), so None is
+    # a real, distinct "not stated" state, not just an unset default. Never
+    # read by classify_profile()/check_minimum_threshold() -- context-only
+    # for the matching engine's reasoning call (matching_reasoning.py).
+    scholarship_required: bool | None = None
 
 
 class ThresholdCheckResult(BaseModel):

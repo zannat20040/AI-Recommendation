@@ -43,6 +43,12 @@ export type StudentProfilePayload = {
   // un-deferred 2026-07-28). Not read by any category evaluator.
   nationality?: string | null;
   current_residence_country?: string | null;
+  // Whether the student would need a scholarship to fund their studies --
+  // distinct from (and unrelated to) alumni_got_scholarship, which is an
+  // alumni's real OUTCOME rather than a live student's stated need.
+  // Context-only for the matching engine's reasoning call, never read by
+  // classify_profile().
+  scholarship_required?: boolean | null;
 };
 
 const CategoryLetterSchema = z.enum(["A", "B", "C", "D"]);
@@ -86,6 +92,14 @@ export const RankedCandidateSchema = z.object({
   master_university_id: z.string(),
   university_name: z.string(),
   apply_url: z.string().nullable(),
+  scholarship_available: z.boolean().nullable(),
+  // Part A (2026-07-31): whether this candidate genuinely cleared the real
+  // match threshold, vs. being a best-available fill so the response
+  // always reaches its target count (3 alumni-path / 5 fallback-path).
+  // Real investigation: for every realistic profile tested against the
+  // live 242-university dataset, ZERO universities cleared the real
+  // threshold -- false is the PRIMARY real-world case, not a rare one.
+  meets_threshold: z.boolean(),
   rank: z.number(),
   justification: z.string(),
 });
@@ -96,6 +110,13 @@ export const MatchResultSchema = z.object({
   ranked_candidates: z.array(RankedCandidateSchema),
   reasoning_error: z.string().nullable(),
   message: z.string().nullable(),
+  // Response-structure split (2026-07-31): whole-response opening/closing,
+  // written once by the same reasoning call that produced
+  // ranked_candidates -- never per-candidate content. null when the
+  // reasoning call itself failed (reasoning_error is set) or there's
+  // nothing to say (empty no_match).
+  opening_message: z.string().nullable(),
+  closing_advice: z.string().nullable(),
   // Additive, no_match-only (2026-07-31): real, honest advice on the
   // closest real near-miss universities -- null whenever nothing genuinely
   // close exists, or the advice call itself failed. Never force-generated.
@@ -123,6 +144,7 @@ export type SubmitDocumentsMetadata = {
   budget_annual_gbp?: number | null;
   preferred_countries: string[];
   intake_preference?: string | null;
+  scholarship_required?: boolean | null;
 };
 
 const FieldSourceInfoSchema = z.object({
@@ -182,6 +204,7 @@ export type ReviewSubmissionRequest = {
   budget_annual_gbp?: number | null;
   preferred_countries: string[];
   intake_preference?: string | null;
+  scholarship_required?: boolean | null;
   nationality?: string | null;
   current_residence_country?: string | null;
 };

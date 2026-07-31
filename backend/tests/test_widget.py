@@ -282,6 +282,25 @@ def test_email_rejects_an_invalid_address() -> None:
         _profile(email="not-an-email")
 
 
+def test_scholarship_required_accepts_true_false_and_none() -> None:
+    # context-only field for the matching engine's reasoning call -- never
+    # read by check_minimum_threshold/classify_profile, same "additive,
+    # doesn't touch Stage 1" shape as nationality/current_residence_country
+    assert _profile(scholarship_required=True).scholarship_required is True
+    assert _profile(scholarship_required=False).scholarship_required is False
+    assert _profile().scholarship_required is None
+
+
+def test_scholarship_required_does_not_affect_any_category() -> None:
+    a = evaluate_category_matrix(_profile())
+    b = evaluate_category_matrix(_profile(scholarship_required=True))
+    assert a.assigned_categories == b.assigned_categories
+    assert a.category_a == b.category_a
+    assert a.category_b == b.category_b
+    assert a.category_c == b.category_c
+    assert a.category_d == b.category_d
+
+
 def test_email_accepts_a_valid_address() -> None:
     profile = _profile(email="student@university.ac.uk")
     assert profile.email == "student@university.ac.uk"

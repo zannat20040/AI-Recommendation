@@ -152,8 +152,18 @@ def test_get_chunks_by_ids_maps_rows_to_chunk_content() -> None:
 class _FakeLLM:
     model = "fake-model"
 
-    def __init__(self, result: object | None = None, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        result: object | None = None,
+        error: Exception | None = None,
+        results: list[object] | None = None,
+    ) -> None:
+        # `results` (sequenced, one per call -- repeats the last one once
+        # exhausted) is for the confidence-voice retry tests below, which
+        # need call 1 and call 2 to return genuinely different LLM output.
+        # `result` (single, static) covers every other existing test here.
         self._result = result
+        self._results = results
         self._error = error
         self.calls: list[dict[str, Any]] = []
 
@@ -161,6 +171,9 @@ class _FakeLLM:
         self.calls.append({"system": system, "user": user, "schema": schema})
         if self._error is not None:
             raise self._error
+        if self._results is not None:
+            index = min(len(self.calls) - 1, len(self._results) - 1)
+            return self._results[index]
         return self._result
 
 
@@ -215,15 +228,13 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     # tone rewrite (2026-07-31): address by name + reflect real profile back
     # first -- guards against a future edit silently dropping the opening
     assert "student_profile.name" in normalized
-    assert "Reflect something real and specific" in normalized
-    assert "never repeat it verbatim" in normalized
+    assert "Reflect something real and positive" in normalized
 
     # structural rewrite (2026-07-31, round 2): itemized breakdown, not one
     # flowing paragraph -- a real student complaint that the output was too
     # vague/summary-style. Guards against silently reverting to prose.
     assert "itemized BREAKDOWN" in normalized
     assert "NOT one flowing summary paragraph" in normalized
-    assert "blank line between the" in normalized
     assert "Do NOT flatten a real, named" in normalized
     assert "This is the one point that always appears in some form" in normalized
     assert "Skip this line entirely if" in normalized
@@ -249,11 +260,61 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     # below); this is the defense-in-depth instruction alongside it.
     assert "Never write a raw URL" in normalized
 
+    # scholarship context-only mention (2026-07-31): only when the student
+    # asked (scholarship_required) AND this candidate genuinely has one
+    # (scholarship_available) -- never a forced negative statement, and
+    # never mentioned at all when the student didn't ask. Guards against a
+    # future edit silently dropping the omission half of this rule.
+    assert "scholarship_required" in normalized
+    assert "scholarship_available" in normalized
+    assert "say NOTHING about scholarships" in normalized
 
-def test_rank_candidates_returns_empty_list_without_calling_llm_for_no_candidates() -> None:
+    # response-structure split (2026-07-31, round 3): opening_message and
+    # closing_advice are whole-response fields, written once, never per
+    # candidate -- guards against a future edit silently collapsing them
+    # back into each candidate's own justification.
+    assert "OPENING MESSAGE (once, whole response)" in normalized
+    assert "CLOSING ADVICE (once, whole response)" in normalized
+    assert "never blend them together" in normalized
+    assert "content inside a candidate's own breakdown" in normalized
+    assert "NOT an opening greeting or closing wrap-up" in normalized
+
+    # meets_threshold fill-to-target (2026-07-31, round 3, Part A): real
+    # investigation confirmed false is now the PRIMARY case, not a rare
+    # edge case -- guards against the hedged voice silently being treated
+    # as an afterthought, and against ever calling it a rejection.
+    assert "meets_threshold" in normalized
+    assert "not a rare edge case" in normalized
+    assert "never say the student" in normalized
+    assert "doesn't qualify" in normalized
+
+    # required per-candidate "Overall fit" line (added after real
+    # verification showed the hedge wasn't landing anywhere concrete in
+    # the per-candidate breakdown itself, only in the whole-response
+    # closing) -- guards against silently losing its own dedicated,
+    # always-present home for the meets_threshold framing.
+    assert "Overall fit for THIS candidate: ALWAYS present, never skipped" in normalized
+    assert "stays exactly as factual and complete as any meets_threshold=true" in normalized
+
+    # real bug fix (2026-07-31, round 4): a real alumni-backed
+    # meets_threshold=true candidate with thin course-level content got a
+    # hedged "Overall fit" line despite being a confirmed match -- guards
+    # against silently losing the hard ban on borrowing false's hedging
+    # voice for a true candidate, and the alumni-precedent confidence
+    # anchor for thin-content true candidates.
+    assert "HARD RULE, no exceptions" in normalized
+    assert "must NEVER contain hedging language reserved for" in normalized
+    assert "is never framed as merely" in normalized
+    assert "anchor the confidence there instead of in course" in normalized
+    assert "This hedging voice belongs ONLY here" in normalized
+
+
+def test_rank_candidates_returns_empty_result_without_calling_llm_for_no_candidates() -> None:
     llm = _FakeLLM()
     result = asyncio.run(rank_candidates(llm, _student(), []))  # type: ignore[arg-type]
-    assert result == []
+    assert result.ranked_candidates == []
+    assert result.opening_message == ""
+    assert result.closing_advice == ""
     assert llm.calls == []
 
 
@@ -262,15 +323,19 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
 
     llm = _FakeLLM(
         result=_ReasoningResult(
+            opening_message="Hi there, real opening.",
             ranked=[
                 _RankedIndex(index=1, rank=1, justification="Best fit."),
                 _RankedIndex(index=0, rank=2, justification="Second."),
-            ]
+            ],
+            closing_advice="Real closing advice.",
         )
     )
     candidates = [_candidate(0, "alm-first"), _candidate(1, "alm-second")]
     result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
-    assert result == [
+    assert result.opening_message == "Hi there, real opening."
+    assert result.closing_advice == "Real closing advice."
+    assert result.ranked_candidates == [
         RankedCandidate(
             alumni_id="alm-second",
             master_university_id="uni-live-greenwich",
@@ -288,6 +353,52 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
     ]
 
 
+def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
+    # 2026-07-31: scholarship_available/meets_threshold both flow
+    # CandidateInput -> RankedCandidate exactly like apply_url/
+    # university_name, for both the model-ranked path and the
+    # omitted-index backfill path.
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    llm = _FakeLLM(
+        result=_ReasoningResult(
+            opening_message="Opening.",
+            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            closing_advice="Closing.",
+        )
+    )
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id="alm-x",
+            master_university_id="uni-live-greenwich",
+            university_name="University of Greenwich",
+            scholarship_available=True,
+            meets_threshold=True,
+            story="A story.",
+            chunks=["chunk text"],
+        ),
+        CandidateInput(
+            index=1,
+            alumni_id="alm-y",
+            master_university_id="uni-other",
+            university_name="Other University",
+            scholarship_available=False,
+            meets_threshold=False,
+            story="A story.",
+            chunks=["chunk text"],
+        ),
+    ]
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+    by_id = {r.alumni_id: r for r in result.ranked_candidates}
+    assert by_id["alm-x"].scholarship_available is True  # ranked by the model
+    assert by_id["alm-y"].scholarship_available is False  # backfilled
+    assert by_id["alm-x"].meets_threshold is True
+    assert (
+        by_id["alm-y"].meets_threshold is False
+    )  # meets_threshold also threads through the backfill path
+
+
 def test_rank_candidates_skips_a_hallucinated_index() -> None:
     # the model referenced an index it was never given -- never trust,
     # never invent a candidate to match it to
@@ -295,16 +406,18 @@ def test_rank_candidates_skips_a_hallucinated_index() -> None:
 
     llm = _FakeLLM(
         result=_ReasoningResult(
+            opening_message="Opening.",
             ranked=[
                 _RankedIndex(index=0, rank=1, justification="Real."),
                 _RankedIndex(index=99, rank=2, justification="Hallucinated."),
-            ]
+            ],
+            closing_advice="Closing.",
         )
     )
     candidates = [_candidate(0, "alm-only")]
     result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
-    assert len(result) == 1
-    assert result[0].alumni_id == "alm-only"
+    assert len(result.ranked_candidates) == 1
+    assert result.ranked_candidates[0].alumni_id == "alm-only"
 
 
 def test_rank_candidates_backfills_an_omitted_index() -> None:
@@ -315,7 +428,11 @@ def test_rank_candidates_backfills_an_omitted_index() -> None:
     from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
-        result=_ReasoningResult(ranked=[_RankedIndex(index=1, rank=1, justification="Best fit.")])
+        result=_ReasoningResult(
+            opening_message="Opening.",
+            ranked=[_RankedIndex(index=1, rank=1, justification="Best fit.")],
+            closing_advice="Closing.",
+        )
     )
     candidates = [
         _candidate(0, "alm-first"),
@@ -323,11 +440,12 @@ def test_rank_candidates_backfills_an_omitted_index() -> None:
         _candidate(2, "alm-third"),
     ]
     result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+    ranked = result.ranked_candidates
 
-    assert len(result) == 3  # none lost
-    assert result[0].alumni_id == "alm-second"  # the model's real ranking preserved
-    assert result[0].justification == "Best fit."
-    backfilled = {r.alumni_id: r for r in result[1:]}
+    assert len(ranked) == 3  # none lost
+    assert ranked[0].alumni_id == "alm-second"  # the model's real ranking preserved
+    assert ranked[0].justification == "Best fit."
+    backfilled = {r.alumni_id: r for r in ranked[1:]}
     assert set(backfilled) == {"alm-first", "alm-third"}
     assert all(r.justification == "" for r in backfilled.values())
     assert {r.rank for r in backfilled.values()} == {2, 3}  # no rank collision with the real one
@@ -365,6 +483,181 @@ def test_rank_candidates_translates_an_arbitrary_provider_exception(
         with pytest.raises(MatchReasoningError):
             asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
     assert any("matching reasoning call failed" in r.message for r in caplog.records)
+
+
+# ── confidence-voice hard rule (2026-07-31, round 4): a real, reproduced
+# bug where a meets_threshold=true candidate got meets_threshold=false's
+# hedging phrasing anyway -- never trust the model's self-report here,
+# detect deterministically and retry once, then deterministically correct ──
+
+
+def _violating_result(index: int = 0):
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    return _ReasoningResult(
+        opening_message="Opening.",
+        ranked=[
+            _RankedIndex(
+                index=index,
+                rank=1,
+                justification=(
+                    "Real course line.\nThis is more of a stretch than a confirmed match, "
+                    "but genuinely worth knowing about."
+                ),
+            )
+        ],
+        closing_advice="Closing.",
+    )
+
+
+def _compliant_result(index: int = 0):
+    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+
+    return _ReasoningResult(
+        opening_message="Opening.",
+        ranked=[
+            _RankedIndex(
+                index=index,
+                rank=1,
+                justification="Real course line.\nThis is a strong, confirmed match for you.",
+            )
+        ],
+        closing_advice="Closing.",
+    )
+
+
+def test_rank_candidates_retries_once_when_confidence_voice_is_violated() -> None:
+    llm = _FakeLLM(results=[_violating_result(), _compliant_result()])
+    candidates = [_candidate(0, "alm-x")]
+    # meets_threshold defaults to True on _candidate() -- the exact shape
+    # that triggered the real bug: a true candidate given hedged phrasing
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+
+    assert len(llm.calls) == 2  # real retry happened, not silently accepted
+    assert "confirmed match" in result.ranked_candidates[0].justification
+    assert "more of a stretch" not in result.ranked_candidates[0].justification
+
+
+def test_rank_candidates_corrects_deterministically_after_two_violations() -> None:
+    # both real attempts violate -- the retry alone isn't a guarantee
+    # (real LLM behavior can repeat), so the deterministic fallback must
+    # still produce a non-contradictory, confident final line
+    llm = _FakeLLM(results=[_violating_result(), _violating_result()])
+    candidates = [_candidate(0, "alm-x")]
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+
+    assert (
+        len(llm.calls) == 2
+    )  # never a third call -- correction is deterministic, not another retry
+    justification = result.ranked_candidates[0].justification
+    assert "more of a stretch" not in justification
+    assert "confirmed match" in justification
+    assert "Real course line." in justification  # the real grounded content above it is preserved
+
+
+def test_rank_candidates_does_not_retry_when_meets_threshold_false_hedges() -> None:
+    # the exact same hedging phrasing is CORRECT and expected for a false
+    # candidate -- must never trigger the violation check
+    llm = _FakeLLM(result=_violating_result())
+    candidates = [
+        CandidateInput(
+            index=0,
+            alumni_id=None,
+            master_university_id="uni-live-greenwich",
+            university_name="University of Greenwich",
+            meets_threshold=False,
+            story="A story.",
+            chunks=["chunk text"],
+        )
+    ]
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+
+    assert len(llm.calls) == 1  # no retry -- this phrasing is exactly correct here
+    assert "more of a stretch" in result.ranked_candidates[0].justification
+
+
+def test_violates_confidence_voice_true_only_for_meets_threshold_true() -> None:
+    from app.services.matching_reasoning import _violates_confidence_voice
+
+    hedged_true = RankedCandidate(
+        master_university_id="uni-x",
+        university_name="Uni X",
+        meets_threshold=True,
+        rank=1,
+        justification="This is not a clear top pick for you.",
+    )
+    hedged_false = RankedCandidate(
+        master_university_id="uni-x",
+        university_name="Uni X",
+        meets_threshold=False,
+        rank=1,
+        justification="This is not a clear top pick for you.",
+    )
+    confident_true = RankedCandidate(
+        master_university_id="uni-x",
+        university_name="Uni X",
+        meets_threshold=True,
+        rank=1,
+        justification="This is a confirmed match.",
+    )
+    assert _violates_confidence_voice(hedged_true) is True
+    assert _violates_confidence_voice(hedged_false) is False
+    assert _violates_confidence_voice(confident_true) is False
+
+
+def test_violates_confidence_voice_catches_real_wording_variants() -> None:
+    # real E2E finding, same date: the model varies its exact hedging
+    # wording between calls -- "This is a stretch for you..." (no "more
+    # of a" prefix) slipped past the original exact-phrase-only list and
+    # shipped hedged text for a real meets_threshold=true candidate.
+    from app.services.matching_reasoning import _violates_confidence_voice
+
+    def _true_candidate(justification: str) -> RankedCandidate:
+        return RankedCandidate(
+            master_university_id="uni-x",
+            university_name="Uni X",
+            meets_threshold=True,
+            rank=1,
+            justification=justification,
+        )
+
+    assert _violates_confidence_voice(_true_candidate("This is a stretch for you.")) is True
+    assert _violates_confidence_voice(_true_candidate("Quite a stretch, honestly.")) is True
+    assert (
+        _violates_confidence_voice(
+            _true_candidate("This candidate is not a confirmed match, but real.")
+        )
+        is True
+    )
+
+
+def test_correct_confidence_voice_anchors_in_alumni_precedent_when_present() -> None:
+    from app.services.matching_reasoning import _correct_confidence_voice
+
+    with_alumni = RankedCandidate(
+        alumni_id="alm-x",
+        master_university_id="uni-x",
+        university_name="Uni X",
+        meets_threshold=True,
+        rank=1,
+        justification="Real course line.\nThis is more of a stretch than a confirmed match.",
+    )
+    corrected = _correct_confidence_voice(with_alumni)
+    assert "Real course line." in corrected.justification  # real content preserved
+    assert "more of a stretch" not in corrected.justification
+    assert "real student with a similar background" in corrected.justification
+
+    without_alumni = RankedCandidate(
+        alumni_id=None,
+        master_university_id="uni-y",
+        university_name="Uni Y",
+        meets_threshold=True,
+        rank=1,
+        justification="Real course line.\nThis is more of a stretch than a confirmed match.",
+    )
+    corrected_no_alumni = _correct_confidence_voice(without_alumni)
+    assert "real student with a similar background" not in corrected_no_alumni.justification
+    assert "confirmed strong match" in corrected_no_alumni.justification
 
 
 def test_reasoning_user_prompt_excludes_contact_pii() -> None:
@@ -424,11 +717,20 @@ def test_generate_improvement_advice_returns_none_without_calling_llm_for_empty_
 def test_generate_improvement_advice_returns_real_llm_text() -> None:
     from app.services.matching_reasoning import _ImprovementAdvice
 
-    llm = _FakeLLM(result=_ImprovementAdvice(advice="Here's the honest gap and how to close it."))
+    llm = _FakeLLM(
+        result=_ImprovementAdvice(
+            opening_message="Hi Tanvir, honest opening.",
+            advice="Here's the honest gap and how to close it.",
+            closing_advice="Here's the concrete next step.",
+        )
+    )
     result = asyncio.run(
         generate_improvement_advice(llm, _student(name="Tanvir"), [_near_miss("uni-x")])  # type: ignore[arg-type]
     )
-    assert result == "Here's the honest gap and how to close it."
+    assert result is not None
+    assert result.opening_message == "Hi Tanvir, honest opening."
+    assert result.advice == "Here's the honest gap and how to close it."
+    assert result.closing_advice == "Here's the concrete next step."
 
 
 def test_generate_improvement_advice_returns_none_on_any_failure(
@@ -483,3 +785,10 @@ def test_advisor_system_prompt_bans_overselling_and_guarantees() -> None:
     assert "you are NEVER inferring, calculating, or guessing a gap yourself" in normalized
     assert "never mention a gap or a university that isn't in the list given to you" in normalized
     assert "Never write a raw URL" in normalized
+
+    # response-structure split (2026-07-31, round 3): this advisor call is
+    # the ONLY narrative content for a true no_match (no ranked_candidates
+    # exist), so it needs its own opening/advice/closing split too.
+    assert "opening_message" in normalized
+    assert "closing_advice" in normalized
+    assert "never blend them together" in normalized

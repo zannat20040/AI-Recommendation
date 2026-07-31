@@ -121,6 +121,7 @@ type ReviewForm = {
   budget_annual_gbp: string;
   preferred_countries: string[];
   intake_preference: string;
+  scholarship_required: boolean;
   nationality: string;
   current_residence_country: string;
 };
@@ -149,6 +150,10 @@ function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
     budget_annual_gbp: "",
     preferred_countries: [],
     intake_preference: "",
+    // never document-extracted (see ExtractedFieldsResponse), so this
+    // always starts unchecked, same as budget/preferred_countries/intake
+    // above -- manual-only, filled in fresh at review time.
+    scholarship_required: false,
     nationality: extracted.nationality ?? "",
     current_residence_country: extracted.current_residence_country ?? "",
   };
@@ -432,6 +437,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       budget_annual_gbp: budgetNum,
       preferred_countries: preferredCountries,
       intake_preference: form.intake_preference.trim() || null,
+      scholarship_required: form.scholarship_required,
       nationality: nationalityValue,
       current_residence_country: residenceValue,
     });
@@ -865,7 +871,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
             <div class="tw:mt-0.5 tw:-mb-0.5 tw:border-t tw:border-white/[0.07]" />
             <p class="tw:text-[11.5px] tw:font-medium tw:leading-[1.6] tw:text-white/35">
-              These last three can&apos;t come from your documents — fill them in if you have a
+              These last four can&apos;t come from your documents — fill them in if you have a
               preference, or leave them blank.
             </p>
 
@@ -910,6 +916,16 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                 placeholder="e.g. September 2026"
                 class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
               />
+            </label>
+
+            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
+              <input
+                type="checkbox"
+                checked={form.scholarship_required}
+                onChange={(e) => set("scholarship_required", (e.target as HTMLInputElement).checked)}
+                class="tw:h-4 tw:w-4 tw:accent-widget-primary"
+              />
+              Would you need a scholarship to help fund your studies?
             </label>
 
             <button

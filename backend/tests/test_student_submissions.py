@@ -99,6 +99,48 @@ def test_review_submission_request_defaults_nationality_fields_to_none() -> None
     assert review.current_residence_country is None
 
 
+# ── scholarship_required (2026-07-31): manual-only, like budget/preferred_
+# countries/intake -- never document-extracted (see ExtractedFieldsResponse's
+# own field list), distinct from alumni_got_scholarship (an OUTCOME field,
+# out of scope here) ──
+
+
+def test_extracted_fields_response_has_no_scholarship_field() -> None:
+    # deliberately NOT document-extractable -- confirms it was never added
+    # to the extraction schema by accident
+    extracted = ExtractedFieldsResponse()
+    assert not hasattr(extracted, "scholarship_required")
+
+
+def test_submit_documents_metadata_accepts_scholarship_required() -> None:
+    metadata = _metadata(scholarship_required=True)
+    assert metadata.scholarship_required is True
+
+
+def test_submit_documents_metadata_defaults_scholarship_required_to_none() -> None:
+    metadata = _metadata()
+    assert metadata.scholarship_required is None
+
+
+def test_review_submission_request_accepts_scholarship_required() -> None:
+    review = ReviewSubmissionRequest(
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="masters",
+        scholarship_required=True,
+    )
+    assert review.scholarship_required is True
+
+
+def test_review_submission_request_defaults_scholarship_required_to_none() -> None:
+    review = ReviewSubmissionRequest(
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="masters",
+    )
+    assert review.scholarship_required is None
+
+
 # ── auth gating: crm/submissions/admin routers all share the same gate ──
 
 

@@ -432,6 +432,10 @@ CREATE TABLE student_submissions (
     budget_annual_gbp                        FLOAT,
     preferred_countries                        TEXT[],
     intake_preference                           VARCHAR(50),
+    scholarship_required                        BOOLEAN,  -- migration b4f8a2d6e910: a live
+                                                    -- student's stated NEED, not the alumni
+                                                    -- pipeline's alumni_got_scholarship OUTCOME
+                                                    -- field (different concept, no relation)
 
     -- AI response — Phase 2, NOT populated by this migration/sprint
     ai_reasoning                                 TEXT,

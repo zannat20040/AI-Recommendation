@@ -99,6 +99,10 @@ class SubmitDocumentsMetadata(BaseModel):
     budget_annual_gbp: float | None = Field(default=None, ge=0)
     preferred_countries: list[str] = Field(default_factory=list)
     intake_preference: str | None = Field(default=None, max_length=50)
+    # never document-derivable -- same manual-only reasoning as the fields
+    # above, not extraction (see StudentProfilePayload's own docstring for
+    # why this is unrelated to alumni_got_scholarship)
+    scholarship_required: bool | None = None
 
     @field_validator("phone")
     @classmethod
@@ -225,6 +229,7 @@ class SubmissionDetail(BaseModel):
     budget_annual_gbp: float | None
     preferred_countries: list[str]
     intake_preference: str | None
+    scholarship_required: bool | None
     nationality: str | None
     current_residence_country: str | None
     ai_reasoning: str | None
@@ -291,6 +296,7 @@ class ReviewSubmissionRequest(BaseModel):
     budget_annual_gbp: float | None = Field(default=None, ge=0)
     preferred_countries: list[str] = Field(default_factory=list)
     intake_preference: str | None = Field(default=None, max_length=50)
+    scholarship_required: bool | None = None
     nationality: str | None = Field(default=None, max_length=100)
     current_residence_country: str | None = Field(default=None, max_length=100)
 
@@ -318,7 +324,7 @@ _INSERT_SUBMISSION = text("""
         english_test_type, english_test_score, work_experience_years, publications_count,
         visa_rejection_history, previous_education_fully_english, moi_accepted,
         cgpa_scale, desired_degree_level, desired_course,
-        budget_annual_gbp, preferred_countries, intake_preference,
+        budget_annual_gbp, preferred_countries, intake_preference, scholarship_required,
         nationality, current_residence_country
     ) VALUES (
         :submission_id, :previous_major, :previous_degree_level, :cgpa, :grade_descriptor,
@@ -326,7 +332,7 @@ _INSERT_SUBMISSION = text("""
         CAST(:visa_rejection_history AS TEXT[]), :previous_education_fully_english,
         :moi_accepted, :cgpa_scale, :desired_degree_level,
         :desired_course, :budget_annual_gbp, CAST(:preferred_countries AS TEXT[]),
-        :intake_preference, :nationality, :current_residence_country
+        :intake_preference, :scholarship_required, :nationality, :current_residence_country
     )
     """)
 
@@ -369,6 +375,7 @@ _UPDATE_SUBMISSION_REVIEW = text("""
         budget_annual_gbp = :budget_annual_gbp,
         preferred_countries = CAST(:preferred_countries AS TEXT[]),
         intake_preference = :intake_preference,
+        scholarship_required = :scholarship_required,
         nationality = :nationality,
         current_residence_country = :current_residence_country
     WHERE submission_id = :submission_id
@@ -604,6 +611,7 @@ async def submit_documents(
             preferred_countries=metadata.preferred_countries,
             budget_annual_gbp=metadata.budget_annual_gbp,
             intake_preference=metadata.intake_preference,
+            scholarship_required=metadata.scholarship_required,
             english_test=english_test,
             # approximate mapping -- alumni_english_requirement_waived means
             # "the requirement was waived", not literally "prior education
@@ -642,6 +650,7 @@ async def submit_documents(
                 "budget_annual_gbp": metadata.budget_annual_gbp,
                 "preferred_countries": metadata.preferred_countries,
                 "intake_preference": metadata.intake_preference,
+                "scholarship_required": metadata.scholarship_required,
                 "nationality": profile.alumni_nationality,
                 "current_residence_country": profile.alumni_current_residence_country,
             },
@@ -700,6 +709,7 @@ async def review_submission(
             preferred_countries=review.preferred_countries,
             budget_annual_gbp=review.budget_annual_gbp,
             intake_preference=review.intake_preference,
+            scholarship_required=review.scholarship_required,
             english_test=review.english_test,
             previous_education_fully_english=review.previous_education_fully_english,
             moi_accepted=review.moi_accepted,
@@ -736,6 +746,7 @@ async def review_submission(
                 "budget_annual_gbp": review.budget_annual_gbp,
                 "preferred_countries": review.preferred_countries,
                 "intake_preference": review.intake_preference,
+                "scholarship_required": review.scholarship_required,
                 "nationality": review.nationality,
                 "current_residence_country": review.current_residence_country,
             },

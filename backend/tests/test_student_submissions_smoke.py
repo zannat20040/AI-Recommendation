@@ -99,6 +99,7 @@ async def _scenario() -> None:
             desired_degree_level="masters",
             preferred_countries=["United Kingdom"],
             budget_annual_gbp=20000,
+            scholarship_required=False,
         )
         response = await submit_documents(
             engine, settings, [("transcript.txt", b"some transcript text")], metadata
@@ -128,6 +129,7 @@ async def _scenario() -> None:
         assert detail.visa_rejection_history == ["Australia"]
         assert detail.moi_accepted is True  # persisted from the raw extraction
         assert detail.previous_education_fully_english is None
+        assert detail.scholarship_required is False  # manual, from metadata
         assert detail.name == "Jane Doe"
         assert detail.consent_to_contact is True
         assert detail.counsellor_verified is False
@@ -166,6 +168,9 @@ async def _scenario() -> None:
                 budget_annual_gbp=20000,
                 preferred_countries=["United Kingdom"],
                 intake_preference="fall 2027",
+                # student corrects this on the review screen too -- proves
+                # the update path threads it, not just the initial insert
+                scholarship_required=True,
             ),
         )
         assert review_result.status == "classified"
@@ -178,6 +183,7 @@ async def _scenario() -> None:
         assert reviewed.intake_preference == "fall 2027"
         assert reviewed.previous_education_fully_english is True  # student's edited value
         assert reviewed.moi_accepted is False  # overridden from the extracted True
+        assert reviewed.scholarship_required is True  # overridden from the initial False
 
         # ── verify + list, including the staleness computation ──
         await set_counsellor_verified(engine, submission_id, True)

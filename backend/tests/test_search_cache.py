@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings
 from app.services import search_cache, universities
-from app.services.matching_reasoning import CandidateInput
+from app.services.matching_reasoning import CandidateInput, RankingResult
 from app.services.universities import UniversityRequirementsPatch
 from app.services.widget import StudentProfilePayload
 
@@ -212,16 +212,20 @@ def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
             matching,
             "rank_candidates",
             lambda llm, student, candidates: _async_return(
-                [
-                    matching.RankedCandidate(
-                        alumni_id=None,
-                        master_university_id=c.master_university_id,
-                        university_name=c.university_name,
-                        rank=i + 1,
-                        justification="ok",
-                    )
-                    for i, c in enumerate(candidates)
-                ]
+                RankingResult(
+                    opening_message="",
+                    ranked_candidates=[
+                        matching.RankedCandidate(
+                            alumni_id=None,
+                            master_university_id=c.master_university_id,
+                            university_name=c.university_name,
+                            rank=i + 1,
+                            justification="ok",
+                        )
+                        for i, c in enumerate(candidates)
+                    ],
+                    closing_advice="",
+                )
             ),
         )
 

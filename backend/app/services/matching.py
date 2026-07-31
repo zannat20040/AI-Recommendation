@@ -143,6 +143,28 @@ class MatchResult(BaseModel):
     ranked_candidates: list[RankedCandidate] = Field(default_factory=list)
     reasoning_error: str | None = None
     message: str | None = None
+    opening_message: str | None = Field(
+        default=None,
+        description=(
+            "Whole-response opening (2026-07-31 response-structure split): "
+            "addresses the student once, reflects their real profile as a "
+            "whole -- never per-candidate content, never duplicated in any "
+            "ranked_candidates[].justification. Populated from the same "
+            "single reasoning call as ranked_candidates (never a second "
+            "LLM call). For a true no_match with real near-miss advice, "
+            "this comes from generate_improvement_advice's own opening "
+            "instead. None when reasoning_error is set (the call failed "
+            "entirely) or there's nothing to say (empty no_match)."
+        ),
+    )
+    closing_advice: str | None = Field(
+        default=None,
+        description=(
+            "Whole-response closing (2026-07-31 response-structure split): "
+            "general next-step guidance once, never per-candidate content. "
+            "Same sourcing rules as opening_message."
+        ),
+    )
     improvement_advice: str | None = Field(
         default=None,
         description=(
@@ -315,23 +337,25 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
 
 async def _hard_filter_alumni_candidates(
     engine: AsyncEngine, student: StudentProfilePayload
-) -> dict[str, tuple[str, str, str | None]]:
-    """Returns {alumni_id: (master_university_id, university_name, apply_url)}
-    for every candidate passing the combined filter and currently
-    pinecone_status='synced' (an 'orphaned' row has no live vector to
-    similarity-match against yet -- confirmed nothing existing checks this
-    at read time). master_university_id/university_name/apply_url are
-    returned alongside the id (not just alumni_id) because the alumni
-    Pinecone index's metadata holds ONLY alumni_id (CLAUDE.md) -- the
-    admitting university has to come from here, there's nowhere else to get
-    it once Pinecone returns a match. These cost nothing extra to read here
-    -- university_metadata is already joined for the hard filter itself."""
+) -> dict[str, tuple[str, str, str | None, bool | None]]:
+    """Returns {alumni_id: (master_university_id, university_name, apply_url,
+    scholarship_available)} for every candidate passing the combined filter
+    and currently pinecone_status='synced' (an 'orphaned' row has no live
+    vector to similarity-match against yet -- confirmed nothing existing
+    checks this at read time). master_university_id/university_name/
+    apply_url/scholarship_available are returned alongside the id (not just
+    alumni_id) because the alumni Pinecone index's metadata holds ONLY
+    alumni_id (CLAUDE.md) -- the admitting university has to come from here,
+    there's nowhere else to get it once Pinecone returns a match. These cost
+    nothing extra to read here -- university_metadata is already joined for
+    the hard filter itself."""
     uni_predicates, uni_params = _university_requirement_predicates(student, alias="um")
     alumni_predicates, alumni_params = _alumni_row_predicates(student)
     predicates = ["ap.pinecone_status = 'synced'", *alumni_predicates, *uni_predicates]
     params = {**alumni_params, **uni_params}
     sql = text(f"""
-        SELECT ap.alumni_id, ap.master_university_id, um.university_name, um.apply_url
+        SELECT ap.alumni_id, ap.master_university_id, um.university_name, um.apply_url,
+               um.scholarship_available
         FROM alumni_profiles ap
         JOIN university_metadata um ON um.master_university_id = ap.master_university_id
         WHERE {" AND ".join(predicates)}
@@ -339,29 +363,37 @@ async def _hard_filter_alumni_candidates(
     async with engine.connect() as conn:
         rows = (await conn.execute(sql, params)).all()
     return {
-        row.alumni_id: (row.master_university_id, row.university_name, row.apply_url)
+        row.alumni_id: (
+            row.master_university_id,
+            row.university_name,
+            row.apply_url,
+            row.scholarship_available,
+        )
         for row in rows
     }
 
 
 async def _hard_filter_universities(
     engine: AsyncEngine, student: StudentProfilePayload
-) -> dict[str, tuple[str, str | None]]:
+) -> dict[str, tuple[str, str | None, bool | None]]:
     """Fallback-path filter: university_metadata directly, no alumni join --
     same shared requirement predicates, minus the alumni-specific
     dimensions (defensive value exclusion, nationality/residence), which
     have no university-side equivalent. Returns {master_university_id:
-    (university_name, apply_url)} -- same zero-extra-query reasoning as
-    _hard_filter_alumni_candidates above."""
+    (university_name, apply_url, scholarship_available)} -- same zero-extra-
+    query reasoning as _hard_filter_alumni_candidates above."""
     predicates, params = _university_requirement_predicates(student, alias="um")
     where = " AND ".join(predicates) if predicates else "TRUE"
     sql = text(
-        f"SELECT um.master_university_id, um.university_name, um.apply_url "
-        f"FROM university_metadata um WHERE {where}"
+        f"SELECT um.master_university_id, um.university_name, um.apply_url, "
+        f"um.scholarship_available FROM university_metadata um WHERE {where}"
     )
     async with engine.connect() as conn:
         rows = (await conn.execute(sql, params)).all()
-    return {row.master_university_id: (row.university_name, row.apply_url) for row in rows}
+    return {
+        row.master_university_id: (row.university_name, row.apply_url, row.scholarship_available)
+        for row in rows
+    }
 
 
 # ── query text + embedding -- the student side of the vector search.
@@ -543,12 +575,27 @@ async def _search_universities(
     *,
     exclude_university_ids: set[str],
     cap: int,
-) -> tuple[list[tuple[str, float]], dict[str, tuple[str, str | None]]]:
+) -> tuple[list[tuple[str, float, bool]], dict[str, tuple[str, str | None, bool | None]]]:
     """Hard-filter -> vector search -> dedupe-by-best-score-per-university ->
-    threshold-filter -> cap. Shared by the pure university_fallback path
-    (exclude_university_ids=set(), cap=UNIVERSITY_MAX_CANDIDATES) and the
-    alumni-path top-up (exclude_university_ids={universities already used
-    by an alumni match}, cap=remaining_slots).
+    ALWAYS fill to `cap` (2026-07-31 Part A). Shared by the pure
+    university_fallback path (exclude_university_ids=set(),
+    cap=UNIVERSITY_MAX_CANDIDATES) and the alumni-path top-up
+    (exclude_university_ids={universities already used by an alumni
+    match}, cap=remaining_slots).
+
+    Real investigation, 2026-07-31: against the live 242-university
+    dataset, every realistic profile tested scored ZERO universities at or
+    above university_match_threshold=0.85 (real scores cluster at
+    0.81-0.84) -- returning only threshold-clearing candidates meant
+    `no_match` fired for essentially every real query. Fixed: take
+    threshold-clearing candidates first (meets_threshold=True), then fill
+    any remaining slots with the next-highest-scoring candidates
+    REGARDLESS of threshold (meets_threshold=False) -- same real,
+    already-scored pool, just not gated for this fill step. Only returns
+    fewer than `cap` when the real distinct-university-scored count itself
+    (see UNIVERSITY_RAW_QUERY_TOP_K's chunk-grained caveat) or the
+    hard-filter-qualifying pool is genuinely smaller than `cap` -- never an
+    arbitrary shortfall.
 
     The exclusion is applied to candidate_pool BEFORE _query_universities_raw_sync
     is ever called -- excluded ids are never part of the Pinecone `$in`
@@ -559,16 +606,21 @@ async def _search_universities(
     university would waste a slot that a real, includable candidate could
     have used) -- this was deliberately checked, not assumed.
 
-    Returns (top_universities, candidate_pool) -- candidate_pool is already
+    Returns (top_universities, candidate_pool) -- top_universities is now
+    (uid, score, meets_threshold) triples; candidate_pool is already
     exclusion-filtered, so it's safe to pass directly to
-    _build_fallback_candidates as its name lookup."""
+    _build_fallback_candidates as its name lookup. Empty top_universities
+    now means ONLY one real thing: candidate_pool itself was empty (zero
+    real hard-filter-qualifying universities) -- the sole remaining
+    no_match trigger, per the real, near-impossible-given-242-universities
+    edge case this represents."""
     qualifying_universities = await _hard_filter_universities(engine, student)
     candidate_pool = {
-        uid: name_and_url
-        for uid, name_and_url in qualifying_universities.items()
+        uid: uni_data
+        for uid, uni_data in qualifying_universities.items()
         if uid not in exclude_university_ids
     }
-    top_universities: list[tuple[str, float]] = []
+    top_universities: list[tuple[str, float, bool]] = []
     best_by_university: dict[str, float] = {}
     if candidate_pool:
         raw_matches = await asyncio.to_thread(
@@ -581,22 +633,30 @@ async def _search_universities(
             if uid not in best_by_university or match.score > best_by_university[uid]:
                 best_by_university[uid] = match.score
         ranked = sorted(best_by_university.items(), key=lambda kv: kv[1], reverse=True)
-        top_universities = [
+        cleared = [
             (uid, score) for uid, score in ranked if score >= settings.university_match_threshold
-        ][:cap]
+        ]
+        below = [
+            (uid, score) for uid, score in ranked if score < settings.university_match_threshold
+        ]
+        top_cleared = cleared[:cap]
+        fill = below[: max(0, cap - len(top_cleared))]
+        top_universities = [(uid, score, True) for uid, score in top_cleared] + [
+            (uid, score, False) for uid, score in fill
+        ]
         logger.info(
             "university fallback search: %d hard-filter-qualifying (%d after exclusions), "
             "%d raw Pinecone matches, %d distinct universities scored, %d cleared "
-            "threshold=%.2f (capped at %d)",
+            "threshold=%.2f, %d filled below threshold to reach cap=%d (total returned: %d)",
             len(qualifying_universities),
             len(candidate_pool),
             len(raw_matches),
             len(best_by_university),
-            len(
-                [s for s in best_by_university.values() if s >= settings.university_match_threshold]
-            ),
+            len(cleared),
             settings.university_match_threshold,
+            len(fill),
             cap,
+            len(top_universities),
         )
     else:
         logger.info(
@@ -823,7 +883,9 @@ async def _compute_path_and_candidates(
     query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
 
     candidate_map = await _hard_filter_alumni_candidates(engine, student)
-    qualifying_university_ids = {uid for uid, _name, _apply_url in candidate_map.values()}
+    qualifying_university_ids = {
+        uid for uid, _name, _apply_url, _scholarship_available in candidate_map.values()
+    }
     alumni_matches = []
     if candidate_map:
         alumni_matches = await asyncio.to_thread(
@@ -952,12 +1014,22 @@ async def _finalize_no_match(
     near_misses = await _find_near_miss_universities(
         engine, settings, student, query_embedding, exclude_university_ids=set()
     )
-    improvement_advice = None
-    if near_misses:
-        llm = get_structured_llm(settings)
-        improvement_advice = await generate_improvement_advice(llm, student, near_misses)
+    if not near_misses:
+        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+    llm = get_structured_llm(settings)
+    advisor_result = await generate_improvement_advice(llm, student, near_misses)
+    if advisor_result is None:
+        return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
+    # 2026-07-31: this IS the whole narrative for a true no_match (no
+    # ranked_candidates exist to carry their own opening/closing), so
+    # opening_message/closing_advice come from the advisor call itself --
+    # the only case where they're sourced outside rank_candidates.
     return MatchResult(
-        path="no_match", message=NO_MATCH_MESSAGE, improvement_advice=improvement_advice
+        path="no_match",
+        message=NO_MATCH_MESSAGE,
+        opening_message=advisor_result.opening_message,
+        improvement_advice=advisor_result.advice,
+        closing_advice=advisor_result.closing_advice,
     )
 
 
@@ -966,7 +1038,7 @@ async def _build_alumni_candidates(
     settings: Settings,
     query_embedding: list[float],
     qualifying_alumni: list,
-    candidate_map: dict[str, tuple[str, str, str | None]],
+    candidate_map: dict[str, tuple[str, str, str | None, bool | None]],
     student: StudentProfilePayload,
 ) -> list[CandidateInput]:
     """Real finding, 2026-07-31: 2+ real alumni can share the same real
@@ -995,7 +1067,9 @@ async def _build_alumni_candidates(
     used_university_ids: set[str] = set()
     for match in qualifying_alumni:
         alumni_id = match.id
-        master_university_id, university_name, apply_url = candidate_map[alumni_id]
+        master_university_id, university_name, apply_url, scholarship_available = candidate_map[
+            alumni_id
+        ]
         if master_university_id in used_university_ids:
             continue
         story = await get_alumni_story(engine, alumni_id)
@@ -1015,6 +1089,11 @@ async def _build_alumni_candidates(
                 master_university_id=master_university_id,
                 university_name=university_name,
                 apply_url=apply_url,
+                scholarship_available=scholarship_available,
+                # always True -- alumni_match_threshold is never relaxed by
+                # Part A's fill logic, only the university fallback/topup
+                # fill is (see _search_universities)
+                meets_threshold=True,
                 story=story,
                 chunks=chunks,
             )
@@ -1027,8 +1106,8 @@ async def _build_fallback_candidates(
     engine: AsyncEngine,
     settings: Settings,
     query_embedding: list[float],
-    top_universities: list[tuple[str, float]],
-    qualifying_universities: dict[str, tuple[str, str | None]],
+    top_universities: list[tuple[str, float, bool]],
+    qualifying_universities: dict[str, tuple[str, str | None, bool | None]],
     student: StudentProfilePayload,
     *,
     start_index: int = 0,
@@ -1038,10 +1117,17 @@ async def _build_fallback_candidates(
     by _build_alumni_candidates (which independently starts its own list
     from 0); without an offset, both builders would produce colliding
     index=0 entries once concatenated, and rank_candidates' by_index
-    lookup depends on indices being unique."""
+    lookup depends on indices being unique.
+
+    top_universities' third element (meets_threshold, from
+    _search_universities' Part A fill) threads straight onto each
+    CandidateInput -- the reasoning call needs it to calibrate its tone
+    per candidate (see REASONING_SYSTEM_PROMPT)."""
     candidates: list[CandidateInput] = []
-    for master_university_id, _score in top_universities:
-        university_name, apply_url = qualifying_universities[master_university_id]
+    for master_university_id, _score, meets_threshold in top_universities:
+        university_name, apply_url, scholarship_available = qualifying_universities[
+            master_university_id
+        ]
         chunks = await _fetch_grounding_chunks(
             engine, settings, query_embedding, master_university_id, student
         )
@@ -1052,6 +1138,8 @@ async def _build_fallback_candidates(
                 master_university_id=master_university_id,
                 university_name=university_name,
                 apply_url=apply_url,
+                scholarship_available=scholarship_available,
+                meets_threshold=meets_threshold,
                 story=None,
                 chunks=chunks,
             )
@@ -1086,7 +1174,13 @@ async def _thin_result_advice(
     )
     if not near_misses:
         return None
-    return await generate_improvement_advice(llm, student, near_misses)
+    advisor_result = await generate_improvement_advice(llm, student, near_misses)
+    if advisor_result is None:
+        return None
+    # only `.advice` -- the real match already has its own real
+    # opening_message/closing_advice from rank_candidates; this is a
+    # supplementary note, not a second whole-response narrative.
+    return advisor_result.advice
 
 
 async def _finalize(
@@ -1104,19 +1198,23 @@ async def _finalize(
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
     llm = get_structured_llm(settings)
     try:
-        ranked = await rank_candidates(llm, student, candidates)
+        ranking_result = await rank_candidates(llm, student, candidates)
     except MatchReasoningError as exc:
         # never lose the already-fetched candidate data over an LLM
         # failure -- same "never lose already-successful work" instinct as
         # generate_success_story/_run_and_persist_merge elsewhere in this
         # codebase. Returned unranked (original retrieval order), with the
-        # failure surfaced explicitly rather than hidden.
+        # failure surfaced explicitly rather than hidden. No
+        # opening_message/closing_advice here -- the call that would have
+        # produced them is exactly the one that failed.
         unranked = [
             RankedCandidate(
                 alumni_id=c.alumni_id,
                 master_university_id=c.master_university_id,
                 university_name=c.university_name,
                 apply_url=c.apply_url,
+                scholarship_available=c.scholarship_available,
+                meets_threshold=c.meets_threshold,
                 rank=i + 1,
                 justification="",
             )
@@ -1130,4 +1228,10 @@ async def _finalize(
             improvement_advice=improvement_advice,
         )
     improvement_advice = await _thin_result_advice(engine, settings, llm, student, candidates)
-    return MatchResult(path=path, ranked_candidates=ranked, improvement_advice=improvement_advice)
+    return MatchResult(
+        path=path,
+        ranked_candidates=ranking_result.ranked_candidates,
+        opening_message=ranking_result.opening_message,
+        closing_advice=ranking_result.closing_advice,
+        improvement_advice=improvement_advice,
+    )

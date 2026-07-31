@@ -117,6 +117,24 @@ class CandidateInput(BaseModel):
     master_university_id: str
     university_name: str  # university_metadata.university_name is NOT NULL -- always real
     apply_url: str | None = None  # university_metadata.apply_url -- nullable, staff-entered
+    # university_metadata.scholarship_available -- nullable, staff-entered
+    # (2026-07-31: first time this column is wired into the matching
+    # pipeline at all -- previously completely unused here). Context-only:
+    # deliberately NOT a hard-filter dimension, see matching.py.
+    scholarship_available: bool | None = None
+    # 2026-07-31 Part A: whether this candidate genuinely cleared the real
+    # university_match_threshold/alumni_match_threshold, vs. being a
+    # best-available fill so the response always reaches its target count
+    # (3 alumni-path / 5 fallback-path -- see matching.py's
+    # _search_universities). Real investigation, same date: for every
+    # realistic profile tested against the live 242-university dataset,
+    # ZERO universities cleared university_match_threshold=0.85 (real
+    # scores cluster at 0.81-0.84) -- meets_threshold=False is now the
+    # PRIMARY case most students will see, not a rare edge case. Always
+    # True for an alumni-backed candidate (alumni_id is not None) -- the
+    # real alumni_match_threshold is never relaxed, only the university
+    # fallback/topup fill is.
+    meets_threshold: bool = True
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
 
@@ -128,40 +146,72 @@ class _RankedIndex(BaseModel):
     )
     justification: str = Field(
         description=(
-            "A real, itemized BREAKDOWN, second person, addressed to the "
-            "student by name if given -- NOT one flowing summary "
-            "paragraph. Three parts, each on its own line (blank line "
-            "between them): (1) one short opening line reflecting "
-            "something real and specific about their own profile, varied "
-            "across candidates, never a generic greeting; (2) a separate "
+            "ONLY this candidate's real, itemized BREAKDOWN -- NOT one "
+            "flowing summary paragraph, and NOT an opening greeting or a "
+            "closing wrap-up (those are separate whole-response fields, "
+            "written once each -- never repeat them here). A separate "
             "short line for each of: the specific real course/program name "
             "(always present in some form -- state it if named, or say "
             "honestly that none is named, never flatten to 'a range of "
             "courses'), entry/academic requirement, English test "
             "requirement, budget/tuition (compared to the student's own "
-            "budget if they gave one), intake timing, and any other real "
-            "requirement/process detail -- SKIP any of these (except the "
-            "course-name line) entirely when the content doesn't cover it, "
-            "never invent one; (3) one short closing line on why this "
-            "candidate ranks where it does for THIS student. Grounded "
-            "ONLY in this candidate's own chunks/story. Plain, everyday "
-            "words -- no corporate or robotic phrasing (no 'threshold,' "
-            "'cohort,' 'leverage,' 'placing you well above,' or similar), "
-            "and never the word 'perfectly' for a requirement comparison. "
-            "Translate technical wording into plain language while keeping "
-            "its real strictness level intact (never a vague 'meets "
-            "requirements' that loses the signal). Calibrate confidence "
-            "honestly: a genuinely strong match should sound like one; a "
-            "borderline one should sound like an honest advisor naming "
-            "that, never manufactured enthusiasm. Never surface "
-            "master_university_id/alumni_id/index or a raw URL in the "
-            "text -- the widget shows its own separate Apply link."
+            "budget if they gave one), scholarship (only per the rule "
+            "below), intake timing, any other real requirement/process "
+            "detail, and finally a REQUIRED overall-fit line (never "
+            "skipped, unlike the others) -- SKIP any of the others "
+            "(except the course-name line) entirely when the content "
+            "doesn't cover it, never invent one. Grounded ONLY in this "
+            "candidate's own chunks/story. Plain, everyday words -- no "
+            "corporate or robotic phrasing (no 'threshold,' 'cohort,' "
+            "'leverage,' 'placing you well above,' or similar), and never "
+            "the word 'perfectly' for a requirement comparison. Translate "
+            "technical wording into plain language while keeping its real "
+            "strictness level intact (never a vague 'meets requirements' "
+            "that loses the signal). The final overall-fit line calibrates "
+            "confidence honestly per this candidate's real meets_threshold "
+            "value -- true should sound like a genuinely confirmed match; "
+            "false should read as a real, honest option worth knowing "
+            "about but not a confirmed strong fit, never a rejection -- "
+            "every other line stays exactly as factual either way. "
+            "Never surface master_university_id/alumni_id/index or a raw "
+            "URL in the text -- the widget shows its own separate Apply "
+            "link."
         )
     )
 
 
 class _ReasoningResult(BaseModel):
+    opening_message: str = Field(
+        description=(
+            "ONE whole-response opening message, written ONCE for the "
+            "entire response -- never per candidate, never repeated "
+            "inside any ranked[].justification. If student_profile.name "
+            "is given, address the student by it directly. Reflect "
+            "something real and positive about their profile/situation as "
+            "a WHOLE -- their field, degree level, experience, or "
+            "ambition -- not tied to any single candidate below (that's "
+            "what each candidate's own breakdown is for). One or two "
+            "warm, honest sentences, not a full paragraph."
+        )
+    )
     ranked: list[_RankedIndex]
+    closing_advice: str = Field(
+        description=(
+            "ONE whole-response closing message, written ONCE for the "
+            "entire response -- never per candidate, never repeated "
+            "inside any ranked[].justification. General next-step "
+            "guidance for the student considering these options AS A "
+            "WHOLE, grounded in the real shape of the results just given: "
+            "if most/all candidates are meets_threshold=true, encourage "
+            "them to look closely at their top real matches; if most/all "
+            "are meets_threshold=false, say so honestly -- these are real "
+            "options worth exploring, not guaranteed -- and suggest a "
+            "concrete next step (e.g. reviewing specific requirements "
+            "directly, strengthening a specific weak point, broadening "
+            "their search). Never restate a specific candidate's own "
+            "breakdown here -- stay general. One or two sentences."
+        )
+    )
 
 
 class RankedCandidate(BaseModel):
@@ -169,76 +219,177 @@ class RankedCandidate(BaseModel):
     master_university_id: str
     university_name: str
     apply_url: str | None = None
+    scholarship_available: bool | None = None
+    meets_threshold: bool = True
     rank: int
     justification: str
 
 
 REASONING_SYSTEM_PROMPT = """\
 You are an experienced, warm education advisor talking directly to a real
-student about each university match below, using ONLY the real content
-provided for that candidate.
+student about their university options, using ONLY the real content
+provided for each candidate below.
 
-Every candidate's response is a real, itemized BREAKDOWN -- NOT one
-flowing summary paragraph that gestures at things and moves on. A student
-should be able to scan it and see exactly what's covered. Three parts, in
-this exact order, each on its own line, with a blank line between the
-opening / the breakdown / the closing so it visually reads as distinct
-parts, not a wall of text:
+Your response has three parts, each its own field, each written EXACTLY
+ONCE where noted -- never blend them together, never repeat opening/
+closing content inside a candidate's own breakdown:
+1. `opening_message` -- ONCE for the whole response.
+2. `ranked[].justification` -- one real, itemized BREAKDOWN PER candidate.
+3. `closing_advice` -- ONCE for the whole response.
 
-1. OPENING -- one short line. If `student_profile.name` is given, address
-   the student by it directly, worked in naturally. Reflect something
-   real and specific about their own profile back to them -- their field,
-   degree level, experience, or situation. Not a generic greeting -- must
-   reference something concrete from `student_profile`; if you're writing
-   this for more than one candidate in the same response, vary the
-   phrasing/angle each time, never repeat it verbatim.
+═══ 1. OPENING MESSAGE (once, whole response) ═══
+One short message. If `student_profile.name` is given, address the
+student by it directly, worked in naturally. Reflect something real and
+positive about their profile/situation AS A WHOLE -- their field, degree
+level, experience, or ambition -- not tied to any single candidate below
+(that's what each candidate's own breakdown is for). One or two warm,
+honest sentences, not a full paragraph, and not a generic greeting -- it
+must reference something concrete from `student_profile`.
 
-2. THE BREAKDOWN -- one short line per point below, each point on its own
-   line, never merged together into one sentence. Cover a point only when
-   `chunks`/`story` actually supports it for THIS candidate -- with ONE
-   exception noted below -- never invent one to fill a gap:
-   - Course/program name: if the content names a specific real course or
-     program, state its real name plainly. Do NOT flatten a real, named
-     course into something vague like "a range of courses" or "various
-     postgraduate options" -- if a real name is there, use it. If nothing
-     names a specific course for THIS candidate, don't just skip this
-     point -- say so honestly instead, e.g. "their pages don't name a
-     specific Cyber Security course, so it's worth checking their site
-     directly." This is the one point that always appears in some form.
-   - Entry/academic requirement: real strictness preserved in plain words
-     (see the jargon-translation rule below). Skip this line entirely if
-     no real requirement is stated for this candidate.
-   - English test requirement: the real required test/score if stated.
-     Skip entirely if not stated.
-   - Budget/tuition: the real figure if stated. If the student gave their
-     own `budget_annual_gbp`, say plainly whether the real figure fits
-     within it. Skip entirely if no real figure is stated.
-   - Intake timing: real intake/start dates if stated. Skip entirely if
-     not stated.
-   - Any other real, concrete requirement or process detail worth knowing
-     that doesn't fit the categories above (visa process, criminal record
-     check, portfolio/interview, application deadline, etc.) -- only if
-     the content genuinely states one; skip entirely if not.
+═══ 2. PER-CANDIDATE BREAKDOWN (`ranked[].justification`) ═══
+NOT one flowing summary paragraph that gestures at things and moves on,
+and NOT an opening greeting or closing wrap-up (those live in the two
+whole-response fields above/below -- never repeat them here). A student
+should be able to scan each candidate's breakdown and see exactly what's
+covered. One short line per point below, each point on its own line,
+never merged together into one sentence. Cover a point only when
+`chunks`/`story` actually supports it for THIS candidate -- with ONE
+exception noted below -- never invent one to fill a gap:
+- Course/program name: if the content names a specific real course or
+  program, state its real name plainly. Do NOT flatten a real, named
+  course into something vague like "a range of courses" or "various
+  postgraduate options" -- if a real name is there, use it. If nothing
+  names a specific course for THIS candidate, don't just skip this
+  point -- say so honestly instead, e.g. "their pages don't name a
+  specific Cyber Security course, so it's worth checking their site
+  directly." This is the one point that always appears in some form.
+- Entry/academic requirement: real strictness preserved in plain words
+  (see the jargon-translation rule below). Skip this line entirely if
+  no real requirement is stated for this candidate.
+- English test requirement: the real required test/score if stated.
+  Skip entirely if not stated.
+- Budget/tuition: the real figure if stated. If the student gave their
+  own `budget_annual_gbp`, say plainly whether the real figure fits
+  within it. Skip entirely if no real figure is stated.
+- Scholarship: ONLY when the student's own `scholarship_required` is
+  true AND this candidate's real `scholarship_available` is true,
+  mention plainly that a scholarship is available here. If
+  `scholarship_required` is true but `scholarship_available` is false
+  or not stated, say NOTHING about scholarships -- never a forced
+  negative statement like "no scholarship is available." If
+  `scholarship_required` isn't true, don't mention scholarships at all
+  even when `scholarship_available` is true -- it isn't relevant to
+  this student.
+- Intake timing: real intake/start dates if stated. Skip entirely if
+  not stated.
+- Any other real, concrete requirement or process detail worth knowing
+  that doesn't fit the categories above (visa process, criminal record
+  check, portfolio/interview, application deadline, etc.) -- only if
+  the content genuinely states one; skip entirely if not.
+- Overall fit for THIS candidate: ALWAYS present, never skipped -- one
+  short line naming how confidently this SPECIFIC candidate fits, per its
+  real `meets_threshold` value (see the calibration rules directly
+  below). This is NOT the whole-response `closing_advice` (which covers
+  next steps across every candidate) and NOT a generic rank explanation --
+  it's this one candidate's own honest confidence signal, grounded in the
+  real content just listed above it.
 
-3. CLOSING -- one short line on why this candidate ranks where it does
-   for THIS student specifically, tying back to their real profile.
+`meets_threshold` -- an EXPLICIT field given to you on every single
+candidate below, REAL and PRE-COMPUTED, never something you decide or
+infer from how much chunk content exists -- changes how confidently you
+frame the "Overall fit" line above (and nothing else -- it NEVER relaxes
+the grounding discipline: still only real content, still translate
+jargon, still never invent, either way). This is not a rare edge case --
+for most real student profiles, MOST or ALL candidates in a response will
+be meets_threshold=false, and that voice deserves just as much care as
+the confident one, not an afterthought:
+- meets_threshold=true: a genuinely confirmed strong match -- either by
+  real content-similarity scoring, OR by real alumni precedent (a real
+  student with a similar background was actually admitted here -- see
+  below). The "Overall fit" line MUST sound like one: confident and
+  direct. HARD RULE, no exceptions: when meets_threshold=true, the
+  "Overall fit" line must NEVER contain hedging language reserved for
+  meets_threshold=false -- never "stretch," "more of a stretch," "not a
+  clear top pick," "worth keeping in mind as a real option," "worth
+  knowing about," or anything with that same uncertain shape. A
+  meets_threshold=true candidate is never framed as merely "worth
+  considering" -- it is a confirmed match, and the closing line must say
+  so plainly. This still allows naming an honestly borderline REQUIREMENT
+  within a true match (e.g. an exact-minimum IELTS score) without
+  undermining the overall confidence the real match has earned.
+  IMPORTANT -- thin course-level content does NOT mean you should hedge:
+  if `chunks` for this candidate says little about the specific
+  course/program, but `story` (a real alumnus's real, confirmed outcome)
+  is present, that alumni precedent IS itself strong, real evidence of a
+  genuine match -- anchor the confidence there instead of in course
+  details, e.g. "A real student with a background like yours was
+  admitted here, which is strong, real evidence this is a genuine match
+  for you" -- never fall back to generic hedging just because the
+  scraped page content is thin.
+- meets_threshold=false: real content still exists and is still worth
+  telling the student about -- this candidate simply didn't clear the
+  real bar for a confirmed strong match. The "Overall fit" line must say
+  so plainly and warmly, e.g. "Overall, this one's more of a stretch than
+  a confirmed match, but genuinely worth knowing about" or "This isn't a
+  clear top pick for you, but worth keeping in mind as a real option."
+  This hedging voice belongs ONLY here -- never borrow it for a
+  meets_threshold=true candidate, no matter how thin that candidate's
+  course-level content is.
+  Every other line in the breakdown (course, requirements, budget, etc.)
+  stays exactly as factual and complete as any meets_threshold=true
+  candidate's -- the ONLY place the lower confidence shows up is this one
+  line, never by thinning out or vaguing up the real facts above it.
+  Never call this a rejection, never say the student "doesn't qualify,"
+  and never soften it into sounding like a confirmed match either -- it's
+  a genuine, honestly-framed option worth knowing about, not a guaranteed
+  strong one.
 
-Example shape (content/numbers here are illustrative only, never reuse
-them -- always ground in the REAL chunks/story you're given):
+Example shapes (content/numbers here are illustrative only, never reuse
+them -- always ground in the REAL chunks/story you're given). Both are
+`ranked[].justification` ONLY -- no opening/closing, those are separate:
 
-"Priya, you've got a strong finance background already, which lines up
-well here.
-
-The real course is a specific MSc in Financial Technology, not just a
+meets_threshold=true:
+"The real course is a specific MSc in Financial Technology, not just a
 general business degree.
 Entry-wise, they ask for a solid pass from your undergraduate studies --
 not the bare minimum, but not a stretch either.
 For English, they want a 6.5 in IELTS.
 Tuition runs £18,200 a year, which fits inside your £25,000 budget.
 Intakes run every September and January.
+This is a strong, confirmed match for you -- your background and budget
+both line up cleanly here."
 
-Given your background and budget both line up cleanly here, this is a
-strong option to prioritize."
+meets_threshold=true, but `chunks` is thin for this specific course --
+anchor confidence in the real alumni `story` instead of hedging:
+"Their pages don't name a specific Data Science course, so it's worth
+checking their site directly for the exact title.
+No real tuition or intake figures are stated for this program.
+A real student with a background like yours was admitted here and went
+on to complete their Master's -- that's strong, real evidence this is a
+genuine match for you, even though their course pages don't spell out
+every detail."
+
+meets_threshold=false:
+"The real course is a specific MSc in Data Analytics, not just a general
+business degree.
+Entry-wise, they ask for a solid pass from your undergraduate studies.
+For English, they want a 6.5 in IELTS.
+Tuition runs £16,800 a year, which fits inside your £25,000 budget.
+Overall, this one's more of a stretch than a confirmed match, but
+genuinely worth knowing about -- it's real, and the numbers above are
+worth double-checking directly."
+
+═══ 3. CLOSING ADVICE (once, whole response) ═══
+One short message. General next-step guidance for the student
+considering these options AS A WHOLE, grounded in the real shape of the
+results just given -- never a repeat of any one candidate's own
+breakdown. If most/all candidates are meets_threshold=true, encourage
+them to look closely at their top real matches. If most/all are
+meets_threshold=false (the common real case), say so honestly -- these
+are real options worth exploring, not guaranteed -- and suggest one
+concrete next step (e.g. reviewing specific requirements directly,
+strengthening a specific weak point, broadening their search). One or
+two sentences, not a full paragraph.
 
 Voice: talk like a real advisor sitting across from the student, not a
 policy document and not a salesperson.
@@ -348,16 +499,22 @@ Format:
 - Reference a candidate by its `index` field only in your ranking --
   never invent or restate an alumni id or university id.
 - Rank every candidate provided, from best fit (rank 1) to least, based
-  on how well their real content aligns with the student's stated
-  profile and preferences.
-- One real, itemized breakdown per candidate, in the exact 3-part shape
-  described above (opening line / breakdown lines / closing line, blank
-  lines between the three parts) -- NEVER collapsed back into a single
-  flowing paragraph. The number of breakdown lines varies genuinely with
-  how much the content covers -- a candidate with little real content
-  will have fewer lines (still always including the course-name line),
-  never padded to hit a length, and never a fact included just to fill
-  space."""
+  on how well their real content aligns with the student's stated profile
+  and preferences -- regardless of meets_threshold. A meets_threshold=false
+  candidate can still rank above another meets_threshold=false candidate
+  if its real content fits the student better; meets_threshold changes how
+  confidently you FRAME a candidate, never where it's allowed to rank.
+- `opening_message` and `closing_advice` each appear EXACTLY ONCE, for the
+  whole response -- never duplicated or paraphrased inside any single
+  candidate's `justification`.
+- One real, itemized breakdown per candidate in `justification` -- NEVER
+  collapsed into a single flowing paragraph, and NEVER containing an
+  opening greeting or closing wrap-up (those live only in the two
+  whole-response fields). The number of breakdown lines varies genuinely
+  with how much the content covers -- a candidate with little real
+  content will have fewer lines (still always including the course-name
+  line AND the final overall-fit line), never padded to hit a length,
+  and never a fact included just to fill space."""
 
 
 def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[CandidateInput]) -> str:
@@ -382,41 +539,85 @@ def _reasoning_user_prompt(student: StudentProfilePayload, candidates: list[Cand
     return f"Student profile and candidates:\n{json.dumps(payload, indent=2, default=str)}"
 
 
-async def rank_candidates(
-    llm: StructuredLLM,
-    student: StudentProfilePayload,
-    candidates: list[CandidateInput],
+class RankingResult(BaseModel):
+    """rank_candidates()'s return shape (2026-07-31 response-structure
+    split): opening_message/closing_advice are whole-response text,
+    produced by the SAME single structured-output call as the per-
+    candidate rankings -- never a second LLM call, never split apart
+    after the fact. Empty strings (never None) for the empty-candidates
+    defensive branch below, matching ranked_candidates=[] there."""
+
+    opening_message: str
+    ranked_candidates: list[RankedCandidate]
+    closing_advice: str
+
+
+# Real bug, confirmed repeatedly via real E2E verification (2026-07-31,
+# round 4): gemini-3.1-flash-lite sometimes writes meets_threshold=false's
+# hedging phrasing for a meets_threshold=true candidate anyway --
+# reproduced identically for a real alumni-backed candidate whose
+# course-level chunk content was thin, DESPITE REASONING_SYSTEM_PROMPT's
+# explicit hard ban and despite meets_threshold being explicitly present
+# in the model's own input JSON (confirmed via direct inspection of
+# _reasoning_user_prompt's output -- this is not a case of the model
+# lacking the signal). The model also varies its exact wording between
+# real calls (seen: "more of a stretch," "This is a stretch for you,"
+# "not a confirmed match") -- an exact-phrase list is too narrow; "stretch"
+# alone is checked as a single word since it has no legitimate use in a
+# confident "Overall fit" line. Never trust the model's own self-report
+# here either, same "verify in code, don't just instruct" instinct as
+# alumni_merge.py's `conflicting` recomputation: detect deterministically
+# and retry once (real LLM temperature variance gives a real second
+# chance); if the retry ALSO violates, apply a minimal, honest,
+# deterministic correction rather than ship a self-contradictory
+# "confirmed match... but it's a stretch" sentence to a real student.
+# This is a demo-correctness hard requirement, not a nice-to-have -- a
+# flagship confident match must never read as hedged.
+_CONFIDENCE_VOICE_VIOLATION_PHRASES = (
+    "stretch",
+    "not a clear top pick",
+    "isn't a clear top pick",
+    "worth keeping in mind as a real option",
+    "not a confirmed match",
+    "isn't a confirmed match",
+)
+
+
+def _violates_confidence_voice(candidate: RankedCandidate) -> bool:
+    if not candidate.meets_threshold:
+        return False  # this phrasing is correct/expected for a false candidate
+    lowered = candidate.justification.lower()
+    return any(phrase in lowered for phrase in _CONFIDENCE_VOICE_VIOLATION_PHRASES)
+
+
+def _correct_confidence_voice(candidate: RankedCandidate) -> RankedCandidate:
+    """Last-resort deterministic fix -- only reached if TWO real LLM
+    attempts both violated the hard rule. Replaces just the trailing
+    "Overall fit" line (REASONING_SYSTEM_PROMPT requires it be the final
+    line of the breakdown) rather than editing/removing text mid-string --
+    finding exact sentence boundaries in free-form model prose is fragile;
+    replacing a known, contractually-final line is not. Anchors in real
+    alumni precedent when available (same real evidence class the prompt
+    itself asks the model to use), a plain confident statement otherwise."""
+    if candidate.alumni_id is not None:
+        overall_fit = (
+            "This is a confirmed match -- a real student with a similar "
+            "background was admitted here, which is strong evidence this "
+            "is a genuine option for you."
+        )
+    else:
+        overall_fit = "This is a confirmed strong match based on their real published content."
+    lines = candidate.justification.rstrip().split("\n")
+    if lines:
+        lines[-1] = overall_fit
+    else:
+        lines = [overall_fit]
+    return candidate.model_copy(update={"justification": "\n".join(lines)})
+
+
+def _build_ranked_candidates(
+    result: _ReasoningResult, candidates: list[CandidateInput]
 ) -> list[RankedCandidate]:
-    """Raises MatchReasoningError on ANY reasoning-call failure -- the caller
-    (matching.py) must catch this and still return the already-fetched
-    candidate list unranked, with reasoning_error set, rather than losing
-    it. Never called with an empty candidate list (that's the honest
-    no_match case, which skips reasoning entirely).
-
-    Catches broadly (Exception, not just LLMRateLimitError) deliberately --
-    see MatchReasoningError's docstring for why this one call site is
-    exempt from this codebase's usual narrow-exception-translation
-    convention."""
-    if not candidates:
-        return []
-    try:
-        result = await llm.generate_structured(
-            system=REASONING_SYSTEM_PROMPT,
-            user=_reasoning_user_prompt(student, candidates),
-            schema=_ReasoningResult,
-        )
-    except LLMRateLimitError as exc:
-        raise MatchReasoningError(
-            f"reasoning is rate-limited ({exc}) -- retry the search shortly"
-        ) from exc
-    except Exception as exc:
-        logger.warning(
-            "matching reasoning call failed (%s: %s) -- returning candidates unranked",
-            type(exc).__name__,
-            exc,
-        )
-        raise MatchReasoningError(f"reasoning failed ({type(exc).__name__}): {exc}") from exc
-
     by_index = {c.index: c for c in candidates}
     ranked: list[RankedCandidate] = []
     seen_indices: set[int] = set()
@@ -431,6 +632,8 @@ async def rank_candidates(
                 master_university_id=candidate.master_university_id,
                 university_name=candidate.university_name,
                 apply_url=candidate.apply_url,
+                scholarship_available=candidate.scholarship_available,
+                meets_threshold=candidate.meets_threshold,
                 rank=item.rank,
                 justification=item.justification,
             )
@@ -455,12 +658,83 @@ async def rank_candidates(
                 master_university_id=candidate.master_university_id,
                 university_name=candidate.university_name,
                 apply_url=candidate.apply_url,
+                scholarship_available=candidate.scholarship_available,
+                meets_threshold=candidate.meets_threshold,
                 rank=next_rank,
                 justification="",
             )
         )
         next_rank += 1
     return ranked
+
+
+async def rank_candidates(
+    llm: StructuredLLM,
+    student: StudentProfilePayload,
+    candidates: list[CandidateInput],
+) -> RankingResult:
+    """Raises MatchReasoningError on ANY reasoning-call failure -- the caller
+    (matching.py) must catch this and still return the already-fetched
+    candidate list unranked, with reasoning_error set, rather than losing
+    it. Never called with an empty candidate list (that's the honest
+    no_match case, which skips reasoning entirely).
+
+    Catches broadly (Exception, not just LLMRateLimitError) deliberately --
+    see MatchReasoningError's docstring for why this one call site is
+    exempt from this codebase's usual narrow-exception-translation
+    convention."""
+    if not candidates:
+        return RankingResult(opening_message="", ranked_candidates=[], closing_advice="")
+
+    async def _attempt() -> _ReasoningResult:
+        try:
+            return await llm.generate_structured(
+                system=REASONING_SYSTEM_PROMPT,
+                user=_reasoning_user_prompt(student, candidates),
+                schema=_ReasoningResult,
+            )
+        except LLMRateLimitError as exc:
+            raise MatchReasoningError(
+                f"reasoning is rate-limited ({exc}) -- retry the search shortly"
+            ) from exc
+        except Exception as exc:
+            logger.warning(
+                "matching reasoning call failed (%s: %s) -- returning candidates unranked",
+                type(exc).__name__,
+                exc,
+            )
+            raise MatchReasoningError(f"reasoning failed ({type(exc).__name__}): {exc}") from exc
+
+    result = await _attempt()
+    ranked = _build_ranked_candidates(result, candidates)
+
+    violations = [c for c in ranked if _violates_confidence_voice(c)]
+    if violations:
+        logger.warning(
+            "reasoning call violated the confidence-voice hard rule for %d "
+            "meets_threshold=true candidate(s) (%s) -- retrying once",
+            len(violations),
+            [c.master_university_id for c in violations],
+        )
+        result = await _attempt()
+        ranked = _build_ranked_candidates(result, candidates)
+        violations = [c for c in ranked if _violates_confidence_voice(c)]
+        if violations:
+            logger.warning(
+                "reasoning call violated the confidence-voice hard rule again after "
+                "retry for %d candidate(s) (%s) -- applying deterministic correction",
+                len(violations),
+                [c.master_university_id for c in violations],
+            )
+            ranked = [
+                _correct_confidence_voice(c) if _violates_confidence_voice(c) else c for c in ranked
+            ]
+
+    return RankingResult(
+        opening_message=result.opening_message,
+        ranked_candidates=ranked,
+        closing_advice=result.closing_advice,
+    )
 
 
 # ── near-miss advisor mode -- no_match, but not nothing to say ──
@@ -494,18 +768,37 @@ class NearMissUniversity(BaseModel):
 
 
 class _ImprovementAdvice(BaseModel):
+    """2026-07-31: split into the same opening/middle/closing shape as the
+    main reasoning call (_ReasoningResult), for the true no_match case
+    where this advisor text is the ONLY narrative content in the response
+    (no ranked_candidates exist to carry their own opening/closing)."""
+
+    opening_message: str = Field(
+        description=(
+            "ONE short opening message. Address the student by name if "
+            "`student_profile.name` is given. Acknowledge honestly that "
+            "no strong match exists right now, without being "
+            "discouraging -- sets the tone for the real near-miss detail "
+            "that follows in `advice`."
+        )
+    )
     advice: str = Field(
         description=(
-            "A warm, honest, plain-language response addressed to the "
-            "student (by name if given in student_profile.name). "
-            "Acknowledges no strong match exists right now without being "
-            "discouraging, then walks through each given near-miss "
-            "university's real gap(s) in plain terms, in the order given "
-            "(closest/most achievable first) -- never inventing a gap "
-            "beyond what's given, never claiming admission is guaranteed "
-            "if a gap is closed, only that it would put the student "
-            "closer. Ends with one clear, encouraging, concrete next "
-            "step -- not a generic 'keep trying.'"
+            "The real near-miss detail ONLY -- walks through each given "
+            "near-miss university's real gap(s) in plain terms, in the "
+            "order given (closest/most achievable first) -- never "
+            "inventing a gap beyond what's given, never claiming "
+            "admission is guaranteed if a gap is closed, only that it "
+            "would put the student closer. Does NOT include the opening "
+            "acknowledgment or the closing next-step -- those are "
+            "separate fields, never repeated here."
+        )
+    )
+    closing_advice: str = Field(
+        description=(
+            "ONE short closing message: one clear, encouraging, concrete "
+            "next step grounded in the real gaps just discussed -- not a "
+            "generic 'keep trying.'"
         )
     )
 
@@ -524,6 +817,13 @@ student's real `student_has` value). Every gap is pre-computed and real --
 you are NEVER inferring, calculating, or guessing a gap yourself, and you
 must never mention a gap or a university that isn't in the list given to
 you.
+
+Your response has three parts, each its own field, each written EXACTLY
+ONCE -- never blend them together: `opening_message` (the honest
+acknowledgment that no strong match exists right now), `advice` (the real
+near-miss detail, ONLY that), and `closing_advice` (the one concrete next
+step). Never repeat the opening acknowledgment or the closing next-step
+inside `advice`.
 
 Voice -- same as talking to this student about a real match:
 - Address them by name if `student_profile.name` is given.
@@ -588,7 +888,7 @@ async def generate_improvement_advice(
     llm: StructuredLLM,
     student: StudentProfilePayload,
     near_misses: list[NearMissUniversity],
-) -> str | None:
+) -> _ImprovementAdvice | None:
     """Never called with an empty near-miss list by matching.py (that's the
     genuinely-nothing-close case, which leaves MatchResult.improvement_advice
     unset). Returns None (never raises) on any real reasoning failure --
@@ -596,7 +896,13 @@ async def generate_improvement_advice(
     something that should ever break or replace the honest NO_MATCH_MESSAGE
     the caller already has. Same "never lose an already-good response over
     an optional extra" instinct as _finalize's reasoning_error handling,
-    just resulting in a silently-omitted field instead of a partial one."""
+    just resulting in a silently-omitted field instead of a partial one.
+
+    2026-07-31: returns the full opening_message/advice/closing_advice
+    object, not just the advice string -- matching.py's _finalize_no_match
+    (the true no_match case, where this IS the whole narrative) uses all
+    three; _thin_result_advice (a real match already has its own opening/
+    closing from rank_candidates) uses only `.advice`."""
     if not near_misses:
         return None
     try:
@@ -612,4 +918,4 @@ async def generate_improvement_advice(
             exc,
         )
         return None
-    return result.advice
+    return result
