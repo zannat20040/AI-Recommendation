@@ -1,18 +1,38 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 
 from app.services.matching import MatchResult, search
+from app.services.student_submissions import persist_ai_response
 from app.services.widget import StudentProfilePayload
 
 router = APIRouter(prefix="/matching", tags=["matching"])
 
 
 @router.post("/search", response_model=MatchResult)
-async def search_matches(request: Request, payload: StudentProfilePayload) -> MatchResult:
+async def search_matches(
+    request: Request, payload: StudentProfilePayload, background_tasks: BackgroundTasks
+) -> MatchResult:
     """Sprint 7, Stage 2 of the matching engine. Called after the widget's
     Stage 1 (POST /widget/submit-profile or the review-submission
-    equivalent) returns status="classified" -- kept as a separate endpoint
-    rather than folded into Stage 1's response, since Stage 1 is fast/pure/
-    no I/O and this is not (Postgres + Pinecone + an LLM call). Backend-only
-    for now, per the roadmap -- no widget UI calls this yet."""
+    equivalent) returns status="classified" -- a separate endpoint rather
+    than folded into Stage 1's response, since Stage 1 is fast/pure/no I/O
+    and this is not (Postgres + Pinecone + an LLM call).
+
+    Admin lead-visibility Phase 1 (2026-07-31): search()'s own real
+    return value is completely unchanged -- this route fires a
+    BackgroundTask (runs only AFTER the response below is already sent)
+    to persist the full real MatchResult as JSON, linked to
+    payload.submission_id when the widget provided one (it always does,
+    once it has one -- see /widget/submit-profile and the review-
+    submission flow). None (e.g. a request that skipped Stage 1 somehow)
+    means nothing to link it to, so nothing is persisted -- this route's
+    own real response is never affected either way."""
     clients = request.app.state.clients
-    return await search(clients.engine, request.app.state.settings, clients.redis, payload)
+    result = await search(clients.engine, request.app.state.settings, clients.redis, payload)
+    if payload.submission_id is not None:
+        background_tasks.add_task(
+            persist_ai_response,
+            clients.engine,
+            payload.submission_id,
+            result.model_dump_json(),
+        )
+    return result

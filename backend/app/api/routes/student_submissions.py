@@ -17,7 +17,11 @@ from pydantic import BaseModel
 from app.core.auth import require_shared_secret
 from app.services import student_submissions as service
 from app.services.student_submissions import (
+    AiResponseNotFoundError,
     DocumentNotFoundError,
+    LeadListItem,
+    ReviewAiResponseRequest,
+    ReviewAiResponseResponse,
     SubmissionDetail,
     SubmissionNotFoundError,
     SubmissionSummary,
@@ -125,3 +129,27 @@ async def admin_get_document(request: Request, submission_id: str, document_id: 
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@admin_submissions_router.get("/leads", response_model=list[LeadListItem])
+async def admin_list_leads(request: Request) -> list[LeadListItem]:
+    """Admin lead-visibility Phase 2: one row per stored AI recommendation
+    (not per lead) -- see LeadListItem's own docstring for why."""
+    return await service.list_leads(request.app.state.clients.engine)
+
+
+@admin_submissions_router.patch(
+    "/ai-responses/{ai_response_id}/review", response_model=ReviewAiResponseResponse
+)
+async def admin_review_ai_response(
+    request: Request, ai_response_id: int, payload: ReviewAiResponseRequest
+) -> ReviewAiResponseResponse:
+    """Approve/flag ONE stored recommendation -- distinct from
+    verify_submission above, which sets counsellor_verified on the whole
+    lead."""
+    try:
+        return await service.set_ai_response_review_status(
+            request.app.state.clients.engine, ai_response_id, payload.review_status
+        )
+    except AiResponseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

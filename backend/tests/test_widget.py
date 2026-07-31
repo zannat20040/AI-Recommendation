@@ -27,6 +27,25 @@ def _profile(**overrides: object) -> StudentProfilePayload:
     return StudentProfilePayload(**(_CORE_FIELDS | overrides))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """/widget/submit-profile now ALWAYS schedules a real fire-and-forget
+    DB write (admin lead-visibility Phase 1, 2026-07-31) -- and FastAPI's
+    TestClient actually executes BackgroundTasks synchronously as part of
+    the request/response cycle (unlike a real live server, where the
+    client already has its response bytes before the task runs). Real,
+    confirmed finding: running this file's route tests without this guard
+    wrote real "Jane Doe"/jane@example.com rows into the real dev Postgres
+    DB on every single run. Defaults to a no-op for every test in this
+    file; the dedicated persistence tests below override this themselves
+    with a capturing fake instead."""
+
+    async def _noop(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.api.routes.widget.persist_chat_submission", _noop)
+
+
 # ── minimum threshold check ─────────────────────────────
 
 
@@ -603,6 +622,59 @@ def test_submit_profile_route_returns_classified_result() -> None:
     body = response.json()
     assert body["status"] == "classified"
     assert body["assigned_categories"] == ["A"]
+
+
+# ── admin lead-visibility Phase 1 (2026-07-31): the chat flow's own
+# fire-and-forget persistence -- classify_profile() itself stays
+# completely untouched (still zero I/O), so these test the ROUTE's own
+# added behavior (submission_id generation + scheduling the background
+# write), never the real DB (see _no_real_persistence above for why) ──
+
+
+def test_submit_profile_route_schedules_persistence_with_a_real_submission_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def _fake_persist(engine: object, submission_id: str, profile: object) -> None:
+        captured["submission_id"] = submission_id
+        captured["profile"] = profile
+
+    monkeypatch.setattr("app.api.routes.widget.persist_chat_submission", _fake_persist)
+
+    with TestClient(app) as client:
+        response = client.post("/widget/submit-profile", json=_CORE_FIELDS)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["submission_id"] is not None
+    assert body["submission_id"].startswith("sub-")
+    # the exact real id returned to the student is the exact real id the
+    # background write was scheduled with -- never two different values
+    assert captured["submission_id"] == body["submission_id"]
+
+
+def test_submit_profile_route_schedules_persistence_even_when_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # same "always persist, a real lead either way" principle
+    # submit_documents() already applies -- an incomplete chat profile is
+    # still a real lead worth a counsellor's follow-up
+    captured: dict[str, object] = {}
+
+    async def _fake_persist(engine: object, submission_id: str, profile: object) -> None:
+        captured["called"] = True
+
+    monkeypatch.setattr("app.api.routes.widget.persist_chat_submission", _fake_persist)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-profile", json=_CORE_FIELDS | {"previous_major": "   "}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "incomplete"
+    assert captured.get("called") is True
 
 
 def test_submit_profile_route_returns_incomplete_for_a_blank_core_field() -> None:

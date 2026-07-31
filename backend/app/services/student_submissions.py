@@ -26,7 +26,7 @@ import logging
 import mimetypes
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -73,6 +73,12 @@ class DocumentNotFoundError(Exception):
     def __init__(self, document_id: str, detail: str | None = None) -> None:
         super().__init__(detail or f"document {document_id!r} does not exist for this submission")
         self.document_id = document_id
+
+
+class AiResponseNotFoundError(Exception):
+    def __init__(self, ai_response_id: int) -> None:
+        super().__init__(f"AI response {ai_response_id} does not exist")
+        self.ai_response_id = ai_response_id
 
 
 # ── request/response models ──────────────────────────────
@@ -205,11 +211,48 @@ class SubmissionDocumentInfo(BaseModel):
     uploaded_at: datetime
 
 
+class LeadCandidateSummary(BaseModel):
+    """List-view slice of RankedCandidate (matching_reasoning.py) -- just
+    what the admin leads list needs to judge a recommendation at a glance,
+    not the full candidate shape."""
+
+    university_name: str
+    meets_threshold: bool
+    rank: int
+    justification: str
+    alumni_id: str | None = None
+
+
+class SubmissionAiResponseDetail(BaseModel):
+    """Phase 4 (CRM API, 2026-07-31): the real stored recommendation(s)
+    for THIS submission -- what GET /admin/leads already exposes across
+    ALL leads flattened into one list, scoped down to a single
+    submission_id here so a CRM/admin caller who already has one doesn't
+    have to fetch and filter the whole leads list themselves. A list, not
+    a single object: a lead who retried /matching/search has more than
+    one real row, oldest first."""
+
+    ai_response_id: int
+    created_at: datetime
+    review_status: str | None
+    path: str
+    opening_message: str | None
+    closing_advice: str | None
+    improvement_advice: str | None
+    ranked_candidates: list[LeadCandidateSummary]
+
+
 class SubmissionDetail(BaseModel):
-    """CRM/admin read model -- personal info + raw document metadata + AI
-    response + extracted info, joined from all four tables. Phase 1:
-    ai_reasoning/ai_model_used/recommended_university_ids are always
-    null/empty."""
+    """CRM/admin read model -- personal info + raw document metadata +
+    extracted info, joined from all four original tables, PLUS
+    ai_responses (Phase 4: the real recommendation(s) persisted by Phase
+    1, with their Phase 2 review_status). ai_reasoning/ai_model_used/
+    recommended_university_ids are a separate, still-unbuilt mechanism
+    (student_submissions.ai_reasoning/.ai_model_used columns and the
+    student_submission_recommendations join table) reserved for the
+    approved-corpus work in roadmap.md §9.15 -- always null/empty until
+    that phase exists; ai_responses above is the real, populated source
+    of recommendation data today, not those three fields."""
 
     submission_id: str
     previous_major: str | None
@@ -242,6 +285,7 @@ class SubmissionDetail(BaseModel):
     phone: str
     consent_to_contact: bool
     documents: list[SubmissionDocumentInfo]
+    ai_responses: list[SubmissionAiResponseDetail] = Field(default_factory=list)
 
 
 class SubmissionSummary(BaseModel):
@@ -256,6 +300,46 @@ class SubmissionSummary(BaseModel):
     consent_to_contact: bool
     created_at: datetime
     stale: bool
+
+
+class LeadListItem(BaseModel):
+    """Admin lead-review list view (Phase 2 of the lead-visibility plan):
+    one row PER STORED AI RESPONSE, not per lead -- a lead who retried
+    /matching/search (the widget's own "Try again") has multiple real
+    recommendation rows, each independently reviewable, since
+    review_status lives on student_submission_ai_responses, not on
+    student_submissions (that table's own counsellor_verified covers the
+    whole lead, a separate, coarser concept).
+
+    Built from response_json's own dict shape via plain .get() access
+    rather than importing MatchResult/RankedCandidate from matching.py --
+    same decoupling reasoning as persist_ai_response's docstring, and
+    tolerates an older/newer response_json shape gracefully instead of a
+    hard schema dependency."""
+
+    ai_response_id: int
+    submission_id: str
+    name: str
+    email: str
+    previous_major: str | None
+    desired_degree_level: str | None
+    desired_course: str | None
+    created_at: datetime
+    review_status: str | None
+    path: str
+    opening_message: str | None
+    closing_advice: str | None
+    ranked_candidates: list[LeadCandidateSummary]
+
+
+class ReviewAiResponseRequest(BaseModel):
+    review_status: Literal["approved", "flagged"]
+
+
+class ReviewAiResponseResponse(BaseModel):
+    ai_response_id: int
+    submission_id: str
+    review_status: str | None
 
 
 class ReviewSubmissionRequest(BaseModel):
@@ -351,6 +435,14 @@ _INSERT_DOCUMENT = text("""
          :document_type, :extraction_error)
     """)
 
+# Admin lead-visibility Phase 1 (migration c7f1a94e2b83): one row per real
+# AI response, never overwritten -- see that migration's own docstring for
+# why this is a separate table from student_submission_recommendations.
+_INSERT_AI_RESPONSE = text("""
+    INSERT INTO student_submission_ai_responses (submission_id, response_json)
+    VALUES (:submission_id, CAST(:response_json AS JSONB))
+    """)
+
 _SELECT_CONTACT_FOR_REVIEW = text("""
     SELECT name, email, phone FROM student_submission_contacts
     WHERE submission_id = :submission_id
@@ -402,6 +494,16 @@ _SELECT_RECOMMENDATIONS_FOR_SUBMISSION = text("""
     ORDER BY rank
     """)
 
+# Phase 4 (CRM API): scoped down to one submission_id, oldest first --
+# same underlying table as _SELECT_LEADS_LIST below, just filtered
+# instead of joined across every lead.
+_SELECT_AI_RESPONSES_FOR_SUBMISSION = text("""
+    SELECT id AS ai_response_id, response_json, review_status, created_at
+    FROM student_submission_ai_responses
+    WHERE submission_id = :submission_id
+    ORDER BY created_at
+    """)
+
 _SELECT_SUBMISSIONS_LIST = text("""
     SELECT s.submission_id, c.name, c.email, s.counsellor_verified, c.consent_to_contact,
            s.created_at,
@@ -420,6 +522,24 @@ _UPDATE_COUNSELLOR_VERIFIED = text("""
     UPDATE student_submissions SET counsellor_verified = :counsellor_verified
     WHERE submission_id = :submission_id
     RETURNING submission_id
+    """)
+
+# Admin lead-visibility Phase 2: one row per real AI response (not per
+# lead) -- see LeadListItem's own docstring for why.
+_SELECT_LEADS_LIST = text("""
+    SELECT ai.id AS ai_response_id, ai.submission_id, ai.response_json, ai.review_status,
+           ai.created_at, c.name, c.email,
+           s.previous_major, s.desired_degree_level, s.desired_course
+    FROM student_submission_ai_responses ai
+    JOIN student_submissions s ON s.submission_id = ai.submission_id
+    JOIN student_submission_contacts c ON c.submission_id = ai.submission_id
+    ORDER BY ai.created_at DESC
+    """)
+
+_UPDATE_AI_RESPONSE_REVIEW_STATUS = text("""
+    UPDATE student_submission_ai_responses SET review_status = :review_status
+    WHERE id = :ai_response_id
+    RETURNING id, submission_id, review_status
     """)
 
 
@@ -774,12 +894,30 @@ async def get_submission(engine: AsyncEngine, submission_id: str) -> SubmissionD
                 _SELECT_RECOMMENDATIONS_FOR_SUBMISSION, {"submission_id": submission_id}
             )
         ).all()
+        ai_response_rows = (
+            await conn.execute(
+                _SELECT_AI_RESPONSES_FOR_SUBMISSION, {"submission_id": submission_id}
+            )
+        ).all()
 
     data = dict(row)
     return SubmissionDetail(
         **data,
         recommended_university_ids=[r.master_university_id for r in rec_rows],
         documents=[SubmissionDocumentInfo(**dict(d._mapping)) for d in doc_rows],
+        ai_responses=[
+            SubmissionAiResponseDetail(
+                ai_response_id=r.ai_response_id,
+                created_at=r.created_at,
+                review_status=r.review_status,
+                path=r.response_json.get("path", "unknown"),
+                opening_message=r.response_json.get("opening_message"),
+                closing_advice=r.response_json.get("closing_advice"),
+                improvement_advice=r.response_json.get("improvement_advice"),
+                ranked_candidates=_parse_ranked_candidates(r.response_json),
+            )
+            for r in ai_response_rows
+        ],
     )
 
 
@@ -822,6 +960,107 @@ async def get_submission_document_bytes(
     return data, row.original_filename, media_type
 
 
+# ── admin lead-visibility Phase 1 (2026-07-31): fire-and-forget
+# persistence, called via FastAPI BackgroundTasks from the widget/matching
+# routes AFTER each real response is already built -- never awaited by the
+# request itself, never allowed to raise back into a background task
+# (Starlette would just log an unhandled exception; catching explicitly
+# here gives a clearer, service-owned log line instead). Zero effect on
+# student-facing behavior, response shape, or timing either way. ──
+
+
+async def persist_chat_submission(
+    engine: AsyncEngine, submission_id: str, profile: StudentProfilePayload
+) -> None:
+    """Chat flow previously had ZERO persistence at all (confirmed real
+    finding, 2026-07-31) -- this is Stage 1's fire-and-forget write,
+    reusing the EXACT same _INSERT_SUBMISSION/_INSERT_CONTACT statements
+    the document-upload flow already writes with, so both flows land in
+    the same real tables/shape. consent_to_contact is False here (never
+    True) -- the chat flow has no consent checkbox at all, unlike the
+    upload flow's explicit opt-in; defaulting to True would overclaim
+    consent that was never actually asked for."""
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _INSERT_SUBMISSION,
+                {
+                    "submission_id": submission_id,
+                    "previous_major": profile.previous_major,
+                    "previous_degree_level": profile.previous_degree_level,
+                    "cgpa": profile.cgpa,
+                    "grade_descriptor": profile.grade_descriptor,
+                    "english_test_type": (
+                        profile.english_test.test_type if profile.english_test else None
+                    ),
+                    "english_test_score": (
+                        profile.english_test.score if profile.english_test else None
+                    ),
+                    "work_experience_years": (
+                        profile.work_experience.years if profile.work_experience else None
+                    ),
+                    "publications_count": (
+                        profile.work_experience.publications_count
+                        if profile.work_experience
+                        else None
+                    ),
+                    "visa_rejection_history": profile.visa_rejection_history,
+                    "previous_education_fully_english": profile.previous_education_fully_english,
+                    "moi_accepted": profile.moi_accepted,
+                    "cgpa_scale": profile.cgpa_scale,
+                    "desired_degree_level": profile.desired_degree_level,
+                    "desired_course": profile.desired_course,
+                    "budget_annual_gbp": profile.budget_annual_gbp,
+                    "preferred_countries": profile.preferred_countries,
+                    "intake_preference": profile.intake_preference,
+                    "scholarship_required": profile.scholarship_required,
+                    "nationality": profile.nationality,
+                    "current_residence_country": profile.current_residence_country,
+                },
+            )
+            await conn.execute(
+                _INSERT_CONTACT,
+                {
+                    "submission_id": submission_id,
+                    "name": profile.name,
+                    "email": profile.email,
+                    "phone": profile.phone,
+                    "consent_to_contact": False,
+                },
+            )
+    except Exception as exc:
+        logger.warning(
+            "chat-flow submission persistence failed for %r (%s: %s) -- "
+            "the student's response was unaffected, this lead is simply not saved",
+            submission_id,
+            type(exc).__name__,
+            exc,
+        )
+
+
+async def persist_ai_response(engine: AsyncEngine, submission_id: str, response_json: str) -> None:
+    """response_json is an already-serialized JSON string (e.g.
+    MatchResult.model_dump_json()) -- this function deliberately doesn't
+    import or know about MatchResult's shape, keeping matching.py/
+    matching_reasoning.py completely decoupled from (and untouched by)
+    this persistence concern. Never raises -- see this section's own
+    docstring above for why."""
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _INSERT_AI_RESPONSE,
+                {"submission_id": submission_id, "response_json": response_json},
+            )
+    except Exception as exc:
+        logger.warning(
+            "AI-response persistence failed for submission %r (%s: %s) -- "
+            "the student's response was unaffected, this recommendation is simply not saved",
+            submission_id,
+            type(exc).__name__,
+            exc,
+        )
+
+
 async def set_counsellor_verified(
     engine: AsyncEngine, submission_id: str, counsellor_verified: bool
 ) -> None:
@@ -834,3 +1073,67 @@ async def set_counsellor_verified(
         ).first()
     if row is None:
         raise SubmissionNotFoundError(submission_id)
+
+
+# ── admin lead-visibility Phase 2: leads list + per-recommendation
+# approve/flag ─────────────────────────────────────────────
+
+
+def _parse_ranked_candidates(response: dict[str, Any]) -> list[LeadCandidateSummary]:
+    # response_json comes back from asyncpg already parsed into a plain
+    # dict (real-confirmed elsewhere in this codebase's smoke tests) --
+    # no json.loads needed. Shared by _lead_from_row (list_leads) and
+    # get_submission's own ai_responses field (Phase 4) so both read
+    # paths parse the same real JSON shape identically.
+    return [
+        LeadCandidateSummary(
+            university_name=c.get("university_name", ""),
+            meets_threshold=c.get("meets_threshold", False),
+            rank=c.get("rank", 0),
+            justification=c.get("justification", ""),
+            alumni_id=c.get("alumni_id"),
+        )
+        for c in response.get("ranked_candidates", [])
+    ]
+
+
+def _lead_from_row(row: Any) -> LeadListItem:
+    response = row.response_json
+    return LeadListItem(
+        ai_response_id=row.ai_response_id,
+        submission_id=row.submission_id,
+        name=row.name,
+        email=row.email,
+        previous_major=row.previous_major,
+        desired_degree_level=row.desired_degree_level,
+        desired_course=row.desired_course,
+        created_at=row.created_at,
+        review_status=row.review_status,
+        path=response.get("path", "unknown"),
+        opening_message=response.get("opening_message"),
+        closing_advice=response.get("closing_advice"),
+        ranked_candidates=_parse_ranked_candidates(response),
+    )
+
+
+async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
+    return [_lead_from_row(r) for r in rows]
+
+
+async def set_ai_response_review_status(
+    engine: AsyncEngine, ai_response_id: int, review_status: str
+) -> ReviewAiResponseResponse:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _UPDATE_AI_RESPONSE_REVIEW_STATUS,
+                {"ai_response_id": ai_response_id, "review_status": review_status},
+            )
+        ).first()
+    if row is None:
+        raise AiResponseNotFoundError(ai_response_id)
+    return ReviewAiResponseResponse(
+        ai_response_id=row.id, submission_id=row.submission_id, review_status=row.review_status
+    )

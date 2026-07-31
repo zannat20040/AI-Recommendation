@@ -449,7 +449,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       setResult(response);
       setPhase("result");
       if (response.status === "classified") {
-        await runMatchSearch({ ...payload, name, email, phone });
+        await runMatchSearch({ ...payload, name, email, phone, submission_id: submissionId });
       }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));

@@ -137,7 +137,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
       setResult(response);
       setPhase("result");
       if (response.status === "classified") {
-        await runMatchSearch(payload);
+        await runMatchSearch({ ...payload, submission_id: response.submission_id });
       }
     } catch (exc) {
       // Plain language only, per the audience/language rules -- the raw

@@ -1,4 +1,15 @@
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from uuid import uuid4
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    status,
+)
 from pydantic import ValidationError
 
 from app.services.student_submissions import (
@@ -7,6 +18,7 @@ from app.services.student_submissions import (
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    persist_chat_submission,
 )
 from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service
@@ -16,11 +28,28 @@ router = APIRouter(prefix="/widget", tags=["widget"])
 
 
 @router.post("/submit-profile", response_model=WidgetSubmissionResponse)
-async def submit_profile(payload: StudentProfilePayload) -> WidgetSubmissionResponse:
+async def submit_profile(
+    request: Request, payload: StudentProfilePayload, background_tasks: BackgroundTasks
+) -> WidgetSubmissionResponse:
     """Stage 1 only (roadmap.md Sprint 6): classifies the profile into the
     combined category matrix. Stage 2 (Sprint 7) runs the actual search
-    and isn't implemented yet."""
-    return classify_profile(payload)
+    and isn't implemented yet.
+
+    Admin lead-visibility Phase 1 (2026-07-31): the chat flow previously
+    had ZERO persistence (confirmed real finding). classify_profile()
+    itself is UNCHANGED -- still a pure function, zero new params, zero
+    I/O -- this route generates the real submission_id synchronously
+    (cheap, no I/O) and schedules the actual write as a FastAPI
+    BackgroundTask, which Starlette only runs AFTER this response has
+    already been sent to the student. Persisted regardless of
+    status=="incomplete" vs "classified", same "always persist, a real
+    lead either way" principle submit_documents() already applies."""
+    result = classify_profile(payload)
+    submission_id = f"sub-{uuid4().hex[:12]}"
+    background_tasks.add_task(
+        persist_chat_submission, request.app.state.clients.engine, submission_id, payload
+    )
+    return result.model_copy(update={"submission_id": submission_id})
 
 
 @router.post("/submit-documents", response_model=SubmitDocumentsResponse)

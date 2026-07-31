@@ -49,6 +49,14 @@ export type StudentProfilePayload = {
   // Context-only for the matching engine's reasoning call, never read by
   // classify_profile().
   scholarship_required?: boolean | null;
+  // Admin lead-visibility Phase 1 (2026-07-31): correlates a real
+  // /matching/search call back to the same real student_submissions row
+  // Stage 1 already persisted. The widget sets this from
+  // WidgetSubmissionResponse's own submission_id (chat flow) or the
+  // upload-flow's already-known submissionId -- never typed/sent by the
+  // student directly. Purely a persistence-correlation detail, zero
+  // effect on classification or matching itself.
+  submission_id?: string | null;
 };
 
 const CategoryLetterSchema = z.enum(["A", "B", "C", "D"]);
@@ -82,6 +90,12 @@ export const WidgetSubmissionResponseSchema = z.object({
   category_b: CategoryBResultSchema.nullable(),
   category_c: CategoryCResultSchema.nullable(),
   category_d: CategoryDResultSchema.nullable(),
+  // Admin lead-visibility Phase 1 (2026-07-31): the real submission_id
+  // the backend generated and fired a fire-and-forget persistence write
+  // for -- thread this onto the matching-search payload's own
+  // submission_id (see StudentProfilePayload) so that call's real AI
+  // response can be linked to the same real row.
+  submission_id: z.string().nullable(),
 });
 export type WidgetSubmissionResponse = z.infer<typeof WidgetSubmissionResponseSchema>;
 

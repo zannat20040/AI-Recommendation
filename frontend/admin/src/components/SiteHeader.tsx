@@ -7,6 +7,7 @@ const NAV_LINKS = [
   { href: "/", label: "Universities" },
   { href: "/alumni", label: "Alumni" },
   { href: "/submissions", label: "Submissions" },
+  { href: "/leads", label: "Leads" },
 ] as const;
 
 export function SiteHeader() {

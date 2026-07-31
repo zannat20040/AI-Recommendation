@@ -6,9 +6,12 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.student_submissions import (
+    AiResponseNotFoundError,
     DocumentNotFoundError,
     ExtractedFieldsResponse,
+    LeadListItem,
     NoDocumentsError,
+    ReviewAiResponseResponse,
     ReviewSubmissionRequest,
     SubmissionDetail,
     SubmissionNotFoundError,
@@ -264,6 +267,122 @@ def test_document_not_found_error_uses_custom_detail_when_given() -> None:
     custom = DocumentNotFoundError("doc-x", detail="doc-x exists but its file is gone")
     assert str(custom) == "doc-x exists but its file is gone"
     assert custom.document_id == "doc-x"
+
+
+# ── admin leads list + per-recommendation approve/flag (Phase 2 of the
+# admin lead-visibility plan, 2026-07-31) ────────────────────
+
+
+def test_admin_leads_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/leads")
+    assert response.status_code == 401
+
+
+def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    lead = LeadListItem(
+        ai_response_id=1,
+        submission_id="sub-x",
+        name="Jane Doe",
+        email="jane@example.com",
+        previous_major="Computer Science",
+        desired_degree_level="masters",
+        desired_course=None,
+        created_at="2026-07-31T12:00:00",  # type: ignore[arg-type]
+        review_status=None,
+        path="university_fallback",
+        opening_message="Hi Jane, ...",
+        closing_advice="Good luck!",
+        ranked_candidates=[],
+    )
+
+    async def fake_list_leads(engine: object) -> list[LeadListItem]:
+        return [lead]
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr("app.services.student_submissions.list_leads", fake_list_leads)
+        response = client.get("/admin/leads", headers={"X-Shared-Secret": "top-secret"})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["ai_response_id"] == 1
+    assert body[0]["review_status"] is None
+    assert body[0]["path"] == "university_fallback"
+
+
+def test_admin_review_ai_response_route_shares_the_same_secret_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.patch("/admin/ai-responses/1/review", json={"review_status": "approved"})
+    assert response.status_code == 401
+
+
+def test_admin_review_ai_response_approves_with_correct_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_set_review_status(
+        engine: object, ai_response_id: int, review_status: str
+    ) -> ReviewAiResponseResponse:
+        assert ai_response_id == 1
+        assert review_status == "approved"
+        return ReviewAiResponseResponse(
+            ai_response_id=1, submission_id="sub-x", review_status="approved"
+        )
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submissions.set_ai_response_review_status",
+            fake_set_review_status,
+        )
+        response = client.patch(
+            "/admin/ai-responses/1/review",
+            json={"review_status": "approved"},
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 200
+    assert response.json() == {
+        "ai_response_id": 1,
+        "submission_id": "sub-x",
+        "review_status": "approved",
+    }
+
+
+def test_admin_review_ai_response_rejects_an_invalid_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.patch(
+            "/admin/ai-responses/1/review",
+            json={"review_status": "not-a-real-status"},
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 422
+
+
+def test_admin_review_ai_response_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_review_status(
+        engine: object, ai_response_id: int, review_status: str
+    ) -> ReviewAiResponseResponse:
+        raise AiResponseNotFoundError(ai_response_id)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submissions.set_ai_response_review_status",
+            fake_set_review_status,
+        )
+        response = client.patch(
+            "/admin/ai-responses/999/review",
+            json={"review_status": "flagged"},
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 404
 
 
 # ── /widget/submit-documents: public, no secret gate, but exercises

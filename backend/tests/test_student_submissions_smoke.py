@@ -24,18 +24,23 @@ from app.services.alumni_extraction import (
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
 from app.services.llm import LLMOutputError
 from app.services.student_submissions import (
+    AiResponseNotFoundError,
     DocumentNotFoundError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     get_submission,
     get_submission_document_bytes,
+    list_leads,
     list_submissions,
+    persist_ai_response,
+    persist_chat_submission,
     review_submission,
+    set_ai_response_review_status,
     set_counsellor_verified,
     submit_documents,
 )
-from app.services.widget import WorkExperienceSchema
+from app.services.widget import StudentProfilePayload, WorkExperienceSchema
 
 pytestmark = pytest.mark.smoke
 
@@ -120,8 +125,8 @@ async def _scenario() -> None:
         assert response.field_sources["moi_accepted"].filenames == ["transcript.txt"]
         assert "previous_education_fully_english" not in response.field_sources  # nothing stated it
 
-        # ── real Postgres round trip: joins, cascades, recommendations
-        # table stays empty (Phase 2 not built) ──
+        # ── real Postgres round trip: joins, cascades, student_submission_
+        # recommendations stays empty (§9.15, approved-corpus work deferred) ──
         detail = await get_submission(engine, submission_id)
         assert detail.previous_major == "Computer Science"
         assert detail.cgpa == 3.7
@@ -134,8 +139,9 @@ async def _scenario() -> None:
         assert detail.name == "Jane Doe"
         assert detail.consent_to_contact is True
         assert detail.counsellor_verified is False
-        assert detail.recommended_university_ids == []  # Phase 2, deliberately empty
+        assert detail.recommended_university_ids == []  # §9.15, deliberately empty
         assert detail.ai_reasoning is None
+        assert detail.ai_responses == []  # no /matching/search call happened for this submission
         assert len(detail.documents) == 1
         assert detail.documents[0].original_filename == "transcript.txt"
 
@@ -459,3 +465,269 @@ async def _degraded_extraction_scenario() -> None:
 
 def test_submit_documents_degrades_gracefully_when_extraction_raises_llm_output_error() -> None:
     asyncio.run(_degraded_extraction_scenario())
+
+
+# ── admin lead-visibility Phase 1 (2026-07-31): the chat flow's own
+# fire-and-forget persistence, real DB, called directly (not through the
+# route/TestClient -- TestClient runs BackgroundTasks synchronously, and a
+# real, confirmed finding from building this is that doing so without a
+# guard writes real rows into the real dev DB on every non-smoke test run;
+# see test_widget.py's _no_real_persistence fixture) ──
+
+
+async def _persist_chat_submission_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    submission_id = f"sub-smoke-{uuid4().hex[:8]}"
+    profile = StudentProfilePayload(
+        name="Smoke Test Student",
+        email="smoke-test@example.com",
+        phone="+44 7911 000222",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        cgpa=3.6,
+        cgpa_scale=4.0,
+        desired_degree_level="MSc",
+        english_test=EnglishTestSchema(test_type="ielts", score=6.5),
+        work_experience=WorkExperienceSchema(years=2, publications_count=1),
+        nationality="Bangladesh",
+        current_residence_country="United Kingdom",
+        scholarship_required=True,
+    )
+    try:
+        # chat flow has no documents table row at all -- confirms this
+        # doesn't require one (unlike the upload flow's INSERT_DOCUMENT)
+        await persist_chat_submission(engine, submission_id, profile)
+
+        detail = await get_submission(engine, submission_id)
+        assert detail.name == "Smoke Test Student"
+        assert detail.email == "smoke-test@example.com"
+        assert detail.previous_major == "Computer Science"
+        assert detail.cgpa == 3.6
+        assert detail.english_test_type == "ielts"
+        assert detail.english_test_score == 6.5
+        assert detail.work_experience_years == 2
+        assert detail.publications_count == 1
+        assert detail.nationality == "Bangladesh"
+        assert detail.scholarship_required is True
+        assert detail.consent_to_contact is False  # no consent checkbox exists in the chat flow
+        assert detail.documents == []  # real: chat flow never uploads a document
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                {"id": submission_id},
+            )
+        await engine.dispose()
+
+
+def test_persist_chat_submission_writes_a_real_row() -> None:
+    asyncio.run(_persist_chat_submission_scenario())
+
+
+async def _persist_ai_response_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    submission_id = f"sub-smoke-{uuid4().hex[:8]}"
+    profile = StudentProfilePayload(
+        name="Smoke Test Student 2",
+        email="smoke-test-2@example.com",
+        phone="+44 7911 000333",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+    )
+    real_response_json = (
+        '{"path": "university_fallback", "opening_message": "Real opening.", '
+        '"closing_advice": "Real closing.", "ranked_candidates": '
+        '[{"master_university_id": "uni-x", "university_name": "Uni X", '
+        '"alumni_id": null, "meets_threshold": false, "rank": 1, '
+        '"justification": "Real breakdown."}], '
+        '"reasoning_error": null, "message": null, "improvement_advice": null}'
+    )
+    try:
+        await persist_chat_submission(engine, submission_id, profile)
+        await persist_ai_response(engine, submission_id, real_response_json)
+
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT response_json FROM student_submission_ai_responses "
+                        "WHERE submission_id = :id"
+                    ),
+                    {"id": submission_id},
+                )
+            ).first()
+        assert row is not None
+        stored = row.response_json
+        assert stored["path"] == "university_fallback"
+        assert stored["opening_message"] == "Real opening."
+        assert stored["ranked_candidates"][0]["justification"] == "Real breakdown."
+        assert stored["ranked_candidates"][0]["meets_threshold"] is False
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                {"id": submission_id},
+            )
+        await engine.dispose()
+
+
+def test_persist_ai_response_writes_a_real_row() -> None:
+    asyncio.run(_persist_ai_response_scenario())
+
+
+async def _persist_ai_response_never_raises_on_missing_submission_scenario() -> None:
+    # real edge case, deliberately not solved with extra synchronization
+    # (see Phase 1 report): the widget could theoretically call
+    # /matching/search before Stage 1's own background write has actually
+    # landed. Confirms this degrades to a logged warning, never an
+    # unhandled exception that could surface anywhere.
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    try:
+        await persist_ai_response(engine, "sub-does-not-exist-at-all", '{"path": "no_match"}')
+    finally:
+        await engine.dispose()
+
+
+def test_persist_ai_response_never_raises_on_missing_submission() -> None:
+    asyncio.run(_persist_ai_response_never_raises_on_missing_submission_scenario())
+
+
+# ── admin lead-visibility Phase 2: leads list + per-recommendation
+# approve/flag, against real Postgres ─────────────────────────
+
+
+async def _list_leads_and_review_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    submission_id = f"sub-smoke-{uuid4().hex[:8]}"
+    profile = StudentProfilePayload(
+        name="Smoke Test Lead",
+        email="smoke-test-lead@example.com",
+        phone="+44 7911 000444",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+    )
+    real_response_json = (
+        '{"path": "university_fallback", "opening_message": "Real opening.", '
+        '"closing_advice": "Real closing.", "ranked_candidates": '
+        '[{"master_university_id": "uni-x", "university_name": "Uni X", '
+        '"alumni_id": null, "meets_threshold": false, "rank": 1, '
+        '"justification": "Real breakdown."}], '
+        '"reasoning_error": null, "message": null, "improvement_advice": null}'
+    )
+    try:
+        await persist_chat_submission(engine, submission_id, profile)
+        await persist_ai_response(engine, submission_id, real_response_json)
+
+        leads = await list_leads(engine)
+        this_lead = next(lead for lead in leads if lead.submission_id == submission_id)
+        assert this_lead.name == "Smoke Test Lead"
+        assert this_lead.email == "smoke-test-lead@example.com"
+        assert this_lead.path == "university_fallback"
+        assert this_lead.opening_message == "Real opening."
+        assert this_lead.review_status is None
+        assert len(this_lead.ranked_candidates) == 1
+        assert this_lead.ranked_candidates[0].university_name == "Uni X"
+        assert this_lead.ranked_candidates[0].meets_threshold is False
+
+        reviewed = await set_ai_response_review_status(engine, this_lead.ai_response_id, "approved")
+        assert reviewed.review_status == "approved"
+        assert reviewed.submission_id == submission_id
+
+        leads_after = await list_leads(engine)
+        this_lead_after = next(lead for lead in leads_after if lead.submission_id == submission_id)
+        assert this_lead_after.review_status == "approved"
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                {"id": submission_id},
+            )
+        await engine.dispose()
+
+
+def test_list_leads_and_review_real_postgres_round_trip() -> None:
+    asyncio.run(_list_leads_and_review_scenario())
+
+
+async def _set_ai_response_review_status_raises_for_unknown_id_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    try:
+        with pytest.raises(AiResponseNotFoundError):
+            await set_ai_response_review_status(engine, 999_999_999, "approved")
+    finally:
+        await engine.dispose()
+
+
+def test_set_ai_response_review_status_raises_for_unknown_id() -> None:
+    asyncio.run(_set_ai_response_review_status_raises_for_unknown_id_scenario())
+
+
+# ── Phase 4 (CRM API): get_submission()'s new ai_responses field ──
+
+
+async def _get_submission_includes_ai_responses_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    submission_id = f"sub-smoke-{uuid4().hex[:8]}"
+    profile = StudentProfilePayload(
+        name="Smoke Test CRM Lead",
+        email="smoke-test-crm-lead@example.com",
+        phone="+44 7911 000555",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+    )
+    real_response_json = (
+        '{"path": "no_match", "opening_message": "Real opening.", '
+        '"closing_advice": "Real closing.", "ranked_candidates": [], '
+        '"reasoning_error": null, "message": null, '
+        '"improvement_advice": "Real, honest near-miss advice."}'
+    )
+    try:
+        await persist_chat_submission(engine, submission_id, profile)
+        await persist_ai_response(engine, submission_id, real_response_json)
+
+        detail = await get_submission(engine, submission_id)
+        assert len(detail.ai_responses) == 1
+        response = detail.ai_responses[0]
+        assert response.path == "no_match"
+        assert response.opening_message == "Real opening."
+        assert response.closing_advice == "Real closing."
+        assert response.improvement_advice == "Real, honest near-miss advice."
+        assert response.review_status is None
+        assert response.ranked_candidates == []
+
+        # a second real call (the widget's own "Try again" retry) adds a
+        # second row, oldest first -- never overwritten
+        await persist_ai_response(
+            engine,
+            submission_id,
+            '{"path": "university_fallback", "opening_message": "Second try.", '
+            '"closing_advice": null, "ranked_candidates": [], '
+            '"reasoning_error": null, "message": null, "improvement_advice": null}',
+        )
+        detail_after_retry = await get_submission(engine, submission_id)
+        assert len(detail_after_retry.ai_responses) == 2
+        assert detail_after_retry.ai_responses[0].opening_message == "Real opening."
+        assert detail_after_retry.ai_responses[1].opening_message == "Second try."
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                {"id": submission_id},
+            )
+        await engine.dispose()
+
+
+def test_get_submission_includes_ai_responses() -> None:
+    asyncio.run(_get_submission_includes_ai_responses_scenario())

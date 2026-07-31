@@ -458,6 +458,31 @@ CREATE TABLE student_submission_recommendations (
     UNIQUE (submission_id, master_university_id)
 );
 
+-- Phase 1 of the admin lead-visibility plan (migration c7f1a94e2b83,
+-- 2026-07-31): the FULL real MatchResult (path, opening_message,
+-- closing_advice, ranked_candidates incl. justification/meets_threshold/
+-- alumni_id, improvement_advice), as JSONB. Deliberately separate from
+-- student_submission_recommendations above (that one is "one row per
+-- recommended university," a future searchable-corpus shape; this one is
+-- "one row per real AI response, whole JSON blob"). Multiple rows per
+-- submission_id are allowed by design -- a real re-run of /matching/search
+-- (e.g. the widget's own "Try again" retry) gets its own row, never
+-- overwritten.
+CREATE TABLE student_submission_ai_responses (
+    id             SERIAL PRIMARY KEY,
+    submission_id  VARCHAR(50) NOT NULL REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
+    response_json  JSONB NOT NULL,
+    review_status  VARCHAR(20) DEFAULT NULL,  -- NULL (unreviewed) | approved | flagged --
+                                               -- migration 9f2a6e1d4b57, Phase 2 of the admin
+                                               -- lead-visibility plan: a counsellor decision on
+                                               -- THIS specific stored recommendation, distinct
+                                               -- from student_submissions.counsellor_verified
+                                               -- (which covers the whole lead, not one response)
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_student_submission_ai_responses_submission_id
+    ON student_submission_ai_responses (submission_id);
+
 -- Counsellor-facing PII, 1:1 with student_submissions
 CREATE TABLE student_submission_contacts (
     submission_id       VARCHAR(50) PRIMARY KEY REFERENCES student_submissions(submission_id) ON DELETE CASCADE,

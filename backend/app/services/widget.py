@@ -132,6 +132,16 @@ class StudentProfilePayload(BaseModel):
     # read by classify_profile()/check_minimum_threshold() -- context-only
     # for the matching engine's reasoning call (matching_reasoning.py).
     scholarship_required: bool | None = None
+    # Admin lead-visibility Phase 1 (2026-07-31): correlates a real
+    # /matching/search call back to the same real student_submissions row
+    # Stage 1 (classify_profile's caller, /widget/submit-profile) already
+    # persisted -- populated by the WIDGET from WidgetSubmissionResponse's
+    # own submission_id, never sent by a student directly, never read by
+    # classify_profile()/check_minimum_threshold()/evaluate_category_matrix
+    # (purely a persistence-correlation detail, zero effect on
+    # classification). None for a request that never went through Stage 1
+    # first (defensive; every real widget call does).
+    submission_id: str | None = None
 
 
 class ThresholdCheckResult(BaseModel):
@@ -344,6 +354,16 @@ class WidgetSubmissionResponse(BaseModel):
     category_b: CategoryBResult | None = None
     category_c: CategoryCResult | None = None
     category_d: CategoryDResult | None = None
+    # Admin lead-visibility Phase 1 (2026-07-31): the real submission_id
+    # the route (NOT classify_profile itself, which stays a pure function
+    # with zero new params) generated for this call and fired a
+    # background-task persistence write for. The widget threads this back
+    # onto StudentProfilePayload.submission_id before its own
+    # /matching/search call, so that AI response can be linked to the same
+    # real row. None whenever the persistence write itself couldn't even
+    # be scheduled -- never blocks or changes `status`/the category result
+    # above either way.
+    submission_id: str | None = None
 
 
 def classify_profile(profile: StudentProfilePayload) -> WidgetSubmissionResponse:

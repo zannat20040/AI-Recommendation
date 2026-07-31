@@ -414,8 +414,13 @@ async function request<T>(
 // server-side proxy routes (src/app/api/submissions/...), which attach
 // the secret server-side and are the only thing allowed to know it.
 // requestLocal fetches a same-origin, relative path -- no API_URL prefix.
-async function requestLocal<T>(schema: z.ZodType<T>, path: string): Promise<T> {
-  const response = await fetch(path);
+// Optional `init` (e.g. a PATCH with a JSON body) forwards straight to
+// fetch, same as request()'s own init parameter.
+async function requestLocal<T>(schema: z.ZodType<T>, path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const rawDetail =
@@ -464,6 +469,41 @@ export const SubmissionDetailSchema = z
   })
   .passthrough();
 export type SubmissionDetail = z.infer<typeof SubmissionDetailSchema>;
+
+// Admin lead-visibility Phase 2: one row per stored AI recommendation
+// (not per lead) -- see the backend's LeadListItem docstring for why.
+export const LeadCandidateSummarySchema = z.object({
+  university_name: z.string(),
+  meets_threshold: z.boolean(),
+  rank: z.number(),
+  justification: z.string(),
+  alumni_id: z.string().nullable(),
+});
+export type LeadCandidateSummary = z.infer<typeof LeadCandidateSummarySchema>;
+
+export const LeadListItemSchema = z.object({
+  ai_response_id: z.number(),
+  submission_id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  previous_major: z.string().nullable(),
+  desired_degree_level: z.string().nullable(),
+  desired_course: z.string().nullable(),
+  created_at: z.string(),
+  review_status: z.string().nullable(),
+  path: z.string(),
+  opening_message: z.string().nullable(),
+  closing_advice: z.string().nullable(),
+  ranked_candidates: z.array(LeadCandidateSummarySchema),
+});
+export type LeadListItem = z.infer<typeof LeadListItemSchema>;
+
+export const ReviewAiResponseResponseSchema = z.object({
+  ai_response_id: z.number(),
+  submission_id: z.string(),
+  review_status: z.string().nullable(),
+});
+export type ReviewAiResponseResponse = z.infer<typeof ReviewAiResponseResponseSchema>;
 
 const AnyReport = z.object({}).passthrough();
 
@@ -669,4 +709,12 @@ export const api = {
     requestLocal(z.array(SubmissionSummarySchema), "/api/submissions"),
   getSubmission: (submissionId: string) =>
     requestLocal(SubmissionDetailSchema, `/api/submissions/${submissionId}`),
+
+  // Admin lead-visibility Phase 2 -- same proxy-route reasoning as above.
+  listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+  reviewAiResponse: (aiResponseId: number, reviewStatus: "approved" | "flagged") =>
+    requestLocal(ReviewAiResponseResponseSchema, `/api/ai-responses/${aiResponseId}/review`, {
+      method: "PATCH",
+      body: JSON.stringify({ review_status: reviewStatus }),
+    }),
 };
