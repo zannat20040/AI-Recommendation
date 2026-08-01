@@ -6,7 +6,7 @@ Create Date: 2026-07-18 15:00:00.000000
 
 Nullable — new universities added via the manual create form or the
 scrape delta-check flow do not populate this yet (that's a separate,
-unimplemented decision — see docs/gotchas.md/memory, not this migration).
+unimplemented decision tracked outside this migration, not documented here).
 The 4 existing rows are backfilled manually after this migration runs,
 not by a data statement here: only uni-live-greenwich is a real
 university (Greenwich, London -> "United Kingdom"); the other three

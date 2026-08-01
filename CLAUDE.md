@@ -6,7 +6,7 @@
 - See /docs/schema.sql for the full database schema — don't regenerate it, extend it.
 
 ## Non-negotiable rules
-- On any delete: Pinecone first, then Postgres. Never the reverse. See /docs/gotchas.md §9.2.
+- On any delete: Pinecone first, then Postgres. Never the reverse. See docs/roadmap.md §9.2 ("Design Gotchas Worth Remembering").
 - Status field values are only ever: staging | scraped | flagged. Don't invent new ones.
 - Whitelist/PDF-link "remove" = flag, never a hard delete. Only the Purge action hard-deletes.
 - Alumni Pinecone metadata holds only `alumni_id`. Never add GPA/IELTS/budget fields to it.
@@ -32,7 +32,7 @@
 - Do this at the end of each logical unit of work, not just at the end of the whole conversation. Don't batch multiple unrelated changes into one commit.
 - Never commit if `make test` is failing — fix or flag first.
 - Never force-push (`--force`) under any circumstance.
-- If a commit touches /docs/schema.sql or /docs/gotchas.md, mention that explicitly in the commit message body.
+- If a commit touches /docs/schema.sql or docs/roadmap.md's §9 ("Design Gotchas Worth Remembering"), mention that explicitly in the commit message body.
 - Skip auto-commit only for exploratory/throwaway scratch work explicitly marked as such by the user.
 
 ## Commands

@@ -1,7 +1,7 @@
 """Admin actions that hard-delete: Delete Entity, Clean Up (Purge), and
 Delete Alumni Profile.
 
-Non-negotiable order (CLAUDE.md / gotchas §9.2): Pinecone first, then
+Non-negotiable order (CLAUDE.md / roadmap.md §9.2): Pinecone first, then
 Postgres — never the reverse. A failed Pinecone delete aborts before any
 Postgres row is touched. If Postgres fails AFTER vectors were deleted, the
 affected chunk rows are marked pinecone_status='orphaned' (orphan tracking):
