@@ -15,12 +15,14 @@ from app.api.routes import (
     widget,
 )
 from app.core.clients import lifespan_clients
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_production_config
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    if settings.environment == "production":
+        validate_production_config(settings)
     async with lifespan_clients(settings) as clients:
         app.state.settings = settings
         app.state.clients = clients

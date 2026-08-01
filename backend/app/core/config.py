@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -6,6 +7,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
+    # Dev/prod environment separation (docs/roadmap.md Sprint 1/10 DevOps goals).
+    # Nothing in this codebase branched on this before -- it exists so
+    # validate_production_config() below can fail the app fast at boot,
+    # rather than each individual blank-key check only surfacing the first
+    # time a real request happens to exercise that code path.
+    environment: Literal["development", "production"] = "development"
     database_url: str = "postgresql+asyncpg://ai_recom:ai_recom@localhost:5432/ai_recom"
     redis_url: str = "redis://localhost:6379/0"
     mongo_url: str = "mongodb://localhost:27017"
@@ -89,3 +96,36 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+class ProductionConfigError(RuntimeError):
+    """Raised at app startup -- see validate_production_config below."""
+
+
+def validate_production_config(settings: Settings) -> None:
+    """Refuse to boot in production with a blank critical secret.
+
+    Each of these already fails loudly the first time a real request
+    exercises that code path (require_shared_secret's 503, get_structured_llm's
+    LLMNotConfiguredError, clients.pinecone being None) -- this doesn't change
+    that. It exists because "fails correctly on first real use" can mean a
+    misconfiguration goes unnoticed for hours after a production deploy;
+    failing at boot surfaces it immediately instead. Not run in development,
+    where resend_api_key blank (log the OTP instead of emailing it) and the
+    other blank-key fallbacks are the intended, documented default.
+    """
+    missing: list[str] = []
+    if not settings.crm_shared_secret:
+        missing.append("CRM_SHARED_SECRET")
+    if not settings.pinecone_api_key:
+        missing.append("PINECONE_API_KEY")
+    if not settings.resend_api_key:
+        missing.append("RESEND_API_KEY")
+    if settings.llm_provider == "gemini" and not settings.gemini_api_key:
+        missing.append("GEMINI_API_KEY")
+    elif settings.llm_provider == "anthropic" and not settings.anthropic_api_key:
+        missing.append("ANTHROPIC_API_KEY")
+    if missing:
+        raise ProductionConfigError(
+            "Refusing to start in production with missing config: " + ", ".join(missing)
+        )
