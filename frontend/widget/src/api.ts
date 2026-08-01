@@ -362,6 +362,15 @@ export async function submitDocuments(
   }
   const body = await response.text();
   if (!response.ok) {
+    // 429 (pre-deploy rate-limit fix): UploadFlow.tsx renders exc.message
+    // directly to the student on this path (unlike MatchResults.tsx's
+    // fixed generic copy for a /matching/search failure) -- surface the
+    // backend's own friendly detail text plainly instead of wrapping it in
+    // "submit-documents failed (429): {...}".
+    if (response.status === 429) {
+      const detail = JSON.parse(body).detail as string | undefined;
+      throw new Error(detail ?? "Too many requests. Please wait a few minutes and try again.");
+    }
     throw new Error(`submit-documents failed (${response.status}): ${body}`);
   }
   return SubmitDocumentsResponseSchema.parse(JSON.parse(body));
