@@ -33,6 +33,7 @@ def _result() -> MatchResult:
                 university_name="Uni A",
                 rank=1,
                 justification="Justification A",
+                apply_url="https://uni-a.example.com/apply",
             ),
             RankedCandidate(
                 master_university_id="uni-b",
@@ -218,7 +219,12 @@ def test_redact_for_lock_strips_gated_fields_keeps_first_candidate() -> None:
     assert redacted.locked_candidate_count == 1
     assert len(redacted.ranked_candidates) == 1
     assert redacted.ranked_candidates[0].university_name == "Uni A"
-    assert redacted.ranked_candidates[0].justification == ""
+    # 2026-08-02 design change: #1's real justification is shown even while
+    # locked -- blanking it used to render as the client's own unrelated
+    # "Details unavailable" fallback, a real, confirmed bug report (reading
+    # as "no data" when data existed and was simply withheld).
+    assert redacted.ranked_candidates[0].justification == "Justification A"
+    assert redacted.ranked_candidates[0].apply_url is None  # apply link stays gated
     assert redacted.closing_advice is None
     assert redacted.improvement_advice is None
     assert redacted.data_quality_note is None

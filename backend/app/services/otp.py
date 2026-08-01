@@ -319,17 +319,24 @@ def redact_for_lock(result: MatchResult) -> MatchResult:
     order) -- this only shapes what goes out over the wire from here on.
 
     Visible: opening_message, `message` (plain status text, not "advice"),
-    the #1 ranked candidate's rank/university_name/meets_threshold/source
-    (bare classification metadata, not the substantive written
-    recommendation). Everything else that constitutes the actual
-    counsellor-grade content -- every candidate's justification/apply_url,
-    every candidate beyond #1, closing_advice, improvement_advice,
-    data_quality_note -- is stripped or truncated, never sent."""
+    and the #1 ranked candidate IN FULL -- rank/university_name/
+    meets_threshold/source AND its real justification (2026-08-02 design
+    change: justification used to also be blanked here, matching the
+    original "bare metadata only" spec for the visible candidate; a real,
+    confirmed bug report showed that blank string rendering as the
+    client's OWN unrelated "Details unavailable for this match right now"
+    fallback (MatchResults.tsx's CandidateCard, written for a genuinely
+    failed extraction) read as "we have no data" when real data existed
+    and was simply being withheld -- deliberately changed to show it for
+    real now). apply_url stays stripped -- "Apply now" is still real,
+    actionable value reserved for after verification, not asked to change.
+    Everything else that constitutes the actual counsellor-grade content --
+    every candidate beyond #1 (in full, including its justification),
+    closing_advice, improvement_advice, data_quality_note -- is still
+    stripped or truncated, never sent."""
     visible = result.ranked_candidates[:1]
     hidden_count = len(result.ranked_candidates) - len(visible)
-    redacted_candidates = [
-        c.model_copy(update={"justification": "", "apply_url": None}) for c in visible
-    ]
+    redacted_candidates = [c.model_copy(update={"apply_url": None}) for c in visible]
     return result.model_copy(
         update={
             "ranked_candidates": redacted_candidates,

@@ -1837,6 +1837,7 @@ def _full_secret_result() -> MatchResult:
                 university_name="Uni A",
                 rank=1,
                 justification=_SECRET_JUSTIFICATION_1,
+                apply_url="https://uni-a.example.com/apply",
                 meets_threshold=True,
             ),
             RankedCandidate(
@@ -1902,12 +1903,19 @@ def test_search_route_redacts_gated_fields_for_unverified_submission(
     assert response.status_code == 200
     body_text = response.text
 
-    # The real assertion: none of the gated content is anywhere in the raw
-    # response body -- not just absent from wherever the UI happens to render
-    # it. A regex/substring search of the whole body, not a parsed-field check,
-    # so this also catches the secret leaking into some OTHER field by mistake.
+    # The real assertion: none of the STILL-gated content is anywhere in the
+    # raw response body -- not just absent from wherever the UI happens to
+    # render it. A regex/substring search of the whole body, not a
+    # parsed-field check, so this also catches the secret leaking into some
+    # OTHER field by mistake. _SECRET_JUSTIFICATION_1 (rank #1's) is
+    # deliberately NOT in this list -- 2026-08-02 design change: rank #1's
+    # real justification is now shown even while locked (a real, confirmed
+    # bug: blanking it rendered as the client's own unrelated "Details
+    # unavailable" fallback, reading as "we have no data" when data existed
+    # and was simply being withheld). _SECRET_JUSTIFICATION_2 (rank #2) is
+    # still fully absent -- that whole candidate is dropped from the list,
+    # not just its justification.
     for secret in (
-        _SECRET_JUSTIFICATION_1,
         _SECRET_JUSTIFICATION_2,
         _SECRET_CLOSING_ADVICE,
         _SECRET_IMPROVEMENT_ADVICE,
@@ -1920,7 +1928,9 @@ def test_search_route_redacts_gated_fields_for_unverified_submission(
     assert parsed["locked_candidate_count"] == 1
     assert len(parsed["ranked_candidates"]) == 1
     assert parsed["ranked_candidates"][0]["university_name"] == "Uni A"  # #1 stays visible
-    assert parsed["ranked_candidates"][0]["justification"] == ""
+    # #1's real justification is visible even locked (see the comment above)
+    assert parsed["ranked_candidates"][0]["justification"] == _SECRET_JUSTIFICATION_1
+    assert parsed["ranked_candidates"][0]["apply_url"] is None  # apply link stays gated
     assert parsed["opening_message"] == "Here are your best-fit universities."  # visible
     assert parsed["closing_advice"] is None
     assert parsed["improvement_advice"] is None

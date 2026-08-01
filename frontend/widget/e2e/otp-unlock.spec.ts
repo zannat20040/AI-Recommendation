@@ -68,6 +68,32 @@ test("email-OTP unlock: locked result -> verify -> full unlock (upload flow)", a
   const lockedScreenshotDir = path.join(__dirname, "..", "e2e-screenshots");
   await page.screenshot({ path: path.join(lockedScreenshotDir, "otp-01-locked.png"), fullPage: true });
 
+  // ── real bug regression (2026-08-02): rank #1's REAL justification must
+  // be visible even while locked -- a real, confirmed bug had this blanked
+  // to "", which rendered as the client's own unrelated "Details
+  // unavailable for this match right now" fallback text (written for a
+  // genuinely failed extraction elsewhere), reading as "no data" when real
+  // data existed and was simply being withheld. Captured now and compared
+  // against the SAME candidate's text again after unlocking below -- must
+  // be identical, proving the locked view showed the true content all
+  // along, not some different placeholder that coincidentally looked real. ──
+  // The li's OWN text can start with "Other option to consider" when the
+  // real candidate is below the confidence threshold (a real, expected
+  // condition, not a bug -- see CandidateCard's own comment) -- match on the
+  // "{rank}. {name}" paragraph specifically rather than anchoring the whole
+  // card's text to "1.".
+  const rank1Card = page.locator("li").filter({ has: page.locator("p", { hasText: /^1\.\s/ }) });
+  // The justification <p> specifically -- the LAST <p> in the card (an
+  // "Apply now" <a>, not a <p>, may follow it once unlocked, and is
+  // deliberately excluded from this comparison: apply_url stays gated
+  // pre-verification by design, unlike justification).
+  const lockedJustificationText = await rank1Card.locator("p").last().textContent();
+  expect(lockedJustificationText).not.toContain("Details unavailable for this match right now");
+  expect(lockedJustificationText?.length ?? 0).toBeGreaterThan(20); // real, non-trivial text
+  await page.screenshot({
+    path: path.join(lockedScreenshotDir, "otp-01b-locked-rank1-real-justification.png"),
+  });
+
   // wrong code first -- real inline error, real attempt against the real backend
   await page.getByLabel("Verification code").fill("000000");
   await page.getByRole("button", { name: "Verify" }).click();
@@ -99,4 +125,13 @@ test("email-OTP unlock: locked result -> verify -> full unlock (upload flow)", a
     timeout: 15_000,
   });
   await page.screenshot({ path: path.join(lockedScreenshotDir, "otp-03-unlocked.png"), fullPage: true });
+
+  // rank #1's justification is IDENTICAL locked vs. unlocked -- the locked
+  // view was already showing the real thing, not a coincidentally-similar
+  // placeholder that happens to differ from the true stored text.
+  const unlockedRank1Card = page
+    .locator("li")
+    .filter({ has: page.locator("p", { hasText: /^1\.\s/ }) });
+  const unlockedJustificationText = await unlockedRank1Card.locator("p").last().textContent();
+  expect(unlockedJustificationText).toBe(lockedJustificationText);
 });
