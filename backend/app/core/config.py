@@ -65,16 +65,25 @@ class Settings(BaseSettings):
         ""  # static server-to-server secret gating /crm, /submissions/*/verify,
     )
     # and /admin/submissions* -- must NEVER be sent to a browser; see app/core/auth.py
-    # Email-OTP result unlock (Sprint 8/9.x): SendGrid's plain HTTPS API, called
-    # directly via the httpx dependency already in this project -- not the
-    # `sendgrid` SDK package, which would be a second HTTP client for a single
+    # Email-OTP result unlock (Sprint 8/9.x): Resend's plain HTTPS API, called
+    # directly via the httpx dependency already in this project -- not a
+    # provider SDK package, which would be a second HTTP client for a single
     # POST this codebase already has the tooling for. Empty api key means
-    # "SendGrid not configured" (dev/test default): app/services/email.py
+    # "Resend not configured" (dev/test default): app/services/email.py
     # degrades to logging the OTP code server-side instead of raising, the
     # same "don't take down the real feature over an optional integration"
     # posture search_cache.py already uses for a down Redis.
-    sendgrid_api_key: str = ""
-    sendgrid_from_email: str = "noreply@shabujglobal.com"
+    #
+    # resend_from_email is deliberately Resend's own shared test-mode sender
+    # (onboarding@resend.dev), NOT a real @shabujglobal.com address (2026-08-01
+    # decision): domain verification for shabujglobal.com is blocked on real
+    # DNS access, which isn't available yet. Test mode can only deliver to the
+    # Resend account's OWN signup email, not real students -- this is a
+    # temporary send-path proof, not production-ready delivery. Once DNS
+    # access exists and the domain is verified in Resend, switching to a real
+    # sender is a config-only change (this field's value), no code change.
+    resend_api_key: str = ""
+    resend_from_email: str = "onboarding@resend.dev"
 
 
 @lru_cache

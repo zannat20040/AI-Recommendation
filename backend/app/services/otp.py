@@ -163,7 +163,7 @@ async def _send_code(
         )
         return SendOutcome.COOLDOWN  # fail-closed: don't report SENT if we can't be sure
 
-    await send_otp_email(settings, email, code)
+    await send_otp_email(settings, email, code, expiry_minutes=CODE_TTL_SECONDS // 60)
     return SendOutcome.SENT
 
 
