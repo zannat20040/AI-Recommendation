@@ -106,6 +106,9 @@ function RecommendationPanel({
                   {c.confidence_label}
                 </span>
               </div>
+              <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted/60">
+                {c.source_label}
+              </p>
               {c.justification && (
                 <p className="mt-1 text-xs text-ink-muted">{c.justification}</p>
               )}
