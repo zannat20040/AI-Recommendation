@@ -888,3 +888,60 @@ def test_discover_links_upstream_failure_returns_502(monkeypatch: pytest.MonkeyP
         )
 
     assert response.status_code == 502
+
+
+def test_remove_excel_data_flags_and_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.excel_removal import RemoveExcelDataReport
+
+    called: dict[str, object] = {}
+
+    async def fake_remove(
+        engine: object, settings: object, redis: object, university_id: str
+    ) -> RemoveExcelDataReport:
+        called["university_id"] = university_id
+        return RemoveExcelDataReport(
+            master_university_id=university_id, chunks_flagged=3, data_source="scraped"
+        )
+
+    monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/remove-excel-data")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "master_university_id": "uni-x",
+        "chunks_flagged": 3,
+        "data_source": "scraped",
+    }
+    assert called == {"university_id": "uni-x"}
+
+
+def test_remove_excel_data_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_remove(
+        engine: object, settings: object, redis: object, university_id: str
+    ) -> object:
+        raise UniversityNotFoundError(university_id)
+
+    monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-does-not-exist/remove-excel-data")
+
+    assert response.status_code == 404
+
+
+def test_remove_excel_data_pinecone_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.excel_removal import RemoveExcelCascadeError
+
+    async def fake_remove(
+        engine: object, settings: object, redis: object, university_id: str
+    ) -> object:
+        raise RemoveExcelCascadeError("flagging excel chunks in Pinecone failed (boom)")
+
+    monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
+
+    with TestClient(app) as client:
+        response = client.post("/universities/uni-x/remove-excel-data")
+
+    assert response.status_code == 502

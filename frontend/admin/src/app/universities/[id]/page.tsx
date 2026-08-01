@@ -402,6 +402,21 @@ export default function UniversityDetailPage() {
                 runTask("Publish updates", "cutover", () => api.cutover(id), CUTOVER_MAX_POLL_ATTEMPTS, formatCutoverResult)
               }
             />
+            {detail.metadata.data_source === "excel_import" && detail.excel_chunks_live > 0 && (
+              <ActionButton
+                label="Remove Excel data"
+                icon={<IconCleanUp className="h-4 w-4" />}
+                severity="caution"
+                disabled={busy}
+                onClick={() =>
+                  confirmAction({
+                    description: `Remove the imported Excel data for ${detail.metadata.university_name}? Its excel-sourced content will be flagged for removal (permanently deleted on the next Clean up) — real scraped content added since then is not affected.`,
+                    confirmLabel: "Remove Excel data",
+                    onConfirm: () => run("Remove Excel data", () => api.removeExcelData(id)),
+                  })
+                }
+              />
+            )}
             <ActionButton
               label="Clean up"
               icon={<IconCleanUp className="h-4 w-4" />}

@@ -50,6 +50,12 @@ class _Result:
     def first(self) -> Any:
         return self._rows[0] if self._rows else None
 
+    def scalar_one(self) -> Any:
+        # excel_chunks_live's COUNT(*) query -- unconfigured (the default,
+        # empty _Result) means "0 live excel chunks" for every existing test
+        # here, none of which are about excel data.
+        return self._rows[0] if self._rows else 0
+
 
 class _DetailEngine:
     """Dispatches by statement identity; anything not configured defaults to
@@ -135,3 +141,24 @@ def test_list_summary_pending_field_count_reflects_all_pending_fields_not_just_n
 
     assert summaries[0].pending_field_count == 2  # both fields counted, not just the newest
     assert summaries[0].delta_check_failed is False
+
+
+def test_detail_surfaces_live_excel_chunk_count() -> None:
+    engine = _DetailEngine(
+        {
+            overview._SELECT_METADATA_ROW: _Result([_METADATA_ROW]),
+            overview._COUNT_LIVE_EXCEL_CHUNKS: _Result([3]),
+        }
+    )
+
+    detail = asyncio.run(overview.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
+
+    assert detail.excel_chunks_live == 3
+
+
+def test_detail_excel_chunk_count_defaults_to_zero() -> None:
+    engine = _DetailEngine({overview._SELECT_METADATA_ROW: _Result([_METADATA_ROW])})
+
+    detail = asyncio.run(overview.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
+
+    assert detail.excel_chunks_live == 0

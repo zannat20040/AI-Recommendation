@@ -90,6 +90,9 @@ export const UniversityMetadataSchema = z
     master_university_id: z.string(),
     university_name: z.string(),
     country: z.string().nullable(),
+    // scraped | excel_import -- drives the "Remove Excel data" button's
+    // visibility on the detail page (alongside excel_chunks_live below).
+    data_source: z.string(),
     min_ielts_required: z.number().nullable(),
     min_pte_required: z.number().nullable(),
     min_ielts_equivalent_required: z.number().nullable(),
@@ -115,6 +118,9 @@ export const UniversityDetailSchema = z.object({
   chunks: ChunkCountsSchema,
   pending_delta_fields: z.array(PendingDeltaFieldSchema),
   latest_delta_check_error: z.string().nullable(),
+  // real, currently-live source_type='excel' chunk count -- see
+  // UniversityMetadata.data_source's own comment
+  excel_chunks_live: z.number(),
 });
 export type UniversityDetail = z.infer<typeof UniversityDetailSchema>;
 
@@ -665,6 +671,12 @@ export const api = {
     }),
   removePdf: (id: string, pdfId: string) =>
     request(AnyReport, `/universities/${id}/pdfs/${pdfId}/remove`, {
+      method: "POST",
+    }),
+  // Manual, admin-triggered flag cascade over source_type='excel' chunks +
+  // data_source flip -- separate from cutover entirely (excel_removal.py)
+  removeExcelData: (id: string) =>
+    request(AnyReport, `/universities/${id}/remove-excel-data`, {
       method: "POST",
     }),
   restorePdf: (id: string, pdfId: string) =>

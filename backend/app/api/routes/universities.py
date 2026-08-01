@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.services import admin_actions as admin_actions_service
+from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
 from app.services import metadata_delta as metadata_delta_service
 from app.services import overview as overview_service
@@ -20,6 +21,7 @@ from app.services.admin_actions import (
     PurgeReport,
     UniversityHasAlumniError,
 )
+from app.services.excel_removal import RemoveExcelCascadeError, RemoveExcelDataReport
 from app.services.link_discovery import (
     DiscoveredLink,
     LinkDiscoveryError,
@@ -480,3 +482,26 @@ async def discover_links(
     except LinkDiscoveryError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     return DiscoverLinksResponse(links=result.links, stale_whitelisted=result.stale_whitelisted)
+
+
+@router.post(
+    "/{university_id}/remove-excel-data",
+    response_model=RemoveExcelDataReport,
+)
+async def remove_excel_data(request: Request, university_id: str) -> RemoveExcelDataReport:
+    """Manually flag every live source_type='excel' chunk for this university
+    (PG + Pinecone, confirmed) and flip data_source back to 'scraped' -- a
+    completely separate, manually-triggered action, not wired into cutover.
+    Never a hard delete; the existing Purge action hard-deletes the
+    now-flagged chunks like any other retired content."""
+    try:
+        return await excel_removal_service.remove_excel_data(
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            request.app.state.clients.redis,
+            university_id,
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except RemoveExcelCascadeError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc

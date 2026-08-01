@@ -90,6 +90,11 @@ class UniversityDetail(BaseModel):
     # before extracting anything; clears itself once a later attempt succeeds
     # (that attempt's field rows become the newest thing, not this marker)
     latest_delta_check_error: str | None = None
+    # Detail-page only (not on UniversitySummary/the list view) -- drives the
+    # admin "Remove Excel data" button's visibility (app/services/
+    # excel_removal.py): shown only when metadata.data_source == 'excel_import'
+    # AND this is > 0. Zero once that action has run (or if none ever existed).
+    excel_chunks_live: int = 0
 
 
 _SELECT_ALL_UNIVERSITIES = text("""
@@ -134,6 +139,12 @@ _CHUNK_COUNTS_FOR_ONE = text(f"""
     SELECT {_CHUNK_COUNTS_SELECT}
     FROM university_chunks
     WHERE master_university_id = :master_university_id
+    """)
+
+_COUNT_LIVE_EXCEL_CHUNKS = text("""
+    SELECT COUNT(*) FROM university_chunks
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'excel' AND status = 'scraped'
     """)
 
 _PENDING_FIELD_COUNTS_BY_UNIVERSITY = text("""
@@ -274,6 +285,7 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
         pdf_rows = (await conn.execute(_SELECT_PDF_ROWS, params)).all()
         section_rows = (await conn.execute(_SELECT_SECTION_ROWS, params)).all()
         chunk_row = (await conn.execute(_CHUNK_COUNTS_FOR_ONE, params)).first()
+        excel_chunks_live = (await conn.execute(_COUNT_LIVE_EXCEL_CHUNKS, params)).scalar_one()
         pending_rows = (await conn.execute(_SELECT_PENDING_DELTA_FIELDS, params)).mappings().all()
         latest_row = (await conn.execute(_SELECT_LATEST_STAGING_ROW, params)).mappings().first()
 
@@ -329,4 +341,5 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
         chunks=_chunk_counts(chunk_row) if chunk_row else ChunkCounts(),
         pending_delta_fields=pending_delta_fields,
         latest_delta_check_error=latest_delta_check_error,
+        excel_chunks_live=excel_chunks_live,
     )
