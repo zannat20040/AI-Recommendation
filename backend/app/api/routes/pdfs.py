@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
 
+from app.core.auth import require_shared_secret
 from app.services import pdf_sections as pdf_sections_service
 from app.services import pdf_sources as pdf_sources_service
 from app.services.pdf_sections import (
@@ -22,7 +23,11 @@ from app.services.pdf_sources import (
 )
 from app.services.universities import UniversityNotFoundError
 
-router = APIRouter(prefix="/universities/{university_id}/pdfs", tags=["pdfs"])
+router = APIRouter(
+    prefix="/universities/{university_id}/pdfs",
+    tags=["pdfs"],
+    dependencies=[Depends(require_shared_secret)],
+)
 
 
 class SectionCandidatesResponse(BaseModel):

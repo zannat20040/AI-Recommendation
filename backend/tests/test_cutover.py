@@ -24,6 +24,7 @@ from app.services.cutover import (
     _set_pinecone_status_sync,
     run_cutover,
 )
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 _SETTINGS = Settings(pinecone_api_key="pc-test")
 
@@ -871,7 +872,7 @@ def test_enqueue_cutover_takes_both_locks_and_returns_202(
         "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 202
@@ -896,7 +897,7 @@ def test_enqueue_cutover_409_when_cutover_already_running(
         "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 409
@@ -925,7 +926,7 @@ def test_enqueue_cutover_takes_over_stale_locks_of_a_dead_task(
         "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 202
@@ -954,7 +955,7 @@ def test_enqueue_cutover_409_when_scrape_running_releases_cutover_lock(
         "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 409
@@ -976,7 +977,7 @@ def test_enqueue_cutover_releases_both_locks_when_enqueue_fails(
         "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
     )
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, raise_server_exceptions=False, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 500
@@ -995,7 +996,7 @@ def test_enqueue_cutover_unknown_university_returns_404(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-missing/cutover")
 
     assert response.status_code == 404

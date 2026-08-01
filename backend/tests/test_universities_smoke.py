@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import Settings, get_settings
 from app.main import app
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 pytestmark = pytest.mark.smoke
 
@@ -34,7 +35,7 @@ def test_create_university_and_whitelist_roundtrip() -> None:
     university_id = f"uni-smoke-{uuid4().hex[:8]}"
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
             created = client.post(
                 "/universities",
                 json={
@@ -96,7 +97,7 @@ def test_update_requirements_roundtrip() -> None:
     university_id = f"uni-smoke-{uuid4().hex[:8]}"
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
             created = client.post(
                 "/universities",
                 json={
@@ -186,7 +187,7 @@ def test_discover_links_real_domain_returns_non_empty_link_tree() -> None:
     university_id = f"uni-smoke-{uuid4().hex[:8]}"
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
             created = client.post(
                 "/universities",
                 json={

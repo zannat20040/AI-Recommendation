@@ -33,6 +33,7 @@ from app.services.whitelist import (
     WhitelistResult,
     WhitelistUrlNotFoundError,
 )
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 
 def _read(payload: UniversityCreate, university_id: str) -> UniversityRead:
@@ -48,7 +49,7 @@ def test_create_university_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.universities.create_university", fake_create)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
             json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
@@ -67,7 +68,7 @@ def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr("app.services.universities.create_university", fake_create)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
             json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
@@ -77,7 +78,7 @@ def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch
 
 
 def test_create_university_requires_name() -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities", json={"master_university_id": "uni-x"})
 
     assert response.status_code == 422
@@ -89,7 +90,7 @@ def test_create_university_invalid_country_returns_422(monkeypatch: pytest.Monke
 
     monkeypatch.setattr("app.services.universities.create_university", fake_create)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
             json={"university_name": "University of Oxford", "country": "Narnia"},
@@ -219,7 +220,7 @@ def test_update_requirements_returns_updated_fields(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("app.services.universities.update_requirements", fake_update)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.patch(
             "/universities/uni-oxford/requirements", json={"min_ielts_required": 6.5}
         )
@@ -238,7 +239,7 @@ def test_update_requirements_unknown_university_returns_404(
 
     monkeypatch.setattr("app.services.universities.update_requirements", fake_update)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.patch(
             "/universities/uni-does-not-exist/requirements", json={"min_ielts_required": 6.5}
         )
@@ -449,7 +450,7 @@ def test_whitelist_returns_added_and_skipped(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr("app.services.whitelist.add_urls", fake_add)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/whitelist",
             json={"urls": ["http://x.com/fees/", "https://x.com/fees?ref=nav"]},
@@ -467,7 +468,7 @@ def test_whitelist_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr("app.services.whitelist.add_urls", fake_add)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-missing/whitelist", json={"urls": ["https://x.com/fees"]}
         )
@@ -476,7 +477,7 @@ def test_whitelist_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatc
 
 
 def test_whitelist_rejects_empty_url_list() -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/whitelist", json={"urls": []})
 
     assert response.status_code == 422
@@ -494,7 +495,7 @@ def test_remove_whitelist_url_flags_not_deletes(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/whitelist/15/remove")
 
     assert response.status_code == 200
@@ -516,7 +517,7 @@ def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/whitelist/999/remove")
 
     assert response.status_code == 404
@@ -563,7 +564,7 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
     )
     lock_calls = _patch_scrape_lock(monkeypatch, acquired=True)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/scrape")
 
     assert response.status_code == 202
@@ -606,7 +607,7 @@ def test_selective_scrape_passes_source_ids_to_the_task(
     )
     _patch_scrape_lock(monkeypatch, acquired=True)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/scrape", json={"url_ids": [15, 16], "section_ids": [7]}
         )
@@ -634,7 +635,7 @@ def test_selective_scrape_rejects_unknown_source_ids(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("app.services.scraping.find_missing_source_ids", fake_missing)
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/scrape", json={"url_ids": [15, 99]})
 
     assert response.status_code == 422
@@ -647,7 +648,7 @@ def test_selective_scrape_rejects_an_empty_selection(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/scrape", json={})
 
     assert response.status_code == 422
@@ -669,7 +670,7 @@ def test_scrape_while_in_flight_returns_409_without_enqueuing(
     )
     _patch_scrape_lock(monkeypatch, acquired=False, in_flight="task-already-running")
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/scrape")
 
     assert response.status_code == 409
@@ -692,7 +693,7 @@ def test_scrape_releases_lock_when_enqueue_fails(monkeypatch: pytest.MonkeyPatch
     )
     lock_calls = _patch_scrape_lock(monkeypatch, acquired=True)
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, raise_server_exceptions=False, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/scrape")
 
     assert response.status_code == 500
@@ -719,7 +720,7 @@ def test_scrape_unknown_university_returns_404_without_enqueuing(
     )
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-missing/scrape")
 
     assert response.status_code == 404
@@ -743,7 +744,7 @@ def test_review_delta_route_returns_resolved_field(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.metadata_delta.resolve_pending_field", fake_resolve)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/delta/45/review",
             json={"action": "edit", "value": "16000"},
@@ -774,7 +775,7 @@ def test_review_delta_route_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None
             raise _exc
 
         monkeypatch.setattr("app.services.metadata_delta.resolve_pending_field", fake_resolve)
-        with TestClient(app) as client:
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
             response = client.post("/universities/uni-x/delta/45/review", json={"action": "keep"})
         assert response.status_code == expected_status, str(exc)
 
@@ -810,7 +811,7 @@ def test_discover_links_returns_tagged_candidates_and_stale_links(
 
     monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
         )
@@ -832,7 +833,7 @@ def test_discover_links_returns_tagged_candidates_and_stale_links(
 
 
 def test_discover_links_rejects_more_than_five_keywords() -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/discover-links",
             json={
@@ -851,7 +852,7 @@ def test_discover_links_unconfigured_returns_503(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
         )
@@ -866,7 +867,7 @@ def test_discover_links_seed_only_site_returns_422(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/discover-links",
             json={"url": "https://not-a-real-site-xyz123.com"},
@@ -882,7 +883,7 @@ def test_discover_links_upstream_failure_returns_502(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr("app.services.link_discovery.discover_links", fake_discover)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/discover-links", json={"url": "https://x.ac.uk"}
         )
@@ -905,7 +906,7 @@ def test_remove_excel_data_flags_and_returns_report(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/remove-excel-data")
 
     assert response.status_code == 200
@@ -925,7 +926,7 @@ def test_remove_excel_data_unknown_university_returns_404(monkeypatch: pytest.Mo
 
     monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-does-not-exist/remove-excel-data")
 
     assert response.status_code == 404
@@ -941,7 +942,38 @@ def test_remove_excel_data_pinecone_failure_returns_502(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("app.services.excel_removal.remove_excel_data", fake_remove)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/remove-excel-data")
 
     assert response.status_code == 502
+
+
+# ── auth gating: every route on this router shares universities.py's own
+# require_shared_secret dependency, added in the pre-deploy security fix
+# (was previously wide open -- see docs/roadmap.md). Mirrors
+# test_student_submissions.py's own gate tests for the same dependency. ──
+
+
+def test_delete_university_returns_401_without_secret() -> None:
+    with TestClient(app) as client:  # no header at all
+        response = client.delete("/universities/uni-x")
+    assert response.status_code == 401
+
+
+def test_purge_returns_401_with_wrong_secret() -> None:
+    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+        response = client.post("/universities/uni-x/purge")
+    assert response.status_code == 401
+
+
+def test_list_universities_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_list(engine: object) -> list:
+        return []
+
+    monkeypatch.setattr("app.services.overview.list_universities", fake_list)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities")
+
+    assert response.status_code == 200  # not 401 -- proves the secret gate passed
+    assert response.json() == []

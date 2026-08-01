@@ -36,6 +36,7 @@ from app.services.whitelist import (
     flag_url_removed,
     restore_url,
 )
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 _SETTINGS = Settings(pinecone_api_key="pc-test")
 
@@ -791,7 +792,7 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.overview.list_universities", fake_list)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities")
 
     assert response.status_code == 200
@@ -814,7 +815,7 @@ def test_get_university_detail_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.overview.get_university_detail", fake_detail)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x")
 
     assert response.status_code == 200
@@ -827,7 +828,7 @@ def test_get_university_detail_unknown_returns_404(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.overview.get_university_detail", fake_detail)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-missing")
 
     assert response.status_code == 404
@@ -842,7 +843,7 @@ def test_delete_route_takes_and_releases_both_locks(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("app.services.admin_actions.delete_university", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x")
 
     assert response.status_code == 200
@@ -860,7 +861,7 @@ def test_delete_route_alumni_conflict_returns_409(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr("app.services.admin_actions.delete_university", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x")
 
     assert response.status_code == 409
@@ -889,7 +890,7 @@ def test_delete_route_409_while_scrape_running(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
     monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x")
 
     assert response.status_code == 409
@@ -907,7 +908,7 @@ def test_purge_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.admin_actions.purge_university", fake_purge)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/purge")
 
     assert response.status_code == 200
@@ -923,7 +924,7 @@ def test_remove_url_route_cascade_failure_returns_502(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr("app.services.whitelist.flag_url_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/whitelist/15/remove")
 
     assert response.status_code == 502
@@ -935,7 +936,7 @@ def test_restore_url_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.whitelist.restore_url", fake_restore)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/whitelist/15/restore")
 
     assert response.status_code == 200
@@ -948,7 +949,7 @@ def test_restore_pdf_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.pdf_sources.restore_pdf", fake_restore)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc/restore")
 
     assert response.status_code == 200
@@ -961,7 +962,7 @@ def test_restore_pdf_route_unknown_returns_404(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("app.services.pdf_sources.restore_pdf", fake_restore)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-missing/restore")
 
     assert response.status_code == 404
@@ -977,7 +978,7 @@ def test_restore_section_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.pdf_sections.restore_section", fake_restore)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc/sections/5/restore")
 
     assert response.status_code == 200
@@ -992,7 +993,7 @@ def test_restore_section_route_unknown_returns_404(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.pdf_sections.restore_section", fake_restore)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc/sections/999/restore")
 
     assert response.status_code == 404

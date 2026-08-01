@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-
 // Thrown for every non-2xx response. `reasons` is populated only when the
 // backend's `detail` is a structured {reasons, message} object (e.g. the
 // alumni required-field gate) — a fallback display path for the rare case
@@ -373,6 +371,13 @@ export const SectionCandidateSchema = z.object({
 });
 export type SectionCandidate = z.infer<typeof SectionCandidateSchema>;
 
+// Pre-deploy security fix: universities.py/alumni.py/pdfs.py are now gated by
+// the same require_shared_secret dependency student_submissions.py already
+// used (docs/roadmap.md) -- that secret must never reach the browser, so this
+// no longer hits NEXT_PUBLIC_API_URL directly. src/app/api/backend/[...path]
+// is a same-origin, server-side catch-all proxy that attaches the secret and
+// forwards to the real backend, the same reasoning requestLocal() below
+// already applies to submissions/records/leads.
 async function request<T>(
   schema: z.ZodType<T>,
   path: string,
@@ -380,7 +385,7 @@ async function request<T>(
 ): Promise<T> {
   // FormData bodies set their own multipart Content-Type (with boundary)
   const isForm = init?.body instanceof FormData;
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`/api/backend${path}`, {
     ...init,
     headers: isForm
       ? init?.headers
@@ -413,12 +418,14 @@ async function request<T>(
 }
 
 // student_submissions (2026-07-31): the real backend routes for this data
-// (/admin/submissions*) are gated by a static shared secret that must
-// NEVER reach the browser (see app/api/routes/student_submissions.py's
-// own docstring) -- unlike every other admin call above, which hits
-// NEXT_PUBLIC_API_URL directly. These instead hit this Next.js app's OWN
-// server-side proxy routes (src/app/api/submissions/...), which attach
-// the secret server-side and are the only thing allowed to know it.
+// (/admin/submissions*) are gated by the same static shared secret that must
+// NEVER reach the browser (see app/api/routes/student_submissions.py's own
+// docstring). These hit this Next.js app's OWN dedicated server-side proxy
+// routes (src/app/api/submissions/...), which attach the secret server-side
+// and are the only thing allowed to know it -- same reasoning request()
+// above now applies via the generic src/app/api/backend/[...path] proxy,
+// just via one-route-per-endpoint instead of a catch-all (predates that
+// generic proxy, no need to migrate an already-working, already-tested path).
 // requestLocal fetches a same-origin, relative path -- no API_URL prefix.
 // Optional `init` (e.g. a PATCH with a JSON body) forwards straight to
 // fetch, same as request()'s own init parameter.

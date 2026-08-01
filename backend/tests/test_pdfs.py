@@ -22,6 +22,7 @@ from app.services.pdf_sources import (
     PdfTooLargeError,
 )
 from app.services.universities import UniversityNotFoundError
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 _PDF_BYTES = b"%PDF-1.4 fake content"
 
@@ -53,7 +54,7 @@ def test_upload_pdf_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = _upload(client)
 
     assert response.status_code == 201
@@ -73,7 +74,7 @@ def test_upload_pdf_unknown_university_returns_404(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = _upload(client, "uni-missing")
 
     assert response.status_code == 404
@@ -85,7 +86,7 @@ def test_upload_pdf_invalid_file_returns_422(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = _upload(client)
 
     assert response.status_code == 422
@@ -98,7 +99,7 @@ def test_upload_pdf_too_large_returns_413(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = _upload(client)
 
     assert response.status_code == 413
@@ -110,7 +111,7 @@ def test_remove_pdf_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc123/remove")
 
     assert response.status_code == 200
@@ -123,7 +124,7 @@ def test_remove_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-missing/remove")
 
     assert response.status_code == 404
@@ -154,7 +155,7 @@ def test_list_sections_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr("app.services.pdf_sections.list_section_candidates", fake_list)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x/pdfs/pdf-abc123/sections")
 
     assert response.status_code == 200
@@ -170,7 +171,7 @@ def test_list_sections_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("app.services.pdf_sections.list_section_candidates", fake_list)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x/pdfs/pdf-missing/sections")
 
     assert response.status_code == 404
@@ -191,7 +192,7 @@ def test_select_sections_returns_added_and_skipped(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.pdf_sections.select_sections", fake_select)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/pdfs/pdf-abc123/sections", json={"section_indexes": [0, 1]}
         )
@@ -205,7 +206,7 @@ def test_select_sections_returns_added_and_skipped(monkeypatch: pytest.MonkeyPat
 
 
 def test_select_sections_rejects_empty_list() -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/pdfs/pdf-abc123/sections", json={"section_indexes": []}
         )
@@ -219,7 +220,7 @@ def test_select_sections_out_of_range_returns_422(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr("app.services.pdf_sections.select_sections", fake_select)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-x/pdfs/pdf-abc123/sections", json={"section_indexes": [9]}
         )
@@ -241,7 +242,7 @@ def test_remove_section_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr("app.services.pdf_sections.flag_section_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc123/sections/5/remove")
 
     assert response.status_code == 200
@@ -255,7 +256,40 @@ def test_remove_unknown_section_returns_404(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr("app.services.pdf_sections.flag_section_removed", fake_flag)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc123/sections/999/remove")
 
     assert response.status_code == 404
+
+
+# ── auth gating: every route on this router shares pdfs.py's own
+# require_shared_secret dependency, added in the pre-deploy security fix
+# (was previously wide open -- see docs/roadmap.md). Mirrors
+# test_student_submissions.py's own gate tests for the same dependency. ──
+
+
+def test_remove_pdf_returns_401_without_secret() -> None:
+    with TestClient(app) as client:  # no header at all
+        response = client.post("/universities/uni-x/pdfs/pdf-abc123/remove")
+    assert response.status_code == 401
+
+
+def test_list_sections_returns_401_with_wrong_secret() -> None:
+    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+        response = client.get("/universities/uni-x/pdfs/pdf-abc123/sections")
+    assert response.status_code == 401
+
+
+def test_list_sections_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_list_sections(
+        engine: object, settings: object, university_id: str, pdf_id: str
+    ) -> list:
+        return []
+
+    monkeypatch.setattr("app.services.pdf_sections.list_section_candidates", fake_list_sections)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities/uni-x/pdfs/pdf-abc123/sections")
+
+    assert response.status_code == 200  # not 401 -- proves the secret gate passed
+    assert response.json() == {"sections": []}

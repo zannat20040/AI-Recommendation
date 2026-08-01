@@ -49,6 +49,7 @@ from app.services.alumni_merge import (
 )
 from app.services.llm import LLMRateLimitError
 from app.services.pii import MAX_NAME_DETECTION_CHARS, DetectedNames
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 _SETTINGS = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test")
 
@@ -1749,7 +1750,7 @@ def test_bulk_upload_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bulk-upload",
             files=[
@@ -1787,7 +1788,7 @@ def test_pending_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.list_pending", fake_pending)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/alumni/pending")
 
     assert response.status_code == 200
@@ -1800,7 +1801,7 @@ def test_stored_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.list_stored", fake_stored)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/alumni/stored")
 
     assert response.status_code == 200
@@ -1813,7 +1814,7 @@ def test_add_documents_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bat-abc123/documents",
             files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
@@ -1829,7 +1830,7 @@ def test_add_documents_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bat-missing/documents",
             files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
@@ -1844,7 +1845,7 @@ def test_remerge_batch_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-abc123/remerge")
 
     assert response.status_code == 200
@@ -1857,7 +1858,7 @@ def test_remerge_batch_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-missing/remerge")
 
     assert response.status_code == 404
@@ -1869,7 +1870,7 @@ def test_review_route_pii_returns_422(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("app.services.alumni.save_review", fake_review)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-abc123/review", json=CONFIRMED.model_dump())
 
     assert response.status_code == 422
@@ -1893,7 +1894,7 @@ def test_outcome_route_returns_stored_record(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr("app.services.alumni.map_outcome", fake_outcome)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-abc123/outcome", json=OUTCOME.model_dump())
 
     assert response.status_code == 200
@@ -1908,7 +1909,7 @@ def test_outcome_route_conflict_when_not_reviewed(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr("app.services.alumni.map_outcome", fake_outcome)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-abc123/outcome", json=OUTCOME.model_dump())
 
     assert response.status_code == 409
@@ -1925,7 +1926,7 @@ def test_delete_alumni_profile_route_returns_report(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/alm-xyz")
 
     assert response.status_code == 200
@@ -1945,7 +1946,7 @@ def test_delete_alumni_profile_route_unknown_id_returns_404(
 
     monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/alm-missing")
 
     assert response.status_code == 404
@@ -1961,7 +1962,7 @@ def test_delete_alumni_profile_route_pinecone_failure_returns_502(
 
     monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/alm-xyz")
 
     assert response.status_code == 502
@@ -1977,7 +1978,7 @@ def test_delete_alumni_profile_route_not_configured_returns_503(
 
     monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/alm-xyz")
 
     assert response.status_code == 503
@@ -1994,7 +1995,7 @@ def test_discard_batch_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/batch/bat-abc123")
 
     assert response.status_code == 200
@@ -2009,7 +2010,7 @@ def test_discard_batch_route_unknown_id_returns_404(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/batch/bat-missing")
 
     assert response.status_code == 404
@@ -2021,7 +2022,7 @@ def test_discard_batch_route_already_stored_returns_409(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/batch/bat-abc123")
 
     assert response.status_code == 409
@@ -2049,7 +2050,7 @@ def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bulk-upload",
             data={"attempt_id": "try-1"},
@@ -2073,7 +2074,7 @@ def test_bulk_upload_route_without_attempt_id_skips_tracking(
     monkeypatch.setattr("app.services.upload_status.set_processing", fail_if_called)
     monkeypatch.setattr("app.services.upload_status.set_done", fail_if_called)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bulk-upload",
             files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],
@@ -2100,7 +2101,7 @@ def test_bulk_upload_route_records_failure_and_still_raises(
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, raise_server_exceptions=False, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bulk-upload",
             data={"attempt_id": "try-1"},
@@ -2128,7 +2129,7 @@ def test_add_documents_route_tracks_status_by_batch_id(monkeypatch: pytest.Monke
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bat-abc123/documents",
             files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
@@ -2152,7 +2153,7 @@ def test_add_documents_route_not_found_still_returns_404_and_records_failure(
     monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
     monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/alumni/bat-missing/documents",
             files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
@@ -2171,7 +2172,7 @@ def test_upload_status_route_returns_processing(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/alumni/upload-status/try-1")
 
     assert response.status_code == 200
@@ -2184,7 +2185,7 @@ def test_upload_status_route_returns_done_with_batch_id(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/alumni/upload-status/try-1")
 
     assert response.status_code == 200
@@ -2197,7 +2198,7 @@ def test_upload_status_route_returns_failed_with_error(monkeypatch: pytest.Monke
 
     monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/alumni/upload-status/try-1")
 
     assert response.status_code == 200
@@ -2210,10 +2211,44 @@ def test_upload_status_route_returns_unknown_when_missing(monkeypatch: pytest.Mo
 
     monkeypatch.setattr("app.services.upload_status.get_status", fake_get_status)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         # also proves /upload-status is registered before /{batch_id} -- a
         # swallowed route would 404 via get_batch's BatchNotFoundError instead
         response = client.get("/alumni/upload-status/try-nonexistent")
 
     assert response.status_code == 200
     assert response.json() == {"status": "unknown", "batch_id": None, "error": None}
+
+
+# ── auth gating: every route on this router shares alumni.py's own
+# require_shared_secret dependency, added in the pre-deploy security fix
+# (was previously wide open -- see docs/roadmap.md). Mirrors
+# test_student_submissions.py's own gate tests for the same dependency. ──
+
+
+def test_delete_alumni_profile_returns_401_without_secret() -> None:
+    with TestClient(app) as client:  # no header at all
+        response = client.delete("/alumni/alm-x")
+    assert response.status_code == 401
+
+
+def test_bulk_upload_returns_401_with_wrong_secret() -> None:
+    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+        response = client.post(
+            "/alumni/bulk-upload",
+            files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],
+        )
+    assert response.status_code == 401
+
+
+def test_list_pending_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_list_pending(engine: object) -> list:
+        return []
+
+    monkeypatch.setattr("app.services.alumni.list_pending", fake_list_pending)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/alumni/pending")
+
+    assert response.status_code == 200  # not 401 -- proves the secret gate passed
+    assert response.json() == []

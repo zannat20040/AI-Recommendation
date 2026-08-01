@@ -2,9 +2,10 @@ import asyncio
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.auth import require_shared_secret
 from app.services import admin_actions as admin_actions_service
 from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
@@ -53,7 +54,9 @@ from app.services.whitelist import (
 )
 from app.worker import cutover_university, scrape_university, task_is_alive
 
-router = APIRouter(prefix="/universities", tags=["universities"])
+router = APIRouter(
+    prefix="/universities", tags=["universities"], dependencies=[Depends(require_shared_secret)]
+)
 
 
 class WhitelistRequest(BaseModel):

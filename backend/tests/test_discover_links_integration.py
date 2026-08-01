@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.main import app
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 # Recorded from a real Firecrawl POST /v1/map response shape for a
 # www.ox.ac.uk crawl (link list trimmed). Includes a trailing-slash
@@ -105,7 +106,7 @@ def fake_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_discover_links_returns_non_empty_link_tree(
     firecrawl_recorder: dict[str, Any], fake_postgres: None
 ) -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-oxford/discover-links",
             json={"url": "https://www.ox.ac.uk", "limit": 100},
@@ -142,7 +143,7 @@ def test_discover_links_returns_non_empty_link_tree(
 def test_discover_links_multi_keyword_search_merges_and_dedupes(
     firecrawl_recorder: dict[str, Any], fake_postgres: None
 ) -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-oxford/discover-links",
             json={"url": "https://www.ox.ac.uk", "limit": 50, "search": "fees, accommodation"},
@@ -176,7 +177,7 @@ def test_discover_links_multi_keyword_search_merges_and_dedupes(
 def test_discover_links_limit_caps_the_merged_deduped_list(
     firecrawl_recorder: dict[str, Any], fake_postgres: None
 ) -> None:
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities/uni-oxford/discover-links",
             json={"url": "https://www.ox.ac.uk", "limit": 2, "search": "fees, accommodation"},

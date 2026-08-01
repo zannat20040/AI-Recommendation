@@ -1,8 +1,9 @@
 from typing import Literal
 
-from fastapi import APIRouter, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 
+from app.core.auth import require_shared_secret
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
 from app.services import upload_status as upload_status_service
@@ -28,7 +29,7 @@ from app.services.alumni import (
 )
 from app.services.universities import UniversityNotFoundError
 
-router = APIRouter(prefix="/alumni", tags=["alumni"])
+router = APIRouter(prefix="/alumni", tags=["alumni"], dependencies=[Depends(require_shared_secret)])
 
 
 class UploadStatusResponse(BaseModel):
