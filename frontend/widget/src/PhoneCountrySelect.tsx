@@ -17,8 +17,24 @@ export function PhoneCountrySelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlighted, setHighlighted] = useState(0);
+  // Real bug (2026-08-02): the popover always opened DOWNWARD with no
+  // regard for how much space actually existed below the trigger before
+  // hitting WidgetShell's own (load-bearing, never-remove) overflow-hidden
+  // boundary -- invisible whenever the trigger sits near the bottom of the
+  // widget's fixed-height shell, which is exactly where it lives in the
+  // chat flow's footer. Computed once at open-time against the viewport
+  // (WidgetShell fills ~the full viewport via h-dvh, so this is a reliable
+  // proxy for "space before hitting its clip boundary" without needing to
+  // walk the DOM for the actual clipping ancestor) -- not re-measured on
+  // scroll/resize while open, same "simple over exhaustive" scope as the
+  // rest of this component (no portal, no collision-detection library).
+  const [openUpward, setOpenUpward] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Keep in sync with the popover's own max-h-[260px] + the 6px gap below.
+  const POPOVER_HEIGHT_PX = 260 + 6;
 
   const selected = value ? PHONE_COUNTRIES.find((c) => c.iso2 === value) : undefined;
 
@@ -41,6 +57,15 @@ export function PhoneCountrySelect({
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
   }, [open]);
+
+  function toggleOpen() {
+    if (!open && buttonRef.current) {
+      const rect = buttonRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      setOpenUpward(spaceBelow < POPOVER_HEIGHT_PX);
+    }
+    setOpen((v) => !v);
+  }
 
   function commit(country: PhoneCountry) {
     onChange(country);
@@ -67,11 +92,12 @@ export function PhoneCountrySelect({
   return (
     <div ref={containerRef} class="tw:relative tw:shrink-0">
       <button
+        ref={buttonRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label="Select country calling code"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggleOpen}
         class={`tw:flex tw:h-full tw:items-center tw:gap-1.5 tw:rounded-xl tw:border tw:bg-widget-paper tw:px-3 tw:py-[13px] tw:text-[13.5px] tw:font-semibold tw:text-white tw:outline-none ${
           hasError ? "tw:border-widget-error/50" : "tw:border-white/10"
         }`}
@@ -83,7 +109,11 @@ export function PhoneCountrySelect({
       </button>
 
       {open && (
-        <div class="tw:absolute tw:left-0 tw:top-[calc(100%+6px)] tw:z-20 tw:flex tw:max-h-[260px] tw:w-[260px] tw:flex-col tw:overflow-hidden tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:shadow-[0_12px_28px_-8px_rgba(0,0,0,0.5)]">
+        <div
+          class={`tw:absolute tw:left-0 tw:z-20 tw:flex tw:max-h-[260px] tw:w-[260px] tw:flex-col tw:overflow-hidden tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:shadow-[0_12px_28px_-8px_rgba(0,0,0,0.5)] ${
+            openUpward ? "tw:bottom-[calc(100%+6px)]" : "tw:top-[calc(100%+6px)]"
+          }`}
+        >
           <input
             ref={searchRef}
             value={query}

@@ -48,6 +48,16 @@ test("chat flow: phone code auto-selects from residence country, still overridab
   // ── override: search + pick a different country, confirming the
   // auto-selection is a real, changeable default, not a locked-in value ──
   await dialCodeButton.click();
+  // Real regression coverage for a reported bug (2026-08-02): the
+  // UNFILTERED list (no query typed yet) must actually show real options,
+  // not just the post-filter result -- screenshot the list in this exact
+  // state, before typing anything.
+  await expect(page.getByRole("option").first()).toBeVisible();
+  const unfilteredCount = await page.getByRole("option").count();
+  expect(unfilteredCount).toBeGreaterThan(200); // real full list (245), not empty/truncated
+  await page.screenshot({
+    path: path.join(SCREENSHOT_DIR, "phone-01b-reopened-list-unfiltered.png"),
+  });
   await page.getByLabel("Search country or calling code").fill("Canada");
   await page.getByRole("option", { name: /Canada/ }).click();
   await expect(dialCodeButton).toHaveText("+1");
