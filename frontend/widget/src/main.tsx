@@ -13,6 +13,25 @@ const FONT_LINK_ID = "shabujglobal-widget-fonts";
 // never double-fetches.
 function loadFonts(): void {
   if (document.getElementById(FONT_LINK_ID)) return;
+
+  // Warm up both font hosts before requesting anything -- the stylesheet
+  // itself comes from fonts.googleapis.com, but the @font-face rules inside
+  // it point to fonts.gstatic.com for the actual .woff2 files, a different
+  // origin with its own DNS/TLS handshake. Doing this first (not just the
+  // stylesheet link below) saves a full round-trip on a page that has never
+  // talked to either host, which matters here since this widget is a single
+  // <script> embed on arbitrary third-party pages, not a same-origin asset.
+  const preconnectGoogleapis = document.createElement("link");
+  preconnectGoogleapis.rel = "preconnect";
+  preconnectGoogleapis.href = "https://fonts.googleapis.com";
+  document.head.appendChild(preconnectGoogleapis);
+
+  const preconnectGstatic = document.createElement("link");
+  preconnectGstatic.rel = "preconnect";
+  preconnectGstatic.href = "https://fonts.gstatic.com";
+  preconnectGstatic.crossOrigin = "anonymous";
+  document.head.appendChild(preconnectGstatic);
+
   const link = document.createElement("link");
   link.id = FONT_LINK_ID;
   link.rel = "stylesheet";
