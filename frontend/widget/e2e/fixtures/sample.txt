@@ -1,0 +1,5 @@
+Transcript of Records
+Student: Test Candidate
+Degree: Bachelor of Science in Computer Science
+Institution: Example University
+CGPA: 3.6 out of 4.0

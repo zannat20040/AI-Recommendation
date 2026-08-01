@@ -65,6 +65,16 @@ class Settings(BaseSettings):
         ""  # static server-to-server secret gating /crm, /submissions/*/verify,
     )
     # and /admin/submissions* -- must NEVER be sent to a browser; see app/core/auth.py
+    # Email-OTP result unlock (Sprint 8/9.x): SendGrid's plain HTTPS API, called
+    # directly via the httpx dependency already in this project -- not the
+    # `sendgrid` SDK package, which would be a second HTTP client for a single
+    # POST this codebase already has the tooling for. Empty api key means
+    # "SendGrid not configured" (dev/test default): app/services/email.py
+    # degrades to logging the OTP code server-side instead of raising, the
+    # same "don't take down the real feature over an optional integration"
+    # posture search_cache.py already uses for a down Redis.
+    sendgrid_api_key: str = ""
+    sendgrid_from_email: str = "noreply@shabujglobal.com"
 
 
 @lru_cache

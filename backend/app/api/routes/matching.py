@@ -1,5 +1,6 @@
 from fastapi import APIRouter, BackgroundTasks, Request
 
+from app.services import otp
 from app.services.matching import MatchResult, search
 from app.services.student_submissions import persist_ai_response
 from app.services.widget import StudentProfilePayload
@@ -25,7 +26,18 @@ async def search_matches(
     once it has one -- see /widget/submit-profile and the review-
     submission flow). None (e.g. a request that skipped Stage 1 somehow)
     means nothing to link it to, so nothing is persisted -- this route's
-    own real response is never affected either way."""
+    own real response is never affected either way.
+
+    Email-OTP unlock (Sprint 8/9.x, HARD BOUNDARY, 2026-08-01 design
+    decision): the persist_ai_response BackgroundTask above is scheduled
+    on the real, un-redacted `result` -- BEFORE otp.is_verified is ever
+    checked, and completely unconditional on its outcome. Nothing below
+    this point can affect what was just queued: the admin /records page
+    and the approved-recommendations corpus both read
+    student_submission_ai_responses directly and must see the full result
+    immediately, regardless of whether this student has verified their
+    email yet. The lock only ever shapes a separate COPY built afterward,
+    for THIS response's own JSON body -- never the persisted row."""
     clients = request.app.state.clients
     result = await search(clients.engine, request.app.state.settings, clients.redis, payload)
     if payload.submission_id is not None:
@@ -35,4 +47,14 @@ async def search_matches(
             payload.submission_id,
             result.model_dump_json(),
         )
+        await otp.cache_full_result(clients.redis, payload.submission_id, result)
+        if not await otp.is_verified(clients.redis, payload.submission_id):
+            background_tasks.add_task(
+                otp.maybe_send_initial_code,
+                clients.redis,
+                request.app.state.settings,
+                payload.submission_id,
+                payload.email,
+            )
+            return otp.redact_for_lock(result)
     return result

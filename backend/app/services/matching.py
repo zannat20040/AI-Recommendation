@@ -255,6 +255,25 @@ class MatchResult(BaseModel):
             "judgment about weak-but-real answers)."
         ),
     )
+    # Email-OTP unlock (Sprint 8/9.x, app/services/otp.py). search()'s own
+    # computation and return value are COMPLETELY UNCHANGED by this field --
+    # every value search() produces always has locked=False; the /matching/search
+    # route is what constructs a SEPARATE, locked=True copy for an unverified
+    # student's HTTP response only (see otp.redact_for_lock), never by mutating
+    # the real result this function returns. False/None are also exactly what
+    # every response persisted before this field existed effectively means
+    # once read back (student_submissions.py's response_json parsing already
+    # tolerates older/missing keys via .get(), same precedent as `source`).
+    locked: bool = False
+    locked_candidate_count: int | None = Field(
+        default=None,
+        description=(
+            "Only set when locked=True: how many additional real candidates "
+            "exist beyond the single one shown, so the widget can render "
+            "'N more matches -- verify to unlock' without knowing anything "
+            "about their content."
+        ),
+    )
 
 
 # ── combined hard filter -- country/budget/CGPA/IELTS predicates are

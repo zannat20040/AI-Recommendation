@@ -16,6 +16,8 @@ import {
 import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList, validateSingleCountry } from "./countries";
 import { MatchResults } from "./MatchResults";
+import { PhoneCountrySelect } from "./PhoneCountrySelect";
+import { PHONE_COUNTRIES } from "./phoneCountries";
 import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
 import { TagChipInput } from "./TagChipInput";
 import { WidgetShell } from "./WidgetShell";
@@ -174,6 +176,11 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  // Manual-only in this flow -- unlike ChatFlow, there is no residence-country
+  // answer yet at this point (document extraction, which is the only source
+  // of current_residence_country here, hasn't run until AFTER this contact
+  // phase; see UploadFlow's own phase order). Always starts unselected.
+  const [phoneCountry, setPhoneCountry] = useState<string | null>(null);
   const [contactError, setContactError] = useState<string | null>(null);
 
   const [submissionId, setSubmissionId] = useState<string | null>(null);
@@ -269,13 +276,23 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       setContactError("Please enter a valid email address.");
       return;
     }
+    // Always required here -- there's no auto-selection possible in this
+    // flow (see phoneCountry's own comment above), so this is the one and
+    // only gate; unlike ChatFlow there's no "already pre-filled" shortcut.
+    const country = PHONE_COUNTRIES.find((c) => c.iso2 === phoneCountry);
+    if (!country) {
+      setContactError("Please select your phone's country code.");
+      return;
+    }
     if (/[a-zA-Z]/.test(trimmedPhone) || trimmedPhone.replace(/\D/g, "").length < 7) {
       setContactError("Please enter a valid phone number (at least 7 digits, no letters).");
       return;
     }
     setContactError(null);
+    const fullPhone = `+${country.dialCode} ${trimmedPhone}`;
+    setPhone(fullPhone);
     setPhase("uploading");
-    void doUpload(trimmedName, trimmedEmail, trimmedPhone);
+    void doUpload(trimmedName, trimmedEmail, fullPhone);
   }
 
   async function doUpload(uploadName: string, uploadEmail: string, uploadPhone: string) {
@@ -564,13 +581,16 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                 placeholder="Email address"
                 class={CONTACT_INPUT_CLASSES}
               />
-              <input
-                type="tel"
-                value={phone}
-                onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
-                placeholder="Phone number"
-                class={CONTACT_INPUT_CLASSES}
-              />
+              <div class="tw:flex tw:gap-2">
+                <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
+                <input
+                  type="tel"
+                  value={phone}
+                  onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
+                  placeholder="Phone number"
+                  class={`${CONTACT_INPUT_CLASSES} tw:min-w-0 tw:flex-1`}
+                />
+              </div>
             </div>
             {contactError && (
               <p class="tw:mb-3 tw:text-xs tw:font-semibold tw:text-widget-error-tint">{contactError}</p>
@@ -1000,6 +1020,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                 result={matchResult}
                 error={matchError}
                 onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+                submissionId={matchPayload?.submission_id}
+                onUnlocked={setMatchResult}
               />
             )}
           </div>

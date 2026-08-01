@@ -1809,3 +1809,176 @@ def test_search_route_rejects_invalid_payload() -> None:
     with TestClient(app) as client:
         response = client.post("/matching/search", json={})
     assert response.status_code == 422
+
+
+# ── email-OTP unlock (Sprint 8/9.x): the HARD boundary between full
+# persistence and the redacted HTTP response -- required verification per
+# the approved design (2026-08-01): a real assertion on the RAW response
+# body, not a UI-rendering check. ──────────────────────────────
+
+
+_SECRET_JUSTIFICATION_1 = "SECRET_JUSTIFICATION_UNI_A_ZQX9"
+_SECRET_JUSTIFICATION_2 = "SECRET_JUSTIFICATION_UNI_B_ZQX9"
+_SECRET_CLOSING_ADVICE = "SECRET_CLOSING_ADVICE_ZQX9"
+_SECRET_IMPROVEMENT_ADVICE = "SECRET_IMPROVEMENT_ADVICE_ZQX9"
+_SECRET_DATA_QUALITY_NOTE = "SECRET_DATA_QUALITY_NOTE_ZQX9"
+
+
+def _full_secret_result() -> MatchResult:
+    return MatchResult(
+        path="university_fallback",
+        opening_message="Here are your best-fit universities.",
+        closing_advice=_SECRET_CLOSING_ADVICE,
+        improvement_advice=_SECRET_IMPROVEMENT_ADVICE,
+        data_quality_note=_SECRET_DATA_QUALITY_NOTE,
+        ranked_candidates=[
+            RankedCandidate(
+                master_university_id="uni-a",
+                university_name="Uni A",
+                rank=1,
+                justification=_SECRET_JUSTIFICATION_1,
+                meets_threshold=True,
+            ),
+            RankedCandidate(
+                master_university_id="uni-b",
+                university_name="Uni B",
+                rank=2,
+                justification=_SECRET_JUSTIFICATION_2,
+                meets_threshold=False,
+            ),
+        ],
+    )
+
+
+def _patch_search_route(monkeypatch: pytest.MonkeyPatch, *, verified: bool) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    async def fake_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        return _full_secret_result()
+
+    async def fake_persist_ai_response(
+        engine: object, submission_id: str, response_json: str
+    ) -> None:
+        # Captures exactly what was queued for Postgres -- proves the
+        # persisted payload is the FULL result, independent of whatever the
+        # HTTP response body ends up containing.
+        captured["persisted_submission_id"] = submission_id
+        captured["persisted_response_json"] = response_json
+
+    async def fake_cache_full_result(
+        redis: object, submission_id: str, result: MatchResult
+    ) -> None:
+        captured["cached_result"] = result
+
+    async def fake_is_verified(redis: object, submission_id: str) -> bool:
+        return verified
+
+    async def fake_maybe_send_initial_code(
+        redis: object, settings: object, submission_id: str, email: str
+    ) -> object:
+        captured["initial_code_sent_to"] = email
+        return None
+
+    monkeypatch.setattr("app.api.routes.matching.search", fake_search)
+    monkeypatch.setattr("app.api.routes.matching.persist_ai_response", fake_persist_ai_response)
+    monkeypatch.setattr("app.services.otp.cache_full_result", fake_cache_full_result)
+    monkeypatch.setattr("app.services.otp.is_verified", fake_is_verified)
+    monkeypatch.setattr("app.services.otp.maybe_send_initial_code", fake_maybe_send_initial_code)
+    return captured
+
+
+def test_search_route_redacts_gated_fields_for_unverified_submission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _patch_search_route(monkeypatch, verified=False)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-otptest001"}
+        )
+
+    assert response.status_code == 200
+    body_text = response.text
+
+    # The real assertion: none of the gated content is anywhere in the raw
+    # response body -- not just absent from wherever the UI happens to render
+    # it. A regex/substring search of the whole body, not a parsed-field check,
+    # so this also catches the secret leaking into some OTHER field by mistake.
+    for secret in (
+        _SECRET_JUSTIFICATION_1,
+        _SECRET_JUSTIFICATION_2,
+        _SECRET_CLOSING_ADVICE,
+        _SECRET_IMPROVEMENT_ADVICE,
+        _SECRET_DATA_QUALITY_NOTE,
+    ):
+        assert secret not in body_text
+
+    parsed = response.json()
+    assert parsed["locked"] is True
+    assert parsed["locked_candidate_count"] == 1
+    assert len(parsed["ranked_candidates"]) == 1
+    assert parsed["ranked_candidates"][0]["university_name"] == "Uni A"  # #1 stays visible
+    assert parsed["ranked_candidates"][0]["justification"] == ""
+    assert parsed["opening_message"] == "Here are your best-fit universities."  # visible
+    assert parsed["closing_advice"] is None
+    assert parsed["improvement_advice"] is None
+    assert parsed["data_quality_note"] is None
+
+    # THE hard-constraint proof: Postgres persistence received the FULL,
+    # un-redacted result -- unconditional on lock/verify status, never the
+    # redacted copy the browser received above.
+    assert captured["persisted_submission_id"] == "sub-otptest001"
+    for secret in (
+        _SECRET_JUSTIFICATION_1,
+        _SECRET_JUSTIFICATION_2,
+        _SECRET_CLOSING_ADVICE,
+        _SECRET_IMPROVEMENT_ADVICE,
+        _SECRET_DATA_QUALITY_NOTE,
+    ):
+        assert secret in captured["persisted_response_json"]
+    assert captured["cached_result"].closing_advice == _SECRET_CLOSING_ADVICE
+    assert captured["initial_code_sent_to"] == _CORE_FIELDS["email"]
+
+
+def test_search_route_returns_full_result_when_already_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Proves the gate actually LIFTS post-verification, not just that it's
+    # always locked (which would trivially pass the test above too).
+    _patch_search_route(monkeypatch, verified=True)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-otptest002"}
+        )
+
+    assert response.status_code == 200
+    parsed = response.json()
+    assert parsed["locked"] is False
+    assert len(parsed["ranked_candidates"]) == 2
+    assert parsed["ranked_candidates"][0]["justification"] == _SECRET_JUSTIFICATION_1
+    assert parsed["closing_advice"] == _SECRET_CLOSING_ADVICE
+
+
+def test_search_route_without_submission_id_is_never_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No submission_id means nothing to gate against (mirrors the existing
+    # persist_ai_response guard) -- must behave exactly as before this
+    # feature existed, untouched.
+    async def fake_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        return _full_secret_result()
+
+    monkeypatch.setattr("app.api.routes.matching.search", fake_search)
+
+    with TestClient(app) as client:
+        response = client.post("/matching/search", json=_CORE_FIELDS)
+
+    assert response.status_code == 200
+    parsed = response.json()
+    assert parsed["locked"] is False
+    assert parsed["closing_advice"] == _SECRET_CLOSING_ADVICE

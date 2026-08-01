@@ -29,6 +29,7 @@ from app.services.student_submissions import (
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
+    get_contact_email,
     get_submission,
     get_submission_document_bytes,
     list_leads,
@@ -40,6 +41,7 @@ from app.services.student_submissions import (
     set_ai_response_review_status,
     set_counsellor_verified,
     submit_documents,
+    update_contact_email,
 )
 from app.services.widget import StudentProfilePayload, WorkExperienceSchema
 
@@ -587,6 +589,48 @@ def test_persist_ai_response_writes_a_real_row() -> None:
     asyncio.run(_persist_ai_response_scenario())
 
 
+async def _contact_email_scenario() -> None:
+    # Email-OTP unlock (Sprint 8/9.x): get_contact_email/update_contact_email
+    # against real Postgres -- the resend-otp/contact-email routes' actual
+    # DB reads/writes, not just the mocked route-level tests.
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    submission_id = f"sub-smoke-{uuid4().hex[:8]}"
+    profile = StudentProfilePayload(
+        name="Smoke Test Student 3",
+        email="original@example.com",
+        phone="+44 7911 000444",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        grade_descriptor="Merit",
+        priority="low",
+    )
+    try:
+        await persist_chat_submission(engine, submission_id, profile)
+
+        assert await get_contact_email(engine, submission_id) == "original@example.com"
+
+        await update_contact_email(engine, submission_id, "updated@example.com")
+        assert await get_contact_email(engine, submission_id) == "updated@example.com"
+
+        with pytest.raises(SubmissionNotFoundError):
+            await get_contact_email(engine, "sub-does-not-exist-at-all")
+        with pytest.raises(SubmissionNotFoundError):
+            await update_contact_email(engine, "sub-does-not-exist-at-all", "x@example.com")
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                {"id": submission_id},
+            )
+        await engine.dispose()
+
+
+def test_contact_email_get_and_update_real_postgres_round_trip() -> None:
+    asyncio.run(_contact_email_scenario())
+
+
 async def _persist_ai_response_never_raises_on_missing_submission_scenario() -> None:
     # real edge case, deliberately not solved with extra synchronization
     # (see Phase 1 report): the widget could theoretically call
@@ -729,9 +773,7 @@ async def _list_leads_scenario() -> None:
 
         leads = await list_leads(engine)
         lead_with = next(lead for lead in leads if lead.submission_id == sub_with_suggestion)
-        lead_without = next(
-            lead for lead in leads if lead.submission_id == sub_without_suggestion
-        )
+        lead_without = next(lead for lead in leads if lead.submission_id == sub_without_suggestion)
 
         assert lead_with.name == "Lead With Suggestion"
         assert lead_with.priority == "high"

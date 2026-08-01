@@ -53,3 +53,14 @@ export function validateSingleCountry(rawInput: string): SingleCountryValidation
   if (result.names.length !== 1) return { ok: false, invalidToken: rawInput.trim() };
   return { ok: true, name: result.names[0] };
 }
+
+// Reverse of validateSingleCountry's own lookup: a real ISO country NAME
+// (already validated/normalized by validateSingleCountry, e.g.
+// current_residence_country) -> its alpha-2 code, for auto-selecting the
+// matching entry in PhoneCountrySelect's dial-code table (which is keyed by
+// iso2, not name). Returns null for anything that doesn't resolve -- the
+// caller falls back to no auto-selection, same as "no residence data given".
+export function isoFromCountryName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  return countries.getAlpha2Code(name, "en") ?? null;
+}

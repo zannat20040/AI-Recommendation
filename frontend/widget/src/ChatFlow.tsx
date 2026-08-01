@@ -7,8 +7,10 @@ import {
   type WidgetSubmissionResponse,
 } from "./api";
 import { ClassificationResult } from "./ClassificationResult";
-import { validateCountryList, validateSingleCountry } from "./countries";
+import { isoFromCountryName, validateCountryList, validateSingleCountry } from "./countries";
 import { MatchResults } from "./MatchResults";
+import { PhoneCountrySelect } from "./PhoneCountrySelect";
+import { PHONE_COUNTRIES } from "./phoneCountries";
 import { PillRadioGroup, type PillOption } from "./PillRadioGroup";
 import { TagChipInput } from "./TagChipInput";
 import {
@@ -72,6 +74,12 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   const [tagChips, setTagChips] = useState<string[]>([]);
   const [emailValue, setEmailValue] = useState("");
   const [phoneValue, setPhoneValue] = useState("");
+  // Auto-selected from current_residence_country the moment contact_info is
+  // reached (see advance() below) -- null means either no residence country
+  // was given (that step is optional) or it didn't resolve to a real ISO
+  // country, so the student must pick one manually before the contact form
+  // can be submitted (handleContactSubmit's own required-selection check).
+  const [phoneCountry, setPhoneCountry] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("chatting");
   const [inputError, setInputError] = useState<string | null>(null);
   const [result, setResult] = useState<WidgetSubmissionResponse | null>(null);
@@ -116,6 +124,13 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
     // reference design's "skipped" bubble style.
     const skipped = displayText === "(skipped)";
     const next = nextStepId(stepId, merged);
+    // Auto-select the phone dial code from current_residence_country the
+    // moment this step is actually reached (not earlier -- that answer isn't
+    // final until this transition) -- still fully overridable via
+    // PhoneCountrySelect itself, this only sets the initial value.
+    if (next === "contact_info") {
+      setPhoneCountry(isoFromCountryName(merged.current_residence_country));
+    }
     if (next === "submit") {
       setMessages((prev) => [...prev, { from: "user", text: displayText, skipped }]);
       setPhase("submitting");
@@ -288,7 +303,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
     event.preventDefault();
     if (step.kind !== "contact") return;
     const email = emailValue.trim();
-    const phone = phoneValue.trim();
+    const rawPhone = phoneValue.trim();
     // Lightweight sanity checks -- the backend (EmailStr + a phone
     // field_validator) is the real source of truth; this just avoids an
     // obviously-wrong round trip before advancing.
@@ -296,10 +311,19 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
       setInputError("Please enter a valid email address.");
       return;
     }
-    if (/[a-zA-Z]/.test(phone) || phone.replace(/\D/g, "").length < 7) {
+    // Required regardless of whether current_residence_country auto-selected
+    // one -- a student who skipped that step (it's optional) always lands
+    // here with phoneCountry still null, and must actively pick one.
+    const country = PHONE_COUNTRIES.find((c) => c.iso2 === phoneCountry);
+    if (!country) {
+      setInputError("Please select your phone's country code.");
+      return;
+    }
+    if (/[a-zA-Z]/.test(rawPhone) || rawPhone.replace(/\D/g, "").length < 7) {
       setInputError("Please enter a valid phone number (at least 7 digits, no letters).");
       return;
     }
+    const phone = `+${country.dialCode} ${rawPhone}`;
     advance(`${email}, ${phone}`, step.commit(email, phone, answers));
   }
 
@@ -368,6 +392,8 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                   result={matchResult}
                   error={matchError}
                   onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+                  submissionId={matchPayload?.submission_id}
+                  onUnlocked={setMatchResult}
                 />
               )}
             </div>
@@ -453,13 +479,16 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                 placeholder="Email address"
                 class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
               />
-              <input
-                type="tel"
-                value={phoneValue}
-                onInput={(e) => setPhoneValue((e.target as HTMLInputElement).value)}
-                placeholder="Phone number"
-                class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
-              />
+              <div class="tw:flex tw:min-w-0 tw:flex-1 tw:gap-2">
+                <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
+                <input
+                  type="tel"
+                  value={phoneValue}
+                  onInput={(e) => setPhoneValue((e.target as HTMLInputElement).value)}
+                  placeholder="Phone number"
+                  class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+                />
+              </div>
               <SendButton />
             </form>
           )}

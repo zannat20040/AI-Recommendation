@@ -166,6 +166,14 @@ export const MatchResultSchema = z.object({
   // keyboard-mash rather than real information. Never set for a weak-but-
   // real answer ("Third Class," MOI-only, a blank field).
   data_quality_note: z.string().nullable(),
+  // Email-OTP unlock (Sprint 8/9.x): true means the fields above/below have
+  // already been redacted SERVER-SIDE (real gate, not a cosmetic blur --
+  // see otp.redact_for_lock on the backend) -- ranked_candidates is
+  // truncated to just the #1 entry with justification/apply_url stripped,
+  // closing_advice/improvement_advice/data_quality_note are null. `.default`
+  // so an older cached/stored response_json without this field still parses.
+  locked: z.boolean().default(false),
+  locked_candidate_count: z.number().nullable().optional(),
 });
 export type MatchResult = z.infer<typeof MatchResultSchema>;
 
@@ -373,4 +381,74 @@ export async function reviewSubmission(
     throw new Error(`review failed (${response.status}): ${body}`);
   }
   return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
+}
+
+// ── email-OTP unlock (Sprint 8/9.x) ────────────────────────────────────
+
+// Distinct from a plain Error -- verify-otp's 422 body carries a small
+// structured shape ({code: "wrong"|"expired", attempts_remaining?}), not
+// just a message string; MatchResults' verify form needs `code` to pick the
+// right inline copy and `attemptsRemaining` to show the budget (only once
+// the backend itself decides to surface it -- see otp.py's own docstring
+// for why that's withheld until 2+ wrong tries).
+export class OtpVerifyError extends Error {
+  code: "wrong" | "expired";
+  attemptsRemaining: number | null;
+  constructor(code: "wrong" | "expired", attemptsRemaining: number | null) {
+    super(`otp verify failed: ${code}`);
+    this.code = code;
+    this.attemptsRemaining = attemptsRemaining;
+  }
+}
+
+export async function verifyOtp(submissionId: string, code: string): Promise<MatchResult> {
+  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/verify-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    if (response.status === 422) {
+      const detail = JSON.parse(body).detail as
+        | { code: "wrong"; attempts_remaining: number | null }
+        | { code: "expired" };
+      throw new OtpVerifyError(
+        detail.code,
+        detail.code === "wrong" ? detail.attempts_remaining : null,
+      );
+    }
+    throw new Error(`verify-otp failed (${response.status}): ${body}`);
+  }
+  return MatchResultSchema.parse(JSON.parse(body));
+}
+
+const ResendOtpResponseSchema = z.object({ sent: z.boolean(), detail: z.string() });
+export type ResendOtpResponse = z.infer<typeof ResendOtpResponseSchema>;
+
+export async function resendOtp(submissionId: string): Promise<ResendOtpResponse> {
+  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/resend-otp`, {
+    method: "POST",
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`resend-otp failed (${response.status}): ${body}`);
+  }
+  return ResendOtpResponseSchema.parse(JSON.parse(body));
+}
+
+export async function changeContactEmail(
+  submissionId: string,
+  email: string,
+): Promise<ResendOtpResponse> {
+  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/contact-email`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`contact-email change failed (${response.status}): ${body}`);
+  }
+  return ResendOtpResponseSchema.parse(JSON.parse(body));
 }

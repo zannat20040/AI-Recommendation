@@ -12,13 +12,19 @@ from fastapi import (
 )
 from pydantic import ValidationError
 
+from app.services import otp
+from app.services.matching import MatchResult
+from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
 from app.services.student_submissions import (
+    ChangeContactEmailRequest,
     NoDocumentsError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    get_contact_email,
     persist_chat_submission,
+    update_contact_email,
 )
 from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service
@@ -107,3 +113,92 @@ async def review_submission(
         )
     except SubmissionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+# ── email-OTP unlock (Sprint 8/9.x) -- public, unauthenticated, same trust
+# boundary as the routes above ──────────────────────────────
+
+
+@router.post("/submissions/{submission_id}/verify-otp", response_model=MatchResult)
+async def verify_otp(
+    request: Request, submission_id: str, payload: VerifyOtpRequest
+) -> MatchResult:
+    """Real server-side unlock (Option A, not a cosmetic CSS blur): success
+    returns the FULL, un-redacted MatchResult that /matching/search already
+    cached (otp.cache_full_result) when this submission's result was first
+    computed -- no recomputation, no second search() call. A wrong or
+    expired code is a 422 with a small structured detail (see otp.py's own
+    docstring for why "too many attempts" and "genuinely expired" are
+    reported identically, and why the exact attempts-remaining count is
+    withheld until 2+ wrong tries)."""
+    clients = request.app.state.clients
+    result = await otp.verify_code(clients.redis, submission_id, payload.code)
+    if result.outcome == VerifyOutcome.EXPIRED:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "expired"})
+    if result.outcome == VerifyOutcome.WRONG:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {"code": "wrong", "attempts_remaining": result.attempts_remaining},
+        )
+    full_result = await otp.get_full_result(clients.redis, submission_id)
+    if full_result is None:
+        # verified, but the 24h result cache already expired (or Redis lost
+        # it) -- a real, if rare, gap: the student's own data was never at
+        # risk (student_submission_ai_responses has it unconditionally), but
+        # there's nothing left here to reveal without a fresh /matching/search.
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "verified, but no cached result remains for this submission -- please search again",
+        )
+    return full_result
+
+
+@router.post("/submissions/{submission_id}/resend-otp", response_model=ResendOtpResponse)
+async def resend_otp(request: Request, submission_id: str) -> ResendOtpResponse:
+    """Always sends to the email already on file (get_contact_email) --
+    never a caller-supplied address, so this endpoint can't be used to spam
+    an arbitrary inbox. Rate-limited by otp.py's own cooldown/daily-limit
+    bookkeeping; a blocked resend is still a 200 (sent=False + a plain
+    detail message), not an error -- this is normal, expected user-facing
+    state, not a failure."""
+    clients = request.app.state.clients
+    try:
+        email = await get_contact_email(clients.engine, submission_id)
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    outcome = await otp.resend_code(clients.redis, request.app.state.settings, submission_id, email)
+    if outcome == otp.SendOutcome.SENT:
+        return ResendOtpResponse(sent=True, detail="A new code has been sent.")
+    if outcome == otp.SendOutcome.RESEND_LIMIT_REACHED:
+        return ResendOtpResponse(
+            sent=False, detail="Too many codes requested today. Please try again tomorrow."
+        )
+    return ResendOtpResponse(
+        sent=False, detail="Please wait a moment before requesting another code."
+    )
+
+
+@router.patch("/submissions/{submission_id}/contact-email", response_model=ResendOtpResponse)
+async def change_contact_email(
+    request: Request, submission_id: str, payload: ChangeContactEmailRequest
+) -> ResendOtpResponse:
+    """Instant DB update, then a fresh code dispatched to the NEW address --
+    any code already sent to the old one is invalidated first (otp.invalidate_code)
+    so it can never verify the new address. Bypasses the resend cooldown
+    (see otp.resend_code_for_new_email's own docstring) but not the daily
+    resend limit."""
+    clients = request.app.state.clients
+    try:
+        await update_contact_email(clients.engine, submission_id, payload.email)
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await otp.invalidate_code(clients.redis, submission_id)
+    outcome = await otp.resend_code_for_new_email(
+        clients.redis, request.app.state.settings, submission_id, payload.email
+    )
+    if outcome == otp.SendOutcome.RESEND_LIMIT_REACHED:
+        return ResendOtpResponse(
+            sent=False,
+            detail="Email updated, but too many codes requested today -- try again tomorrow.",
+        )
+    return ResendOtpResponse(sent=True, detail="Email updated. A new code has been sent.")
