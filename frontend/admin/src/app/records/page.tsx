@@ -1,40 +1,72 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, type RecordListItem, type SubmissionDetail } from "@/lib/api";
-import { IconCheck, IconAlert, IconChevronDown, IconEye, IconX } from "@/components/icons";
+import { ApiError, api, type RecordListItem } from "@/lib/api";
+import { IconCheck, IconAlert, IconChevronDown } from "@/components/icons";
+import { StudentProfileModal } from "@/components/StudentProfileModal";
 
 const OUTFIT = { fontFamily: "var(--font-outfit), sans-serif" } as const;
 
-function ReviewBadge({ reviewStatus, label }: { reviewStatus: string | null; label: string }) {
-  if (reviewStatus === "approved") {
-    return (
-      <span className="rounded-badge border border-status-green-line bg-status-green-bg px-2 py-0.5 text-xs font-medium text-status-green">
-        {label}
-      </span>
-    );
-  }
-  if (reviewStatus === "flagged") {
-    return (
-      <span className="rounded-badge border border-status-red-line bg-status-red-bg px-2 py-0.5 text-xs font-medium text-status-red">
-        {label}
-      </span>
-    );
-  }
+// Design pass (2026-08-02): visual redesign only -- every value below is
+// real data from the same GET /admin/records / GET /admin/submissions/{id}
+// endpoints already wired up; nothing here is placeholder/mock content.
+
+function StatPill({
+  label,
+  count,
+  dotColor,
+  tintBg,
+  tintBorder,
+  tintText,
+}: {
+  label: string;
+  count: number;
+  dotColor?: string;
+  tintBg?: string;
+  tintBorder?: string;
+  tintText?: string;
+}) {
   return (
-    <span className="rounded-badge border border-line px-2 py-0.5 text-xs font-medium text-ink-muted">
+    <div
+      className={`flex items-center gap-2 rounded-card border px-4 py-2.5 ${tintBg ?? "bg-surface"} ${tintBorder ?? "border-line"}`}
+    >
+      {dotColor && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} />}
+      <span className={`font-display text-[15px] font-extrabold ${tintText ?? "text-ink"}`} style={OUTFIT}>
+        {count}
+      </span>
+      <span className={`text-xs font-semibold ${tintText ? tintText : "text-ink-muted"}`}>{label}</span>
+    </div>
+  );
+}
+
+function statusDotColor(reviewStatus: string | null) {
+  if (reviewStatus === "approved") return "bg-brand";
+  if (reviewStatus === "flagged") return "bg-status-red";
+  return "bg-ink-muted";
+}
+
+function ReviewBadge({ reviewStatus, label }: { reviewStatus: string | null; label: string }) {
+  const styles =
+    reviewStatus === "approved"
+      ? "border-brand/30 bg-brand/10 text-brand-tint"
+      : reviewStatus === "flagged"
+        ? "border-status-red/30 bg-status-red/10 text-status-red-tint"
+        : "border-line bg-transparent text-ink-muted";
+  return (
+    <span
+      className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[11px] font-bold ${styles}`}
+    >
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(reviewStatus)}`} />
       {label}
     </span>
   );
 }
 
-// Fix B (2026-08-01): the RECOMMENDATION-only content -- opening_message,
-// each candidate (confidence_label/justification), closing_advice,
-// data_quality_note, improvement_advice, Approve/Flag. Deliberately no
-// student profile data anywhere in here -- that's the "View profile"
-// modal's job, a completely separate surface (see StudentProfileModal
-// below). Rendered inline when a row is expanded, not in a modal.
+// RECOMMENDATION-only content -- opening_message, each candidate
+// (confidence_label/justification), closing_advice, data_quality_note,
+// improvement_advice, Approve/Flag. Zero student profile data -- that's
+// StudentProfileModal's job, a completely separate surface below.
 function RecommendationPanel({
   record,
   onReviewed,
@@ -69,71 +101,72 @@ function RecommendationPanel({
   );
 
   return (
-    <div className="border-t border-line bg-surface-subtle px-4 py-4">
-      <p className="text-xs text-ink-muted">
+    <div className="border-t border-line px-6 py-6">
+      <p className="text-[11.5px] font-semibold text-ink-muted">
         {new Date(record.created_at).toLocaleString()} · {record.path_label}
       </p>
 
       {record.data_quality_note && (
-        <div className="mt-3 rounded-lg border border-status-amber-line bg-status-amber-bg p-3">
-          <p className="text-xs font-bold uppercase tracking-wide text-status-amber">
+        <div className="mt-4 rounded-card border border-status-amber/30 bg-status-amber/10 p-3.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-health-amber">
             Data quality note
           </p>
           <p className="mt-1 text-sm text-ink">{record.data_quality_note}</p>
         </div>
       )}
 
-      {record.opening_message && <p className="mt-3 text-sm text-ink">{record.opening_message}</p>}
+      {record.opening_message && (
+        <p className="mt-4 text-sm font-medium leading-relaxed text-ink/80">
+          {record.opening_message}
+        </p>
+      )}
 
       {record.ranked_candidates.length > 0 && (
-        <ul className="mt-3 space-y-2">
+        <div className="mt-4 flex flex-col gap-2.5">
           {record.ranked_candidates.map((c, i) => (
-            <li
-              key={i}
-              className="rounded-badge border border-line bg-surface px-3 py-2 text-sm"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-ink">
+            <div key={i} className="rounded-card bg-paper px-4.5 py-4">
+              <div className="mb-1.5 flex items-center justify-between gap-2.5">
+                <span className="font-display text-[14px] font-bold text-ink" style={OUTFIT}>
                   {c.rank}. {c.university_name}
                 </span>
                 <span
-                  className={
-                    c.meets_threshold
-                      ? "shrink-0 text-xs font-medium text-status-green"
-                      : "shrink-0 text-xs text-status-amber"
-                  }
+                  className={`shrink-0 whitespace-nowrap text-[11px] font-bold ${
+                    c.meets_threshold ? "text-brand-tint" : "text-health-amber"
+                  }`}
                 >
                   {c.confidence_label}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted/60">
+              <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-ink-muted/50">
                 {c.source_label}
               </p>
               {c.justification && (
-                <p className="mt-1 text-xs text-ink-muted">{c.justification}</p>
+                <p className="text-[12.5px] leading-relaxed text-ink-muted">{c.justification}</p>
               )}
-            </li>
+            </div>
           ))}
-        </ul>
+        </div>
       )}
 
       {record.closing_advice && (
-        <p className="mt-3 text-sm text-ink-muted">{record.closing_advice}</p>
+        <p className="mt-4.5 text-[13px] leading-relaxed text-ink-muted">{record.closing_advice}</p>
       )}
 
       {record.improvement_advice && (
-        <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
-          <p className="text-xs font-bold uppercase tracking-wide text-primary">Advisor note</p>
+        <div className="mt-4 rounded-card border border-primary/30 bg-primary/5 p-3.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-primary-tint">
+            Advisor note
+          </p>
           <p className="mt-1 text-sm text-ink-muted">{record.improvement_advice}</p>
         </div>
       )}
 
-      <div className="mt-4 flex justify-end gap-2 border-t border-line/60 pt-3">
+      <div className="mt-5 flex justify-end gap-2.5">
         <button
           type="button"
           disabled={pending}
           onClick={() => review("flagged")}
-          className="flex items-center gap-1.5 rounded-badge border border-status-red-line px-3 py-1.5 text-xs font-medium text-status-red outline-none hover:bg-status-red-bg focus-visible:ring-2 focus-visible:ring-status-red disabled:opacity-50"
+          className="flex items-center gap-1.5 rounded-badge border border-status-red/30 bg-transparent px-4.5 py-2.5 text-[12.5px] font-bold text-status-red outline-none hover:bg-status-red/10 focus-visible:ring-2 focus-visible:ring-status-red disabled:opacity-50"
         >
           <IconAlert className="h-3.5 w-3.5" />
           Flag
@@ -142,7 +175,7 @@ function RecommendationPanel({
           type="button"
           disabled={pending}
           onClick={() => review("approved")}
-          className="flex items-center gap-1.5 rounded-badge bg-primary px-3 py-1.5 text-xs font-medium text-white outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+          className="flex items-center gap-1.5 rounded-badge bg-primary px-4.5 py-2.5 text-[12.5px] font-bold text-white outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
         >
           <IconCheck className="h-3.5 w-3.5" />
           Approve
@@ -152,127 +185,10 @@ function RecommendationPanel({
   );
 }
 
-function ProfileField({ label, value }: { label: string; value: string | null }) {
-  return (
-    <div className="flex items-start justify-between gap-4 border-b border-line/60 py-2 text-sm last:border-b-0">
-      <span className="font-medium text-ink-muted">{label}</span>
-      {value ? (
-        <span className="text-right text-ink">{value}</span>
-      ) : (
-        <span className="text-right italic text-ink-muted/60">Not provided</span>
-      )}
-    </div>
-  );
-}
-
-// Fix B: the STUDENT-DATA-only panel -- every field the student could
-// have answered, one per line, WITH its label, "Not provided" shown
-// explicitly rather than silently omitted. This is a separate surface
-// from RecommendationPanel above -- no recommendation content here at
-// all, so a counsellor can judge whether the AI's recommendation was
-// actually appropriate for what the student really said. Reuses the
-// EXACT modal shell already established by alumni/page.tsx's
-// ReviewModal. Fetches the full SubmissionDetail on open (same
-// fetch-on-open pattern as /submissions page's DocumentsPanel) since
-// RecordListItem itself only carries a few profile fields, not the
-// full real set stored on student_submissions.
-function StudentProfileModal({ record, onClose }: { record: RecordListItem; onClose: () => void }) {
-  const [detail, setDetail] = useState<SubmissionDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getSubmission(record.submission_id)
-      .then((d) => {
-        if (!cancelled) setDetail(d);
-      })
-      .catch((exc) => {
-        if (!cancelled) setError(exc instanceof ApiError ? exc.message : String(exc));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [record.submission_id]);
-
-  const numberOrNull = (n: number | null | undefined) => (n === null || n === undefined ? null : String(n));
-  const listOrNull = (items: string[] | undefined) => (items && items.length > 0 ? items.join(", ") : null);
-  const boolOrNull = (b: boolean | null | undefined) => (b === null || b === undefined ? null : b ? "Yes" : "No");
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-5 backdrop-blur-[3px] sm:items-center">
-      <div className="w-full max-w-140 rounded-[20px] border border-line/60 bg-surface shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-line/60 px-7 py-5.5">
-          <div>
-            <div className="text-[17px] font-bold text-primary-tint" style={OUTFIT}>
-              {record.name}&apos;s submitted profile
-            </div>
-            <p className="mt-1.5 text-xs font-medium text-ink-muted">{record.email}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-ink-muted outline-none hover:text-white"
-          >
-            <IconX className="h-3.5 w-3.5" />
-            close
-          </button>
-        </div>
-
-        <div className="max-h-[70vh] overflow-y-auto px-7 py-5">
-          {error && <p className="text-sm text-status-red">{error}</p>}
-          {!detail && !error && <p className="text-sm text-ink-muted">Loading…</p>}
-          {detail && (
-            <div>
-              <ProfileField label="Previous major" value={detail.previous_major} />
-              <ProfileField label="Previous degree level" value={detail.previous_degree_level} />
-              <ProfileField label="CGPA" value={numberOrNull(detail.cgpa)} />
-              <ProfileField label="Grade descriptor" value={detail.grade_descriptor} />
-              <ProfileField label="English test type" value={detail.english_test_type} />
-              <ProfileField
-                label="English test score"
-                value={numberOrNull(detail.english_test_score)}
-              />
-              <ProfileField
-                label="Work experience (years)"
-                value={numberOrNull(detail.work_experience_years)}
-              />
-              <ProfileField label="Work experience field" value={null} />
-              <ProfileField label="Nationality" value={detail.nationality} />
-              <ProfileField
-                label="Current residence country"
-                value={detail.current_residence_country}
-              />
-              <ProfileField
-                label="Budget (annual GBP)"
-                value={numberOrNull(detail.budget_annual_gbp)}
-              />
-              <ProfileField label="Desired degree level" value={detail.desired_degree_level} />
-              <ProfileField label="Desired course" value={detail.desired_course} />
-              <ProfileField
-                label="Preferred countries"
-                value={listOrNull(detail.preferred_countries)}
-              />
-              <ProfileField
-                label="Scholarship required"
-                value={boolOrNull(detail.scholarship_required)}
-              />
-              <ProfileField
-                label="Visa rejection history"
-                value={listOrNull(detail.visa_rejection_history)}
-              />
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Fix B: the collapsed row -- name, email, review-status badge, an
-// expand toggle (recommendation content, inline), and a SEPARATE "View
-// profile" button (student data, its own modal). Two distinct surfaces
-// on the same row, never merged.
+// The collapsed row -- name, timestamp, review-status badge, an expand
+// toggle (recommendation content, inline), and a SEPARATE "View profile"
+// button (student data, its own modal). Two distinct surfaces on the
+// same row, never merged.
 function RecordRow({
   record,
   expanded,
@@ -287,31 +203,43 @@ function RecordRow({
   onReviewed: (aiResponseId: number, reviewStatus: string, reviewStatusLabel: string) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-card border border-line bg-surface">
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
+    <div
+      className={`overflow-hidden rounded-[16px] border bg-surface transition-colors ${
+        expanded ? "border-primary/35" : "border-line"
+      }`}
+    >
+      <div className="flex items-center gap-3.5 px-5 py-4">
         <button
           type="button"
           onClick={onToggleExpand}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-badge bg-primary/15 text-primary-tint outline-none"
         >
           <IconChevronDown
-            className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform ${expanded ? "rotate-180" : ""}`}
+            className={`h-3 w-3 transition-transform ${expanded ? "rotate-0" : "-rotate-90"}`}
           />
-          <p className="truncate font-medium text-ink">
-            {record.name} <span className="font-normal text-ink-muted">— {record.email}</span>
-          </p>
         </button>
-        <div className="flex shrink-0 items-center gap-3">
-          <ReviewBadge reviewStatus={record.review_status} label={record.review_status_label} />
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            className="flex items-center gap-1.5 rounded-badge border border-line px-3 py-1.5 text-xs font-semibold text-ink outline-none hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <IconEye className="h-3.5 w-3.5" />
-            View profile
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 text-left outline-none"
+        >
+          <span className="font-display text-[14.5px] font-bold text-ink" style={OUTFIT}>
+            {record.name}
+          </span>
+          <span className="h-1 w-1 shrink-0 rounded-full bg-line" />
+          <span className="font-mono text-xs font-semibold text-ink-muted/70">
+            {new Date(record.created_at).toLocaleString()}
+          </span>
+        </button>
+        <ReviewBadge reviewStatus={record.review_status} label={record.review_status_label} />
+        <button
+          type="button"
+          onClick={onOpenProfile}
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-badge border border-primary/30 bg-primary/10 px-4 py-2.5 text-xs font-bold text-primary-tint outline-none hover:border-primary hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+          View profile
+        </button>
       </div>
       {expanded && <RecommendationPanel record={record} onReviewed={onReviewed} />}
     </div>
@@ -351,14 +279,58 @@ export default function RecordsPage() {
     [],
   );
 
+  const stats = useMemo(() => {
+    const list = records ?? [];
+    return {
+      total: list.length,
+      unreviewed: list.filter((r) => r.review_status === null).length,
+      approved: list.filter((r) => r.review_status === "approved").length,
+      flagged: list.filter((r) => r.review_status === "flagged").length,
+    };
+  }, [records]);
+
   return (
-    <main className="mx-auto max-w-4xl px-6 py-10">
-      <h1 className="font-display text-3xl text-ink">Student Records</h1>
-      <p className="mt-1 text-sm text-ink-muted">
-        Every stored AI recommendation -- a student who retried gets multiple records, each
-        reviewable on its own. Expand a record for its recommendation, or view its full submitted
-        profile separately.
+    <main className="mx-auto max-w-[1080px] px-6 py-10">
+      <div className="text-[11px] font-bold uppercase tracking-[2px] text-brand">
+        Quality control
+      </div>
+      <h1 className="mt-2 font-display text-[30px] font-extrabold tracking-tight text-ink" style={OUTFIT}>
+        Student records
+      </h1>
+      <p className="mt-2 max-w-160 text-sm font-medium text-ink-muted">
+        Every AI recommendation we&apos;ve generated, kept here so it can be verified before it&apos;s
+        trusted or reused. A student who retried gets multiple records, each reviewable on its own
+        — expand one to check its reasoning, or view the profile it was based on.
       </p>
+
+      {records && records.length > 0 && (
+        <div className="mt-5 flex flex-wrap gap-2.5">
+          <StatPill label="total records" count={stats.total} />
+          <StatPill
+            label="unreviewed"
+            count={stats.unreviewed}
+            dotColor="bg-ink-muted"
+            tintBg="bg-ink/5"
+            tintBorder="border-line"
+          />
+          <StatPill
+            label="approved"
+            count={stats.approved}
+            dotColor="bg-brand"
+            tintBg="bg-brand/10"
+            tintBorder="border-brand/25"
+            tintText="text-brand-tint"
+          />
+          <StatPill
+            label="flagged"
+            count={stats.flagged}
+            dotColor="bg-status-red"
+            tintBg="bg-status-red/10"
+            tintBorder="border-status-red/25"
+            tintText="text-status-red-tint"
+          />
+        </div>
+      )}
 
       {error && <p className="mt-4 text-sm text-status-red">{error}</p>}
       {!records && !error && <p className="mt-6 text-sm text-ink-muted">Loading…</p>}
@@ -367,7 +339,7 @@ export default function RecordsPage() {
       )}
 
       {records && records.length > 0 && (
-        <div className="mt-6 space-y-2">
+        <div className="mt-6 flex flex-col gap-3">
           {records.map((record) => (
             <RecordRow
               key={record.ai_response_id}
