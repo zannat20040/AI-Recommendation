@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // what makes the code recoverable here without a real inbox.
 const UVICORN_LOG_PATH =
   process.env.UVICORN_LOG_PATH ??
-  "C:/Users/DELL/AppData/Local/Temp/claude/d--AI-Recom/27fe8c98-67cd-4c87-a79c-2d55547b5d35/scratchpad/pw-logs/uvicorn.log";
+  "C:/Users/DELL/AppData/Local/Temp/claude/d--AI-Recom/27fe8c98-67cd-4c87-a79c-2d55547b5d35/scratchpad/pw-logs/uvicorn-e2e.log";
 
 function findLoggedOtpCode(email: string): string {
   const log = readFileSync(UVICORN_LOG_PATH, "utf-8");

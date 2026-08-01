@@ -287,7 +287,14 @@ function UnlockPanel({
           onClick={() => setShowChangeEmail((v) => !v)}
           class="tw:text-widget-ink/50 tw:underline tw:outline-none"
         >
-          {showChangeEmail ? "Cancel" : "Wrong email?"}
+          {/* Real UX fix (2026-08-02): a real user landed on the
+              email-change sub-form (via this same toggle) and read the
+              missing code input as a bug, not a temporary swap -- "Cancel"
+              alone didn't signal that anything was swapped OUT, just that
+              this action could be undone. "← Back to code" names the other
+              state directly, so the two sub-views read as a toggle at a
+              glance rather than one looking broken. */}
+          {showChangeEmail ? "← Back to code" : "Wrong email?"}
         </button>
       </div>
     </div>
