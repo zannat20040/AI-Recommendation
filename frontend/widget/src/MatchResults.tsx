@@ -226,8 +226,13 @@ function UnlockPanel({
       </p>
 
       {!showChangeEmail ? (
-        <form onSubmit={handleVerify} class="tw:mt-3 tw:flex tw:flex-wrap tw:gap-2">
+        <form
+          key="verify-code-form"
+          onSubmit={handleVerify}
+          class="tw:mt-3 tw:flex tw:flex-wrap tw:gap-2"
+        >
           <input
+            key="verify-code-input"
             value={code}
             onInput={(e) => setCode((e.target as HTMLInputElement).value)}
             inputMode="numeric"
@@ -245,8 +250,29 @@ function UnlockPanel({
           </button>
         </form>
       ) : (
-        <form onSubmit={handleChangeEmail} class="tw:mt-3 tw:flex tw:flex-wrap tw:gap-2">
+        // Real bug (2026-08-02): this form used to render as an unkeyed
+        // <input> at the exact same tree position as the code form's own
+        // <input> above -- Preact matches same-position/same-tag elements
+        // across a ternary switch by REUSING the DOM node rather than
+        // unmounting/remounting it, so maxLength={6}/inputMode="numeric"
+        // from the code input leaked onto this one as a broken
+        // maxlength="0" (confirmed via the real DOM, not just this JSX --
+        // neither prop is declared here). A maxlength="0" input rejects
+        // every keystroke at the native browser level before any JS event
+        // even fires, which is why typing silently did nothing and
+        // onInput never logged anything. Explicit `key`s on both forms/
+        // inputs force a real unmount/remount on switch instead of prop-
+        // patching a reused node -- the correct general fix (not just for
+        // maxLength specifically), since any other future prop drift
+        // between these two structurally-similar-but-different inputs
+        // would otherwise leak the exact same way.
+        <form
+          key="change-email-form"
+          onSubmit={handleChangeEmail}
+          class="tw:mt-3 tw:flex tw:flex-wrap tw:gap-2"
+        >
           <input
+            key="change-email-input"
             type="email"
             value={newEmail}
             onInput={(e) => setNewEmail((e.target as HTMLInputElement).value)}

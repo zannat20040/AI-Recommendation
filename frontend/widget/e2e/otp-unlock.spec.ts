@@ -76,6 +76,18 @@ test("email-OTP unlock: locked result -> verify -> full unlock (upload flow)", a
   await wrongCodeError.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(lockedScreenshotDir, "otp-02-wrong-code.png") });
 
+  // ── real bug regression (2026-08-02): typing into the change-email
+  // sub-view's input did nothing -- a stale maxLength=0 leaked onto the
+  // reused DOM node from the code input (same tree position, no key) when
+  // switching sub-views. Real assertion on the actual typed value, not just
+  // that the field exists. ──
+  await page.getByRole("button", { name: "Wrong email?" }).click();
+  const newEmailField = page.getByPlaceholder("New email address");
+  await newEmailField.fill("corrected@example.com");
+  await expect(newEmailField).toHaveValue("corrected@example.com");
+  await page.getByRole("button", { name: "← Back to code" }).click();
+  await expect(page.getByLabel("Verification code")).toBeVisible();
+
   const realCode = findLoggedOtpCode(uniqueEmail);
   await page.getByLabel("Verification code").fill("");
   await page.getByLabel("Verification code").fill(realCode);
