@@ -20,7 +20,6 @@ from app.services.matching import (
     _prior_recommendation_cgpa_is_close,
     _prior_recommendation_meets_threshold,
     _search_approved_recommendations,
-    search,
 )
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
@@ -208,7 +207,9 @@ def test_search_approved_recommendations_excludes_universities_already_used(
         assert "apr-1" not in ids, "excluded university's corpus row must never reach Pinecone"
         return [_FakeMatch("apr-2", 0.90)]
 
-    monkeypatch.setattr(matching, "_query_approved_recommendations_sync", _fail_if_uni_used_included)
+    monkeypatch.setattr(
+        matching, "_query_approved_recommendations_sync", _fail_if_uni_used_included
+    )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
 
     candidates, qualifying_ids = asyncio.run(
@@ -301,7 +302,9 @@ def test_search_approved_recommendations_only_includes_matches_clearing_threshol
 # insertion point, and the CRITICAL isolation/fallback guarantee ──
 
 
-def _patch_common(monkeypatch: pytest.MonkeyPatch, *, alumni_candidates: dict | None = None) -> None:
+def _patch_common(
+    monkeypatch: pytest.MonkeyPatch, *, alumni_candidates: dict | None = None
+) -> None:
     monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
     monkeypatch.setattr(
         matching,
@@ -312,7 +315,9 @@ def _patch_common(monkeypatch: pytest.MonkeyPatch, *, alumni_candidates: dict | 
     monkeypatch.setattr(
         matching.search_cache, "set", lambda redis, key, path, candidates, uids: _async_return(None)
     )
-    monkeypatch.setattr(matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([]))
+    monkeypatch.setattr(
+        matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
+    )
 
 
 def test_compute_path_returns_approved_prior_suggestion_when_alumni_empty_and_corpus_matches(
@@ -327,12 +332,16 @@ def test_compute_path_returns_approved_prior_suggestion_when_alumni_empty_and_co
         ),
     )
     monkeypatch.setattr(
-        matching, "_query_approved_recommendations_sync", lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90)]
+        matching,
+        "_query_approved_recommendations_sync",
+        lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90)],
     )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
 
     def _fail_if_called(engine: object, student: object) -> Any:
-        raise AssertionError("pure university_fallback must not run when the corpus already fills 3")
+        raise AssertionError(
+            "pure university_fallback must not run when the corpus already fills 3"
+        )
 
     # 3-total-slots top-up needs 2 more from university_fallback -- but with
     # only 1 real corpus candidate and this test only asserting the PATH
@@ -490,11 +499,15 @@ def test_compute_path_never_attempts_approved_tier_when_alumni_already_fills_thr
             _FakeMatch("alm-three", 0.86),
         ],
     )
-    monkeypatch.setattr(matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A story."))
+    monkeypatch.setattr(
+        matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A story.")
+    )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
 
     def _fail_if_called(*args: object, **kwargs: object) -> Any:
-        raise AssertionError("approved-recommendation tier must not run when 3/3 alumni slots filled")
+        raise AssertionError(
+            "approved-recommendation tier must not run when 3/3 alumni slots filled"
+        )
 
     monkeypatch.setattr(matching, "_hard_filter_approved_recommendations", _fail_if_called)
 
@@ -517,7 +530,9 @@ def test_match_result_accepts_approved_prior_suggestion_path() -> None:
 
 
 def _patch_alumni_build_common(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A story."))
+    monkeypatch.setattr(
+        matching, "get_alumni_story", lambda engine, alumni_id: _async_return("A story.")
+    )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
 
 
@@ -534,7 +549,9 @@ def test_compute_path_fills_remaining_alumni_slots_from_approved_corpus_before_f
     )
     _patch_alumni_build_common(monkeypatch)
     monkeypatch.setattr(
-        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)],
     )
     monkeypatch.setattr(
         matching,
@@ -599,7 +616,9 @@ def test_compute_path_three_way_mix_alumni_approved_and_fallback(
     )
     _patch_alumni_build_common(monkeypatch)
     monkeypatch.setattr(
-        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)],
     )
     monkeypatch.setattr(
         matching,
@@ -609,7 +628,9 @@ def test_compute_path_three_way_mix_alumni_approved_and_fallback(
         ),
     )
     monkeypatch.setattr(
-        matching, "_query_approved_recommendations_sync", lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90)]
+        matching,
+        "_query_approved_recommendations_sync",
+        lambda settings, emb, ids: [_FakeMatch("apr-1", 0.90)],
     )
     monkeypatch.setattr(
         matching,
@@ -619,7 +640,9 @@ def test_compute_path_three_way_mix_alumni_approved_and_fallback(
     monkeypatch.setattr(
         matching,
         "_query_universities_raw_sync",
-        lambda settings, emb, ids: [_FakeMatch("1", 0.90, {"master_university_id": "uni-fallback"})],
+        lambda settings, emb, ids: [
+            _FakeMatch("1", 0.90, {"master_university_id": "uni-fallback"})
+        ],
     )
 
     path, candidates, _qualifying_ids = asyncio.run(
@@ -651,7 +674,9 @@ def test_compute_path_falls_through_to_fallback_when_approved_topup_raises_in_al
     )
     _patch_alumni_build_common(monkeypatch)
     monkeypatch.setattr(
-        matching, "_query_alumni_candidates_sync", lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)]
+        matching,
+        "_query_alumni_candidates_sync",
+        lambda settings, emb, ids: [_FakeMatch("alm-one", 0.90)],
     )
 
     def _raise_pinecone_error(engine: object, student: object) -> Any:

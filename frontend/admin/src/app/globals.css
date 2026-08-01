@@ -29,9 +29,6 @@
   --color-primary: #696cff; /* indigo — headlines, primary actions */
   --color-brand: #00cfe8; /* cyan — active states, links, info/secondary */
 
-  --color-status-green: #1b5e20;
-  --color-status-green-bg: #e8f5e9;
-  --color-status-green-line: rgb(27 94 32 / 0.3);
   --color-status-amber: #b7791f;
   --color-status-amber-bg: #fff3dc;
   --color-status-amber-line: rgb(183 121 31 / 0.3);

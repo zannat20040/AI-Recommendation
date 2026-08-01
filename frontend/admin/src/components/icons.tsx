@@ -134,21 +134,3 @@ export function IconEye({ className = base }: IconProps) {
     </svg>
   );
 }
-
-/** The signature motif: an open/hollow seal for draft-or-pending states, a
- * filled one for confirmed/live states. Used at every scale -- a whole
- * record, a batch, a single field. */
-export function Seal({ filled, className = base }: IconProps & { filled: boolean }) {
-  return (
-    <svg viewBox="0 0 20 20" className={className} aria-hidden="true">
-      {filled ? (
-        <>
-          <rect x="2.5" y="2.5" width="15" height="15" rx="5" fill="currentColor" />
-          <path d="M6.5 10.2l2.3 2.3 4.7-4.9" stroke="var(--seal-check, #1E1E2D)" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        </>
-      ) : (
-        <rect x="2.5" y="2.5" width="15" height="15" rx="5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3 2.5" />
-      )}
-    </svg>
-  );
-}

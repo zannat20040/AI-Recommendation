@@ -120,7 +120,6 @@
   --color-widget-paper: #1e1e2d; /* input fields, bot bubble bg, nested dark surfaces */
   --color-widget-ink: #e4e4f0; /* primary text -- light, not pure white */
   --color-widget-ink-muted: rgb(228 228 240 / 0.55);
-  --color-widget-border: rgb(255 255 255 / 0.08);
   --color-widget-error: #ff3e4d;
   --color-widget-error-tint: #ff8890; /* lighter red -- text/icons on a tinted bg (Cancel & exit, tags/skip contexts) */
   --color-widget-error-message: #ff9aa3; /* distinct, slightly lighter red -- chat error-bubble text specifically, per reference */
