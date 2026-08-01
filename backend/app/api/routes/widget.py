@@ -3,6 +3,7 @@ from uuid import uuid4
 from fastapi import (
     APIRouter,
     BackgroundTasks,
+    Depends,
     File,
     Form,
     HTTPException,
@@ -15,6 +16,11 @@ from pydantic import ValidationError
 from app.services import otp
 from app.services.matching import MatchResult
 from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
+from app.services.rate_limit import (
+    SUBMIT_DOCUMENTS_LIMIT,
+    SUBMIT_DOCUMENTS_WINDOW_SECONDS,
+    rate_limiter,
+)
 from app.services.student_submissions import (
     ChangeContactEmailRequest,
     NoDocumentsError,
@@ -31,6 +37,14 @@ from app.services.student_submissions import submit_documents as submit_document
 from app.services.widget import StudentProfilePayload, WidgetSubmissionResponse, classify_profile
 
 router = APIRouter(prefix="/widget", tags=["widget"])
+
+# Named module-level dependency (see matching.py's own matching_search_rate_limit
+# for the same reasoning) so tests can target this exact object via
+# app.dependency_overrides -- conftest.py's default bypass and
+# test_rate_limit.py's explicit opt-out both rely on this.
+submit_documents_rate_limit = rate_limiter(
+    "submit_documents", SUBMIT_DOCUMENTS_LIMIT, SUBMIT_DOCUMENTS_WINDOW_SECONDS
+)
 
 
 @router.post("/submit-profile", response_model=WidgetSubmissionResponse)
@@ -58,7 +72,11 @@ async def submit_profile(
     return result.model_copy(update={"submission_id": submission_id})
 
 
-@router.post("/submit-documents", response_model=SubmitDocumentsResponse)
+@router.post(
+    "/submit-documents",
+    response_model=SubmitDocumentsResponse,
+    dependencies=[Depends(submit_documents_rate_limit)],
+)
 async def submit_documents(
     request: Request,
     files: list[UploadFile] = File(...),

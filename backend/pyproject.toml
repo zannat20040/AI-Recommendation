@@ -66,5 +66,6 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fa
 testpaths = ["tests"]
 markers = [
     "smoke: hits real Postgres/Redis/Pinecone/MongoDB; excluded by default, run with -m smoke",
+    "enforce_rate_limits: opts out of conftest.py's default rate-limit bypass for tests that need the real enforcement",
 ]
 addopts = "-m 'not smoke'"

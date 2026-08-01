@@ -1,14 +1,31 @@
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from app.services import otp
 from app.services.matching import MatchResult, search
+from app.services.rate_limit import (
+    MATCHING_SEARCH_LIMIT,
+    MATCHING_SEARCH_WINDOW_SECONDS,
+    rate_limiter,
+)
 from app.services.student_submissions import persist_ai_response
 from app.services.widget import StudentProfilePayload
 
 router = APIRouter(prefix="/matching", tags=["matching"])
 
+# A named module-level dependency (rather than an inline Depends(rate_limiter(...))
+# closure) so tests can target this exact object via app.dependency_overrides --
+# see tests/conftest.py's own default bypass and tests/test_rate_limit.py's
+# explicit opt-out for the handful of tests that need it really enforced.
+matching_search_rate_limit = rate_limiter(
+    "matching_search", MATCHING_SEARCH_LIMIT, MATCHING_SEARCH_WINDOW_SECONDS
+)
 
-@router.post("/search", response_model=MatchResult)
+
+@router.post(
+    "/search",
+    response_model=MatchResult,
+    dependencies=[Depends(matching_search_rate_limit)],
+)
 async def search_matches(
     request: Request, payload: StudentProfilePayload, background_tasks: BackgroundTasks
 ) -> MatchResult:
