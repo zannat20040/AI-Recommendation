@@ -33,3 +33,10 @@ backend/storage/
 
 # One-off import script report (real data, regenerable, not source)
 backend/import_report.json
+
+# Dev-server output + manual/generated verification artifacts — regenerable,
+# not source (pre-deployment cleanup, 2026-08-02: 56+ of these had
+# accumulated untracked with no pattern catching them)
+*.log
+frontend/widget/e2e-screenshots/
+frontend/widget/test-results/
