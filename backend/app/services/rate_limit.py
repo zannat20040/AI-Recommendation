@@ -60,14 +60,24 @@ def _rate_limit_key(scope: str, client_ip: str) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    # Real deployments almost always sit behind a reverse proxy/load balancer
-    # (nginx, Render, Railway, Cloudflare, ...) that sets this header to the
-    # real originating client -- request.client.host alone would just be the
-    # proxy's own address in that case. Falls back to request.client.host
-    # for local/direct-connection dev. Trusting this header assumes the
-    # proxy in front of this app sets/overwrites it (true of every common
-    # setup) rather than passing through whatever an untrusted client sent --
-    # worth confirming once the real production deployment target is picked.
+    # X-Real-IP first (2026-08-02, real spoofing risk confirmed against the
+    # actual production nginx.conf): nginx's `proxy_set_header X-Real-IP
+    # $remote_addr` REPLACES this header outright -- $remote_addr is the
+    # real TCP peer nginx observed, not derived from any client-supplied
+    # header, so a client sending its own X-Real-IP is simply overwritten
+    # and never reaches this backend.
+    #
+    # X-Forwarded-For is NOT trustworthy the same way here: nginx builds it
+    # via $proxy_add_x_forwarded_for, which APPENDS $remote_addr to whatever
+    # the client already sent rather than replacing it. A request straight
+    # to nginx carrying a forged "X-Forwarded-For: 6.6.6.6" arrives at this
+    # backend as "6.6.6.6, <real ip>" -- taking the first (leftmost) entry
+    # trusts the attacker-controlled value, defeating per-IP rate limiting
+    # entirely (a fresh fake IP on every request). Kept only as a fallback
+    # for a request with no reverse proxy in front at all (local dev).
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        return real_ip.strip()
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         return forwarded.split(",")[0].strip()

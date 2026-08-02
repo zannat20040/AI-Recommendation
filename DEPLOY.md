@@ -14,6 +14,11 @@ cp .env.prod.example .env.prod
 
 ## Build and serve the widget (static file, not a compose service)
 
+Requires **Node >=20** on whatever machine runs this (matches
+`frontend/widget/package.json`'s `engines` field and the Node version used
+everywhere else in this project — `frontend/admin/Dockerfile`'s three build
+stages and `frontend/admin/package.json`'s own `engines` field).
+
 ```bash
 cd frontend/widget
 npm ci

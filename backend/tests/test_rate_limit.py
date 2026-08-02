@@ -123,6 +123,30 @@ def test_client_ip_falls_back_to_request_client_host() -> None:
     assert _client_ip(request) == "127.0.0.1"
 
 
+def test_client_ip_prefers_x_real_ip_over_x_forwarded_for() -> None:
+    # nginx sets both: X-Real-IP via proxy_set_header (replaces, trustworthy),
+    # X-Forwarded-For via $proxy_add_x_forwarded_for (appends, spoofable).
+    request = _fake_request(
+        {"x-real-ip": "203.0.113.9", "x-forwarded-for": "6.6.6.6, 203.0.113.9"},
+        client_host="127.0.0.1",
+    )
+    assert _client_ip(request) == "203.0.113.9"
+
+
+def test_client_ip_ignores_a_forged_x_forwarded_for_when_x_real_ip_is_present() -> None:
+    # The real spoofing scenario (2026-08-02): an attacker's own request to
+    # nginx carries a forged X-Forwarded-For. nginx's $proxy_add_x_forwarded_for
+    # APPENDS the real observed IP rather than replacing the forged one, so
+    # the header arriving here is "6.6.6.6, <real ip>" -- the leftmost entry
+    # is attacker-controlled. X-Real-IP (nginx's own, un-spoofable) must win.
+    request = _fake_request(
+        {"x-real-ip": "203.0.113.9", "x-forwarded-for": "6.6.6.6, 203.0.113.9"},
+        client_host="127.0.0.1",
+    )
+    assert _client_ip(request) != "6.6.6.6"
+    assert _client_ip(request) == "203.0.113.9"
+
+
 # ── rate_limiter() dependency factory, directly (no HTTP) ──
 
 
