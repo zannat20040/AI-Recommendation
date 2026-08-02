@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.env
+.env.*
+!.env.local.example
+.git/
+.gitignore
+*.log
+.DS_Store

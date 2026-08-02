@@ -1,0 +1,112 @@
+# Single-VPS production deploy (Hostinger or equivalent, one server, Docker
+# already installed). Deliberately a SEPARATE file from docker-compose.yml --
+# that file is dev-only (bare Postgres/Redis/Mongo containers for `make dev`,
+# which runs uvicorn on the host with --reload); overwriting it would break
+# that existing local workflow instead of adding a new one.
+#
+# Usage on the VPS:
+#   cp .env.prod.example .env.prod   # fill in real values, never commit it
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Widget: NOT a service here on purpose (it's a static file, not a running
+# process) -- see DEPLOY.md for the separate `npm run build` step; nginx
+# serves the result via a bind-mounted volume below.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redisdata_prod:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongodata_prod:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    env_file: .env.prod
+    volumes:
+      - pdf_storage_prod:/app/storage/pdfs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-worker:
+    build:
+      context: ./backend
+    env_file: .env.prod
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+    volumes:
+      - pdf_storage_prod:/app/storage/pdfs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  admin-frontend:
+    build:
+      context: ./frontend/admin
+    env_file: .env.prod
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./frontend/widget/dist:/usr/share/nginx/widget:ro
+    depends_on:
+      - backend
+      - admin-frontend
+    restart: unless-stopped
+
+volumes:
+  pgdata_prod:
+  redisdata_prod:
+  mongodata_prod:
+  # Uploaded alumni/PDF documents (app/services/pdf_sources.py's local://
+  # storage_path scheme) -- the same persistence concern as the databases
+  # above, just easy to overlook since it's plain local disk under the hood.
+  pdf_storage_prod:

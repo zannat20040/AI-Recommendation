@@ -7,9 +7,15 @@ venv/
 .ruff_cache/
 *.egg-info/
 
-# Env / secrets
+# Env / secrets -- broadened 2026-08-02 (Docker deploy work) to catch any
+# real env file by pattern (.env.prod, etc), not just these two exact names,
+# which is how a new file like that would otherwise slip past this list.
 .env
 .env.local
+.env.*
+!.env.example
+!.env.local.example
+!.env.prod.example
 
 # Google Cloud service account keys — never commit these; recommended to
 # store OUTSIDE this repo entirely, this is a defensive backstop only
