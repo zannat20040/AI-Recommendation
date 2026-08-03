@@ -208,6 +208,18 @@ _INSERT_ROLE_PERMISSION = text(
 )
 
 
+async def get_permissions_for_role(engine: AsyncEngine, role_id: str) -> list[str]:
+    """The current user's own effective permissions -- used by GET
+    /admin-auth/me so the frontend can decide whether to render a route at
+    all, not just react to a 403 after the fact. Purely a UX signal: the
+    real enforcement is still require_permission on every actual data route."""
+    async with engine.connect() as conn:
+        rows = (
+            (await conn.execute(_SELECT_PERMISSIONS_FOR_ROLE, {"role_id": role_id})).scalars().all()
+        )
+    return list(rows)
+
+
 async def list_roles(engine: AsyncEngine) -> list[AdminRoleRecord]:
     async with engine.connect() as conn:
         roles = (await conn.execute(_SELECT_ALL_ROLES)).mappings().all()

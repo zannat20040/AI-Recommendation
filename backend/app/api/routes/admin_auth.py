@@ -11,7 +11,7 @@ a login endpoint is a classic brute-force target.
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
-from app.core.admin_auth import create_session, delete_session
+from app.core.admin_auth import AdminUser, create_session, delete_session, get_current_admin_user
 from app.services import admin_users as service
 from app.services.rate_limit import rate_limiter
 
@@ -40,6 +40,12 @@ class LogoutRequest(BaseModel):
     session_token: str
 
 
+class MeResponse(BaseModel):
+    email: str
+    role_id: str
+    permission_keys: list[str]
+
+
 @router.post("/login", response_model=LoginResponse, dependencies=[Depends(admin_login_rate_limit)])
 async def login(request: Request, payload: LoginRequest) -> LoginResponse:
     clients = request.app.state.clients
@@ -55,3 +61,15 @@ async def login(request: Request, payload: LoginRequest) -> LoginResponse:
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(request: Request, payload: LogoutRequest) -> None:
     await delete_session(request.app.state.clients.redis, payload.session_token)
+
+
+@router.get("/me", response_model=MeResponse)
+async def me(request: Request, user: AdminUser = Depends(get_current_admin_user)) -> MeResponse:
+    """Any logged-in user's own role + effective permissions -- gated only
+    by being logged in (no specific permission_key), since this is what lets
+    the frontend decide what to render at all, not something itself behind
+    a permission check. Real enforcement is unchanged: still require_permission
+    on every actual data route, this is a UX signal only (see RouteGuard.tsx)."""
+    engine = request.app.state.clients.engine
+    permission_keys = await service.get_permissions_for_role(engine, user.role_id)
+    return MeResponse(email=user.email, role_id=user.role_id, permission_keys=permission_keys)

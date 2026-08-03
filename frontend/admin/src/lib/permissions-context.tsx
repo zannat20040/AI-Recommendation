@@ -1,0 +1,61 @@
+"use client";
+
+import { createContext, useContext, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { api } from "@/lib/api";
+
+type PermissionsState = {
+  // null while the initial fetch is in flight; RouteGuard treats that as
+  // "loading", not "denied" -- see its own comment on why those must never
+  // be conflated.
+  permissionKeys: string[] | null;
+  loading: boolean;
+};
+
+const PermissionsContext = createContext<PermissionsState>({
+  permissionKeys: null,
+  loading: true,
+});
+
+// Fetches the current user's own role + permissions ONCE per app-shell
+// mount (not once per page navigation -- Next.js client-side nav doesn't
+// remount this provider, only the page content inside it), so route
+// changes within the same session don't re-hit the backend. /login has no
+// session yet, so it's skipped entirely -- fetching there would only ever
+// 401 uselessly.
+export function PermissionsProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const [state, setState] = useState<PermissionsState>({ permissionKeys: null, loading: true });
+
+  useEffect(() => {
+    if (pathname === "/login") {
+      setState({ permissionKeys: null, loading: false });
+      return;
+    }
+    let cancelled = false;
+    api
+      .me()
+      .then((me) => {
+        if (!cancelled) setState({ permissionKeys: me.permission_keys, loading: false });
+      })
+      .catch(() => {
+        // A real 401 here (expired/forged session slipping past middleware's
+        // cheap presence-only check) isn't this provider's job to handle --
+        // the page's own data fetch will hit the same 401 and surface it
+        // normally. Treat as "no permissions known yet", not a crash.
+        if (!cancelled) setState({ permissionKeys: [], loading: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately
+    // NOT re-fetching on every pathname change, only when moving to/from
+    // /login (see the comment above).
+  }, [pathname === "/login"]);
+
+  return <PermissionsContext.Provider value={state}>{children}</PermissionsContext.Provider>;
+}
+
+export function usePermissions(): PermissionsState {
+  return useContext(PermissionsContext);
+}

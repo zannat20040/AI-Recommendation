@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Fraunces, IBM_Plex_Mono, Inter, Outfit, Plus_Jakarta_Sans } from "next/font/google";
 import { Toaster } from "sonner";
 import { SiteHeader } from "@/components/SiteHeader";
+import { RouteGuard } from "@/components/RouteGuard";
+import { PermissionsProvider } from "@/lib/permissions-context";
 import "./globals.css";
 
 const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces" });
@@ -43,8 +45,12 @@ export default function RootLayout({
     >
       <body>
         <Toaster theme="dark" position="top-right" />
-        <SiteHeader />
-        <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+        <PermissionsProvider>
+          <SiteHeader />
+          <main className="mx-auto max-w-6xl px-6 py-8">
+            <RouteGuard>{children}</RouteGuard>
+          </main>
+        </PermissionsProvider>
       </body>
     </html>
   );

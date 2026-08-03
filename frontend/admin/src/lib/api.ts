@@ -589,6 +589,16 @@ export const AdminRoleSchema = z.object({
 });
 export type AdminRole = z.infer<typeof AdminRoleSchema>;
 
+// RouteGuard (2026-08-04) -- the current user's own role + effective
+// permissions, used purely to decide what to render client-side. Real
+// enforcement is still require_permission on every actual data route.
+export const MeSchema = z.object({
+  email: z.string(),
+  role_id: z.string(),
+  permission_keys: z.array(z.string()),
+});
+export type Me = z.infer<typeof MeSchema>;
+
 export const api = {
   listUniversities: () =>
     request(z.array(UniversitySummarySchema), "/universities"),
@@ -830,4 +840,7 @@ export const api = {
       body: JSON.stringify({ permission_keys: permissionKeys }),
     }),
   listAllPermissions: () => request(z.array(z.string()), "/admin-management/permissions"),
+
+  // RouteGuard (2026-08-04)
+  me: () => request(MeSchema, "/admin-auth/me"),
 };

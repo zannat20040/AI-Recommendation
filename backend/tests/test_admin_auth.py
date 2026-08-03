@@ -242,3 +242,32 @@ def test_logout_invalidates_the_session(test_admin_user) -> None:
         assert logout.status_code == 204
         response = client.get("/universities", headers={"X-Admin-Session": token})
     assert response.status_code == 401
+
+
+# ── GET /admin-auth/me (RouteGuard.tsx's own permission source) ────────
+
+
+@pytest.mark.enforce_admin_auth
+def test_me_returns_the_real_role_and_permissions(test_admin_user) -> None:
+    with TestClient(app) as client:
+        login = client.post(
+            "/admin-auth/login",
+            json={"email": test_admin_user.email, "password": "a-real-password-123"},
+        )
+        token = login.json()["session_token"]
+        response = client.get("/admin-auth/me", headers={"X-Admin-Session": token})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email"] == test_admin_user.email
+    assert body["role_id"] == "admin"
+    # Real DB lookup, not a hardcoded list -- the seeded 'admin' role has all
+    # 8 real keys (see migration 87f986ff1b35), universities:read is one of them.
+    assert "universities:read" in body["permission_keys"]
+    assert "admin:manage_users" in body["permission_keys"]
+
+
+@pytest.mark.enforce_admin_auth
+def test_me_rejects_missing_session() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin-auth/me")
+    assert response.status_code == 401
