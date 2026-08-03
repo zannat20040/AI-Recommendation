@@ -115,6 +115,40 @@ not just that each container individually boots.
 (`-H "Host: ..."` simulates each subdomain before real DNS is pointed at
 this VPS — swap for the real domain, no header needed, once DNS is live.)
 
+## Local deploy-simulation testing (not the real VPS deploy)
+
+Testing `docker-compose.prod.yml` locally on a machine that also runs
+`docker-compose.yml` (the lightweight Postgres/Redis/Mongo-only dev infra
+file `make dev` uses) needs one extra flag the real VPS deploy above never
+needs: **always pass an explicit project name.**
+
+Both files define services literally named `postgres`/`redis`/`mongo`, and
+neither sets a `container_name` or an explicit project name — Compose's
+default project name (derived from the directory, `ai-recom` either way)
+makes them collide on the exact same container names. Whichever file you
+`up` second silently replaces the other's containers. Real incident,
+2026-08-03: a local `docker-compose.prod.yml` deploy-simulation tore down a
+running dev backend's Postgres/Redis mid-session — the dev data survived
+(named volumes aren't deleted by a plain `down`), but the dev backend's live
+connections didn't, producing a confusing hang-then-500 on the next request.
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env -p ai-recom-prodsim up -d --build
+```
+
+`-p ai-recom-prodsim` namespaces every container/volume/network under that
+project name instead of the shared default `ai-recom`, so it runs alongside
+`docker compose up` (dev infra, default project name) with zero collision.
+Tear it down the same way, not a bare `down`:
+
+```bash
+docker compose -f docker-compose.prod.yml -p ai-recom-prodsim down
+```
+
+This only matters for local testing — the real VPS has no separate dev
+compose file running alongside it, so the "Bring up the full stack" command
+above (no `-p` flag) is correct as-is for the actual deploy.
+
 ## Known gaps, out of scope for this deploy pass
 
 - No TLS/HTTPS termination configured yet — `nginx.conf` listens on plain
