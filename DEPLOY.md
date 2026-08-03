@@ -4,16 +4,22 @@ Everything runs on one server via `docker-compose.prod.yml`, except the
 student widget, which is a static file — not a running service.
 
 Three separate subdomains, all pointing at this VPS's IP, name-routed by
-`nginx.conf` (no path-based routing anymore — see that file's own header
-comment). Placeholders below (`api.example.com`, `admin.example.com`,
-`widget.example.com`) need Riad's real chosen subdomains, find-and-replaced
-in `nginx.conf` before deploying:
+`nginx.conf` (no path-based routing anymore -- see that file's own header
+comment). Real domains (2026-08-03), DNS already pointed at this VPS by
+Ryan's senior:
 
-| Subdomain (placeholder) | Serves |
+| Subdomain | Serves |
 |---|---|
-| `api.example.com` | Backend API (`/matching/search`, `/widget/...`, etc.) |
-| `admin.example.com` | Admin panel |
-| `widget.example.com` | The static `widget.js` file only |
+| `api-hema.studyuk.today` | Backend API (`/matching/search`, `/widget/...`, etc.) |
+| `aicounsellor.studyuk.today` | Admin panel |
+| `widget-hema.studyuk.today` | The static `widget.js` file only |
+
+All three also still resolve via the original Dokploy-generated sslip.io
+hostnames (HTTP only, no cert) -- kept alongside the real domains in both
+Dokploy's Domains tab and `nginx.conf`'s `server_name` lines, not replaced,
+so old links keep working. HTTPS (Let's Encrypt) is provisioned per-domain
+in Dokploy's Domains tab, terminated by Dokploy's own Traefik in front of
+the `nginx` container -- `nginx.conf` itself only ever listens on port 80.
 
 ## One-time setup
 
@@ -48,7 +54,7 @@ Embed it on any page with (both are the real subdomains, not the same
 domain anymore):
 
 ```html
-<script src="https://widget.example.com/widget.js" data-api-url="https://api.example.com"></script>
+<script src="https://widget-hema.studyuk.today/widget.js" data-api-url="https://api-hema.studyuk.today"></script>
 ```
 
 ## Bring up the full stack
@@ -66,20 +72,17 @@ three name-based virtual hosts — see the subdomain table above).
 ## Verifying a deploy
 
 ```bash
-docker compose -f docker-compose.prod.yml ps                        # every service healthy
-curl -H "Host: api.example.com" http://localhost/health              # backend, through nginx
-curl -H "Host: widget.example.com" -I http://localhost/widget.js     # widget served, 200
-curl -H "Host: admin.example.com" -I http://localhost/               # admin panel, through nginx
+docker compose -f docker-compose.prod.yml ps                          # every service healthy
+curl https://api-hema.studyuk.today/health                             # backend, direct HTTPS
+curl -I https://widget-hema.studyuk.today/widget.js                    # widget served, 200
+curl -I https://aicounsellor.studyuk.today/                            # admin panel, direct HTTPS
 ```
 
-(`-H "Host: ..."` simulates each subdomain before real DNS is pointed at
-this VPS — swap for the real domain, no header needed, once DNS is live.)
+(No `-H "Host: ..."` trick needed anymore -- DNS for all three real domains already points at this VPS and each has its own Let's Encrypt cert provisioned in Dokploy's Domains tab. The old sslip.io hostnames still work too, HTTP only, if you ever need to bypass DNS/cert entirely.)
 
 ## Known gaps, out of scope for this deploy pass
 
-- No TLS/HTTPS termination configured yet — `nginx.conf` listens on plain
-  port 80 only. A real domain + certificate (e.g. Certbot) needs to be
-  layered on before this is safe for real student PII in production.
+- ~~No TLS/HTTPS termination configured yet~~ -- resolved 2026-08-03: all three real domains now have HTTPS via Let's Encrypt, provisioned per-domain in Dokploy's Domains tab (Traefik terminates TLS in front of the `nginx` container; `nginx.conf` itself still only listens on plain port 80).
 - No cloud object storage for uploaded PDFs — `pdf_storage_prod` is a local
   Docker volume on this one VPS, not yet the `spaces://` backend
   `docs/schema.sql` already anticipates. Fine for a single-server deploy;
