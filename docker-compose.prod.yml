@@ -92,6 +92,11 @@ services:
 
   nginx:
     image: nginx:alpine
+    # Serves 3 subdomains (api/admin/widget -- see nginx.conf's own header
+    # comment) via name-based virtual hosting, all on this one port. No
+    # change needed here for that split -- DNS for all 3 real subdomains
+    # must point at this VPS's IP, but that's a DNS-provider configuration
+    # step, not anything this compose file encodes.
     ports:
       - "80:80"
     volumes:
