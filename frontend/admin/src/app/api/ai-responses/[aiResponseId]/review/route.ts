@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 
-// Same server-side-only proxy reasoning as ../../submissions/route.ts.
+import { adminSessionHeaders } from "@/lib/admin-session";
+
+// 2026-08-03: /admin/ai-responses/*/review moved off the shared secret
+// onto the real per-user RBAC system -- see admin-session.ts's own
+// docstring. Gated on 'leads:review' specifically on the backend side.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const CRM_SHARED_SECRET = process.env.CRM_SHARED_SECRET ?? "";
 
 export async function PATCH(
   request: Request,
@@ -12,7 +15,7 @@ export async function PATCH(
   const body = await request.text();
   const response = await fetch(`${API_URL}/admin/ai-responses/${aiResponseId}/review`, {
     method: "PATCH",
-    headers: { "X-Shared-Secret": CRM_SHARED_SECRET, "Content-Type": "application/json" },
+    headers: { ...(await adminSessionHeaders()), "Content-Type": "application/json" },
     body,
     cache: "no-store",
   });

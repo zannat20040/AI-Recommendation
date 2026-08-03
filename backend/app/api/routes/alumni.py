@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 
-from app.core.auth import require_shared_secret
+from app.core.admin_auth import require_permission
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
 from app.services import upload_status as upload_status_service
@@ -29,7 +29,10 @@ from app.services.alumni import (
 )
 from app.services.universities import UniversityNotFoundError
 
-router = APIRouter(prefix="/alumni", tags=["alumni"], dependencies=[Depends(require_shared_secret)])
+router = APIRouter(prefix="/alumni", tags=["alumni"])
+
+_read = Depends(require_permission("alumni:read"))
+_write = Depends(require_permission("alumni:write"))
 
 
 class UploadStatusResponse(BaseModel):
@@ -38,7 +41,12 @@ class UploadStatusResponse(BaseModel):
     error: str | None = None
 
 
-@router.post("/bulk-upload", response_model=BulkUploadResult, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/bulk-upload",
+    response_model=BulkUploadResult,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
+)
 async def bulk_upload(
     request: Request,
     files: list[UploadFile],
@@ -74,20 +82,22 @@ async def bulk_upload(
 # NOTE: /pending, /stored, and /upload-status must stay declared before
 # /{batch_id} — route matching is registration-order-based, and a dynamic
 # path declared first would swallow these literal paths.
-@router.get("/pending", response_model=list[StagedBatch])
+@router.get("/pending", response_model=list[StagedBatch], dependencies=[_read])
 async def list_pending(request: Request) -> list[StagedBatch]:
     """Batches awaiting review or outcome mapping (stored ones drop off)."""
     return await alumni_service.list_pending(request.app.state.clients.engine)
 
 
-@router.get("/stored", response_model=list[StagedBatch])
+@router.get("/stored", response_model=list[StagedBatch], dependencies=[_read])
 async def list_stored(request: Request, limit: int = 20) -> list[StagedBatch]:
     """Recently-stored batches — lets staff find one to amend via /documents
     after a document is discovered missing post-storage."""
     return await alumni_service.list_stored(request.app.state.clients.engine, limit)
 
 
-@router.get("/upload-status/{attempt_id}", response_model=UploadStatusResponse)
+@router.get(
+    "/upload-status/{attempt_id}", response_model=UploadStatusResponse, dependencies=[_read]
+)
 async def get_upload_status(request: Request, attempt_id: str) -> UploadStatusResponse:
     """Poll target for the in-progress record bulk_upload/add_documents set
     (app/services/upload_status.py) — lets the frontend tell "still
@@ -100,7 +110,7 @@ async def get_upload_status(request: Request, attempt_id: str) -> UploadStatusRe
     return UploadStatusResponse(**record)
 
 
-@router.get("/{batch_id}", response_model=StagedBatch)
+@router.get("/{batch_id}", response_model=StagedBatch, dependencies=[_read])
 async def get_batch(request: Request, batch_id: str) -> StagedBatch:
     try:
         return await alumni_service.get_batch(request.app.state.clients.engine, batch_id)
@@ -108,7 +118,7 @@ async def get_batch(request: Request, batch_id: str) -> StagedBatch:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.delete("/batch/{batch_id}", response_model=DiscardedBatch)
+@router.delete("/batch/{batch_id}", response_model=DiscardedBatch, dependencies=[_write])
 async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
     """Discard a batch that hasn't been mapped to an outcome yet — a hard
     delete (alumni_staging rows cascade automatically), never the flag-first
@@ -123,7 +133,10 @@ async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
 
 
 @router.post(
-    "/{batch_id}/documents", response_model=StagedBatch, status_code=status.HTTP_201_CREATED
+    "/{batch_id}/documents",
+    response_model=StagedBatch,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
 )
 async def add_documents(request: Request, batch_id: str, files: list[UploadFile]) -> StagedBatch:
     """Append late files to a batch at any review stage — including after
@@ -154,7 +167,7 @@ async def add_documents(request: Request, batch_id: str, files: list[UploadFile]
     return result
 
 
-@router.post("/{batch_id}/remerge", response_model=StagedBatch)
+@router.post("/{batch_id}/remerge", response_model=StagedBatch, dependencies=[_write])
 async def remerge_batch(request: Request, batch_id: str) -> StagedBatch:
     """Retry the pass-3 AI merge (bulk_upload/add_documents run it
     automatically; use this when merge_error is set and the automatic run
@@ -167,7 +180,7 @@ async def remerge_batch(request: Request, batch_id: str) -> StagedBatch:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.post("/{batch_id}/review", response_model=StagedBatch)
+@router.post("/{batch_id}/review", response_model=StagedBatch, dependencies=[_write])
 async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
     """Review Modal confirmation: the staff-corrected profile becomes canonical."""
     try:
@@ -183,7 +196,7 @@ async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> 
         ) from exc
 
 
-@router.post("/{batch_id}/outcome", response_model=StoredAlumni)
+@router.post("/{batch_id}/outcome", response_model=StoredAlumni, dependencies=[_write])
 async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> StoredAlumni:
     """Outcome mapping — finalizes the record: AI story from the confirmed
     profile, full row to Postgres (amended in place if this batch was already
@@ -214,7 +227,7 @@ async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> S
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
 
-@router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport)
+@router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport, dependencies=[_write])
 async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumniProfileReport:
     """Delete Alumni Profile — an immediate hard delete for a right-to-erasure
     request, never the flag-first pattern used elsewhere. Pinecone vector

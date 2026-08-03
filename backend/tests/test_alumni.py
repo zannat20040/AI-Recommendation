@@ -2226,14 +2226,18 @@ def test_upload_status_route_returns_unknown_when_missing(monkeypatch: pytest.Mo
 # test_student_submissions.py's own gate tests for the same dependency. ──
 
 
-def test_delete_alumni_profile_returns_401_without_secret() -> None:
-    with TestClient(app) as client:  # no header at all
+@pytest.mark.enforce_admin_auth
+def test_delete_alumni_profile_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system (app.core.admin_auth).
+    with TestClient(app) as client:
         response = client.delete("/alumni/alm-x")
     assert response.status_code == 401
 
 
-def test_bulk_upload_returns_401_with_wrong_secret() -> None:
-    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+@pytest.mark.enforce_admin_auth
+def test_bulk_upload_returns_401_with_invalid_session() -> None:
+    with TestClient(app, headers={"X-Admin-Session": "not-a-real-token"}) as client:
         response = client.post(
             "/alumni/bulk-upload",
             files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))],

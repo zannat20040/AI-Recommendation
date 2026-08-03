@@ -197,11 +197,22 @@ def test_verify_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatc
     assert response.status_code == 401
 
 
-def test_admin_submissions_route_shares_the_same_secret_gate(
+@pytest.mark.enforce_admin_auth
+def test_admin_submissions_route_no_longer_uses_the_shared_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 2026-08-03: admin_submissions_router moved off the shared secret
+    # entirely, onto the real per-user RBAC system -- confirms the OLD
+    # gate genuinely no longer applies, not just "no header -> 401".
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/submissions", headers={"X-Shared-Secret": "top-secret"})
+    assert response.status_code == 401
+
+
+@pytest.mark.enforce_admin_auth
+def test_admin_submissions_route_returns_401_without_login() -> None:
+    with TestClient(app) as client:
         response = client.get("/admin/submissions")
     assert response.status_code == 401
 
@@ -210,11 +221,11 @@ def test_admin_submissions_route_shares_the_same_secret_gate(
 # service call and Response shape as crm_get_document above ──
 
 
-def test_admin_document_route_shares_the_same_secret_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_document_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/submissions/sub-x/documents/doc-x")
     assert response.status_code == 401
 
@@ -296,8 +307,7 @@ def test_parse_ranked_candidates_reads_explicit_source() -> None:
     result = _parse_ranked_candidates(response)
     assert result[0].source == "approved_corpus"
     assert (
-        result[0].source_label
-        == "Based on a similar student's counsellor-approved recommendation"
+        result[0].source_label == "Based on a similar student's counsellor-approved recommendation"
     )
 
 
@@ -336,8 +346,7 @@ def test_parse_ranked_candidates_defaults_missing_source_to_fallback_when_no_alu
     result = _parse_ranked_candidates(response)
     assert result[0].source == "fallback"
     assert (
-        result[0].source_label
-        == "Based on matching the student's profile against university data"
+        result[0].source_label == "Based on matching the student's profile against university data"
     )
 
 
@@ -345,9 +354,11 @@ def test_parse_ranked_candidates_defaults_missing_source_to_fallback_when_no_alu
 # admin record-visibility plan, renamed from /leads 2026-08-01) ──────
 
 
-def test_admin_records_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_records_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/records")
     assert response.status_code == 401
 
@@ -395,9 +406,11 @@ def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPa
 # ── admin leads list (Feature 2, 2026-08-01) -- one row per student ──
 
 
-def test_admin_leads_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_leads_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/leads")
     assert response.status_code == 401
 
@@ -446,11 +459,11 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
     assert body[1]["suggested_universities"] == []
 
 
-def test_admin_review_ai_response_route_shares_the_same_secret_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_review_ai_response_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.patch("/admin/ai-responses/1/review", json={"review_status": "approved"})
     assert response.status_code == 401
 

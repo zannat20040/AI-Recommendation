@@ -1,17 +1,30 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 const NAV_LINKS = [
   { href: "/", label: "Universities" },
   { href: "/alumni", label: "Alumni" },
   { href: "/records", label: "Records" },
   { href: "/leads", label: "Leads" },
+  { href: "/settings/users", label: "Settings" },
 ] as const;
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const router = useRouter();
+
+  // /login has no session yet -- nothing to log out of, and the nav links
+  // below would all just bounce straight back to /login via middleware.ts.
+  if (pathname === "/login") {
+    return null;
+  }
+
+  async function logOut() {
+    await fetch("/api/logout", { method: "POST" }).catch(() => undefined);
+    router.push("/login");
+  }
 
   return (
     <header className="border-b border-line">
@@ -52,6 +65,13 @@ export function SiteHeader() {
             );
           })}
         </nav>
+        <button
+          type="button"
+          onClick={logOut}
+          className="rounded-xl border border-line px-4 py-2.5 text-[13px] font-bold text-ink-muted outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          Log out
+        </button>
       </div>
     </header>
   );

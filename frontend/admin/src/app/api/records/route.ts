@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
 
+import { adminSessionHeaders } from "@/lib/admin-session";
+
 // Server-side proxy ONLY (Phase 2, admin record-visibility plan, renamed
-// from /leads 2026-08-01) -- same reasoning as ../submissions/route.ts:
-// /admin/records on the real backend is gated by a static shared secret
-// that must never reach the browser.
+// from /leads 2026-08-01). 2026-08-03: /admin/records moved off the shared
+// secret onto the real per-user RBAC system (app.core.admin_auth) -- see
+// admin-session.ts's own docstring.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const CRM_SHARED_SECRET = process.env.CRM_SHARED_SECRET ?? "";
 
 export async function GET() {
   const response = await fetch(`${API_URL}/admin/records`, {
-    headers: { "X-Shared-Secret": CRM_SHARED_SECRET },
+    headers: await adminSessionHeaders(),
     cache: "no-store",
   });
   const body = await response.text();

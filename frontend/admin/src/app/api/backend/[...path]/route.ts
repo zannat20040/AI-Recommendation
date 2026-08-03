@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 
+import { adminSessionHeaders } from "@/lib/admin-session";
+
 // Server-side proxy for EVERY backend call this admin panel makes that isn't
 // already one of the dedicated proxy routes under src/app/api/ (submissions,
-// records, leads, ai-responses). Those routes hit backend endpoints that were
-// ALREADY gated by require_shared_secret; universities.py/alumni.py/pdfs.py
-// were not, until the pre-deploy security fix added the same gate there too
-// (docs/roadmap.md). Browser JS can never safely hold this secret (see
-// app/core/auth.py's own docstring), so lib/api.ts's request() now calls this
-// same-origin catch-all instead of the real backend directly -- this route is
-// the only thing that attaches it, server-side.
+// records, leads, ai-responses). universities.py/alumni.py/pdfs.py --
+// 2026-08-03: moved off require_shared_secret onto the real per-user RBAC
+// system (app.core.admin_auth) -- see admin-session.ts's own docstring.
+// Browser JS can never safely hold this session token either, so lib/api.ts's
+// request() calls this same-origin catch-all instead of the real backend
+// directly -- this route is the only thing that attaches it, server-side.
 //
 // A single catch-all (rather than one dedicated route per backend endpoint,
 // the existing pattern for submissions/records/leads) was chosen deliberately:
@@ -17,7 +18,6 @@ import { NextResponse } from "next/server";
 // all forwarded unchanged) can't miss one the way hand-writing 30 near-
 // identical files could.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const CRM_SHARED_SECRET = process.env.CRM_SHARED_SECRET ?? "";
 
 async function proxy(request: Request, path: string[]): Promise<NextResponse> {
   const url = new URL(request.url);
@@ -29,7 +29,7 @@ async function proxy(request: Request, path: string[]): Promise<NextResponse> {
     method: request.method,
     headers: {
       ...(contentType ? { "Content-Type": contentType } : {}),
-      "X-Shared-Secret": CRM_SHARED_SECRET,
+      ...(await adminSessionHeaders()),
     },
     // Raw bytes passthrough (not re-parsed as JSON/FormData) so a multipart
     // upload's exact boundary survives unchanged -- PDF/alumni-document

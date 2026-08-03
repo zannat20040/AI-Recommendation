@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.auth import require_shared_secret
+from app.core.admin_auth import require_permission
 from app.services import admin_actions as admin_actions_service
 from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
@@ -54,9 +54,15 @@ from app.services.whitelist import (
 )
 from app.worker import cutover_university, scrape_university, task_is_alive
 
-router = APIRouter(
-    prefix="/universities", tags=["universities"], dependencies=[Depends(require_shared_secret)]
-)
+# Per-route require_permission (universities:read vs universities:write),
+# not a blanket router-level dependency -- this router mixes GET (read) and
+# POST/PATCH/DELETE (write) endpoints, and a real permission-granular system
+# needs to tell them apart even though only one role exists today (see
+# admin_auth.py's own docstring).
+router = APIRouter(prefix="/universities", tags=["universities"])
+
+_read = Depends(require_permission("universities:read"))
+_write = Depends(require_permission("universities:write"))
 
 
 class WhitelistRequest(BaseModel):
@@ -123,13 +129,13 @@ class CutoverEnqueueResponse(BaseModel):
     stale_lock_takeover: bool = False
 
 
-@router.get("", response_model=list[UniversitySummary])
+@router.get("", response_model=list[UniversitySummary], dependencies=[_read])
 async def list_universities(request: Request) -> list[UniversitySummary]:
     """Universities with source/chunk/delta status summaries for the admin UI."""
     return await overview_service.list_universities(request.app.state.clients.engine)
 
 
-@router.get("/{university_id}", response_model=UniversityDetail)
+@router.get("/{university_id}", response_model=UniversityDetail, dependencies=[_read])
 async def get_university(request: Request, university_id: str) -> UniversityDetail:
     """Full admin view: metadata, whitelist, PDFs + sections, chunk counts, newest delta."""
     try:
@@ -169,7 +175,7 @@ async def _release_both_locks(request: Request, university_id: str, task_id: str
     await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
 
 
-@router.delete("/{university_id}", response_model=DeleteEntityReport)
+@router.delete("/{university_id}", response_model=DeleteEntityReport, dependencies=[_write])
 async def delete_university(request: Request, university_id: str) -> DeleteEntityReport:
     """Delete Entity — Pinecone-first cascade; blocked while alumni still reference it."""
     clients = request.app.state.clients
@@ -194,7 +200,7 @@ async def delete_university(request: Request, university_id: str) -> DeleteEntit
         await _release_both_locks(request, university_id, task_id)
 
 
-@router.post("/{university_id}/purge", response_model=PurgeReport)
+@router.post("/{university_id}/purge", response_model=PurgeReport, dependencies=[_write])
 async def purge_university(request: Request, university_id: str) -> PurgeReport:
     """Clean Up / Purge — hard-delete retired content (flagged/superseded chunks,
     removed rows), Pinecone-first, with orphan tracking on partial failure."""
@@ -215,7 +221,9 @@ async def purge_university(request: Request, university_id: str) -> PurgeReport:
         await _release_both_locks(request, university_id, task_id)
 
 
-@router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", response_model=UniversityRead, status_code=status.HTTP_201_CREATED, dependencies=[_write]
+)
 async def create_university(request: Request, payload: UniversityCreate) -> UniversityRead:
     try:
         return await universities_service.create_university(
@@ -227,7 +235,7 @@ async def create_university(request: Request, payload: UniversityCreate) -> Univ
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.patch("/{university_id}/requirements", response_model=UniversityRead)
+@router.patch("/{university_id}/requirements", response_model=UniversityRead, dependencies=[_write])
 async def update_requirements(
     request: Request, university_id: str, payload: UniversityRequirementsPatch
 ) -> UniversityRead:
@@ -249,6 +257,7 @@ async def update_requirements(
     "/{university_id}/whitelist",
     response_model=WhitelistResult,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
 )
 async def add_whitelist_urls(
     request: Request, university_id: str, payload: WhitelistRequest
@@ -264,6 +273,7 @@ async def add_whitelist_urls(
 @router.post(
     "/{university_id}/whitelist/{url_id}/remove",
     response_model=WhitelistRemovedEntry,
+    dependencies=[_write],
 )
 async def remove_whitelist_url(
     request: Request, university_id: str, url_id: int
@@ -287,6 +297,7 @@ async def remove_whitelist_url(
 @router.post(
     "/{university_id}/whitelist/{url_id}/restore",
     response_model=WhitelistRestoredEntry,
+    dependencies=[_write],
 )
 async def restore_whitelist_url(
     request: Request, university_id: str, url_id: int
@@ -304,6 +315,7 @@ async def restore_whitelist_url(
     "/{university_id}/scrape",
     response_model=ScrapeEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[_write],
 )
 async def enqueue_scrape(
     request: Request, university_id: str, payload: ScrapeRequest | None = None
@@ -365,6 +377,7 @@ async def enqueue_scrape(
     "/{university_id}/cutover",
     response_model=CutoverEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[_write],
 )
 async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueueResponse:
     """Enqueue the cutover_university Celery task; the task id is returned immediately.
@@ -439,6 +452,7 @@ class ResolveFieldRequest(BaseModel):
     "/{university_id}/delta/{field_id}/review",
     response_model=ResolvedField,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
 )
 async def review_delta(
     request: Request, university_id: str, field_id: int, payload: ResolveFieldRequest
@@ -463,7 +477,11 @@ async def review_delta(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)
+@router.post(
+    "/{university_id}/discover-links",
+    response_model=DiscoverLinksResponse,
+    dependencies=[_write],
+)
 async def discover_links(
     request: Request, university_id: str, payload: DiscoverLinksRequest
 ) -> DiscoverLinksResponse:
@@ -490,6 +508,7 @@ async def discover_links(
 @router.post(
     "/{university_id}/remove-excel-data",
     response_model=RemoveExcelDataReport,
+    dependencies=[_write],
 )
 async def remove_excel_data(request: Request, university_id: str) -> RemoveExcelDataReport:
     """Manually flag every live source_type='excel' chunk for this university

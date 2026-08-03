@@ -570,6 +570,25 @@ export const UniversityCreatedSchema = z
   .passthrough();
 export type UniversityCreated = z.infer<typeof UniversityCreatedSchema>;
 
+// Admin RBAC (2026-08-03) — real per-user accounts/roles/permissions,
+// managed via this page itself rather than manual DB edits (requirement
+// 2). Same /api/backend catch-all proxy as everything else above; that
+// proxy already attaches the session header (see admin-session.ts).
+export const AdminUserSchema = z.object({
+  user_id: z.string(),
+  email: z.string(),
+  role_id: z.string(),
+  is_active: z.boolean(),
+});
+export type AdminUser = z.infer<typeof AdminUserSchema>;
+
+export const AdminRoleSchema = z.object({
+  role_id: z.string(),
+  display_name: z.string(),
+  permission_keys: z.array(z.string()),
+});
+export type AdminRole = z.infer<typeof AdminRoleSchema>;
+
 export const api = {
   listUniversities: () =>
     request(z.array(UniversitySummarySchema), "/universities"),
@@ -785,4 +804,30 @@ export const api = {
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
   listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+
+  // Admin RBAC (2026-08-03) -- /settings/users' own CRUD, gated backend-side
+  // on the 'admin:manage_users' permission.
+  listAdminUsers: () => request(z.array(AdminUserSchema), "/admin-management/users"),
+  createAdminUser: (email: string, password: string, roleId: string) =>
+    request(AdminUserSchema, "/admin-management/users", {
+      method: "POST",
+      body: JSON.stringify({ email, password, role_id: roleId }),
+    }),
+  updateAdminUser: (userId: string, roleId: string, isActive: boolean) =>
+    request(AdminUserSchema, `/admin-management/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role_id: roleId, is_active: isActive }),
+    }),
+  listAdminRoles: () => request(z.array(AdminRoleSchema), "/admin-management/roles"),
+  createAdminRole: (roleId: string, displayName: string) =>
+    request(AdminRoleSchema, "/admin-management/roles", {
+      method: "POST",
+      body: JSON.stringify({ role_id: roleId, display_name: displayName }),
+    }),
+  setRolePermissions: (roleId: string, permissionKeys: string[]) =>
+    request(AdminRoleSchema, `/admin-management/roles/${roleId}/permissions`, {
+      method: "PATCH",
+      body: JSON.stringify({ permission_keys: permissionKeys }),
+    }),
+  listAllPermissions: () => request(z.array(z.string()), "/admin-management/permissions"),
 };

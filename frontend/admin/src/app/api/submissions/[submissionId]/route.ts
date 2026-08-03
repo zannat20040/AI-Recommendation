@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 
-// Same server-side-only proxy reasoning as ../route.ts.
+import { adminSessionHeaders } from "@/lib/admin-session";
+
+// 2026-08-03: /admin/submissions/* moved off the shared secret onto the
+// real per-user RBAC system -- see admin-session.ts's own docstring.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const CRM_SHARED_SECRET = process.env.CRM_SHARED_SECRET ?? "";
 
 export async function GET(
   request: Request,
@@ -10,7 +12,7 @@ export async function GET(
 ) {
   const { submissionId } = await params;
   const response = await fetch(`${API_URL}/admin/submissions/${submissionId}`, {
-    headers: { "X-Shared-Secret": CRM_SHARED_SECRET },
+    headers: await adminSessionHeaders(),
     cache: "no-store",
   });
   const body = await response.text();

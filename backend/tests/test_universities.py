@@ -954,14 +954,19 @@ def test_remove_excel_data_pinecone_failure_returns_502(monkeypatch: pytest.Monk
 # test_student_submissions.py's own gate tests for the same dependency. ──
 
 
-def test_delete_university_returns_401_without_secret() -> None:
-    with TestClient(app) as client:  # no header at all
+@pytest.mark.enforce_admin_auth
+def test_delete_university_returns_401_without_login() -> None:
+    # 2026-08-03: these routes moved off the shared secret entirely, onto
+    # the real per-user RBAC system (app.core.admin_auth) -- no session
+    # header at all now means "not logged in", not "wrong secret".
+    with TestClient(app) as client:
         response = client.delete("/universities/uni-x")
     assert response.status_code == 401
 
 
-def test_purge_returns_401_with_wrong_secret() -> None:
-    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+@pytest.mark.enforce_admin_auth
+def test_purge_returns_401_with_invalid_session() -> None:
+    with TestClient(app, headers={"X-Admin-Session": "not-a-real-token"}) as client:
         response = client.post("/universities/uni-x/purge")
     assert response.status_code == 401
 

@@ -28,6 +28,14 @@ RUN pip install --no-cache-dir .
 COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./alembic.ini
+# scripts/create_admin_user.py (RBAC bootstrap, see DEPLOY.md) needs to run
+# INSIDE this container -- postgres has no port exposed to the host at all
+# (docker-compose.prod.yml), so it's the only place this script can reach
+# the real production DATABASE_URL. Other one-off scripts in this
+# directory (pull_prod_data.py, migrate_pinecone_to_dev_account.py) were
+# never baked in since both are designed to run from a local dev machine
+# instead -- this one is genuinely different.
+COPY scripts ./scripts
 
 # Matches app/core/config.py's own default (storage/pdfs, relative to CWD).
 # docker-compose.prod.yml mounts a named volume here so uploaded PDFs

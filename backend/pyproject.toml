@@ -26,6 +26,7 @@ dependencies = [
     "pillow>=10.0",
     "pycountry>=24.6",
     "rapidfuzz>=3.9",
+    "argon2-cffi>=23.1",
 ]
 
 [project.optional-dependencies]
@@ -67,5 +68,6 @@ testpaths = ["tests"]
 markers = [
     "smoke: hits real Postgres/Redis/Pinecone/MongoDB; excluded by default, run with -m smoke",
     "enforce_rate_limits: opts out of conftest.py's default rate-limit bypass for tests that need the real enforcement",
+    "enforce_admin_auth: opts out of conftest.py's default admin-login bypass for tests that need real session/permission enforcement",
 ]
 addopts = "-m 'not smoke'"
