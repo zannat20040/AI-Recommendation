@@ -54,7 +54,7 @@ services:
   backend:
     build:
       context: ./backend
-    env_file: .env.prod
+    env_file: .env
     volumes:
       - pdf_storage_prod:/app/storage/pdfs
     depends_on:
@@ -69,7 +69,7 @@ services:
   celery-worker:
     build:
       context: ./backend
-    env_file: .env.prod
+    env_file: .env
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
     volumes:
       - pdf_storage_prod:/app/storage/pdfs
@@ -85,7 +85,7 @@ services:
   admin-frontend:
     build:
       context: ./frontend/admin
-    env_file: .env.prod
+    env_file: .env
     depends_on:
       - backend
     restart: unless-stopped
