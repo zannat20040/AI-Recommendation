@@ -10,14 +10,23 @@ import { SESSION_COOKIE_NAME } from "@/lib/admin-session";
 // require_permission (app.core.admin_auth) is the actual, sole source of
 // truth for every real data call -- this middleware just avoids showing a
 // logged-out user a blank/broken page full of failed requests.
+//
+// api/ is excluded from the matcher below (not just an isPublic entry) --
+// real bug, 2026-08-03: Next.js caps the body of any request that passes
+// through middleware at experimental.middlewareClientMaxBodySize (10MB
+// default), regardless of whether the middleware function itself reads the
+// body. A PDF/alumni-document upload over 10MB was silently truncated en
+// route to src/app/api/backend/[...path]/route.ts, so the backend's
+// multipart parser found a cut-off body and reported a confusing "file
+// field missing" 422 instead of either succeeding or hitting the backend's
+// own real 25MB limit cleanly. Page routes still need the redirect UX
+// above; /api/* never did (a fetch() call from an already-loaded page has
+// no use for an HTML redirect response anyway -- the backend's own 401 is
+// what api.ts's error handling actually expects), so excluding it here
+// fixes the truncation at its root rather than just raising the cap.
 export function middleware(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
-  const isPublic =
-    pathname === "/login" ||
-    pathname.startsWith("/api/login") ||
-    pathname.startsWith("/api/logout") ||
-    pathname.startsWith("/_next") ||
-    pathname === "/favicon.ico";
+  const isPublic = pathname === "/login" || pathname === "/favicon.ico";
   if (isPublic) {
     return NextResponse.next();
   }
@@ -30,5 +39,5 @@ export function middleware(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],
 };
