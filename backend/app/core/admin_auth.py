@@ -61,7 +61,16 @@ def _session_key(token: str) -> str:
 
 async def create_session(redis: Redis, user_id: str) -> str:
     token = secrets.token_urlsafe(32)
-    await redis.set(_session_key(token), user_id, ex=SESSION_TTL_SECONDS)
+    try:
+        await redis.set(_session_key(token), user_id, ex=SESSION_TTL_SECONDS)
+    except RedisError as exc:
+        # Same fail-closed posture as delete_session/_resolve_user_id below --
+        # a real, correct 503 beats an unhandled exception turning into a
+        # bare-text 500 after however long the socket takes to give up.
+        logger.warning("Admin session create failed (Redis unavailable?)", exc_info=True)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "login temporarily unavailable"
+        ) from exc
     return token
 
 
