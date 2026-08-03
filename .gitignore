@@ -46,3 +46,7 @@ backend/import_report.json
 *.log
 frontend/widget/e2e-screenshots/
 frontend/widget/test-results/
+
+# Personal deployment notes (real Dokploy IDs, SSH key names, subdomain
+# URLs, webhook URL) -- local reference only, never commit
+DEPLOYMENT-NOTES.md
