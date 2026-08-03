@@ -97,7 +97,7 @@ services:
     # change needed here for that split -- DNS for all 3 real subdomains
     # must point at this VPS's IP, but that's a DNS-provider configuration
     # step, not anything this compose file encodes.
-      # No host port publish here -- Dokploy's own Traefik already owns 80/443 on the VPS; its Domains tab routes each of the 3 subdomains to this container's internal port 80 instead (see nginx.conf's header comment).
+        # No host port publish here -- Dokploy's own Traefik already owns 80/443 on the VPS; its Domains tab routes each of the 3 subdomains to this container's internal port 80 instead (see nginx.conf's header comment).
       volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./frontend/widget/dist:/usr/share/nginx/widget:ro
