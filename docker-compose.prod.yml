@@ -91,7 +91,9 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:alpine
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
     # Serves 3 subdomains (api/admin/widget -- see nginx.conf's own header
     # comment) via name-based virtual hosting, all on this one port. No
     # change needed here for that split -- DNS for all 3 real subdomains
@@ -100,7 +102,6 @@ services:
     # No host port publish here -- Dokploy's own Traefik already owns 80/443 on the VPS; its Domains tab routes each of the 3 subdomains to this container's internal port 80 instead (see nginx.conf's header comment).
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./frontend/widget/dist:/usr/share/nginx/widget:ro
     depends_on:
       - backend
       - admin-frontend
