@@ -374,7 +374,7 @@ export default function UniversitiesPage() {
       ) : universities.length === 0 ? (
         <EmptyState
           icon={<IconPlus className="h-7 w-7" />}
-          message="No universities yet. Add your first one to start matching students against it."
+          message="No universities yet (deploy testing...). Add your first one to start matching students against it."
           actionLabel="Add a university"
           onAction={() => setAddOpen(true)}
         />
