@@ -51,18 +51,18 @@ domain anymore):
 <script src="https://widget.example.com/widget.js" data-api-url="https://api.example.com"></script>
 ```
 
-## Bring up the full stack (and, on the very first deploy only, create the first admin account)
+## Bring up the full stack
 
-This admin panel now has real per-user login (2026-08-03) instead of the
-old shared secret — universities.py/alumni.py/pdfs.py/admin_submissions_router
-all require a real session now. That means a brand-new deploy has an empty
-`admin_users` table until someone creates the first account — treat steps 1
-through 4 below as ONE continuous action on a first deploy, not "deploy
-now, bootstrap whenever": the gap between them is real (every admin-panel
-action 401s until step 3 runs), so do them back to back, in one sitting.
-It fails *closed*, not open, in the meantime — the public student widget
-is completely unaffected throughout, since it never touches this login
-system at all.
+This admin panel has real per-user login (2026-08-03) instead of the old
+shared secret — universities.py/alumni.py/pdfs.py/admin_submissions_router
+all require a real session now. A brand-new deploy needs the very first
+admin account to exist before anyone can log in — this is now fully
+automatic: **before your very first deploy**, set `BOOTSTRAP_ADMIN_EMAIL`
+and `BOOTSTRAP_ADMIN_PASSWORD` in `.env.prod` (see `.env.prod.example`'s
+own comment). Migration `a1c7e5f92d34` seeds that one account as part of
+the boot sequence below — no separate manual step, no docker-exec command.
+If you forget to set them, the deploy fails loudly (backend container
+won't come up clean) rather than silently leaving no way to ever log in.
 
 **1. Deploy:**
 
@@ -71,12 +71,13 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
 This builds and starts: `postgres`, `redis`, `mongo`, `backend` (runs
-`alembic upgrade head` on boot — which is also what creates the
-`admin_roles`/`admin_role_permissions`/`admin_users` tables and seeds the
-`admin` role's permissions — then `uvicorn`), `celery-worker` (same image
-as `backend`, different command — Celery must run as its own process),
-`admin-frontend` (Next.js standalone build), and `nginx` (one container,
-three name-based virtual hosts — see the subdomain table above).
+`alembic upgrade head` on boot — which creates the `admin_roles`/
+`admin_role_permissions`/`admin_users` tables, seeds the `admin` role's
+permissions, and seeds the one bootstrap account from the env vars above —
+then `uvicorn`), `celery-worker` (same image as `backend`, different
+command — Celery must run as its own process), `admin-frontend` (Next.js
+standalone build), and `nginx` (one container, three name-based virtual
+hosts — see the subdomain table above).
 
 **2. Wait for `backend` to report healthy:**
 
@@ -84,21 +85,12 @@ three name-based virtual hosts — see the subdomain table above).
 docker compose -f docker-compose.prod.yml ps
 ```
 
-**3. First deploy only — create the first admin account** (skip this step
-on every later deploy; the table is no longer empty after this runs once):
+If it's not healthy, check `docker compose -f docker-compose.prod.yml logs
+backend` first — a missing/blank `BOOTSTRAP_ADMIN_EMAIL`/
+`BOOTSTRAP_ADMIN_PASSWORD` on a genuinely first-ever deploy shows up here
+as a loud migration failure, not a silent skip.
 
-```bash
-docker ps                                              # find the backend container's real name
-docker exec -it <backend-container-name> python -m scripts.create_admin_user --email <real-admin-email>
-```
-
-You'll be prompted for a password (hidden input, confirmed twice) — never
-pass it as a command-line argument, it would land in shell history. This
-creates the account with the `admin` role (full access, all 8 real
-permissions). Additional staff accounts after this one are created through
-the admin panel itself (`/settings/users`), not this script.
-
-**4. Verify — log in for real before considering the deploy done:**
+**3. Verify — log in for real before considering the deploy done:**
 
 ```bash
 curl -H "Host: api.example.com" http://localhost/health              # backend, through nginx
@@ -107,10 +99,15 @@ curl -H "Host: admin.example.com" -I http://localhost/               # admin pan
 ```
 
 Then open `https://admin.example.com` in a real browser and log in with
-the account from step 3 — a real, end-to-end confirmation the whole chain
-(backend session issuance, the Next.js login route's HttpOnly cookie,
-`middleware.ts`'s session gate, and a real gated page load) actually works,
-not just that each container individually boots.
+the `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` you set — a real,
+end-to-end confirmation the whole chain (backend session issuance, the
+Next.js login route's HttpOnly cookie, `middleware.ts`'s session gate, and
+a real gated page load) actually works, not just that each container
+individually boots. **Immediately after this first login**, create your
+real personal account via `/settings/users` and disable the bootstrap
+account (toggle `is_active` off on that same page) — it's a one-time
+credential, not meant for ongoing use. Additional staff accounts after that
+are created through the admin panel itself, same page.
 
 (`-H "Host: ..."` simulates each subdomain before real DNS is pointed at
 this VPS — swap for the real domain, no header needed, once DNS is live.)
