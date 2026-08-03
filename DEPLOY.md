@@ -35,24 +35,14 @@ running on whatever page it's embedded on — so this must be set to that
 real embedding page's origin (e.g. `https://shabujglobal.com`), not to
 either of this project's own subdomains.
 
-## Build and serve the widget (static file, not a compose service)
+## The widget (static file, built automatically)
 
-Requires **Node >=20** on whatever machine runs this (matches
-`frontend/widget/package.json`'s `engines` field and the Node version used
-everywhere else in this project — `frontend/admin/Dockerfile`'s three build
-stages and `frontend/admin/package.json`'s own `engines` field).
-
-```bash
-cd frontend/widget
-npm ci
-npm run build          # -> dist/widget.js (single embeddable IIFE)
-```
-
-`docker-compose.prod.yml`'s `nginx` service bind-mounts `frontend/widget/dist`
-directly — nginx picks up a rebuilt `widget.js` on the next request, no
-container restart needed. Re-run the two commands above whenever the widget
-changes; there is no Docker step for this on purpose (a static file has no
-runtime to deploy).
+`nginx`'s own Dockerfile (`nginx/Dockerfile`) builds `frontend/widget` as
+part of `docker compose ... up -d --build` -- a Node stage runs `npm ci`
+and `npm run build`, then the resulting `dist/widget.js` is baked straight
+into the nginx image. No separate manual build step on the VPS anymore --
+just re-run the "Bring up the full stack" command below whenever the
+widget changes, and nginx picks up the new build on its next deploy.
 
 Embed it on any page with (both are the real subdomains, not the same
 domain anymore):
