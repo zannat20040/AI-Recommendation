@@ -5,15 +5,20 @@ student widget, which is a static file — not a running service.
 
 Three separate subdomains, all pointing at this VPS's IP, name-routed by
 `nginx.conf` (no path-based routing anymore — see that file's own header
-comment). Placeholders below (`api.example.com`, `admin.example.com`,
-`widget.example.com`) need Riad's real chosen subdomains, find-and-replaced
-in `nginx.conf` before deploying:
+comment). Deployed via **Dokploy**, using its free auto-generated `sslip.io`
+hostnames (HTTP only, no custom domain/DNS needed) — one Dokploy Domain entry
+per subdomain below, each routed to the `nginx` container's internal port 80
+by Dokploy's own Traefik (which owns the VPS's real 80/443; `nginx` itself
+publishes no host port — see `docker-compose.prod.yml`'s `nginx` service
+comment). The real current hostnames (from `nginx.conf`'s own header
+comment — check there first, they regenerate if the Dokploy service is ever
+recreated):
 
-| Subdomain (placeholder) | Serves |
+| Subdomain | Serves |
 |---|---|
-| `api.example.com` | Backend API (`/matching/search`, `/widget/...`, etc.) |
-| `admin.example.com` | Admin panel |
-| `widget.example.com` | The static `widget.js` file only |
+| `hema-projects-ai-recommendation-iqtoxk-c99164-200-97-165-1.sslip.io` | Backend API (`/matching/search`, `/widget/...`, etc.) |
+| `hema-projects-ai-recommendation-iqtoxk-caa38c-200-97-165-1.sslip.io` | Admin panel |
+| `hema-projects-ai-recommendation-iqtoxk-0c410f-200-97-165-1.sslip.io` | The static `widget.js` file only |
 
 ## One-time setup
 
@@ -22,6 +27,14 @@ git clone <repo> && cd AI-Recom
 cp .env.prod.example .env.prod
 # edit .env.prod with real production values (Pinecone key, Gemini key,
 # a freshly generated CRM_SHARED_SECRET, RESEND_API_KEY, etc.)
+
+ln -s .env.prod .env
+# docker-compose.prod.yml's backend/celery-worker/admin-frontend services
+# each set `env_file: .env` (a literal filename) to load real values INTO
+# the container's environment -- a completely separate mechanism from the
+# `--env-file .env.prod` flag used below, which only feeds Compose's own
+# ${VAR} substitution inside the compose YAML itself. Without this symlink,
+# those three containers start with none of the real env vars set.
 ```
 
 **`ADMIN_CORS_ORIGINS`** needs a real value here too, but it's easy to set
@@ -44,11 +57,14 @@ into the nginx image. No separate manual build step on the VPS anymore --
 just re-run the "Bring up the full stack" command below whenever the
 widget changes, and nginx picks up the new build on its next deploy.
 
-Embed it on any page with (both are the real subdomains, not the same
-domain anymore):
+Embed it on any page with (both are the real subdomains from the table
+above, not the same domain anymore):
 
 ```html
-<script src="https://widget.example.com/widget.js" data-api-url="https://api.example.com"></script>
+<script
+  src="https://hema-projects-ai-recommendation-iqtoxk-0c410f-200-97-165-1.sslip.io/widget.js"
+  data-api-url="https://hema-projects-ai-recommendation-iqtoxk-c99164-200-97-165-1.sslip.io"
+></script>
 ```
 
 ## Bring up the full stack
@@ -92,25 +108,32 @@ as a loud migration failure, not a silent skip.
 
 **3. Verify — log in for real before considering the deploy done:**
 
+These run from ON the VPS itself, hitting `nginx` directly on its container
+network rather than through Dokploy's Traefik/the public sslip.io hostnames
+(so no real Host-header simulation is needed the way a placeholder-domain
+setup would need — nginx still name-routes on the real hostnames below):
+
 ```bash
-curl -H "Host: api.example.com" http://localhost/health              # backend, through nginx
-curl -H "Host: widget.example.com" -I http://localhost/widget.js     # widget served, 200
-curl -H "Host: admin.example.com" -I http://localhost/               # admin panel, through nginx
+curl -H "Host: hema-projects-ai-recommendation-iqtoxk-c99164-200-97-165-1.sslip.io" http://localhost/health   # backend, through nginx
+curl -H "Host: hema-projects-ai-recommendation-iqtoxk-0c410f-200-97-165-1.sslip.io" -I http://localhost/widget.js  # widget served, 200
+curl -H "Host: hema-projects-ai-recommendation-iqtoxk-caa38c-200-97-165-1.sslip.io" -I http://localhost/       # admin panel, through nginx
 ```
 
-Then open `https://admin.example.com` in a real browser and log in with
-the `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` you set — a real,
-end-to-end confirmation the whole chain (backend session issuance, the
-Next.js login route's HttpOnly cookie, `middleware.ts`'s session gate, and
-a real gated page load) actually works, not just that each container
-individually boots. **Immediately after this first login**, create your
-real personal account via `/settings/users` and disable the bootstrap
-account (toggle `is_active` off on that same page) — it's a one-time
-credential, not meant for ongoing use. Additional staff accounts after that
-are created through the admin panel itself, same page.
+Then open `https://hema-projects-ai-recommendation-iqtoxk-caa38c-200-97-165-1.sslip.io`
+in a real browser and log in with the `BOOTSTRAP_ADMIN_EMAIL`/
+`BOOTSTRAP_ADMIN_PASSWORD` you set — a real, end-to-end confirmation the
+whole chain (backend session issuance, the Next.js login route's HttpOnly
+cookie, `middleware.ts`'s session gate, and a real gated page load) actually
+works, not just that each container individually boots. **Immediately after
+this first login**, create your real personal account via `/settings/users`
+and disable the bootstrap account (toggle `is_active` off on that same
+page) — it's a one-time credential, not meant for ongoing use. Additional
+staff accounts after that are created through the admin panel itself, same
+page.
 
-(`-H "Host: ..."` simulates each subdomain before real DNS is pointed at
-this VPS — swap for the real domain, no header needed, once DNS is live.)
+(If the sslip.io hostnames above ever change — e.g. the Dokploy service is
+recreated — re-check `nginx.conf`'s own header comment for the current real
+values before reusing these commands.)
 
 ## Local deploy-simulation testing (not the real VPS deploy)
 

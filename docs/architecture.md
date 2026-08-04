@@ -1,0 +1,169 @@
+# Architecture
+
+Current, living reference for how this system fits together — the 4 real
+components, how they connect, and the 3 real data pipelines that move
+information through them. Where `docs/roadmap.md` describes *how a feature
+came to be built* (chronological, includes deferred/reverted decisions),
+this doc describes *what's actually running now*. If the two ever disagree,
+this file and `docs/schema.sql` are authoritative.
+
+---
+
+## 1. The four components
+
+| Component | What it is | Real path |
+|---|---|---|
+| Backend | FastAPI app | `backend/app/main.py` |
+| Admin panel | Next.js app | `frontend/admin` |
+| Student widget | Preact + Vite, embeddable script | `frontend/widget` |
+| Celery worker | Same codebase/image as the backend, different entrypoint | `backend/app/worker.py` |
+
+How they connect:
+
+- **Backend** owns Postgres, Redis, Pinecone (3 indexes — see §2), and Mongo
+  connections, built once in `app/core/clients.py` during FastAPI's
+  `lifespan()` and exposed on `app.state.clients`. Routers: `health`,
+  `admin_auth`, `admin_management`, `tasks`, `universities`, `pdfs`,
+  `alumni`, `widget`, `matching`, `student_submissions`.
+- **Admin panel never lets the browser call the backend directly.**
+  `frontend/admin/src/app/api/backend/[...path]/route.ts` is a server-side
+  catch-all proxy — it forwards method/query/body/content-type to the real
+  backend (`NEXT_PUBLIC_API_URL`) and attaches the admin session header
+  server-side, so the RBAC session token never reaches client-side JS. A
+  few endpoints (submissions/records/leads/ai-responses) have their own
+  dedicated proxy routes instead of the catch-all.
+- **The widget calls the backend directly from the browser** —
+  `frontend/widget/src/api.ts` fetches `/widget/submit-profile`,
+  `/matching/search`, `/widget/submit-documents`,
+  `/widget/submissions/{id}/verify-otp`, etc. straight from client code. This
+  is why `ADMIN_CORS_ORIGINS` must include every real host page the widget
+  is embedded on (see `docs/widget-embed-guide.md`) — the admin panel's own
+  proxy setup means CORS is only ever a widget concern.
+- **Celery worker** is the identical backend image, just started with
+  `celery -A app.worker.celery_app worker` instead of `uvicorn`
+  (`docker-compose.prod.yml`'s `celery-worker` service builds the same
+  `./backend` context as `backend`). Broker and result backend are both
+  Redis (`Celery("ai_recom", broker=redis_url, backend=redis_url)`). Each
+  task (`scrape_university`, `cutover_university`) opens its own fresh async
+  Postgres/Redis clients rather than reusing the FastAPI lifespan's, since
+  those aren't available in a separate worker process.
+
+---
+
+## 2. The 3-tier matching flow
+
+`backend/app/services/matching.py::_compute_path_and_candidates` runs these
+tiers in order for every real `/matching/search` call:
+
+1. **`alumni_precedent`** — hard-filters `alumni_profiles` (SQL join against
+   `university_metadata`, `pinecone_status='synced'` only), then queries the
+   `alumni` Pinecone index (top-3). A candidate counts only if its score
+   clears `alumni_match_threshold` (default **0.78**, `app/core/config.py`).
+2. **`approved_prior_suggestion`** (the 3rd tier, added per `roadmap.md`
+   §9.15) — if alumni results come up short, tops up from the
+   `approved_recommendations` table / `approved-recommendations` Pinecone
+   index, same 0.78 threshold. Wrapped in try/except so a failure here falls
+   through to the next tier rather than erroring the whole request.
+3. **`university_fallback`** — queries the `university` Pinecone index
+   (top-30, deduped to best-score-per-university, capped at 5 candidates)
+   against `university_match_threshold` (default **0.85**). Deliberately
+   fills in below-threshold candidates too if nothing clears the bar (real
+   university scores cluster 0.81–0.84 in practice — a strict gate here
+   made almost every result `no_match`, which was worse).
+4. **`no_match`** — only when the university-fallback candidate pool itself
+   is empty (zero universities pass the hard filter at all). Still runs
+   `_find_near_miss_universities` to generate advisor-style guidance, never
+   to fabricate a real match.
+
+A single response can legitimately mix candidates from more than one tier
+(each candidate's own `source` field says which).
+
+---
+
+## 3. Staging→cutover lifecycle
+
+University content never goes live directly. Every ingestion path (scrape,
+Excel import, PDF upload — see §4) writes chunks with `status='staging'`
+only. An admin reviews staging content, then triggers **Cutover**
+(`backend/app/services/cutover.py::run_cutover`):
+
+1. `check_completeness()` — refuses if there are scrape errors, orphaned
+   staging vectors, or an empty batch.
+2. One Postgres transaction flips the currently-live `scraped` rows to
+   `flagged` and the new `staging` rows to `scraped`, and auto-applies any
+   non-conflicting `university_metadata_staging` field edits.
+3. Pinecone is written and **fetch-confirmed before the Postgres
+   transaction commits** — Postgres only commits once Pinecone is verified,
+   not the other way around.
+4. Retries up to 3 times; a failed attempt reverts the Pinecone side.
+
+This is also where CLAUDE.md's non-negotiable delete rule ("Pinecone first,
+then Postgres, on any delete") actually lives in code —
+`backend/app/services/admin_actions.py::_delete_synced_vectors` deletes and
+fetch-confirms the Pinecone vectors first and only deletes the Postgres row
+if that succeeds; if Postgres deletion then fails, the row is marked
+`pinecone_status='orphaned'` rather than the order ever being reversed.
+
+**Restore (un-flag) never resurrects chunks** — a flagged row's own status
+can flip back, but its actual content only goes live again via a fresh
+scrape + a new cutover (stale-data protection). This is a deliberate,
+final divergence from `docs/roadmap.md` §6 action 4's original plan — see
+CLAUDE.md's non-negotiable rules.
+
+---
+
+## 4. Three real data pipelines
+
+### University ingestion
+Scrape (`app/services/scraping.py`, Firecrawl `/v1/scrape`) **or** Excel
+import (`app/services/excel_import.py::parse_excel_rows` + an LLM
+extraction call per row) **or** PDF upload (`app/api/routes/pdfs.py` +
+`app/services/pdf_sections.py`) — all three write `status='staging'`
+chunks. An admin reviews via `app/api/routes/universities.py`/`tasks.py`,
+then Cutover (§3) promotes staging → scraped and syncs Pinecone.
+
+### Alumni pipeline
+1. Bulk upload — `app/api/routes/alumni.py::bulk_upload` →
+   `app/services/alumni.py::bulk_upload`.
+2. **PII redaction runs before any LLM sees the text** —
+   `app/services/pii.py::redact_pii`, called immediately in `alumni.py`.
+3. Extraction — `app/services/alumni_extraction.py::extract_profile`
+   (structured LLM call over the redacted text).
+4. Merge — `app/services/alumni_merge.py::merge_documents` reconciles
+   multiple documents for the same alumnus (bundle/scalar/paired conflict
+   handling).
+5. Admin review/outcome (`alumni.py` review + outcome endpoints) → Pinecone
+   sync sets `alumni_profiles.pinecone_status='synced'`.
+
+Alumni Pinecone metadata holds only `alumni_id` — never GPA/IELTS/budget
+fields on the vectors themselves (CLAUDE.md non-negotiable, enforced at
+every write site above).
+
+### Student matching flow
+1. Widget posts the student's profile to `/widget/submit-profile`.
+2. Stage 1, `app/services/widget.py::classify_profile` — pure
+   classification into categories A/B/C/D (no I/O), a profile can land in
+   more than one category at once.
+3. Widget then calls `/matching/search` — Stage 2 runs the 3-tier flow (§2).
+4. `app/api/routes/matching.py::search_matches` persists the full,
+   un-redacted AI response and caches it (`otp.cache_full_result`)
+   **unconditionally, before** checking anything OTP-related.
+5. If the student's email isn't yet OTP-verified for this submission, an
+   initial code is emailed (`otp.maybe_send_initial_code`) and the response
+   returned to the widget is redacted
+   (`app/services/otp.py::redact_for_lock` — strips every candidate but the
+   #1 ranked one, blanks `apply_url`/`closing_advice`/`improvement_advice`).
+   The student sees a real but truncated result immediately, and only
+   unlocks the full one after verifying the emailed OTP
+   (`/widget/submissions/{id}/verify-otp`).
+
+---
+
+## See also
+
+- `docs/schema.sql` — authoritative DB schema.
+- `docs/roadmap.md` — chronological log of how features were built,
+  including deferred/reverted decisions; §9 ("Design Gotchas Worth
+  Remembering") is worth reading for *why*, not just *what*.
+- `docs/local-dev.md` — how to run all of this locally.
+- `DEPLOY.md` — how it's actually deployed in production.

@@ -25,6 +25,18 @@ Two things must be set up first, or the widget will render but every API call wi
    the host page can fix on its own — worth deciding on a real allowlist strategy (a fixed list vs.
    something more dynamic) before onboarding multiple real partner sites.
 
+## ⚠️ This is a full-viewport takeover, not a small corner widget
+
+`App.tsx`'s root element is `h-dvh` (the real, current visible viewport height,
+tracking mobile browser chrome showing/hiding) with a full dark backdrop — a
+deliberate redesign, not a small chat bubble that floats in a page's corner.
+Wherever `#shabujglobal-widget` mounts, it visually fills the entire viewport
+height at that point in the page, similar to a full-page modal/step flow
+(landing choice → chat or document upload → review). Plan the embed location
+accordingly — typically a dedicated route/section the visitor navigates to
+(e.g. a `/apply` page), not an element dropped inline among other page content
+that visitors would still expect to scroll past.
+
 ## The real embed snippet
 
 ```html
@@ -70,4 +82,8 @@ somewhere public and point the embed snippet's `src` at it).
 - Its fonts (Outfit, Plus Jakarta Sans) are loaded dynamically from Google Fonts the moment the
   widget mounts (`main.tsx`'s `loadFonts`), not from a static `<link>` the host page needs to add.
 
-A host page needs zero CSS changes to embed this widget.
+A host page needs zero CSS changes to embed this widget — but see the
+full-viewport-takeover note above: "no CSS changes needed" means the widget
+won't leak into or need help from the host's stylesheet, not that it renders
+small. It fills the viewport height wherever it mounts regardless of the
+host page's own CSS.

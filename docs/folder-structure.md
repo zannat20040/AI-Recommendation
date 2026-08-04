@@ -5,9 +5,16 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 ```
 /
 ├── CLAUDE.md
-├── Makefile                  # dev / test / migrate / lint targets
+├── DEPLOY.md                 # production deploy (Dokploy, docker-compose.prod.yml, nginx)
+├── Makefile                  # dev / test / migrate / lint targets (local only, see docs/local-dev.md)
 ├── docker-compose.yml        # local Postgres + Redis + Mongo
-├── docs/                     # schema.sql, roadmap.md (§9 has the "gotchas" list), design-tokens.md, this file
+├── docker-compose.prod.yml   # production stack: postgres/redis/mongo/backend/celery-worker/admin-frontend/nginx
+├── nginx.conf                # production reverse proxy config (real Dokploy sslip.io hostnames)
+├── nginx/Dockerfile          # multi-stage build: bakes frontend/widget's built dist/ into the nginx image
+├── .env.prod / .env.prod.example   # production env vars (see DEPLOY.md)
+├── .claude/                  # Claude Code project config (skills, settings)
+├── docs/                     # schema.sql, roadmap.md (§9 has the "gotchas" list), design-tokens.md,
+│                              #   architecture.md, local-dev.md, widget-embed-guide.md, crm-integration.md, this file
 ├── backend/                  # FastAPI app
 │   ├── pyproject.toml
 │   ├── alembic.ini
@@ -15,26 +22,35 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   ├── app/
 │   │   ├── main.py           # FastAPI app factory + lifespan
 │   │   ├── worker.py         # Celery app + task entrypoints (thin wrappers over services)
-│   │   ├── core/             # config (pydantic-settings), shared clients (PG/Redis/Pinecone)
+│   │   ├── core/             # config (pydantic-settings), shared clients (PG/Redis/Pinecone),
+│   │   │                     #   auth.py (CRM shared-secret gate), admin_auth.py (per-user RBAC:
+│   │   │                     #   sessions + require_permission)
 │   │   ├── services/         # business logic (no FastAPI imports except models) --
 │   │   │                     #   matching/matching_reasoning (recommendation engine),
+│   │   │                     #   approved_corpus (3rd matching tier's corpus, see docs/architecture.md),
 │   │   │                     #   scraping/cutover/chunking (staging→live pipeline),
 │   │   │                     #   alumni/alumni_extraction/alumni_merge/pii (alumni intake),
 │   │   │                     #   whitelist/excel_import/excel_removal/admin_actions (content lifecycle),
 │   │   │                     #   otp/email (student result-unlock flow), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
-│   │                         #   matching, student_submissions, pdfs, tasks, health)
+│   │                         #   matching, student_submissions, pdfs, tasks, health, admin_auth,
+│   │                         #   admin_management)
 │   ├── migrations/           # Alembic (async env, wired to app settings)
 │   ├── scripts/              # one-off/manual-rerun CLI tools (e.g. backfill_chunk_program_tags.py,
-│   │                         #   import_excel_universities.py) -- not wired into any route/task
+│   │                         #   import_excel_universities.py, create_admin_user.py) -- not wired
+│   │                         #   into any route/task
 │   └── tests/                # pytest; every endpoint gets a test in the same PR
 └── frontend/
     ├── admin/                # Next.js admin panel (Tailwind v4 + Zod; strict TS)
     │   └── src/
-    │       ├── app/          # pages: universities list + detail, alumni, leads, records
-    │       ├── components/   # SiteHeader, DocumentsPanel, StudentProfileModal, icons
-    │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers
-    └── widget/                # Preact + Vite student widget (embeds into third-party host pages)
+    │       ├── app/          # pages: universities list + detail, alumni, leads, records,
+    │       │                 #   login (RBAC), settings/users (staff + role management)
+    │       ├── components/   # SiteHeader, DocumentsPanel, StudentProfileModal, icons,
+    │       │                 #   RouteGuard (per-permission page gate), AccessDenied
+    │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers,
+    │                         #   admin-session.ts, permissions-context.tsx, route-permissions.ts (RBAC)
+    └── widget/                # Preact + Vite student widget (embeds into third-party host pages;
+        │                      #   full-viewport takeover layout, not a small corner bubble)
         ├── src/               # WidgetShell, ChatFlow, UploadFlow, PhoneCountrySelect,
         │                      #   MatchResults, ClassificationResult, and shared api/steps helpers
         ├── scripts/           # dev-time codegen (generate-phone-countries.mjs)

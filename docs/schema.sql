@@ -436,6 +436,14 @@ CREATE TABLE student_submissions (
                                                     -- student's stated NEED, not the alumni
                                                     -- pipeline's alumni_got_scholarship OUTCOME
                                                     -- field (different concept, no relation)
+    priority                                     VARCHAR(10),  -- migration e4f7a29c831d, 2026-08-01:
+                                                    -- "high"/"low", set from a mandatory yes/no
+                                                    -- question in both widget flows ("Would you
+                                                    -- like a counsellor to reach out to you
+                                                    -- directly?") — distinct from
+                                                    -- student_submission_contacts.consent_to_contact
+                                                    -- (optional, upload-flow-only). NULL on
+                                                    -- existing rows, treated as "low" for display.
 
     -- AI response — Phase 2, NOT populated by this migration/sprint
     ai_reasoning                                 TEXT,
@@ -546,3 +554,35 @@ CREATE TABLE approved_recommendations (
 );
 CREATE INDEX idx_approved_recommendations_pinecone_status ON approved_recommendations (pinecone_status);
 CREATE INDEX idx_approved_recommendations_master_university_id ON approved_recommendations (master_university_id);
+
+-- Admin RBAC (migration 87f986ff1b35, 2026-08-03): real per-user auth for the
+-- admin panel's own routes (universities.py, pdfs.py, alumni.py,
+-- admin_submissions_router), replacing the shared-secret gate there. The
+-- CRM's own routes (crm_router, submissions_router — see docs/crm-integration.md)
+-- are untouched, still shared-secret-only — a separate system, not replaced.
+-- Permission granularity is resource:action (e.g. "universities:write",
+-- "leads:review"), not per-route and not a single wildcard. Seeded with one
+-- 'admin' role holding all 7 real permission keys; a future role (e.g.
+-- 'counsellor') is just a new admin_roles row + a subset of these same keys
+-- in admin_role_permissions, no schema change needed. No admin_users row is
+-- ever seeded by a migration — the first real account is a deliberate manual
+-- step (backend/scripts/create_admin_user.py, see DEPLOY.md).
+CREATE TABLE admin_roles (
+    role_id       VARCHAR(50) PRIMARY KEY,
+    display_name  VARCHAR(100) NOT NULL,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE admin_role_permissions (
+    role_id         VARCHAR(50) NOT NULL REFERENCES admin_roles(role_id) ON DELETE CASCADE,
+    permission_key  VARCHAR(100) NOT NULL,
+    PRIMARY KEY (role_id, permission_key)
+);
+CREATE TABLE admin_users (
+    user_id         VARCHAR(50) PRIMARY KEY,
+    email           VARCHAR(255) UNIQUE NOT NULL,
+    password_hash   VARCHAR(255) NOT NULL,
+    role_id         VARCHAR(50) NOT NULL REFERENCES admin_roles(role_id),
+    is_active       BOOLEAN DEFAULT TRUE,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_login_at   TIMESTAMP
+);
