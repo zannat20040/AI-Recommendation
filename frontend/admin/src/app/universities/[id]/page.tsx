@@ -2595,6 +2595,18 @@ function PdfsCard({
                   </span>
                   <span
                     style={{
+                      width: "90px",
+                      fontSize: "10.5px",
+                      fontWeight: 600,
+                      letterSpacing: "0.08em",
+                      textTransform: "uppercase",
+                      color: "#9AA3B2",
+                    }}
+                  >
+                    Type
+                  </span>
+                  <span
+                    style={{
                       width: "72px",
                       fontSize: "10.5px",
                       fontWeight: 600,
@@ -2662,6 +2674,13 @@ function PdfsCard({
                       }}
                     >
                       {section.heading ?? <em style={{ color: "#6B7688" }}>preamble</em>}
+                    </span>
+                    <span style={{ width: "90px" }}>
+                      {section.data_type ? (
+                        <Tag>{section.data_type}</Tag>
+                      ) : (
+                        <span style={{ fontSize: "11px", color: "#9AA3B2" }}>untagged</span>
+                      )}
                     </span>
                     <span style={{ width: "72px" }}>
                       <StatusPill status={section.status} />
