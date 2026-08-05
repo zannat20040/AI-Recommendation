@@ -348,13 +348,23 @@ export default function AlumniPage() {
   // Called by BatchTable -- resolve display info for a stored batch's outcome
   function uniInfo(batch: StagedBatch) {
     const outcome = batch.existing_outcome;
-    if (!outcome) return { name: batch.alumni_id ? "Profile deleted" : "Unassigned — awaiting review", course: batch.alumni_id ? "Confirming an outcome will create a new record" : "Outcome not confirmed yet" };
-    const uni = universities.find((u) => u.master_university_id === outcome.master_university_id);
-    return {
-      name: uni ? `${uni.university_name}` : "Not set",
-      country: uni?.country,
-      course: outcome.enrolled_course || "Not set",
-    };
+    if (outcome) {
+      const uni = universities.find((u) => u.master_university_id === outcome.master_university_id);
+      return {
+        name: uni ? `${uni.university_name}` : "Not set",
+        country: uni?.country,
+        course: outcome.enrolled_course || "Not set",
+      };
+    }
+    // existing_outcome is only ever null here for one of two real states:
+    // a batch that's genuinely never been reviewed, or a stored batch whose
+    // profile was since deleted (the backend can't look up an outcome
+    // without an alumni_id) -- review_status is the real signal to tell
+    // them apart, not alumni_id alone.
+    if (batch.review_status === "stored") {
+      return { name: "Profile deleted", course: "Confirming a new outcome will create a new record" };
+    }
+    return { name: "Unassigned — awaiting review", course: "Outcome not confirmed yet" };
   }
 
   function renderBatchRow(batch: StagedBatch) {
@@ -399,7 +409,7 @@ export default function AlumniPage() {
             <span className="hidden sm:inline" style={{ fontSize: "12.5px", width: "72px" }}>{batch.documents.length === 1 ? "1 file" : `${batch.documents.length} files`}</span>
           </div>
           <div className="hidden sm:block" style={{ width: "86px", flex: "0 0 auto", fontSize: "12.5px", color: "#4A5567" }}>
-            {failedCount === 0 ? `${batch.documents.length} fields` : <span style={{ color: "#E11D48" }}>{failedCount}/{batch.documents.length} failed</span>}
+            {failedCount === 0 ? (batch.documents.length === 1 ? "1 document" : `${batch.documents.length} documents`) : <span style={{ color: "#E11D48" }}>{failedCount}/{batch.documents.length} failed</span>}
           </div>
           <div style={{ width: "104px", flex: "0 0 auto" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "12.5px", fontWeight: 600, color: statusInfo.color }}>
@@ -864,6 +874,36 @@ function FieldSourceTag({ source }: { source: FieldSource | null }) {
   );
 }
 
+// The merge step resolves certain fields TOGETHER from the same source
+// document(s) (see alumni_merge.py's _BUNDLE_FIELDS/_PAIRED_FIELDS) and
+// deliberately gives them all the same field_sources entry -- without this
+// wrapper, several differently-labeled fields showing identical reference
+// tags reads as a bug rather than the intentional "resolved as one unit"
+// design it actually is.
+function BundleGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div
+      style={{
+        gridColumn: "1 / -1",
+        display: "flex",
+        flexDirection: "column",
+        gap: "10px",
+        padding: "12px",
+        border: "1px solid #E4E7EF",
+        borderRadius: "10px",
+        background: "#FBFCFE",
+      }}
+    >
+      <span style={{ fontSize: "10.5px", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "#9AA3B2" }}>
+        {label}
+      </span>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function Checkbox({
   checked,
   onChange,
@@ -1007,13 +1047,17 @@ function ReviewModal({
         {step === "review" ? (
           <>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px", marginBottom: "16px" }}>
-              <LabeledInput label="Previous major" value={profile.alumni_previous_major ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_major: v || null }))} source={batch.field_sources.alumni_previous_major} />
-              <LabeledInput label="Previous degree level" value={profile.alumni_previous_degree_level ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_degree_level: v || null }))} source={batch.field_sources.alumni_previous_degree_level} />
-              <LabeledNumber label="CGPA" value={profile.alumni_cgpa} onChange={(v) => setProfile((p) => ({ ...p, alumni_cgpa: v }))} source={batch.field_sources.alumni_cgpa} step={0.01} />
-              <LabeledInput label="Grade descriptor" value={profile.alumni_grade_descriptor ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_grade_descriptor: v || null }))} source={batch.field_sources.alumni_grade_descriptor} />
-              <LabeledNumber label="Completion year" value={profile.alumni_previous_degree_completion_year} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_degree_completion_year: v }))} source={batch.field_sources.alumni_previous_degree_completion_year} />
-              <LabeledInput label="English test type" value={profile.alumni_english_test_type ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_test_type: (v || null) as "ielts" | "pte" | "toefl" | "other" | null }))} source={batch.field_sources.alumni_english_test_type} />
-              <LabeledNumber label="Test score" value={profile.alumni_english_test_score} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_test_score: v }))} source={batch.field_sources.alumni_english_test_score} step={0.5} />
+              <BundleGroup label="Degree record — resolved together from the same document(s)">
+                <LabeledInput label="Previous major" value={profile.alumni_previous_major ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_major: v || null }))} source={batch.field_sources.alumni_previous_major} />
+                <LabeledInput label="Previous degree level" value={profile.alumni_previous_degree_level ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_degree_level: v || null }))} source={batch.field_sources.alumni_previous_degree_level} />
+                <LabeledNumber label="CGPA" value={profile.alumni_cgpa} onChange={(v) => setProfile((p) => ({ ...p, alumni_cgpa: v }))} source={batch.field_sources.alumni_cgpa} step={0.01} />
+                <LabeledInput label="Grade descriptor" value={profile.alumni_grade_descriptor ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_grade_descriptor: v || null }))} source={batch.field_sources.alumni_grade_descriptor} />
+                <LabeledNumber label="Completion year" value={profile.alumni_previous_degree_completion_year} onChange={(v) => setProfile((p) => ({ ...p, alumni_previous_degree_completion_year: v }))} source={batch.field_sources.alumni_previous_degree_completion_year} />
+              </BundleGroup>
+              <BundleGroup label="English test — resolved together from the same document(s)">
+                <LabeledInput label="English test type" value={profile.alumni_english_test_type ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_test_type: (v || null) as "ielts" | "pte" | "toefl" | "other" | null }))} source={batch.field_sources.alumni_english_test_type} />
+                <LabeledNumber label="Test score" value={profile.alumni_english_test_score} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_test_score: v }))} source={batch.field_sources.alumni_english_test_score} step={0.5} />
+              </BundleGroup>
               <Checkbox checked={profile.alumni_moi_accepted ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_moi_accepted: v }))} label="MOI accepted" source={batch.field_sources.alumni_moi_accepted} />
               <Checkbox checked={profile.alumni_english_requirement_waived ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_requirement_waived: v }))} label="English waived" source={batch.field_sources.alumni_english_requirement_waived} />
               <LabeledInput label="Nationality" value={profile.alumni_nationality ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_nationality: v || null }))} source={batch.field_sources.alumni_nationality} />
