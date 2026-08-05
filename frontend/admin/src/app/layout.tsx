@@ -3,6 +3,7 @@ import { DM_Sans, JetBrains_Mono, Outfit } from "next/font/google";
 import { Toaster } from "sonner";
 import { Sidebar } from "@/components/Sidebar";
 import { RouteGuard } from "@/components/RouteGuard";
+import { BreadcrumbProvider, TopBar } from "@/components/TopBar";
 import { PermissionsProvider } from "@/lib/permissions-context";
 import "./globals.css";
 
@@ -46,12 +47,15 @@ export default function RootLayout({
       <body>
         <Toaster theme="light" position="top-right" />
         <PermissionsProvider>
-          <div className="flex min-h-screen">
-            <Sidebar />
-            <main className="min-w-0 flex-1">
-              <RouteGuard>{children}</RouteGuard>
-            </main>
-          </div>
+          <BreadcrumbProvider>
+            <div className="flex min-h-screen">
+              <Sidebar />
+              <main className="min-w-0 flex-1 flex flex-col">
+                <TopBar />
+                <RouteGuard>{children}</RouteGuard>
+              </main>
+            </div>
+          </BreadcrumbProvider>
         </PermissionsProvider>
       </body>
     </html>

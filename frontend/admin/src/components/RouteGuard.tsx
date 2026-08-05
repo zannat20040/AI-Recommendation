@@ -39,5 +39,12 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
   if (!permissionKeys?.includes(required)) {
     return <AccessDenied requiredPermission={required} />;
   }
+  // The university detail page and the university list page each handle
+  // their own container (matching the reference design's full-viewport-width
+  // layout with their own max-w+padding), distinct from the standard page
+  // container used by every other gated page.
+  if (pathname?.match(/^\/universities\/[^/]+$/) || pathname === "/") {
+    return <>{children}</>;
+  }
   return <div className="mx-auto max-w-6xl px-6 py-8 sm:px-8">{children}</div>;
 }

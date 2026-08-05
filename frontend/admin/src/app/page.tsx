@@ -24,7 +24,6 @@ import {
   IconAlert,
   IconX,
   IconUpload,
-  IconBell,
   IconChevronLeft,
   IconChevronRight,
   IconChevronDown,
@@ -72,82 +71,111 @@ function toTitleCase(value: string): string {
     .join(" ");
 }
 
-// Every real count, at full granularity -- no bar, no collapsing flagged+
-// superseded or orphaned+purge_failed into one bucket. Each row only shows
-// the fields that are actually non-zero. Colors reuse existing tokens only
-// (no new hex values beyond the reinstated --color-status-green, which
-// fills a slot globals.css's own top-of-file comment already documented):
-// green for live/scraped (the established "live/active" semantic), brighter
-// health-amber for flagged ("needs attention now") vs. the more muted
-// status-amber for superseded (already retired, less urgent); status-red vs.
-// its lighter status-red-tint the same way for orphaned vs. purge-retry.
-// Sources/pdf aren't pipeline-health signals at all (just scope metadata),
-// so they get a neutral navy/gray chip rather than a status color.
+// Match the reference design's row badge treatment exactly:
+// - Green "N live" pill (counting scraped/live chunks)
+// - Amber "N flagged" pill (only shown when flagged > 0)
+// - Source chips: "WEB N" (active URLs) and "PDF N" (active PDFs)
 function chunkCountItems(u: UniversitySummary) {
-  return [
-    {
-      count: u.chunks.scraped,
-      label: "live",
-      pillClass: "border-status-green-line bg-status-green-bg text-status-green",
-    },
-    {
-      count: u.chunks.staging,
-      label: "staging",
-      pillClass: "border-brand/30 bg-brand/10 text-brand",
-    },
-    {
-      // Reference's flagged pill is #96620A (status-amber) text on an
-      // #F59E0B-tinted background -- which is exactly what
-      // --color-status-amber-bg/-line already are, so this reuses the same
-      // triad as "superseded" below rather than health-amber (the
-      // reference mockup doesn't distinguish flagged from superseded; this
-      // app's extra health-amber accent has no reference counterpart).
+  const items: { count: number; label: string; style: Record<string, string> }[] = [];
+
+  const liveCount = u.chunks.scraped;
+  if (liveCount > 0) {
+    items.push({
+      count: liveCount,
+      label: " live",
+      style: {
+        color: "#0F7A5A",
+        background: "rgba(16,185,129,0.10)",
+        borderRadius: "999px",
+        padding: "3px 9px",
+      },
+    });
+  }
+
+  if (u.chunks.flagged > 0) {
+    items.push({
       count: u.chunks.flagged,
-      label: "flagged",
-      pillClass: "border-status-amber-line bg-status-amber-bg text-status-amber",
-    },
-    {
-      count: u.chunks.superseded,
-      label: "superseded",
-      pillClass: "border-status-amber-line bg-status-amber-bg text-status-amber",
-    },
-    {
-      count: u.chunks.orphaned,
-      label: "orphaned",
-      pillClass: "border-status-red-line bg-status-red-bg text-status-red",
-    },
-    {
-      count: u.chunks.purge_failed,
-      label: "purge retry",
-      pillClass: "border-status-red-tint/30 bg-status-red-tint/10 text-status-red-tint",
-    },
-    // Exact reference SRC_META colors: "sources" maps to its "web" chip
-    // (institution-website URLs), "pdf" to its "pdf" chip 1:1 -- the
-    // reference also has "feed"/"api" source-type chips this app's data
-    // model has no equivalent field for, so those aren't fabricated here.
-    { count: u.active_urls, label: "sources", pillClass: "border-[#2563c9]/25 bg-[#2563c9]/10 text-[#2563c9]" },
-    { count: u.active_pdfs, label: "pdf", pillClass: "border-[#db2777]/25 bg-[#db2777]/10 text-[#db2777]" },
-  ].filter((item) => item.count > 0);
+      label: " flagged",
+      style: {
+        color: "#96620A",
+        background: "rgba(245,158,11,0.13)",
+        borderRadius: "999px",
+        padding: "3px 9px",
+      },
+    });
+  }
+
+  if (u.active_urls > 0) {
+    items.push({
+      count: u.active_urls,
+      label: "WEB ",
+      style: {
+        color: "#2563C9",
+        background: "rgba(37,99,201,0.10)",
+        borderRadius: "4px",
+        padding: "3px 6px",
+      },
+    });
+  }
+
+  if (u.active_pdfs > 0) {
+    items.push({
+      count: u.active_pdfs,
+      label: "PDF ",
+      style: {
+        color: "#DB2777",
+        background: "rgba(219,39,119,0.10)",
+        borderRadius: "4px",
+        padding: "3px 6px",
+      },
+    });
+  }
+
+  return items;
 }
 
 function ContentSummary({ university: u }: { university: UniversitySummary }) {
   const items = chunkCountItems(u);
   if (items.length === 0) {
     return (
-      <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-status-red-line bg-status-red-bg px-2.5 py-1 text-[11px] font-bold text-status-red">
+      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 600, color: "#E11D48", background: "rgba(225,29,72,.06)", borderRadius: "999px", padding: "3px 9px", whiteSpace: "nowrap" }}>
         No content yet
       </span>
     );
   }
+  const isLivePill = (label: string) => label === " live" || label === " flagged";
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "7px" }}>
       {items.map((item) => (
         <span
           key={item.label}
-          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-wide ${item.pillClass}`}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "5px",
+            fontSize: "11.5px",
+            fontWeight: 600,
+            whiteSpace: "nowrap",
+            fontFamily: isLivePill(item.label) ? "var(--font-sans)" : "var(--font-mono)",
+            letterSpacing: isLivePill(item.label) ? undefined : "0.04em",
+            ...item.style,
+          }}
         >
-          {item.label === "live" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-green-dot" />}
-          {item.count} {item.label}
+          {isLivePill(item.label) && (
+            <span
+              style={{
+                width: "5px",
+                height: "5px",
+                borderRadius: "999px",
+                background: item.label === " live" ? "#10B981" : "#F59E0B",
+              }}
+            />
+          )}
+          {item.label === "WEB " || item.label === "PDF " ? (
+            <>{item.label}{item.count}</>
+          ) : (
+            <>{item.count}{item.label}</>
+          )}
         </span>
       ))}
     </div>
@@ -406,31 +434,17 @@ export default function UniversitiesPage() {
 
   return (
     <>
-      {/* Sticky top bar, matching the reference exactly: breadcrumb + bell
-          only (no Export -- the reference doesn't have one in the header;
-          Import CSV/Add a university live in the content row below, same as
-          the reference). Breaks out of RouteGuard's mx-auto max-w-6xl
-          px-6 py-8 sm:px-8 shell via matching negative margins so it can go
-          edge-to-edge and sit flush at the very top. The notification dot
-          the reference bell shows was left off -- it would claim a real
-          alert exists when the app has no notification system at all. */}
-      <div className="sticky top-0 z-10 -mx-6 -mt-8 flex h-15.5 items-center gap-4 border-b border-line bg-surface/86 px-6 backdrop-blur-[10px] sm:-mx-8 sm:px-8">
-        <div className="flex min-w-0 items-center gap-2.25">
-          <span className="whitespace-nowrap text-[12.5px] text-ink-subtle">Workspace</span>
-          <span className="text-[#c7cdd9]">/</span>
-          <span className="whitespace-nowrap text-[13px] font-semibold text-ink">Universities</span>
-        </div>
-        <div className="flex-1" />
-        <button
-          type="button"
-          aria-label="Notifications"
-          className="flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-line bg-surface text-ink-nav outline-none hover:bg-hover-subtle focus-visible:ring-2 focus-visible:ring-primary"
-        >
-          <IconBell className="h-3.75 w-3.75" />
-        </button>
-      </div>
-
-      <div className="space-y-5 pt-6">
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "1280px",
+          margin: "0 auto",
+          padding: "clamp(20px, 3vw, 34px) clamp(16px, 3vw, 32px) 96px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "20px",
+        }}
+      >
       <div className="flex flex-wrap items-end justify-between gap-5">
         <div>
           <div className="mb-[7px] flex items-center gap-2">
@@ -665,22 +679,46 @@ export default function UniversitiesPage() {
       )}
       </div>
 
-      {/* Bottom pagination bar -- a genuinely new feature (the current app
-          has none today), built for real since the data is already
-          client-side from the existing search/sort logic above. Same
-          edge-to-edge sticky breakout as the top bar. Page size (8) has no
-          reference source -- the mockup only shows the bar's shape, not a
-          concrete count -- so it's a judgment call, not an extracted value. */}
+      {/* Bottom pagination bar — sticky at viewport bottom with margin-top:auto
+          to fill short-content cases, matching the reference's full-width
+          treatment exactly. */}
       {universities !== null && filteredUniversities && filteredUniversities.length > 0 && (
-        <div className="sticky bottom-0 z-10 -mx-6 flex min-h-14 flex-wrap items-center justify-between gap-3 border-t border-line bg-surface/90 px-6 backdrop-blur-[10px] sm:-mx-8 sm:px-8">
-          <div className="whitespace-nowrap py-2 text-[12.5px] text-ink-faint">
+        <div
+          style={{
+            position: "sticky",
+            bottom: 0,
+            zIndex: 7,
+            background: "rgba(255,255,255,0.9)",
+            backdropFilter: "blur(10px)",
+            borderTop: "1px solid var(--color-line, #E4E7EF)",
+            padding: "0 clamp(16px, 3vw, 32px)",
+            minHeight: "56px",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            marginTop: "auto",
+          }}
+        >
+          <div
+            style={{
+              fontSize: "12.5px",
+              color: "#7D8799",
+              whiteSpace: "nowrap",
+              padding: "8px 0",
+            }}
+          >
             Showing{" "}
-            <span className="font-mono font-bold text-ink">
+            <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, color: "#101B33" }}>
               {pageFrom}–{pageTo}
             </span>{" "}
-            of <span className="font-mono font-bold text-ink">{filteredUniversities.length}</span>
+            of{" "}
+            <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, color: "#101B33" }}>
+              {filteredUniversities.length}
+            </span>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1.5 py-2">
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "8px 0" }}>
             <button
               type="button"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
