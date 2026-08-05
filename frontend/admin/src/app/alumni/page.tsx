@@ -419,7 +419,7 @@ export default function AlumniPage() {
               {statusInfo.label}
             </span>
           </div>
-          <div style={{ minWidth: "104px", flex: "0 0 auto", display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+          <div style={{ width: "220px", flex: "0 0 auto", display: "flex", justifyContent: "flex-end", gap: "6px" }}>
             {notStored && (
               <button type="button" onClick={(e) => { e.stopPropagation(); setReviewing(batch); }}
                 style={{ height: "30px", padding: "0 12px", borderRadius: "6px", border: 0, background: "#0F2450", color: "#fff", fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
@@ -504,7 +504,7 @@ export default function AlumniPage() {
                 );
               })}
             </div>
-            <div style={{ flex: "0 1 240px", minWidth: "200px", borderTop: "1px solid #F2F4F8", paddingTop: "8px" }}>
+            <div className="w-auto md:min-w[200px]" style={{ flex: "240px", minWidth: "200px", borderTop: "1px solid #F2F4F8", paddingTop: "8px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", padding: "6px 0" }}><span style={{ fontSize: "12px", color: "#7D8799" }}>Intake</span><span style={{ fontSize: "12px", color: "#101B33" }}>{batch.existing_outcome?.intake || "Not set"}</span></div>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", padding: "6px 0" }}><span style={{ fontSize: "12px", color: "#7D8799" }}>PII stripped</span><span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", color: "#101B33" }}>{totalPii} spans</span></div>
               <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", padding: "6px 0" }}><span style={{ fontSize: "12px", color: "#7D8799" }}>Batch id</span><span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "#9AA3B2" }}>{batch.batch_id}</span></div>
@@ -687,7 +687,7 @@ export default function AlumniPage() {
                   <span style={{ flex: "1 1 0", minWidth: 0, fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Batch</span>
                   <span className="hidden sm:block sm:w-44" style={{ flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Files</span>
                   <span style={{ width: "104px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
-                  <span style={{ minWidth: "104px", flex: "0 0 auto" }} />
+                  <span style={{ width: "220px", flex: "0 0 auto" }} />
                 </div>
                 {pendingFiltered.map((batch) => renderBatchRow(batch))}
               </div>
@@ -729,7 +729,7 @@ export default function AlumniPage() {
                     <span style={{ flex: "1 1 0", minWidth: 0, fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Batch</span>
                     <span className="hidden sm:block sm:w-44" style={{ flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Files</span>
                     <span style={{ width: "104px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
-                    <span style={{ minWidth: "104px", flex: "0 0 auto" }} />
+                    <span style={{ width: "220px", flex: "0 0 auto" }} />
                   </div>
                   {paginated.map((batch) => renderBatchRow(batch))}
                 </div>
