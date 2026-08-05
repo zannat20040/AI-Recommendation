@@ -73,19 +73,45 @@ function toTitleCase(value: string): string {
 
 // Match the reference design's row badge treatment exactly:
 // - Green "N live" pill (counting scraped/live chunks)
+// - Teal "N staging" pill (awaiting cutover) -- restored 2026-08-06, see
+//   below
 // - Amber "N flagged" pill (only shown when flagged > 0)
+// - Pink/red "N purge retry" pill -- restored 2026-08-06, see below
 // - Source chips: "WEB N" (active URLs) and "PDF N" (active PDFs)
+//
+// staging/purge-retry were dropped from this row in the manual UI edit
+// along with superseded/orphaned -- the user asked for these two back
+// specifically (superseded/orphaned stay detail-page-only, a deliberate
+// choice). Colors are the exact same values the detail page's own
+// CHUNK_TILES already uses for these two states (universities/[id]/page.tsx)
+// -- reused here, not reinvented, so the two pages can never show a
+// different color for the same real status.
 function chunkCountItems(u: UniversitySummary) {
-  const items: { count: number; label: string; style: Record<string, string> }[] = [];
+  const items: { count: number; label: string; dotColor: string; style: Record<string, string> }[] = [];
 
   const liveCount = u.chunks.scraped;
   if (liveCount > 0) {
     items.push({
       count: liveCount,
       label: " live",
+      dotColor: "#10B981",
       style: {
         color: "#0F7A5A",
         background: "rgba(16,185,129,0.10)",
+        borderRadius: "999px",
+        padding: "3px 9px",
+      },
+    });
+  }
+
+  if (u.chunks.staging > 0) {
+    items.push({
+      count: u.chunks.staging,
+      label: " staging",
+      dotColor: "#0D9488",
+      style: {
+        color: "#0D9488",
+        background: "rgba(13,148,136,0.10)",
         borderRadius: "999px",
         padding: "3px 9px",
       },
@@ -96,9 +122,24 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.chunks.flagged,
       label: " flagged",
+      dotColor: "#F59E0B",
       style: {
         color: "#96620A",
         background: "rgba(245,158,11,0.13)",
+        borderRadius: "999px",
+        padding: "3px 9px",
+      },
+    });
+  }
+
+  if (u.chunks.purge_failed > 0) {
+    items.push({
+      count: u.chunks.purge_failed,
+      label: " purge retry",
+      dotColor: "#DB2777",
+      style: {
+        color: "#E11D48",
+        background: "rgba(219,39,119,0.10)",
         borderRadius: "999px",
         padding: "3px 9px",
       },
@@ -109,6 +150,7 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.active_urls,
       label: "WEB ",
+      dotColor: "", // chips render no dot -- see isStatusPill below
       style: {
         color: "#2563C9",
         background: "rgba(37,99,201,0.10)",
@@ -122,6 +164,7 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.active_pdfs,
       label: "PDF ",
+      dotColor: "",
       style: {
         color: "#DB2777",
         background: "rgba(219,39,119,0.10)",
@@ -143,7 +186,11 @@ function ContentSummary({ university: u }: { university: UniversitySummary }) {
       </span>
     );
   }
-  const isLivePill = (label: string) => label === " live" || label === " flagged";
+  // Status pills (live/staging/flagged/purge-retry) carry a colored dot and
+  // use the body font; source chips (WEB/PDF) don't have a dot and use mono
+  // -- distinguished by dotColor being set, not by re-deriving it from the
+  // label text (which only worked while there were exactly 2 status pills).
+  const isStatusPill = (item: (typeof items)[number]) => item.dotColor !== "";
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "7px" }}>
       {items.map((item) => (
@@ -156,18 +203,18 @@ function ContentSummary({ university: u }: { university: UniversitySummary }) {
             fontSize: "11.5px",
             fontWeight: 600,
             whiteSpace: "nowrap",
-            fontFamily: isLivePill(item.label) ? "var(--font-sans)" : "var(--font-mono)",
-            letterSpacing: isLivePill(item.label) ? undefined : "0.04em",
+            fontFamily: isStatusPill(item) ? "var(--font-sans)" : "var(--font-mono)",
+            letterSpacing: isStatusPill(item) ? undefined : "0.04em",
             ...item.style,
           }}
         >
-          {isLivePill(item.label) && (
+          {isStatusPill(item) && (
             <span
               style={{
                 width: "5px",
                 height: "5px",
                 borderRadius: "999px",
-                background: item.label === " live" ? "#10B981" : "#F59E0B",
+                background: item.dotColor,
               }}
             />
           )}
