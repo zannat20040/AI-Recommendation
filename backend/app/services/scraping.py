@@ -34,10 +34,14 @@ FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
 FIRECRAWL_TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504}
 FIRECRAWL_RETRY_WAITS_SECONDS = (2.0, 5.0)  # waits between the 3 total attempts
 PINECONE_EMBED_BATCH_SIZE = 96  # hard inputs-per-request limit of multilingual-e5-large
-# Bounds concurrent chunk-tagging LLM calls against the free-tier Gemini key
-# (this project's RetryingStructuredLLM already backs off on individual 429s;
-# this cap keeps a single scrape from firing dozens of calls at once and
-# manufacturing rate-limiting that wouldn't otherwise happen).
+# Bounds how many chunk-tagging calls are simultaneously IN FLIGHT (mostly to
+# avoid spawning 70+ pending coroutines/connections at once for a large
+# university). This is NOT the real rate limit -- 71 calls at concurrency=5
+# still fired 71 calls within minutes and hit real 429s (2026-08-05 incident:
+# Aarhus University). The actual calls-per-minute pacing now lives in
+# app.services.llm's shared AsyncSlidingWindowRateLimiter, which every
+# GeminiStructuredLLM call goes through regardless of call site -- this
+# semaphore and that limiter are complementary, not redundant.
 CHUNK_TAGGING_CONCURRENCY = 5
 
 

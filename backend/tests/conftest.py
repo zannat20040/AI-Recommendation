@@ -21,6 +21,7 @@ from app.api.routes.matching import matching_search_rate_limit  # noqa: E402
 from app.api.routes.widget import submit_documents_rate_limit  # noqa: E402
 from app.core.admin_auth import AdminUser, get_current_admin_user  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import llm as llm_module  # noqa: E402
 
 # 2026-08-03 admin-RBAC migration: universities.py/alumni.py/pdfs.py/
 # admin_submissions_router no longer accept this header at all -- only
@@ -98,3 +99,30 @@ def _bypass_admin_login_by_default(request: pytest.FixtureRequest):
     app.dependency_overrides[get_current_admin_user] = _fake_current_admin_user
     yield
     app.dependency_overrides.pop(get_current_admin_user, None)
+
+
+@pytest.fixture(autouse=True)
+def _bypass_gemini_rate_limit_by_default(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+):
+    """app.services.llm's shared _gemini_rate_limiter (2026-08-05, real fix
+    for the Aarhus-University 429 incident) is process-global by design --
+    every GeminiStructuredLLM instance draws from the same real budget so
+    call sites can't collectively exceed it. That's exactly wrong for a test
+    session: dozens of unrelated tests across many files construct real
+    GeminiStructuredLLM instances and would otherwise share ONE limiter's
+    state, tripping real asyncio.sleep()s based on test run order/count, not
+    on anything the failing test itself did.
+
+    Swapped for a fresh, effectively-unlimited instance before every test.
+    tests/test_llm.py's own rate-limiter tests opt out via
+    @pytest.mark.enforce_gemini_rate_limit to exercise the real limiter."""
+    if request.node.get_closest_marker("enforce_gemini_rate_limit"):
+        yield
+        return
+    monkeypatch.setattr(
+        llm_module,
+        "_gemini_rate_limiter",
+        llm_module.AsyncSlidingWindowRateLimiter(max_calls=10_000, period_seconds=60.0),
+    )
+    yield

@@ -69,5 +69,6 @@ markers = [
     "smoke: hits real Postgres/Redis/Pinecone/MongoDB; excluded by default, run with -m smoke",
     "enforce_rate_limits: opts out of conftest.py's default rate-limit bypass for tests that need the real enforcement",
     "enforce_admin_auth: opts out of conftest.py's default admin-login bypass for tests that need real session/permission enforcement",
+    "enforce_gemini_rate_limit: opts out of conftest.py's default Gemini rate-limiter bypass for tests that need the real sliding-window enforcement",
 ]
 addopts = "-m 'not smoke'"

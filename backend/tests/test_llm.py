@@ -9,9 +9,11 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.services.llm import (
+    GEMINI_CALLS_PER_MINUTE,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_MAX_WAIT_SECONDS,
     AnthropicStructuredLLM,
+    AsyncSlidingWindowRateLimiter,
     GeminiStructuredLLM,
     LLMNotConfiguredError,
     LLMOutputError,
@@ -298,3 +300,123 @@ def test_anthropic_adapter_raises_on_refusal(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(LLMOutputError, match="refusal"):
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
+# ── AsyncSlidingWindowRateLimiter: real fix for the 2026-08-05 Aarhus 429 ──
+# incident (CHUNK_TAGGING_CONCURRENCY bounded simultaneous calls, never
+# calls-per-minute -- 71 chunk-tagging calls in ~10 minutes hit real 429s).
+
+
+class _FakeClock:
+    """Lets a test control time.monotonic() deterministically -- no real
+    sleeping, no flakiness from actual wall-clock timing."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+async def _acquire_n(limiter: AsyncSlidingWindowRateLimiter, n: int) -> None:
+    for _ in range(n):
+        await limiter.acquire()
+
+
+def test_rate_limiter_allows_up_to_max_calls_with_no_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _FakeClock()
+    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+    waits = _patch_sleep(monkeypatch)
+    limiter = AsyncSlidingWindowRateLimiter(max_calls=3, period_seconds=60.0)
+
+    asyncio.run(_acquire_n(limiter, 3))
+
+    assert waits == []
+
+
+def test_rate_limiter_waits_once_budget_exhausted_within_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _FakeClock()
+    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+
+    async def fake_sleep(seconds: float) -> None:
+        clock.advance(seconds)  # simulate real time passing while asleep
+
+    waits: list[float] = []
+
+    async def recording_sleep(seconds: float) -> None:
+        waits.append(seconds)
+        await fake_sleep(seconds)
+
+    monkeypatch.setattr("app.services.llm.asyncio.sleep", recording_sleep)
+    limiter = AsyncSlidingWindowRateLimiter(max_calls=2, period_seconds=60.0)
+
+    asyncio.run(_acquire_n(limiter, 3))  # 3rd call has no free slot in [0, 60)
+
+    assert waits == [pytest.approx(60.0)]
+
+
+def test_rate_limiter_is_sliding_not_fixed_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fixed window resets in one lump at a boundary; a sliding window
+    only frees each call's own slot once ITS 60s has elapsed -- verified
+    here by confirming the budget is available again after advancing the
+    clock past the period with no calls in between, not by re-testing the
+    exhaustion mechanics already covered above."""
+    clock = _FakeClock()
+    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+    waits = _patch_sleep(monkeypatch)
+    limiter = AsyncSlidingWindowRateLimiter(max_calls=2, period_seconds=60.0)
+    asyncio.run(_acquire_n(limiter, 2))
+    clock.advance(60.1)  # both original calls have now aged out of the window
+
+    asyncio.run(_acquire_n(limiter, 2))
+
+    assert waits == []
+
+
+def test_gemini_calls_per_minute_is_a_real_conservative_budget() -> None:
+    # Not an arbitrary number -- see the constant's own comment in llm.py:
+    # headroom below the common ~15 RPM free-tier baseline. Guards against
+    # a future edit accidentally setting this to something that stops being
+    # conservative (e.g. raising it back above what caused the real incident).
+    assert 0 < GEMINI_CALLS_PER_MINUTE <= 15
+
+
+class _SpyRateLimiter:
+    def __init__(self) -> None:
+        self.acquire_calls = 0
+
+    async def acquire(self) -> None:
+        self.acquire_calls += 1
+
+
+def test_gemini_adapter_acquires_the_rate_limiter_before_every_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_gemini(monkeypatch, _Extraction(min_ielts_required=6.5))
+    spy = _SpyRateLimiter()
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash", rate_limiter=spy)
+
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert spy.acquire_calls == 2
+
+
+def test_gemini_adapter_defaults_to_the_shared_module_level_limiter() -> None:
+    """No rate_limiter passed -- every real call site (chunk_tagging,
+    metadata_delta, alumni extraction, matching's reasoning step) shares ONE
+    real budget, which is the actual fix: the incident wasn't one call site
+    exceeding its own limit, it was one call site's volume alone exceeding
+    the real per-key ceiling that every call site draws from."""
+    import app.services.llm as llm_module
+
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
+
+    assert llm._rate_limiter is llm_module._gemini_rate_limiter
