@@ -52,6 +52,8 @@ export function TopBar() {
 
   if (pathname === "/login") return null;
 
+  const isAlumni = pathname?.startsWith("/alumni");
+
   return (
     <header
       style={{
@@ -76,6 +78,27 @@ export function TopBar() {
           minWidth: 0,
         }}
       >
+        {isAlumni && (
+          <a
+            href="/"
+            title="Back to universities"
+            style={{
+              display: "grid",
+              placeItems: "center",
+              width: "30px",
+              height: "30px",
+              flex: "0 0 auto",
+              borderRadius: "7px",
+              border: "1px solid #E4E7EF",
+              background: "#fff",
+              color: "#4A5567",
+              textDecoration: "none",
+            }}
+            className="hover:bg-[#F1F3F8] hover:text-[#101B33]"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
+          </a>
+        )}
         <span
           style={{
             fontSize: "12.5px",
