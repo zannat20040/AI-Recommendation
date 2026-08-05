@@ -404,12 +404,14 @@ export default function AlumniPage() {
               </div>
             )}
           </div>
-          <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: "7px", color: "#4A5567" }}>
+          <div className="sm:w-44" style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: "7px", color: "#4A5567" }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .12s ease" }}><path d="m9 18 6-6-6-6"></path></svg>
-            <span className="hidden sm:inline" style={{ fontSize: "12.5px", width: "72px" }}>{batch.documents.length === 1 ? "1 file" : `${batch.documents.length} files`}</span>
-          </div>
-          <div className="hidden sm:block" style={{ width: "86px", flex: "0 0 auto", fontSize: "12.5px", color: "#4A5567" }}>
-            {failedCount === 0 ? (batch.documents.length === 1 ? "1 document" : `${batch.documents.length} documents`) : <span style={{ color: "#E11D48" }}>{failedCount}/{batch.documents.length} failed</span>}
+            <span className="hidden sm:inline" style={{ fontSize: "12.5px" }}>{batch.documents.length === 1 ? "1 file" : `${batch.documents.length} files`}</span>
+            {failedCount > 0 && (
+              <span className="hidden sm:inline" style={{ fontSize: "10.5px", fontWeight: 700, color: "#E11D48", background: "rgba(225,29,72,.1)", borderRadius: "999px", padding: "1px 7px", whiteSpace: "nowrap" }}>
+                {failedCount} failed
+              </span>
+            )}
           </div>
           <div style={{ width: "104px", flex: "0 0 auto" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "12.5px", fontWeight: 600, color: statusInfo.color }}>
@@ -683,8 +685,7 @@ export default function AlumniPage() {
                   }}
                 >
                   <span style={{ flex: "1 1 0", minWidth: 0, fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Batch</span>
-                  <span className="hidden sm:block" style={{ width: "96px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Documents</span>
-                  <span className="hidden sm:block" style={{ width: "86px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Extracted</span>
+                  <span className="hidden sm:block sm:w-44" style={{ flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Files</span>
                   <span style={{ width: "104px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
                   <span style={{ minWidth: "104px", flex: "0 0 auto" }} />
                 </div>
@@ -726,8 +727,7 @@ export default function AlumniPage() {
                     }}
                   >
                     <span style={{ flex: "1 1 0", minWidth: 0, fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Batch</span>
-                    <span className="hidden sm:block" style={{ width: "96px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Documents</span>
-                    <span className="hidden sm:block" style={{ width: "86px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Extracted</span>
+                    <span className="hidden sm:block sm:w-44" style={{ flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Files</span>
                     <span style={{ width: "104px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
                     <span style={{ minWidth: "104px", flex: "0 0 auto" }} />
                   </div>
@@ -861,14 +861,14 @@ function FieldSourceTag({ source }: { source: FieldSource | null }) {
         gap: "4px",
         fontSize: "10.5px",
         fontWeight: 500,
-        color: source.conflicting ? "#96620A" : "#9AA3B2",
+        color: source.conflicting ? "#96620A" : "#17356E", // amber (conflicting) vs. design-tokens.md's --color-primary navy (agreeing)
         fontFamily: "var(--font-mono)",
         maxWidth: "100%",
       }}
     >
       {source.conflicting && <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#F59E0B", flexShrink: 0 }} />}
       {source.sources.map((s, i) => (
-        <span key={i}>{s.upload_id.slice(0, 12)}{i < source.sources.length - 1 ? ", " : ""}</span>
+        <span key={s.upload_id} style={{ wordBreak: "break-word" }}>{s.original_filename}{i < source.sources.length - 1 ? ", " : ""}</span>
       ))}
     </span>
   );
@@ -1060,12 +1060,12 @@ function ReviewModal({
               </BundleGroup>
               <Checkbox checked={profile.alumni_moi_accepted ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_moi_accepted: v }))} label="MOI accepted" source={batch.field_sources.alumni_moi_accepted} />
               <Checkbox checked={profile.alumni_english_requirement_waived ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_requirement_waived: v }))} label="English waived" source={batch.field_sources.alumni_english_requirement_waived} />
+              <Checkbox checked={profile.alumni_got_scholarship ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_got_scholarship: v }))} label="Got scholarship" source={batch.field_sources.alumni_got_scholarship} />
               <LabeledInput label="Nationality" value={profile.alumni_nationality ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_nationality: v || null }))} source={batch.field_sources.alumni_nationality} />
               <LabeledInput label="Residence country" value={profile.alumni_current_residence_country ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_current_residence_country: v || null }))} source={batch.field_sources.alumni_current_residence_country} />
               <LabeledNumber label="Work experience (years)" value={profile.alumni_work_experience_years} onChange={(v) => setProfile((p) => ({ ...p, alumni_work_experience_years: v ?? 0 }))} source={batch.field_sources.alumni_work_experience_years} />
               <LabeledNumber label="Publications" value={profile.alumni_publications_count} onChange={(v) => setProfile((p) => ({ ...p, alumni_publications_count: v ?? 0 }))} source={batch.field_sources.alumni_publications_count} />
-              <Checkbox checked={profile.alumni_got_scholarship ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_got_scholarship: v }))} label="Got scholarship" source={batch.field_sources.alumni_got_scholarship} />
-              {profile.alumni_got_scholarship && <LabeledNumber label="Scholarship amount" value={profile.alumni_scholarship_amount} onChange={(v) => setProfile((p) => ({ ...p, alumni_scholarship_amount: v ?? 0 }))} source={batch.field_sources.alumni_scholarship_amount} />}
+              <LabeledNumber label="Scholarship amount" value={profile.alumni_scholarship_amount} onChange={(v) => setProfile((p) => ({ ...p, alumni_scholarship_amount: v ?? 0 }))} source={batch.field_sources.alumni_scholarship_amount} />
               <LabeledInput
                 label="Originally preferred countries (comma-separated)"
                 value={profile.alumni_original_pref_countries.join(", ")}
@@ -1110,6 +1110,14 @@ function ReviewModal({
                 onChange={(v) => setOutcome((o) => ({ ...o, master_university_id: v }))}
                 options={universities.map((u) => ({ value: u.master_university_id, label: `${u.university_name} (${u.country ?? ""})` }))}
               />
+              <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <span style={{ fontSize: "11px", fontWeight: 600, color: "#6B7688" }}>Country</span>
+                <div style={{ width: "100%", height: "36px", padding: "0 10px", borderRadius: "7px", border: "1px solid #E4E7EF", background: "#FBFCFE", fontFamily: "var(--font-sans)", fontSize: "13px", color: "#6B7688", boxSizing: "border-box", display: "flex", alignItems: "center" }}>
+                  {outcome.master_university_id
+                    ? universities.find((u) => u.master_university_id === outcome.master_university_id)?.country ?? "Not on file"
+                    : "— select a university —"}
+                </div>
+              </label>
               <LabeledInput label="Enrolled course" value={outcome.enrolled_course} onChange={(v) => setOutcome((o) => ({ ...o, enrolled_course: v }))} source={null} />
               <LabeledInput label="Intake" value={outcome.intake} onChange={(v) => setOutcome((o) => ({ ...o, intake: v }))} source={null} />
               <LabeledInput label="Degree level" value={outcome.degree_level} onChange={(v) => setOutcome((o) => ({ ...o, degree_level: v }))} source={null} />
