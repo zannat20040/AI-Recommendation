@@ -119,6 +119,9 @@ class DiscoverLinksResponse(BaseModel):
 class ScrapeEnqueueResponse(BaseModel):
     task_id: str
     master_university_id: str
+    # a stale lock from a provably-dead task was taken over automatically --
+    # see enqueue_scrape's own docstring for why this matters
+    stale_lock_takeover: bool = False
 
 
 class CutoverEnqueueResponse(BaseModel):
@@ -146,6 +149,23 @@ async def get_university(request: Request, university_id: str) -> UniversityDeta
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
+async def _lock_conflict_detail(
+    clients: Any, university_id: str, message: str, *, kind: str = "scrape"
+) -> dict[str, Any]:
+    """Structured 409 body -- real UX fix (2026-08-05): a bare string told
+    the user a lock exists and nothing else, indistinguishable from a truly
+    stuck run. task_id lets the frontend poll GET /tasks/{task_id} for real
+    live status instead of leaving the user at a dead-end error toast;
+    elapsed_seconds lets it show "started Xm ago" instead of just "running"."""
+    return {
+        "message": message,
+        "task_id": await scrape_lock.holder(clients.redis, university_id, kind=kind),
+        "elapsed_seconds": await scrape_lock.elapsed_seconds(
+            clients.redis, university_id, kind=kind
+        ),
+    }
+
+
 async def _acquire_both_locks_or_409(
     request: Request, university_id: str, task_id: str, action: str
 ) -> None:
@@ -153,20 +173,22 @@ async def _acquire_both_locks_or_409(
     (or another admin action) must block them, exactly like cutover blocks scrapes."""
     clients = request.app.state.clients
     if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="cutover"):
-        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a cutover for {university_id!r} is running (task {in_flight}) — "
-            f"{action} cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a cutover for {university_id!r} is running — {action} cannot start until it finishes",
+            kind="cutover",
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="scrape"):
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is running (task {in_flight}) — "
-            f"{action} cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a scrape for {university_id!r} is running — {action} cannot start until it finishes",
+            kind="scrape",
         )
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
 
 
 async def _release_both_locks(request: Request, university_id: str, task_id: str) -> None:
@@ -329,6 +351,14 @@ async def enqueue_scrape(
     At most one scrape per university runs at a time: the Redis lock is taken
     before enqueueing (so there is no race window) and the worker releases it
     when the task finishes or fails.
+
+    A lock held by a provably dead task (a worker killed mid-scrape) is taken
+    over automatically -- same mechanism enqueue_cutover already used; before
+    2026-08-05 this endpoint took the lock with a plain `acquire`, so a truly
+    orphaned scrape lock had no way to clear before its full 30-minute TTL.
+    Scrape only ever INSERTs new staging rows (never touches live/scraped
+    data), so unlike cutover's stale takeover there is no PG-vs-Pinecone
+    consistency to reconcile on takeover here.
     """
     clients = request.app.state.clients
     if not await universities_service.university_exists(clients.engine, university_id):
@@ -354,13 +384,18 @@ async def enqueue_scrape(
             f"section_ids: {missing_sections}",
         )
 
+    async def _alive(owner_task_id: str) -> bool:
+        return await asyncio.to_thread(task_is_alive, owner_task_id)
+
     task_id = uuid4().hex
-    if not await scrape_lock.acquire(clients.redis, university_id, task_id):
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is already running (task {in_flight})",
+    acquired, stale_takeover = await scrape_lock.acquire_with_stale_takeover(
+        clients.redis, university_id, task_id, "scrape", _alive
+    )
+    if not acquired:
+        detail = await _lock_conflict_detail(
+            clients, university_id, f"a scrape for {university_id!r} is already running"
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     try:
         scrape_university.apply_async(
             args=[university_id],
@@ -370,7 +405,9 @@ async def enqueue_scrape(
     except Exception:
         await scrape_lock.release(clients.redis, university_id, task_id)
         raise
-    return ScrapeEnqueueResponse(task_id=task_id, master_university_id=university_id)
+    return ScrapeEnqueueResponse(
+        task_id=task_id, master_university_id=university_id, stale_lock_takeover=stale_takeover
+    )
 
 
 @router.post(
@@ -405,22 +442,24 @@ async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueu
         clients.redis, university_id, task_id, "cutover", _alive
     )
     if not acquired:
-        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a cutover for {university_id!r} is already running (task {in_flight})",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a cutover for {university_id!r} is already running",
+            kind="cutover",
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     acquired, scrape_takeover = await scrape_lock.acquire_with_stale_takeover(
         clients.redis, university_id, task_id, "scrape", _alive
     )
     if not acquired:
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is running (task {in_flight}) — "
-            "cutover cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a scrape for {university_id!r} is running — cutover cannot start until it finishes",
         )
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     stale_takeover = cutover_takeover or scrape_takeover
     try:
         cutover_university.apply_async(

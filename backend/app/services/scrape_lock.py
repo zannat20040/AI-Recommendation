@@ -50,6 +50,25 @@ async def holder(redis: Redis, master_university_id: str, kind: str = "scrape") 
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+async def elapsed_seconds(
+    redis: Redis, master_university_id: str, kind: str = "scrape"
+) -> int | None:
+    """How long the lock has been held, or None if it isn't held right now.
+
+    Derived from the TTL, not a separately-tracked start time -- the lock is
+    acquired synchronously right before the task is enqueued (see
+    enqueue_scrape/enqueue_cutover), so `TTL_SECONDS - remaining_ttl` is the
+    real elapsed time to within a second, with no extra Redis key needed.
+    Real UX use: a 409 can tell the user how long the in-flight run has been
+    going, not just that one exists (2026-08-05 -- a bare 409 gave zero
+    indication of whether this is 10 seconds or 25 minutes along).
+    """
+    remaining = await redis.ttl(_key(master_university_id, kind))
+    if remaining < 0:  # -2 = key absent, -1 = no TTL set (should never happen here)
+        return None
+    return max(0, SCRAPE_LOCK_TTL_SECONDS - remaining)
+
+
 async def release(
     redis: Redis, master_university_id: str, task_id: str, kind: str = "scrape"
 ) -> None:
