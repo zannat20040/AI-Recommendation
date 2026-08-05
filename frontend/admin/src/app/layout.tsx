@@ -1,31 +1,34 @@
 import type { Metadata } from "next";
-import { Fraunces, IBM_Plex_Mono, Inter, Outfit, Plus_Jakarta_Sans } from "next/font/google";
+import { DM_Sans, JetBrains_Mono, Outfit } from "next/font/google";
 import { Toaster } from "sonner";
-import { SiteHeader } from "@/components/SiteHeader";
+import { Sidebar } from "@/components/Sidebar";
 import { RouteGuard } from "@/components/RouteGuard";
 import { PermissionsProvider } from "@/lib/permissions-context";
 import "./globals.css";
 
-const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces" });
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
-const plexMono = IBM_Plex_Mono({
+// DM Sans + JetBrains Mono, reached via --font-display/--font-sans/--font-mono
+// in globals.css, are this redesign's real theme -- used by "/", "/login",
+// and AccessDenied. Outfit is kept loaded ONLY because several untouched
+// pages (alumni, leads, records, settings/users, universities/[id],
+// StudentProfileModal) reference `var(--font-outfit)` directly via inline
+// style, bypassing the token layer entirely -- removing this load doesn't
+// error, it just silently drops their heading font to the generic
+// sans-serif fallback. Not wired into any --font-* token, same as before
+// this pass; touching those pages' own markup is out of scope here.
+const dmSans = DM_Sans({
   subsets: ["latin"],
-  weight: ["400", "500"],
-  variable: "--font-ibm-plex-mono",
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-dm-sans",
 });
-// Outfit/Plus Jakarta Sans are used ONLY by the "/" Universities page's new
-// design reference -- next/font requires loading at the root, but these are
-// deliberately NOT wired into --font-display/--font-sans, so /alumni and
-// /universities/[id] keep their existing Fraunces/Inter look unchanged.
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-jetbrains-mono",
+});
 const outfit = Outfit({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800"],
   variable: "--font-outfit",
-});
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-jakarta",
 });
 
 export const metadata: Metadata = {
@@ -39,17 +42,16 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html
-      lang="en"
-      className={`${fraunces.variable} ${inter.variable} ${plexMono.variable} ${outfit.variable} ${jakarta.variable}`}
-    >
+    <html lang="en" className={`${dmSans.variable} ${jetbrainsMono.variable} ${outfit.variable}`}>
       <body>
-        <Toaster theme="dark" position="top-right" />
+        <Toaster theme="light" position="top-right" />
         <PermissionsProvider>
-          <SiteHeader />
-          <main className="mx-auto max-w-6xl px-6 py-8">
-            <RouteGuard>{children}</RouteGuard>
-          </main>
+          <div className="flex min-h-screen">
+            <Sidebar />
+            <main className="min-w-0 flex-1">
+              <RouteGuard>{children}</RouteGuard>
+            </main>
+          </div>
         </PermissionsProvider>
       </body>
     </html>

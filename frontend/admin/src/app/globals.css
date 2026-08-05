@@ -1,8 +1,11 @@
 @import "tailwindcss";
 
 /*
- * Design tokens — mirrors docs/design-tokens.md ("Indigo Nightshift")
- * and src/lib/tokens.ts. Never hardcode a hex value in a component.
+ * Design tokens — mirrors docs/design-tokens.md ("Genesis Navy," 2026-08-05,
+ * replacing the prior "Indigo Nightshift" dark palette across the whole
+ * admin panel — see that doc for the full before/after). Never hardcode a
+ * hex value in a component; every page (this app has no per-page palette
+ * anymore) reads through these same token names.
  *
  * Status colors: green = live/scraped/active, amber = staging/pending/
  * superseded, red = flagged/removed/orphaned/error (single unified red --
@@ -10,60 +13,107 @@
  * a one-off color for a status badge.
  *
  * Derived tones (not new hues): ink-muted and line are ink at reduced
- * opacity — the spec's "1px hairline in a low-contrast tone"; badge borders
- * are each status text color at low opacity.
+ * contrast — the spec's "1px hairline in a low-contrast tone"; badge
+ * borders are each status text color at low opacity.
  *
- * ink/ink-muted/line were not part of the original palette spec but were
- * flipped to a light-on-dark reading and confirmed final -- the old
- * near-black #1c2321 would be unreadable against the new dark #1e1e2d
- * page/#282a42 card backgrounds.
+ * The "-tint" tokens (primary-tint/brand-tint/status-red-tint) are each a
+ * DARKER variant of their base hue, not lighter — the inverse of the old
+ * dark-theme relationship. Their job (foreground text/icons sitting on a
+ * pale, low-opacity same-hue background, e.g. a success banner's message
+ * text on a bg-brand/10 fill) needs more contrast than the base hue gives
+ * against a light page, same reasoning that made the old dark-theme tints
+ * lighter than their base for the opposite reason.
  */
 @theme {
-  --color-ink: #e4e4f0;
-  --color-ink-muted: rgb(228 228 240 / 0.62);
-  --color-paper: #1e1e2d;
-  --color-surface: #282a42;
-  --color-surface-subtle: #1e1e2d; /* alias of paper for subtle fills */
-  --color-line: rgb(228 228 240 / 0.12);
+  --color-ink: #101b33;
+  --color-ink-muted: #6b7688;
+  --color-paper: #f6f7fb;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #fbfcfe; /* between paper and surface -- nested panels, drawer footers */
+  --color-line: #e4e7ef;
 
-  --color-primary: #696cff; /* indigo — headlines, primary actions */
-  --color-brand: #00cfe8; /* cyan — active states, links, info/secondary */
+  --color-primary: #17356e; /* navy — headlines, primary actions */
+  --color-primary-hover: #0e2450; /* darker navy — hover/pressed state on primary-filled controls */
+  --color-brand: #0d9488; /* teal — active states, links, info/secondary */
 
-  --color-status-amber: #b7791f;
-  --color-status-amber-bg: #fff3dc;
-  --color-status-amber-line: rgb(183 121 31 / 0.3);
-  --color-status-red: #ff3e4d;
-  --color-status-red-bg: #fbeae7;
-  --color-status-red-line: rgb(255 62 77 / 0.3);
+  /* Reference-design text grays, distinct from --color-ink-muted (#6b7688,
+   * body copy). Each is reused across several elements in the Claude Design
+   * source (sidebar/top bar/pagination bar), not a one-off -- see
+   * docs/design-tokens.md for exactly where each is used. */
+  --color-ink-strong: #0c1730; /* headings / display-emphasis text, darker than --color-ink */
+  --color-ink-subtle: #9aa3b2; /* uppercase section labels, breadcrumb, muted mono ids */
+  --color-ink-faint: #7d8799; /* default icon stroke, secondary subtitle/role text */
+  --color-ink-nav: #4a5567; /* sidebar nav link text (inactive) */
 
-  /* "/" page's content-health bar amber -- brighter than --color-status-amber
-   * (#b7791f, used by /alumni and /universities/[id]'s status pills).
-   * Deliberately a separate token, not a replacement: the design reference
-   * for this one page specifies #ffb43c explicitly; the shared status-amber
-   * token elsewhere is unchanged. */
-  --color-health-amber: #ffb43c;
+  --color-hover-subtle: #f1f3f8; /* hover background for nav items/icon buttons on white surfaces */
 
-  /* Lighter foreground tints for text/icons sitting on a low-opacity tinted
-   * background (toast banner message+icon, row index badge, "New record"
-   * label) -- distinct from the saturated base hues above, which stay in
-   * use for borders, solid fills, and legend dots. The design reference
-   * specifies these exact lighter values for legibility in that context. */
-  --color-primary-tint: #a5a7ff;
-  --color-brand-tint: #5be3f2;
-  --color-status-red-tint: #ff8890;
+  /* Reference's real focus treatment on every interactive control (Button/
+   * Input/SearchBar/Select, per the component bundle's own CSS): a soft
+   * 3px navy glow, not a solid ring. Was being approximated with Tailwind's
+   * default ring-2 ring-primary (solid, full-opacity) -- visibly harsher
+   * than the reference's low-opacity glow. Use with `shadow-[var(--shadow-focus-ring)]`. */
+  --shadow-focus-ring: 0 0 0 3px rgba(23, 53, 110, 0.12);
 
-  /* Fraunces = display (large sizes only), Inter = body/UI, IBM Plex Mono = data/ids */
-  --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
+  /* Straight from the Genesis component bundle's own CSS (Button/Input/
+   * SearchBar/Select), not guessed -- these are the *component library's*
+   * text/border colors, genuinely distinct from the page-level ink scale
+   * above. See docs/design-tokens.md for exactly which component uses each. */
+  --color-ink-black: #0a0a0a; /* Genesis --text-primary: default text color inside Button/Input/Select */
+  --color-ink-placeholder: #9c9c9c; /* Genesis --text-muted / --border-strong: placeholder text, muted icons, hover borders */
+  --color-primary-border: #d6deef; /* pale primary-tinted border -- add-record card, row hover border, "get latest data" button, nav count badge */
+  --color-navy-deep: #0f2450; /* deep navy -- add-record banner bg, row Publish button bg (darker than --color-primary, lighter than --color-primary-hover) */
+
+  /* Reinstates the "green = live/scraped/active" slot the top-of-file
+   * comment has always documented but no real token filled (an earlier
+   * pass removed the previous, unused --color-status-green* set as dead
+   * code -- see docs/design-tokens.md). Real, current use: the "/" page's
+   * per-university "N live" pill. Same border/bg/text triad shape as the
+   * amber/red tokens below. Updated 2026-08-05 to the Claude Design
+   * reference's exact Genesis --success-500 green (#0F7A5A text/border,
+   * #10B981 for the brighter dot specifically -- the reference uses two
+   * shades here, not one, same as its amber "flagged" pill) -- confirmed
+   * via grep this token has no other callers yet, so this is a scoped
+   * change, not a cross-page one despite the doc's "used everywhere" note. */
+  --color-status-green: #0f7a5a;
+  --color-status-green-bg: rgb(16 185 129 / 0.1);
+  --color-status-green-line: rgb(16 185 129 / 0.3);
+  --color-status-green-dot: #10b981;
+
+  --color-status-amber: #96620a;
+  --color-status-amber-bg: rgb(245 158 11 / 0.13);
+  --color-status-amber-line: rgb(245 158 11 / 0.3);
+  --color-status-red: #e11d48;
+  --color-status-red-bg: rgb(225 29 72 / 0.06);
+  --color-status-red-line: #f3c7ce;
+
+  /* "/" page's content-health accent -- brighter/more saturated than
+   * --color-status-amber (used by /alumni and /universities/[id]'s status
+   * pills). Deliberately a separate token, not a replacement. */
+  --color-health-amber: #f59e0b;
+
+  /* Darker foreground tints for text/icons sitting on a low-opacity tinted
+   * LIGHT background (toast banner message+icon, row index badge, "New
+   * record" label) -- see the top-of-file note on why these are darker,
+   * not lighter, than their base hue in this palette. */
+  --color-primary-tint: #2b4c7e;
+  --color-brand-tint: #0f766e;
+  --color-status-red-tint: #9f1239;
+
+  /* DM Sans for both display and body/UI text (one family, weight does the
+   * work) -- General Sans, the reference design's actual display face, isn't
+   * on Google Fonts and self-hosting a third-party commercial face wasn't
+   * worth the complexity for this pass. JetBrains Mono = data/ids. */
+  --font-display: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
   --font-sans:
-    var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    var(--font-dm-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     Roboto, Arial, sans-serif;
   --font-mono:
-    var(--font-ibm-plex-mono), ui-monospace, "Cascadia Mono", Consolas,
+    var(--font-jetbrains-mono), ui-monospace, "Cascadia Mono", Consolas,
     monospace;
 
-  /* 12px cards, 8px buttons/inputs/badges — soft but not bubbly */
+  /* 12px cards, 10px buttons/inputs/badges — soft but not bubbly */
   --radius-card: 12px;
-  --radius-badge: 8px;
+  --radius-badge: 10px;
 }
 
 body {

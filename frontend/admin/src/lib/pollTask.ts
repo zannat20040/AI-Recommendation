@@ -11,7 +11,25 @@ export const POLL_INTERVAL_MS = 2000;
 // redefined per page) so both admin pages that poll Scrape/Cutover
 // (page.tsx, universities/[id]/page.tsx) can't drift out of sync.
 export const CUTOVER_MAX_POLL_ATTEMPTS = 60; // 60 * 2s = 2 min
-export const SCRAPE_MAX_POLL_ATTEMPTS = 150; // 150 * 2s = 5 min
+// 600 * 2s = 20 min. Bumped from 5 min (2026-08-05): the real fix for a
+// 71-chunk university hitting Gemini 429s (chunk_tagging now goes through a
+// real 12/min shared rate limiter, see app/services/llm.py) means a large
+// university's chunk-tagging pass is now DELIBERATELY paced rather than
+// firing as fast as possible -- ~71 chunks/12-per-min alone is already
+// ~6 real minutes, before Firecrawl page-fetch time or a larger site's
+// chunk count. The old 5-minute ceiling would time out (show "still
+// running") on a perfectly healthy scrape now that it's correctly paced.
+export const SCRAPE_MAX_POLL_ATTEMPTS = 600;
+
+// Real UX fix (2026-08-05): a lock-conflict 409 now carries how long the
+// in-flight run has actually been going (ApiError.elapsedSeconds) -- this
+// turns that into "started 3m ago" rather than a bare "already running"
+// with zero indication of whether it's 10 seconds or 25 minutes along.
+export function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  return `${minutes}m ago`;
+}
 
 export type PollOutcome =
   | { kind: "success"; result: unknown }

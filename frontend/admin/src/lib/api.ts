@@ -4,11 +4,25 @@ import { z } from "zod";
 // backend's `detail` is a structured {reasons, message} object (e.g. the
 // alumni required-field gate) — a fallback display path for the rare case
 // where a frontend-side gate was bypassed or disagrees with the backend.
+//
+// `taskId`/`elapsedSeconds` are populated only for a scrape/cutover lock
+// conflict (409) — real fix (2026-08-05) for a bare "already running" 409
+// giving zero indication of whether the in-flight run just started or has
+// been going for 25 minutes. `taskId` lets the caller poll getTaskStatus for
+// real live resolution instead of leaving the user at a dead-end error.
 export class ApiError extends Error {
   reasons?: string[];
-  constructor(message: string, reasons?: string[]) {
+  taskId?: string | null;
+  elapsedSeconds?: number | null;
+  constructor(
+    message: string,
+    reasons?: string[],
+    lockConflict?: { taskId: string | null; elapsedSeconds: number | null },
+  ) {
     super(message);
     this.reasons = reasons;
+    this.taskId = lockConflict?.taskId;
+    this.elapsedSeconds = lockConflict?.elapsedSeconds;
   }
 }
 
@@ -155,6 +169,7 @@ export type ScrapeSelection = {
 export const ScrapeEnqueueResponseSchema = z.object({
   task_id: z.string(),
   master_university_id: z.string(),
+  stale_lock_takeover: z.boolean(),
 });
 export type ScrapeEnqueueResponse = z.infer<typeof ScrapeEnqueueResponseSchema>;
 
@@ -410,7 +425,16 @@ async function request<T>(
       const reasons = Array.isArray(rawReasons)
         ? rawReasons.filter((r): r is string => typeof r === "string")
         : undefined;
-      throw new ApiError((rawDetail as { message: string }).message, reasons);
+      const rawTaskId = (rawDetail as { task_id?: unknown }).task_id;
+      const rawElapsed = (rawDetail as { elapsed_seconds?: unknown }).elapsed_seconds;
+      const lockConflict =
+        "task_id" in rawDetail
+          ? {
+              taskId: typeof rawTaskId === "string" ? rawTaskId : null,
+              elapsedSeconds: typeof rawElapsed === "number" ? rawElapsed : null,
+            }
+          : undefined;
+      throw new ApiError((rawDetail as { message: string }).message, reasons, lockConflict);
     }
     throw new ApiError(`${response.status} ${response.statusText}`);
   }

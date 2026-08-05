@@ -128,7 +128,7 @@ function Banner({
 function CardHeader({ title, subtitle }: { title: string; subtitle?: string }) {
   return (
     <div className="border-b border-line/60 px-6.5 py-5">
-      <div className="text-[16px] font-bold text-white" style={OUTFIT}>
+      <div className="text-[16px] font-bold text-ink" style={OUTFIT}>
         {title}
       </div>
       {subtitle && (
@@ -385,7 +385,7 @@ export default function AlumniPage() {
         >
           Data intake
         </div>
-        <h1 className="text-[30px] font-extrabold tracking-tight text-white" style={OUTFIT}>
+        <h1 className="text-[30px] font-extrabold tracking-tight text-ink" style={OUTFIT}>
           Alumni pipeline
         </h1>
         <p className="mt-2 max-w-2xl text-sm font-medium text-ink-muted">
@@ -394,7 +394,7 @@ export default function AlumniPage() {
       </div>
 
       <section className="rounded-2xl bg-surface px-6.5 py-6">
-        <div className="text-[16px] font-bold text-white" style={OUTFIT}>
+        <div className="text-[16px] font-bold text-ink" style={OUTFIT}>
           Bulk upload documents
         </div>
         <p className="mb-4.5 mt-2 max-w-3xl text-[13px] leading-relaxed text-ink-muted">
@@ -423,7 +423,7 @@ export default function AlumniPage() {
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary-tint">
             <IconUpload className="h-5 w-5" />
           </span>
-          <span className="text-[14.5px] font-bold text-white" style={OUTFIT}>
+          <span className="text-[14.5px] font-bold text-ink" style={OUTFIT}>
             {uploading ? (
               "Uploading…"
             ) : (
@@ -1125,7 +1125,7 @@ function ReviewModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-ink-muted outline-none hover:text-white"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-ink-muted outline-none hover:text-ink"
           >
             <IconX className="h-3.5 w-3.5" />
             close
@@ -1333,7 +1333,7 @@ function ReviewModal({
                   onChange={(e) =>
                     setOutcome((prev) => ({ ...prev, master_university_id: e.target.value }))
                   }
-                  className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none focus-visible:border-primary"
+                  className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-ink outline-none focus-visible:border-primary"
                 >
                   <option value="">— select —</option>
                   {universities.map((u) => (
@@ -1444,7 +1444,7 @@ function LabeledInput({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none placeholder:text-ink-muted/40 focus-visible:border-primary"
+        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-ink outline-none placeholder:text-ink-muted/40 focus-visible:border-primary"
       />
     </label>
   );
@@ -1474,7 +1474,7 @@ function LabeledNumber({
         step={step}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none focus-visible:border-primary"
+        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-ink outline-none focus-visible:border-primary"
       />
     </label>
   );
@@ -1502,7 +1502,7 @@ function LabeledSelect({
       <select
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
-        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-white outline-none focus-visible:border-primary"
+        className="w-full box-border rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[13px] text-ink outline-none focus-visible:border-primary"
       >
         <option value="">Not stated</option>
         {options.map((opt) => (

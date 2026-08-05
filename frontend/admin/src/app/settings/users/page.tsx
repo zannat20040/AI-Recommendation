@@ -40,7 +40,7 @@ export default function SettingsUsersPage() {
           Admin access
         </div>
         <h1
-          className="text-4xl font-extrabold tracking-tight text-white"
+          className="text-4xl font-extrabold tracking-tight text-ink"
           style={{ fontFamily: "var(--font-outfit), sans-serif" }}
         >
           Users &amp; roles
@@ -140,7 +140,7 @@ function UsersSection({
   return (
     <section className="space-y-4">
       <h2
-        className="text-lg font-bold text-white"
+        className="text-lg font-bold text-ink"
         style={{ fontFamily: "var(--font-outfit), sans-serif" }}
       >
         Staff accounts
@@ -276,7 +276,7 @@ function RolesSection({
   return (
     <section className="space-y-4">
       <h2
-        className="text-lg font-bold text-white"
+        className="text-lg font-bold text-ink"
         style={{ fontFamily: "var(--font-outfit), sans-serif" }}
       >
         Roles &amp; permissions

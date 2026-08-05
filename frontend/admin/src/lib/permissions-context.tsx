@@ -10,11 +10,18 @@ type PermissionsState = {
   // be conflated.
   permissionKeys: string[] | null;
   loading: boolean;
+  // Real fields off the same /admin-auth/me response -- exposed here so the
+  // sidebar and AccessDenied can show real "signed in as"/"your role" text
+  // instead of inventing a display name we don't have.
+  email: string | null;
+  roleId: string | null;
 };
 
 const PermissionsContext = createContext<PermissionsState>({
   permissionKeys: null,
   loading: true,
+  email: null,
+  roleId: null,
 });
 
 // Fetches the current user's own role + permissions ONCE per app-shell
@@ -25,25 +32,37 @@ const PermissionsContext = createContext<PermissionsState>({
 // 401 uselessly.
 export function PermissionsProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [state, setState] = useState<PermissionsState>({ permissionKeys: null, loading: true });
+  const [state, setState] = useState<PermissionsState>({
+    permissionKeys: null,
+    loading: true,
+    email: null,
+    roleId: null,
+  });
 
   useEffect(() => {
     if (pathname === "/login") {
-      setState({ permissionKeys: null, loading: false });
+      setState({ permissionKeys: null, loading: false, email: null, roleId: null });
       return;
     }
     let cancelled = false;
     api
       .me()
       .then((me) => {
-        if (!cancelled) setState({ permissionKeys: me.permission_keys, loading: false });
+        if (!cancelled) {
+          setState({
+            permissionKeys: me.permission_keys,
+            loading: false,
+            email: me.email,
+            roleId: me.role_id,
+          });
+        }
       })
       .catch(() => {
         // A real 401 here (expired/forged session slipping past middleware's
         // cheap presence-only check) isn't this provider's job to handle --
         // the page's own data fetch will hit the same 401 and surface it
         // normally. Treat as "no permissions known yet", not a crash.
-        if (!cancelled) setState({ permissionKeys: [], loading: false });
+        if (!cancelled) setState({ permissionKeys: [], loading: false, email: null, roleId: null });
       });
     return () => {
       cancelled = true;

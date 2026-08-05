@@ -12,6 +12,13 @@ import { usePermissions } from "@/lib/permissions-context";
 // underneath it. middleware.ts stays exactly as it was (auth presence
 // only); this is a second, later checkpoint that knows about roles, which
 // middleware deliberately doesn't (see its own comment on why).
+// Also owns the "does this route get the padded, max-width app shell"
+// decision -- /login and a denied AccessDenied screen are both full-bleed,
+// own-viewport layouts (see their own components), while real page content
+// gets the standard padded container. This is the one place that already
+// knows all three states (login/denied/granted), so it's the natural owner
+// rather than a separate wrapper component duplicating the same pathname/
+// permission checks.
 export function RouteGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { permissionKeys, loading } = usePermissions();
@@ -19,7 +26,8 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
 
   if (required === null) {
     // No permission requirement for this route (e.g. /login) -- render
-    // unconditionally, no need to even wait on the permissions fetch.
+    // unconditionally, full-bleed, no need to even wait on the permissions
+    // fetch.
     return <>{children}</>;
   }
   if (loading) {
@@ -29,7 +37,7 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
     return null;
   }
   if (!permissionKeys?.includes(required)) {
-    return <AccessDenied />;
+    return <AccessDenied requiredPermission={required} />;
   }
-  return <>{children}</>;
+  return <div className="mx-auto max-w-6xl px-6 py-8 sm:px-8">{children}</div>;
 }

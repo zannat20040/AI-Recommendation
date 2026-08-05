@@ -3,10 +3,15 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
-import { api, type PurgeReport, type UniversitySummary } from "@/lib/api";
+import { ApiError, api, type PurgeReport, type UniversitySummary } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { validateCountry } from "@/lib/countries";
-import { CUTOVER_MAX_POLL_ATTEMPTS, SCRAPE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
+import {
+  CUTOVER_MAX_POLL_ATTEMPTS,
+  SCRAPE_MAX_POLL_ATTEMPTS,
+  formatElapsed,
+  pollTaskUntilTerminal,
+} from "@/lib/pollTask";
 import { formatCutoverResult, formatPurgeResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
 import {
   IconRefresh,
@@ -18,7 +23,14 @@ import {
   IconCheck,
   IconAlert,
   IconX,
+  IconUpload,
+  IconBell,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronDown,
 } from "@/components/icons";
+
+const PAGE_SIZE = 8;
 
 const CreateUniversityForm = z.object({
   university_name: z
@@ -63,23 +75,58 @@ function toTitleCase(value: string): string {
 // Every real count, at full granularity -- no bar, no collapsing flagged+
 // superseded or orphaned+purge_failed into one bucket. Each row only shows
 // the fields that are actually non-zero. Colors reuse existing tokens only
-// (no new hex values): the 4 established health-pipeline hues for the 6
-// chunk states -- health-amber (bright, "needs attention now") for flagged
-// vs. the older, more muted status-amber for superseded (already retired,
-// less urgent); status-red vs. its lighter status-red-tint the same way for
-// orphaned vs. purge-retry. Sources/pdf aren't pipeline-health signals at
-// all (just scope metadata), so they stay neutral (ink/ink-muted) rather
-// than being forced into the red/amber/cyan/indigo status vocabulary.
+// (no new hex values beyond the reinstated --color-status-green, which
+// fills a slot globals.css's own top-of-file comment already documented):
+// green for live/scraped (the established "live/active" semantic), brighter
+// health-amber for flagged ("needs attention now") vs. the more muted
+// status-amber for superseded (already retired, less urgent); status-red vs.
+// its lighter status-red-tint the same way for orphaned vs. purge-retry.
+// Sources/pdf aren't pipeline-health signals at all (just scope metadata),
+// so they get a neutral navy/gray chip rather than a status color.
 function chunkCountItems(u: UniversitySummary) {
   return [
-    { count: u.chunks.scraped, label: "Live", colorClass: "text-primary" },
-    { count: u.chunks.staging, label: "Staging (awaiting cutover)", colorClass: "text-brand" },
-    { count: u.chunks.flagged, label: "Flagged (awaiting purge)", colorClass: "text-health-amber" },
-    { count: u.chunks.superseded, label: "Superseded (awaiting purge)", colorClass: "text-status-amber" },
-    { count: u.chunks.orphaned, label: "Orphaned (no vector)", colorClass: "text-status-red" },
-    { count: u.chunks.purge_failed, label: "Purge retry pending", colorClass: "text-status-red-tint" },
-    { count: u.active_urls, label: "sources", colorClass: "text-ink" },
-    { count: u.active_pdfs, label: "pdf", colorClass: "text-ink-muted" },
+    {
+      count: u.chunks.scraped,
+      label: "live",
+      pillClass: "border-status-green-line bg-status-green-bg text-status-green",
+    },
+    {
+      count: u.chunks.staging,
+      label: "staging",
+      pillClass: "border-brand/30 bg-brand/10 text-brand",
+    },
+    {
+      // Reference's flagged pill is #96620A (status-amber) text on an
+      // #F59E0B-tinted background -- which is exactly what
+      // --color-status-amber-bg/-line already are, so this reuses the same
+      // triad as "superseded" below rather than health-amber (the
+      // reference mockup doesn't distinguish flagged from superseded; this
+      // app's extra health-amber accent has no reference counterpart).
+      count: u.chunks.flagged,
+      label: "flagged",
+      pillClass: "border-status-amber-line bg-status-amber-bg text-status-amber",
+    },
+    {
+      count: u.chunks.superseded,
+      label: "superseded",
+      pillClass: "border-status-amber-line bg-status-amber-bg text-status-amber",
+    },
+    {
+      count: u.chunks.orphaned,
+      label: "orphaned",
+      pillClass: "border-status-red-line bg-status-red-bg text-status-red",
+    },
+    {
+      count: u.chunks.purge_failed,
+      label: "purge retry",
+      pillClass: "border-status-red-tint/30 bg-status-red-tint/10 text-status-red-tint",
+    },
+    // Exact reference SRC_META colors: "sources" maps to its "web" chip
+    // (institution-website URLs), "pdf" to its "pdf" chip 1:1 -- the
+    // reference also has "feed"/"api" source-type chips this app's data
+    // model has no equivalent field for, so those aren't fabricated here.
+    { count: u.active_urls, label: "sources", pillClass: "border-[#2563c9]/25 bg-[#2563c9]/10 text-[#2563c9]" },
+    { count: u.active_pdfs, label: "pdf", pillClass: "border-[#db2777]/25 bg-[#db2777]/10 text-[#db2777]" },
   ].filter((item) => item.count > 0);
 }
 
@@ -87,27 +134,23 @@ function ContentSummary({ university: u }: { university: UniversitySummary }) {
   const items = chunkCountItems(u);
   if (items.length === 0) {
     return (
-      <span className="flex items-center gap-1.5 text-xs font-semibold text-status-red">
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-red" />
+      <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-status-red-line bg-status-red-bg px-2.5 py-1 text-[11px] font-bold text-status-red">
         No content yet
       </span>
     );
   }
   return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
-      {items.map((item, i) => (
-        <span key={item.label} className="flex items-center gap-2">
-          {i > 0 && (
-            <span className="text-ink-muted/40" aria-hidden="true">
-              ·
-            </span>
-          )}
-          <span className={item.colorClass}>
-            {item.count} {item.label}
-          </span>
+    <div className="flex flex-wrap items-center gap-1.5">
+      {items.map((item) => (
+        <span
+          key={item.label}
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-wide ${item.pillClass}`}
+        >
+          {item.label === "live" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-green-dot" />}
+          {item.count} {item.label}
         </span>
       ))}
-    </p>
+    </div>
   );
 }
 
@@ -127,13 +170,32 @@ export default function UniversitiesPage() {
   const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [search, setSearch] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
+  const [sort, setSort] = useState<"name" | "country" | "live" | "flagged">("name");
   const [addOpen, setAddOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   // Aborts any in-flight poll loop if this page unmounts (e.g. navigating
   // away mid-poll) so it never calls setState on a dead component.
   const abortRef = useRef<AbortController>(new AbortController());
   useEffect(() => {
     const controller = abortRef.current;
     return () => controller.abort();
+  }, []);
+
+  // Real "/" focus shortcut -- ignored while any input/select/textarea
+  // already has focus (e.g. typing a literal "/" into a search query),
+  // matching how the same shortcut behaves on most real admin tools.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const typing = target?.tagName === "INPUT" || target?.tagName === "SELECT" || target?.tagName === "TEXTAREA";
+      if (event.key === "/" && !typing) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -175,7 +237,7 @@ export default function UniversitiesPage() {
   const filteredUniversities = useMemo(() => {
     if (!universities) return null;
     const query = search.trim().toLowerCase();
-    return universities.filter((u) => {
+    const filtered = universities.filter((u) => {
       const matchesSearch =
         query === "" ||
         u.university_name.toLowerCase().includes(query) ||
@@ -184,7 +246,40 @@ export default function UniversitiesPage() {
         countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
       return matchesSearch && matchesCountry;
     });
-  }, [universities, search, countryFilter]);
+    const sorted = [...filtered];
+    if (sort === "country") {
+      sorted.sort((a, b) => (a.country ?? "").localeCompare(b.country ?? ""));
+    } else if (sort === "live") {
+      sorted.sort((a, b) => b.chunks.scraped - a.chunks.scraped);
+    } else if (sort === "flagged") {
+      sorted.sort((a, b) => b.chunks.flagged - a.chunks.flagged);
+    } else {
+      sorted.sort((a, b) => a.university_name.localeCompare(b.university_name));
+    }
+    return sorted;
+  }, [universities, search, countryFilter, sort]);
+
+  // A new search/filter/sort result set invalidates whatever page the user
+  // was on -- always land back on page 1 rather than risk showing an empty
+  // page 4 of a now-3-page result.
+  useEffect(() => {
+    setPage(1);
+  }, [search, countryFilter, sort]);
+
+  const totalPages = Math.max(1, Math.ceil((filteredUniversities?.length ?? 0) / PAGE_SIZE));
+  // Clamps without a render loop: only fires when the list shrinks out from
+  // under the current page (e.g. deleting the last row on the last page),
+  // never when it's already in range.
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+  const pageStart = (page - 1) * PAGE_SIZE;
+  const paginatedUniversities = (filteredUniversities ?? []).slice(pageStart, pageStart + PAGE_SIZE);
+  const pageFrom = (filteredUniversities?.length ?? 0) === 0 ? 0 : pageStart + 1;
+  const pageTo = Math.min(pageStart + PAGE_SIZE, filteredUniversities?.length ?? 0);
+  const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
+    (n) => n === 1 || n === totalPages || Math.abs(n - page) <= 2,
+  );
 
   // onSuccess computes the banner from the action's REAL response -- not a
   // static string -- so a synchronous action (Purge) that technically
@@ -205,9 +300,23 @@ export default function UniversitiesPage() {
       await refresh();
     } catch (exc) {
       console.error(`${actionLabel} failed for ${id}:`, exc);
+      // Delete/Purge block on a running scrape/cutover for the same
+      // university -- that's a DIFFERENT task than this action's own, so
+      // there's nothing of this action's to poll (unlike runTask's
+      // scrape/cutover 409 handling, which watches the exact task that
+      // conflicted). Real fix here is just naming how long it's been
+      // running instead of a bare "couldn't" message -- the user retries
+      // this action themselves once it's done.
+      const startedText =
+        exc instanceof ApiError && exc.taskId && exc.elapsedSeconds != null
+          ? ` (it's been running for ${formatElapsed(exc.elapsedSeconds)})`
+          : "";
       setBanner({
         type: "error",
-        message: `We couldn't ${actionLabel.toLowerCase()}. Please try again in a moment.`,
+        message:
+          exc instanceof ApiError && exc.taskId
+            ? `${exc.message}${startedText}. Try again once it finishes.`
+            : `We couldn't ${actionLabel.toLowerCase()}. Please try again in a moment.`,
       });
     } finally {
       setBusy(null);
@@ -249,6 +358,41 @@ export default function UniversitiesPage() {
       }
       await refresh();
     } catch (exc) {
+      // Real UX fix (2026-08-05): a lock conflict (409 -- a scrape/cutover for
+      // this university is already running) used to surface as an opaque
+      // "couldn't {action}" error with nothing else, indistinguishable from a
+      // genuinely stuck run and no path to real resolution. The backend now
+      // reports the in-flight task_id + how long it's been running, so this
+      // watches THAT real task to completion instead of leaving the user at
+      // a dead end -- the same success/failure banner they'd have gotten had
+      // their own click been the one to enqueue it.
+      if (exc instanceof ApiError && exc.taskId) {
+        const startedText =
+          exc.elapsedSeconds != null ? ` (started ${formatElapsed(exc.elapsedSeconds)})` : "";
+        setBanner({
+          type: "pending",
+          message: `A ${actionKind} for this university is already running${startedText}. Watching it for you…`,
+        });
+        try {
+          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current.signal);
+          if (outcome.kind === "aborted") return;
+          if (outcome.kind === "success") {
+            const { tier, message } = format(outcome.result);
+            setBanner({ type: tier, message });
+          } else if (outcome.kind === "failure") {
+            setBanner({ type: "error", message: outcome.error });
+          } else {
+            setBanner({
+              type: "pending",
+              message: `The in-flight ${actionKind} is taking longer than expected — it may still finish in the background.`,
+            });
+          }
+          await refresh();
+        } catch (pollExc) {
+          console.error(`watching in-flight ${actionKind} failed for ${id}:`, pollExc);
+        }
+        return;
+      }
       console.error(`${actionLabel} failed for ${id}:`, exc);
       setBanner({
         type: "error",
@@ -261,36 +405,71 @@ export default function UniversitiesPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-5">
-        <div>
-          <div
-            className="mb-2.5 text-[11px] font-bold uppercase tracking-[2px] text-brand"
-            style={{ fontFamily: "var(--font-mono)" }}
-          >
-            Recommendation Engine
-          </div>
-          <h1
-            className="text-4xl font-extrabold tracking-tight text-white"
-            style={{ fontFamily: "var(--font-outfit), sans-serif" }}
-          >
-            Universities
-          </h1>
-          <p className="mt-2.5 max-w-md text-sm font-medium text-ink-muted">
-            Manage the university data students are matched against.
-          </p>
+    <>
+      {/* Sticky top bar, matching the reference exactly: breadcrumb + bell
+          only (no Export -- the reference doesn't have one in the header;
+          Import CSV/Add a university live in the content row below, same as
+          the reference). Breaks out of RouteGuard's mx-auto max-w-6xl
+          px-6 py-8 sm:px-8 shell via matching negative margins so it can go
+          edge-to-edge and sit flush at the very top. The notification dot
+          the reference bell shows was left off -- it would claim a real
+          alert exists when the app has no notification system at all. */}
+      <div className="sticky top-0 z-10 -mx-6 -mt-8 flex h-15.5 items-center gap-4 border-b border-line bg-surface/86 px-6 backdrop-blur-[10px] sm:-mx-8 sm:px-8">
+        <div className="flex min-w-0 items-center gap-2.25">
+          <span className="whitespace-nowrap text-[12.5px] text-ink-subtle">Workspace</span>
+          <span className="text-[#c7cdd9]">/</span>
+          <span className="whitespace-nowrap text-[13px] font-semibold text-ink">Universities</span>
         </div>
+        <div className="flex-1" />
         <button
           type="button"
-          onClick={() => setAddOpen((v) => !v)}
-          aria-expanded={addOpen}
-          className="flex shrink-0 items-center gap-2.5 rounded-2xl bg-primary px-6 py-4 text-sm font-bold text-white outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          aria-label="Notifications"
+          className="flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-line bg-surface text-ink-nav outline-none hover:bg-hover-subtle focus-visible:ring-2 focus-visible:ring-primary"
         >
-          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-white/20">
-            <IconPlus className="h-3 w-3" />
-          </span>
-          Add a university
+          <IconBell className="h-3.75 w-3.75" />
         </button>
+      </div>
+
+      <div className="space-y-5 pt-6">
+      <div className="flex flex-wrap items-end justify-between gap-5">
+        <div>
+          <div className="mb-[7px] flex items-center gap-2">
+            <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-brand" />
+            <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-brand">
+              Recommendation engine
+            </span>
+          </div>
+          <h1 className="font-display text-[clamp(24px,3vw,30px)] font-bold leading-[1.1] tracking-[-0.035em] text-ink-strong">
+            Universities
+          </h1>
+          <p className="mt-[7px] max-w-[50ch] text-pretty text-[13.5px] text-ink-muted">
+            Manage the university data students are matched against. Keep records fresh, publish
+            changes to the matcher, and clear out flagged entries.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Inert -- import_excel_universities.py is a one-off CLI script,
+              not wired to any admin-panel route; no real bulk-import
+              endpoint exists to call here. Styled as an exact gen-btn
+              secondary/md (Genesis Button component), not guessed -- pulled
+              from the component bundle's own CSS. */}
+          <button
+            type="button"
+            className="inline-flex h-9.5 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-line bg-transparent px-4 font-sans text-[15px] font-medium text-ink-black outline-none transition hover:-translate-y-px hover:border-ink-placeholder hover:bg-hover-subtle focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            <IconUpload className="h-4 w-4" />
+            Import CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddOpen((v) => !v)}
+            aria-expanded={addOpen}
+            className="inline-flex h-9.5 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-transparent bg-primary px-4 font-sans text-[15px] font-medium text-white outline-none transition hover:-translate-y-px hover:bg-primary-hover hover:shadow-[0_4px_14px_rgba(23,53,110,0.30)] focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            <IconPlus className="h-3.5 w-3.5" />
+            Add a university
+          </button>
+        </div>
       </div>
 
       {banner && (
@@ -340,33 +519,65 @@ export default function UniversitiesPage() {
           onError={(detail) => {
             setBanner({ type: "error", message: detail });
           }}
+          onCancel={() => setAddOpen(false)}
         />
       )}
 
       <div className="flex flex-wrap items-center gap-3">
+        {/* Exact gen-search (SearchBar) values from the component bundle:
+            44px tall, 12px radius, 14px side padding, 12px internal gap.
+            Kept as a relative/absolute layout (not the component's own flex
+            row) since that's this project's existing input-with-adornments
+            pattern -- the visual result is identical either way. */}
         <label className="relative min-w-60 flex-1">
-          <IconSearch className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+          <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-ink-placeholder" />
           <input
+            ref={searchInputRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by name or id…"
             aria-label="Search universities"
-            className="w-full rounded-2xl border border-line bg-surface py-3.5 pl-11 pr-4 text-sm font-medium text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="h-11 w-full rounded-xl border border-line bg-surface pl-11 pr-11 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
           />
+          <kbd className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 rounded-sm border border-line bg-hover-subtle px-1.5 py-0.5 font-mono text-xs text-ink-placeholder">
+            /
+          </kbd>
         </label>
-        <select
-          value={countryFilter}
-          onChange={(e) => setCountryFilter(e.target.value)}
-          aria-label="Filter by country"
-          className="rounded-2xl border border-line bg-surface px-4 py-3.5 text-sm font-semibold text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
-        >
-          <option value="">All countries</option>
-          {countryOptions.map((c) => (
-            <option key={c.value} value={c.value}>
-              {c.label}
-            </option>
-          ))}
-        </select>
+        {/* Exact gen-select values: appearance:none + a custom absolutely-
+            positioned chevron (14px, --text-muted), not the browser's own
+            native arrow -- the reference wants one consistent chevron glyph
+            across browsers, not each OS's default. */}
+        <span className="relative inline-block w-47.5 min-w-40 flex-none">
+          <select
+            value={countryFilter}
+            onChange={(e) => setCountryFilter(e.target.value)}
+            aria-label="Filter by country"
+            className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            <option value="">All countries</option>
+            {countryOptions.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+        </span>
+        <span className="relative inline-block w-47.5 min-w-40 flex-none">
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as typeof sort)}
+            aria-label="Sort universities"
+            className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            <option value="name">Sort: name (A–Z)</option>
+            <option value="country">Sort: country</option>
+            <option value="live">Sort: most live records</option>
+            <option value="flagged">Sort: most flagged</option>
+          </select>
+          <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+        </span>
+       
       </div>
 
       {universities === null ? (
@@ -374,33 +585,35 @@ export default function UniversitiesPage() {
       ) : universities.length === 0 ? (
         <EmptyState
           icon={<IconPlus className="h-7 w-7" />}
-          message="No universities yet (deploy testing...). Add your first one to start matching students against it."
+          message="No universities yet. Add your first one to start matching students against it."
           actionLabel="Add a university"
           onAction={() => setAddOpen(true)}
         />
       ) : filteredUniversities && filteredUniversities.length === 0 ? (
-        <EmptyState
-          icon={<IconSearch className="h-7 w-7" />}
-          message="No universities match your search."
-          actionLabel="Clear filters"
-          onAction={() => {
-            setSearch("");
-            setCountryFilter("");
-          }}
-        />
+        // Exact reference values for this specific empty state (dashed
+        // border, no icon, no button -- unlike the zero-data EmptyState
+        // above, which the reference has no equivalent scenario for).
+        <div className="rounded-xl border border-dashed border-primary-border bg-surface px-6 py-11 text-center">
+          <div className="font-display text-base font-semibold text-ink-strong">
+            No universities match that search
+          </div>
+          <div className="mt-1.5 text-[13px] text-ink-faint">
+            Try a different name, or clear the country filter.
+          </div>
+        </div>
       ) : (
-        <ul className="flex flex-col gap-3.5">
-          {(filteredUniversities ?? []).map((u, index) => (
+        <ul className="flex flex-col gap-3.5 mb-5">
+          {paginatedUniversities.map((u, index) => (
             <UniversityRow
               key={u.master_university_id}
               university={u}
-              index={index}
+              index={pageStart + index}
               busy={busy === u.master_university_id}
               busyAction={busy === u.master_university_id ? busyAction : null}
               onRefreshData={() =>
                 runTask(
                   u.master_university_id,
-                  "Refresh data",
+                  "Get latest data",
                   "scrape",
                   () => api.scrape(u.master_university_id),
                   SCRAPE_MAX_POLL_ATTEMPTS,
@@ -410,7 +623,7 @@ export default function UniversitiesPage() {
               onPublishUpdates={() =>
                 runTask(
                   u.master_university_id,
-                  "Publish updates",
+                  "Publish",
                   "cutover",
                   () => api.cutover(u.master_university_id),
                   CUTOVER_MAX_POLL_ATTEMPTS,
@@ -450,7 +663,65 @@ export default function UniversitiesPage() {
           ))}
         </ul>
       )}
-    </div>
+      </div>
+
+      {/* Bottom pagination bar -- a genuinely new feature (the current app
+          has none today), built for real since the data is already
+          client-side from the existing search/sort logic above. Same
+          edge-to-edge sticky breakout as the top bar. Page size (8) has no
+          reference source -- the mockup only shows the bar's shape, not a
+          concrete count -- so it's a judgment call, not an extracted value. */}
+      {universities !== null && filteredUniversities && filteredUniversities.length > 0 && (
+        <div className="sticky bottom-0 z-10 -mx-6 flex min-h-14 flex-wrap items-center justify-between gap-3 border-t border-line bg-surface/90 px-6 backdrop-blur-[10px] sm:-mx-8 sm:px-8">
+          <div className="whitespace-nowrap py-2 text-[12.5px] text-ink-faint">
+            Showing{" "}
+            <span className="font-mono font-bold text-ink">
+              {pageFrom}–{pageTo}
+            </span>{" "}
+            of <span className="font-mono font-bold text-ink">{filteredUniversities.length}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-1.5 py-2">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page <= 1}
+              className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
+            >
+              <IconChevronLeft className="h-3.25 w-3.25" />
+              Previous
+            </button>
+            {pageNumbers.map((n, i) => (
+              <span key={n} className="flex items-center gap-1.5">
+                {i > 0 && n - pageNumbers[i - 1] > 1 && (
+                  <span className="px-1 text-xs text-ink-subtle">…</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPage(n)}
+                  aria-current={n === page ? "page" : undefined}
+                  className={`flex h-8 min-w-8 items-center justify-center rounded-[7px] border font-mono text-xs font-semibold ${
+                    n === page
+                      ? "border-primary bg-primary text-white"
+                      : "border-line bg-surface text-ink-nav hover:bg-hover-subtle"
+                  }`}
+                >
+                  {n}
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={page >= totalPages}
+              className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
+            >
+              Next
+              <IconChevronRight className="h-3.25 w-3.25" />
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -482,11 +753,21 @@ function EmptyState({
   );
 }
 
-// Purely decorative row-position marker (matches the design reference's
-// monoBg/monoColor alternation) -- not tied to any real field, just the
-// row's position in the current filtered list, so it doesn't claim to mean
-// anything beyond "this is the Nth row right now."
-const INDEX_COLOR_PAIRS = ["bg-primary/15 text-primary-tint", "bg-brand/15 text-brand-tint"] as const;
+// Purely decorative row-position marker -- not tied to any real field, just
+// the row's position in the current filtered list. Exact reference values:
+// its mock-data generator's own `const ACCENTS = [...]`, cycled by
+// `ACCENTS[i % ACCENTS.length]` as the badge's text color, with the same
+// hex at 10% opacity as its background (`tintOf(accent, 0.1)`) -- not
+// guessed, pulled straight from the reference's own script block. Inline
+// style (not a Tailwind class) since the color is picked at runtime from
+// this array -- an arbitrary-value class built from a template string
+// wouldn't be in Tailwind's statically-scanned class list.
+const INDEX_ACCENTS = ["#2563c9", "#0d9488", "#7c3aed", "#db2777", "#c2810b", "#0e7490"] as const;
+
+function hexToRgba(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
 
 function UniversityRow({
   university: u,
@@ -515,28 +796,30 @@ function UniversityRow({
   const nothingToCleanUp =
     u.chunks.flagged + u.chunks.superseded + u.chunks.orphaned + u.chunks.purge_failed === 0;
 
+  const accent = INDEX_ACCENTS[index % INDEX_ACCENTS.length];
+
   return (
-    <li className="flex flex-wrap items-center gap-5 rounded-2xl bg-surface px-6 py-5">
+    <li className="flex flex-wrap items-center gap-4 rounded-xl border border-line bg-surface px-4.5 py-3.75 transition duration-200 ease-[cubic-bezier(.16,1,.3,1)] hover:-translate-y-0.5 hover:border-primary-border hover:shadow-[0_8px_30px_rgba(12,23,48,0.08)]">
       <span
         aria-hidden="true"
-        className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-bold ${INDEX_COLOR_PAIRS[index % 2]}`}
+        style={{ color: accent, backgroundColor: hexToRgba(accent, 0.1) }}
+        className="flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-badge font-mono text-xs font-semibold"
       >
         {String(index + 1).padStart(2, "0")}
       </span>
       <div className="min-w-55 flex-1">
         <Link
           href={`/universities/${u.master_university_id}`}
-          className="font-semibold text-ink outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-primary rounded-sm"
-          style={{ fontFamily: "var(--font-outfit), sans-serif" }}
+          className="rounded-sm font-display text-[15px] font-semibold tracking-[-0.015em] text-ink-strong outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-primary"
         >
           {u.university_name}
         </Link>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-ink-muted">
           <span>{u.country ?? "Country not set"}</span>
-          <span aria-hidden="true" className="opacity-30">
+          <span aria-hidden="true" className="text-[#d3d9e4]">
             /
           </span>
-          <span className="font-mono text-ink-muted/80">{u.master_university_id}</span>
+          <span className="font-mono text-[11.5px] text-ink-subtle">{u.master_university_id}</span>
         </div>
       </div>
 
@@ -557,7 +840,7 @@ function UniversityRow({
 
       <div className="flex flex-wrap items-center gap-2">
         <IconActionButton
-          label="Refresh data"
+          label="Get latest data"
           loadingLabel="Refreshing…"
           icon={<IconRefresh />}
           disabled={busy}
@@ -566,7 +849,7 @@ function UniversityRow({
           severity="info"
         />
         <IconActionButton
-          label="Publish updates"
+          label="Publish"
           loadingLabel="Publishing…"
           icon={<IconPublish />}
           disabled={busy || nothingToPublish}
@@ -581,7 +864,7 @@ function UniversityRow({
           disabled={busy || nothingToCleanUp}
           disabledReason={nothingToCleanUp ? "Nothing to clean up" : undefined}
           onClick={onCleanUp}
-          severity="caution"
+          severity={nothingToCleanUp ? "neutral" : "caution"}
         />
         <SquareIconButton label="Delete" icon={<IconTrash />} disabled={busy} onClick={onDelete} />
       </div>
@@ -591,18 +874,19 @@ function UniversityRow({
 
 // Four distinct treatments, matching the design reference exactly -- these
 // are not interchangeable severities, they read as four different kinds of
-// action: "info" (Refresh) is a routine, reversible background job; "primary"
-// (Publish) is the main affirmative action on the row so it's the one solid
-// fill; "caution" (Clean up) reuses --color-health-amber, NOT the older
-// --color-status-amber -- that one is muted/light-mode-oriented (built for
-// /alumni's badges) and its hover-bg would flash pale cream against this
-// page's dark cards. "destructive" (Delete) has no text treatment here
-// because it renders as an icon-only square via SquareIconButton below.
+// action: "info" (Get latest data) is a routine, reversible background job;
+// "primary" (Publish) is the main affirmative action so it's the one solid
+// fill. Clean up is genuinely DYNAMIC in the reference's own script
+// (`cleanBg`/`cleanBorder`/`cleanColor`, keyed off whether the row actually
+// has anything flagged) -- "neutral" when there's nothing to clean up,
+// "caution" (its exact amber values) only when there is. "destructive"
+// (Delete) has no text treatment here since it renders as an icon-only
+// square via SquareIconButton below.
 const ACTION_BUTTON_CLASSES = {
-  info: "border-brand/35 text-brand hover:bg-brand/10 focus-visible:ring-brand",
-  primary: "border-primary bg-primary text-white hover:bg-primary/90 focus-visible:ring-primary",
-  caution:
-    "border-health-amber/40 text-health-amber hover:bg-health-amber/10 focus-visible:ring-health-amber",
+  info: "border-primary-border bg-surface text-primary hover:bg-[#eef2fb] hover:border-[#b9c7e6] focus-visible:ring-primary",
+  primary: "border-transparent bg-navy-deep text-white hover:bg-primary hover:shadow-[0_4px_12px_rgba(15,36,80,0.28)] focus-visible:ring-primary",
+  neutral: "border-line bg-surface text-ink-nav hover:bg-hover-subtle focus-visible:ring-primary",
+  caution: "border-[#f2d08a] bg-health-amber/12 text-status-amber hover:brightness-95 focus-visible:ring-health-amber",
 } as const;
 
 function IconActionButton({
@@ -630,7 +914,7 @@ function IconActionButton({
       onClick={onClick}
       disabled={disabled}
       title={loading ? (loadingLabel ?? label) : disabled && disabledReason ? disabledReason : label}
-      className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${ACTION_BUTTON_CLASSES[severity]}`}
+      className={`flex h-8 items-center gap-1.5 rounded-md border px-2.75 font-sans text-xs font-semibold outline-none transition disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${ACTION_BUTTON_CLASSES[severity]}`}
     >
       {loading ? (
         <span
@@ -666,7 +950,7 @@ function SquareIconButton({
       disabled={disabled}
       aria-label={label}
       title={label}
-      className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-xl border border-status-red/35 text-status-red outline-none hover:bg-status-red/10 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-status-red focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-status-red-line bg-surface text-status-red outline-none transition hover:bg-status-red/6 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-status-red focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
     >
       {icon}
     </button>
@@ -676,9 +960,11 @@ function SquareIconButton({
 function CreateUniversityCard({
   onCreated,
   onError,
+  onCancel,
 }: {
   onCreated: (name: string, id: string) => Promise<void>;
   onError: (detail: string) => void;
+  onCancel: () => void;
 }) {
   const [name, setName] = useState("");
   const [id, setId] = useState("");
@@ -722,69 +1008,75 @@ function CreateUniversityCard({
   }
 
   return (
-    <form onSubmit={submit} className="overflow-hidden rounded-2xl bg-surface" noValidate>
-      <div className="flex items-center gap-2.5 bg-primary/10 px-6.5 py-4">
-        <span className="h-1.5 w-1.5 rounded-sm bg-primary" />
-        <span
-          className="text-[11px] font-bold uppercase tracking-wide text-primary-tint"
-          style={{ fontFamily: "var(--font-mono)" }}
-        >
+    <form onSubmit={submit} className="overflow-hidden rounded-xl border border-primary-border bg-surface" noValidate>
+      {/* Exact values from the reference HTML's inline styles (not the
+          gen-btn/gen-input component bundle -- this banner is hand-styled
+          in the source, not a component instance). #0F2450 is a third,
+          deeper navy the reference uses only here and on the row Publish
+          button -- --color-navy-deep. */}
+      <div className="flex items-center gap-2.25 bg-navy-deep px-4.5 py-2.75">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#4ade80]" />
+        <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#c8d6f2]">
           New record
         </span>
+        <span className="ml-auto text-[11.5px] text-[#8fa3cc]">Publishes to the matcher after review</span>
       </div>
-      <div className="grid gap-4 p-6.5 sm:grid-cols-[1.4fr_1fr_1fr_auto] sm:items-end">
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            University name
-          </span>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] justify-between items-end gap-3.5 p-4.5">
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium text-ink-black">University name</span>
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="University of Example"
             aria-invalid={!!fieldErrors.university_name}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rounded-md border border-line bg-surface px-3.5 py-2.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
           />
           {fieldErrors.university_name && (
             <span className="text-xs text-status-red">{fieldErrors.university_name}</span>
           )}
         </label>
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Id (optional)
-          </span>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium text-ink-black">Record id (optional)</span>
           <input
             value={id}
             onChange={(e) => setId(e.target.value)}
             placeholder="uni-example"
             aria-invalid={!!fieldErrors.master_university_id}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 font-mono text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rounded-md border border-line bg-surface px-3.5 py-2.5 font-mono text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
           />
           {fieldErrors.master_university_id && (
             <span className="text-xs text-status-red">{fieldErrors.master_university_id}</span>
           )}
         </label>
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Country (optional)
-          </span>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium text-ink-black">Country (optional)</span>
           <input
             value={country}
             onChange={(e) => setCountry(e.target.value)}
             placeholder="United Kingdom"
             aria-invalid={!!fieldErrors.country}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="rounded-md border border-line bg-surface px-3.5 py-2.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
           />
           {fieldErrors.country && (
             <span className="text-xs text-status-red">{fieldErrors.country}</span>
           )}
         </label>
-        <button
-          type="submit"
-          disabled={creating}
-          className="h-12 rounded-xl bg-brand px-7 text-sm font-bold text-paper outline-none hover:bg-brand/90 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-        >
-          {creating ? "Adding…" : "Add"}
-        </button>
+        <div className="flex gap-2.25 justify-evenly">
+          <button
+            type="submit"
+            disabled={creating}
+            className="inline-flex h-9.5 items-center justify-center whitespace-nowrap rounded-md border border-transparent bg-primary px-4 font-sans text-[15px] font-medium text-white outline-none transition hover:-translate-y-px hover:bg-primary-hover hover:shadow-[0_4px_14px_rgba(23,53,110,0.30)] disabled:opacity-45 focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            {creating ? "Adding…" : "Add record"}
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex h-9.5 items-center justify-center whitespace-nowrap rounded-md border border-transparent bg-transparent px-4 font-sans text-[15px] font-medium text-ink-muted outline-none transition hover:-translate-y-px hover:bg-hover-subtle hover:text-ink-black focus-visible:shadow-(--shadow-focus-ring)"
+          >
+            Cancel
+          </button>
+        </div>
       </div>
     </form>
   );

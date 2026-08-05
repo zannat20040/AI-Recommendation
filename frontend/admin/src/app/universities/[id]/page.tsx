@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   type DiscoveredLink,
   type PdfRow,
@@ -15,7 +16,12 @@ import {
   type WhitelistUrlRow,
 } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
-import { CUTOVER_MAX_POLL_ATTEMPTS, SCRAPE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
+import {
+  CUTOVER_MAX_POLL_ATTEMPTS,
+  SCRAPE_MAX_POLL_ATTEMPTS,
+  formatElapsed,
+  pollTaskUntilTerminal,
+} from "@/lib/pollTask";
 import { formatCutoverResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
 import {
   IconAlert,
@@ -158,7 +164,7 @@ function CardHeader({
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2.5 border-b border-line/60 px-6.5 py-5">
       <div>
-        <div className="text-[16.5px] font-bold text-white" style={OUTFIT}>
+        <div className="text-[16.5px] font-bold text-ink" style={OUTFIT}>
           {title}
         </div>
         <p className="mt-1 max-w-lg text-xs font-medium text-ink-muted">{subtitle}</p>
@@ -302,6 +308,40 @@ export default function UniversityDetailPage() {
       }
       await refresh();
     } catch (exc) {
+      // Real UX fix (2026-08-05) -- mirrors page.tsx's runTask: a lock
+      // conflict (409, a scrape/cutover for this university already running)
+      // now carries the real in-flight task_id + how long it's been going,
+      // so this watches THAT task to real completion instead of leaving the
+      // user at an opaque "failed" banner with no path to resolution.
+      if (exc instanceof ApiError && exc.taskId) {
+        const startedText =
+          exc.elapsedSeconds != null ? ` (started ${formatElapsed(exc.elapsedSeconds)})` : "";
+        setBanner({
+          type: "pending",
+          title: label,
+          detail: `A ${actionKind} for this university is already running${startedText}. Watching it for you…`,
+        });
+        try {
+          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current.signal);
+          if (outcome.kind === "aborted") return;
+          if (outcome.kind === "success") {
+            const { tier, message } = format(outcome.result);
+            setBanner({ type: tier, title: label, detail: message });
+          } else if (outcome.kind === "failure") {
+            setBanner({ type: "error", title: `${label} failed`, detail: outcome.error });
+          } else {
+            setBanner({
+              type: "pending",
+              title: label,
+              detail: `The in-flight ${actionKind} is taking longer than expected — it may still finish in the background.`,
+            });
+          }
+          await refresh();
+        } catch (pollExc) {
+          console.error(`watching in-flight ${actionKind} failed:`, pollExc);
+        }
+        return;
+      }
       console.error(`${label} failed:`, exc);
       setBanner({
         type: "error",
@@ -337,7 +377,7 @@ export default function UniversityDetailPage() {
     <div className="space-y-5">
       <Link
         href="/"
-        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-muted outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-primary rounded-sm"
+        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-muted outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-primary rounded-sm"
       >
         <IconArrowLeft className="h-3.5 w-3.5" />
         Back to universities
@@ -346,7 +386,7 @@ export default function UniversityDetailPage() {
       {detail && (
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div>
-            <h1 className="text-[30px] font-extrabold tracking-tight text-white" style={OUTFIT}>
+            <h1 className="text-[30px] font-extrabold tracking-tight text-ink" style={OUTFIT}>
               {detail.metadata.university_name}
             </h1>
             <div className="mt-1.5 font-mono text-xs text-ink-muted/70">{id}</div>
@@ -600,7 +640,7 @@ function triStateToInput(value: boolean | null): string {
 
 function fieldInputClasses(verified: boolean): string {
   const borderClass = verified ? "border-brand/35" : "border-health-amber/30";
-  return `w-full box-border rounded-xl border ${borderClass} bg-paper px-3.5 py-3 text-[13.5px] text-white outline-none placeholder:text-ink-muted/45 focus-visible:border-primary`;
+  return `w-full box-border rounded-xl border ${borderClass} bg-paper px-3.5 py-3 text-[13.5px] text-ink outline-none placeholder:text-ink-muted/45 focus-visible:border-primary`;
 }
 
 function FieldStatus({ verified }: { verified: boolean }) {
@@ -856,7 +896,7 @@ function ChunksCard({ detail }: { detail: UniversityDetail }) {
   const total = c.scraped + c.staging + c.flagged + c.superseded + c.orphaned + c.purge_failed;
   return (
     <section className="rounded-2xl bg-surface px-6.5 py-5.5">
-      <div className="text-[15.5px] font-bold text-white" style={OUTFIT}>
+      <div className="text-[15.5px] font-bold text-ink" style={OUTFIT}>
         Processed content
       </div>
       <p className="mt-1 text-xs font-medium text-ink-muted">
@@ -872,7 +912,7 @@ function ChunksCard({ detail }: { detail: UniversityDetail }) {
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tile.dotClass}`} />
                 <span className="truncate">{tile.label}</span>
               </div>
-              <div className="mt-1.5 text-[22px] font-extrabold text-white" style={OUTFIT}>
+              <div className="mt-1.5 text-[22px] font-extrabold text-ink" style={OUTFIT}>
                 {c[tile.key]}
               </div>
             </div>
@@ -957,7 +997,7 @@ function DeltaCard({
                       value={editValue}
                       aria-label={`edited value for ${field.field_name}`}
                       onChange={(e) => setEditValue(e.target.value)}
-                      className="w-32 rounded-lg border border-primary bg-paper px-2.5 py-1 text-[13px] text-white outline-none"
+                      className="w-32 rounded-lg border border-primary bg-paper px-2.5 py-1 text-[13px] text-ink outline-none"
                     />
                   ) : (
                     <span className="rounded-lg bg-brand/10 px-2.5 py-1 text-[13px] font-bold text-brand">
@@ -1137,7 +1177,7 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
 
   return (
     <div>
-      <div className="text-sm font-bold text-white" style={OUTFIT}>
+      <div className="text-sm font-bold text-ink" style={OUTFIT}>
         Find more pages
       </div>
       <p className="mb-3.5 mt-1 text-xs font-medium text-ink-muted">
@@ -1148,13 +1188,13 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
           value={siteUrl}
           onChange={(e) => setSiteUrl(e.target.value)}
           placeholder="https://university.ac.uk"
-          className="min-w-55 flex-1 box-border rounded-xl border border-line bg-paper px-3.5 py-3 text-[13.5px] text-white outline-none focus-visible:border-primary"
+          className="min-w-55 flex-1 box-border rounded-xl border border-line bg-paper px-3.5 py-3 text-[13.5px] text-ink outline-none focus-visible:border-primary"
         />
         <input
           value={keywords}
           onChange={(e) => setKeywords(e.target.value)}
           placeholder="keywords, comma-separated (max 5)"
-          className="min-w-55 flex-1 box-border rounded-xl border border-line bg-paper px-3.5 py-3 text-[13.5px] text-white outline-none focus-visible:border-primary"
+          className="min-w-55 flex-1 box-border rounded-xl border border-line bg-paper px-3.5 py-3 text-[13.5px] text-ink outline-none focus-visible:border-primary"
         />
         <button
           type="button"
@@ -1209,7 +1249,7 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
             {candidates.map((link) => (
               <li
                 key={link.normalized_url}
-                className="flex flex-wrap items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs hover:bg-white/[0.03]"
+                className="flex flex-wrap items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs hover:bg-ink/3"
               >
                 <input
                   type="checkbox"
@@ -1300,7 +1340,7 @@ function SectionReviewPanel({ id, pdfId, busy, run }: { id: string; pdfId: strin
             {candidates.map((section) => (
               <li
                 key={section.section_index}
-                className="flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-2 text-xs hover:bg-white/[0.03]"
+                className="flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-2 text-xs hover:bg-ink/3"
               >
                 <input
                   type="checkbox"
@@ -1422,7 +1462,7 @@ function PdfsCard({
               <div className="flex flex-wrap items-center gap-3.5 px-6.5 py-4">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-[13.5px] font-semibold text-white">{pdf.original_filename}</span>
+                    <span className="text-[13.5px] font-semibold text-ink">{pdf.original_filename}</span>
                     <span className="font-mono text-[11px] text-ink-muted/60">{pdf.pdf_id}</span>
                   </div>
                   <span className="mt-0.5 block text-[11px] font-medium text-ink-muted/50">
