@@ -138,8 +138,6 @@ export default function AlumniPage() {
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
   const [stored, setStored] = useState<StoredAlumni | null>(null);
   const [universities, setUniversities] = useState<UniversitySummary[]>([]);
-  // Track profile-deleted batches locally (backend doesn't expose a "deleted" status via list)
-  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
 
   // Tab + search + pagination state for the unified UI
   const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted">("all");
@@ -286,13 +284,12 @@ export default function AlumniPage() {
           detail: `${result.batches_unlinked} batches unlinked`,
           hasFailures: !result.success,
         });
-        if (batch.alumni_id) setDeletedIds((prev) => new Set(prev).add(batch.alumni_id!));
-        // Keep batch in recentlyStored — it naturally shows as "Profile deleted" when alumni_id is null
+        await refresh();
       } catch (exc) {
         setError({ title: "Delete failed", detail: exc instanceof Error ? exc.message : String(exc) });
       }
     },
-    [],
+    [refresh],
   );
 
   const allBatches: StagedBatch[] = [
@@ -335,10 +332,10 @@ export default function AlumniPage() {
   const paginated = storedFiltered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
   const counts = {
-    all: allBatches.length + deletedIds.size,
+    all: allBatches.length,
     pending: (pending ?? []).length,
     stored: (recentlyStored ?? []).length,
-    deleted: deletedIds.size,
+    deleted: (recentlyStored ?? []).filter((b) => !b.alumni_id).length,
   };
 
   const tabs = [
@@ -426,7 +423,7 @@ export default function AlumniPage() {
                 <IconRefresh className="h-3.5 w-3.5" />
               </button>
             )}
-            <button type="button" title="Add files" disabled={isAdding}
+            <button type="button" title={isAdding ? "Adding…" : "Add files"} disabled={isAdding}
               onClick={(e) => {
                 e.stopPropagation();
                 const input = document.createElement("input");
@@ -440,10 +437,14 @@ export default function AlumniPage() {
                 };
                 input.click();
               }}
-              style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #D6E0F3", background: "#EEF3FC", color: "#17356E", cursor: "pointer", opacity: isAdding ? 0.5 : 1 }}
+              style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #D6E0F3", background: "#EEF3FC", color: "#17356E", cursor: isAdding ? "not-allowed" : "pointer", opacity: isAdding ? 0.6 : 1 }}
               className="hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
+              {isAdding ? (
+                <span style={{ display: "inline-block", width: "13px", height: "13px", border: "2px solid currentColor", borderTopColor: "transparent", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
+              )}
             </button>
             {/* Matches the old BatchTable exactly: a not-yet-stored batch can
                 always be discarded (confirmed first); a stored batch can only
@@ -552,10 +553,19 @@ export default function AlumniPage() {
           }}
           style={{ display: "none" }}
         />
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7D8799" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "0 0 auto" }}><path d="M12 16V4"></path><path d="m7 9 5-5 5 5"></path><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"></path></svg>
-        <span style={{ fontSize: "13px", color: "#4A5567" }}>
-          Drop all of one student&apos;s files here, or <span style={{ color: "#17356E", fontWeight: 600 }}>browse</span>
-        </span>
+        {uploading ? (
+          <>
+            <span style={{ display: "inline-block", width: "16px", height: "16px", flex: "0 0 auto", border: "2px solid #E4E7EF", borderTopColor: "#17356E", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
+            <span style={{ fontSize: "13px", fontWeight: 600, color: "#17356E" }}>Uploading and extracting…</span>
+          </>
+        ) : (
+          <>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7D8799" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "0 0 auto" }}><path d="M12 16V4"></path><path d="m7 9 5-5 5 5"></path><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"></path></svg>
+            <span style={{ fontSize: "13px", color: "#4A5567" }}>
+              Drop all of one student&apos;s files here, or <span style={{ color: "#17356E", fontWeight: 600 }}>browse</span>
+            </span>
+          </>
+        )}
         <span style={{ marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: "11px", color: "#9AA3B2" }}>pdf · txt · docx</span>
       </label>
 
@@ -836,15 +846,17 @@ function FieldSourceTag({ source }: { source: FieldSource | null }) {
     <span
       style={{
         display: "inline-flex",
+        flexWrap: "wrap",
         alignItems: "center",
         gap: "4px",
         fontSize: "10.5px",
         fontWeight: 500,
         color: source.conflicting ? "#96620A" : "#9AA3B2",
         fontFamily: "var(--font-mono)",
+        maxWidth: "100%",
       }}
     >
-      {source.conflicting && <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#F59E0B" }} />}
+      {source.conflicting && <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#F59E0B", flexShrink: 0 }} />}
       {source.sources.map((s, i) => (
         <span key={i}>{s.upload_id.slice(0, 12)}{i < source.sources.length - 1 ? ", " : ""}</span>
       ))}
@@ -864,8 +876,8 @@ function Checkbox({
   source?: FieldSource | null;
 }) {
   return (
-    <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", fontSize: "13px", color: "#101B33" }}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ width: "16px", height: "16px", accentColor: "#17356E", cursor: "pointer" }} />
+    <label style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", minWidth: 0, cursor: "pointer", fontSize: "13px", color: "#101B33" }}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ width: "16px", height: "16px", accentColor: "#17356E", cursor: "pointer", flexShrink: 0 }} />
       {label}
       {source !== undefined && <FieldSourceTag source={source} />}
     </label>
@@ -1086,7 +1098,7 @@ function LabeledInput({
   source: FieldSource | null;
 }) {
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+    <label style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
       <span style={{ fontSize: "11px", fontWeight: 600, color: "#6B7688" }}>{label}</span>
       <input
         type="text"
@@ -1114,7 +1126,7 @@ function LabeledNumber({
   step?: number;
 }) {
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+    <label style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
       <span style={{ fontSize: "11px", fontWeight: 600, color: "#6B7688" }}>{label}</span>
       <input
         type="number"
