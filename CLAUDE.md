@@ -43,6 +43,7 @@ Read the relevant one before re-deriving something from code that's already docu
 - `docs/roadmap.md` — chronological log of how features were actually built, including deferred/reverted decisions and root-caused bugs; §9 ("Design Gotchas Worth Remembering") is worth reading for *why*, not just *what*. Historical record — where it conflicts with `docs/architecture.md` or `docs/schema.sql`, those two win.
 - `docs/schema.sql` — authoritative DB schema. Don't regenerate it, extend it.
 - `docs/folder-structure.md` — repo layout reference. Don't restructure without discussion.
+- `docs/alumni-ui.md` — alumni admin page structure, the real `review_status` values, the field-source/conflict-tag pattern, and the responsive-table gotcha (flex-item `min-width: auto`).
 - `docs/design-tokens.md` — design system tokens (current dark "Indigo Nightshift" palette). Use these, don't invent new colors/fonts ad hoc.
 - `DEPLOY.md` — production deployment (Dokploy, `docker-compose.prod.yml`, nginx). Dev-mode setup lives in `docs/local-dev.md` instead.
 - `docs/widget-embed-guide.md` — how to embed the student widget on a host page, including its full-viewport takeover behavior.

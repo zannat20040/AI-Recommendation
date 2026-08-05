@@ -16,6 +16,7 @@ from collections import deque
 from typing import Protocol, TypeVar
 
 import anthropic
+import httpx
 from anthropic import AsyncAnthropic
 from google import genai
 from google.genai import errors as genai_errors
@@ -31,6 +32,17 @@ T = TypeVar("T", bound=BaseModel)
 RATE_LIMIT_STATUS_CODES = {429, 503, 529}
 RATE_LIMIT_BACKOFF_SECONDS = (8.0, 25.0, 60.0)  # waits between the 4 total attempts
 RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
+
+# Real incident (2026-08-05): neither provider client had an explicit
+# timeout, so a stalled/quota-exhausted call could hang indefinitely instead
+# of raising a catchable error -- a scrape task stuck like that blocks the
+# solo-pool Celery worker from ever answering `inspect()`, which is exactly
+# the condition scrape_lock.task_is_alive() treats as "still alive" (silence
+# is never death, by design) -- so the only way out was the 30-minute lock
+# TTL. Bounding the call itself is the real fix: a hung call now fails fast
+# and cleanly, the task reaches a terminal state, and the existing
+# stale-lock takeover logic can actually do its job.
+LLM_CALL_TIMEOUT_SECONDS = 90.0
 
 _RETRY_AFTER_PATTERN = re.compile(r"retry in ([\d.]+)\s*s", re.IGNORECASE)
 
@@ -127,7 +139,12 @@ class GeminiStructuredLLM:
         rate_limiter: AsyncSlidingWindowRateLimiter | None = None,
     ) -> None:
         self.model = model
-        self._client = genai.Client(api_key=api_key)
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=genai_types.HttpOptions(
+                timeout=int(LLM_CALL_TIMEOUT_SECONDS * 1000)  # HttpOptions.timeout is milliseconds
+            ),
+        )
         # Defaults to the module-level shared limiter (see its own comment
         # above) -- every real caller gets real cross-call-site pacing for
         # free. Overridable so tests can inject a fresh/unlimited instance
@@ -153,6 +170,16 @@ class GeminiStructuredLLM:
                     retry_after=_parse_retry_after(str(exc.message)),
                 ) from exc
             raise
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            # The genai client's own retry config defaults to "never retry,
+            # reraise" for these -- they come out as raw httpx exceptions,
+            # not genai_errors.APIError. Every real caller only catches
+            # LLMRateLimitError for isolating one failure (one document, one
+            # chunk) from the rest of a batch, so a bare timeout needs to
+            # come out the same door: it's the same "transient, couldn't get
+            # a real answer" shape as a 503/529, just discovered client-side
+            # instead of server-side.
+            raise LLMRateLimitError(f"gemini call timed out or failed to connect: {exc}") from exc
         parsed = response.parsed
         if not isinstance(parsed, schema):
             raise LLMOutputError(f"gemini returned no parsed {schema.__name__} output")
@@ -162,7 +189,7 @@ class GeminiStructuredLLM:
 class AnthropicStructuredLLM:
     def __init__(self, api_key: str, model: str) -> None:
         self.model = model
-        self._client = AsyncAnthropic(api_key=api_key)
+        self._client = AsyncAnthropic(api_key=api_key, timeout=LLM_CALL_TIMEOUT_SECONDS)
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
         try:
@@ -180,6 +207,11 @@ class AnthropicStructuredLLM:
                     f"anthropic rate limited ({exc.status_code}): {exc.message}"
                 ) from exc
             raise
+        except anthropic.APITimeoutError as exc:
+            # Same reasoning as GeminiStructuredLLM's httpx.TimeoutException
+            # catch: callers only isolate failures via LLMRateLimitError, so
+            # a bare timeout needs to surface the same way.
+            raise LLMRateLimitError(f"anthropic call timed out: {exc}") from exc
         if response.stop_reason == "refusal" or response.parsed_output is None:
             raise LLMOutputError(f"anthropic produced no parsed output ({response.stop_reason})")
         return response.parsed_output

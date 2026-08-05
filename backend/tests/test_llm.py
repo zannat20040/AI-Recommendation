@@ -3,6 +3,8 @@
 import asyncio
 from typing import Any
 
+import anthropic
+import httpx
 import pytest
 from google.genai import errors as genai_errors
 from pydantic import BaseModel
@@ -10,6 +12,7 @@ from pydantic import BaseModel
 from app.core.config import Settings
 from app.services.llm import (
     GEMINI_CALLS_PER_MINUTE,
+    LLM_CALL_TIMEOUT_SECONDS,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_MAX_WAIT_SECONDS,
     AnthropicStructuredLLM,
@@ -87,8 +90,9 @@ class _FakeGeminiClient:
     response: _FakeGeminiResponse
     captured: dict[str, Any] = {}
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, http_options: Any = None) -> None:
         type(self).captured["api_key"] = api_key
+        type(self).captured["http_options"] = http_options
         self.aio = type("_Aio", (), {})()
         self.aio.models = _FakeGeminiModels(type(self).response, type(self).captured)
 
@@ -149,6 +153,31 @@ def test_gemini_adapter_does_not_mask_other_api_errors(monkeypatch: pytest.Monke
     llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
 
     with pytest.raises(genai_errors.APIError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
+def test_gemini_adapter_configures_a_bounded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Real incident (2026-08-05): the client had no timeout at all, so a
+    # stalled/quota-exhausted call could hang indefinitely instead of
+    # failing fast -- this pins the fix in place.
+    captured = _patch_gemini(monkeypatch, _Extraction(min_ielts_required=6.5))
+    GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
+
+    assert captured["http_options"].timeout == int(LLM_CALL_TIMEOUT_SECONDS * 1000)
+
+
+@pytest.mark.parametrize("exc", [httpx.TimeoutException("timed out"), httpx.ConnectError("refused")])
+def test_gemini_adapter_normalizes_timeouts_as_rate_limit_errors(
+    monkeypatch: pytest.MonkeyPatch, exc: Exception
+) -> None:
+    # The genai client's own retry config defaults to "never retry, reraise"
+    # for these, so they come out as raw httpx exceptions -- every real
+    # caller only isolates failures via LLMRateLimitError (one document, one
+    # chunk), so a bare timeout must come out that same door too.
+    _patch_gemini(monkeypatch, exc)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
+
+    with pytest.raises(LLMRateLimitError):
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
 
 
@@ -258,6 +287,8 @@ class _FakeAnthropicMessages:
 
     async def parse(self, **kwargs: Any) -> _FakeAnthropicResponse:
         self._captured.update(kwargs)
+        if isinstance(self._response, Exception):
+            raise self._response
         return self._response
 
 
@@ -265,11 +296,12 @@ class _FakeAnthropic:
     response: _FakeAnthropicResponse
     captured: dict[str, Any] = {}
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, timeout: Any = None) -> None:
+        type(self).captured["timeout"] = timeout
         self.messages = _FakeAnthropicMessages(type(self).response, type(self).captured)
 
 
-def _patch_anthropic(monkeypatch: pytest.MonkeyPatch, response: _FakeAnthropicResponse) -> dict:
+def _patch_anthropic(monkeypatch: pytest.MonkeyPatch, response: Any) -> dict:
     _FakeAnthropic.response = response
     _FakeAnthropic.captured = {}
     monkeypatch.setattr("app.services.llm.AsyncAnthropic", _FakeAnthropic)
@@ -299,6 +331,24 @@ def test_anthropic_adapter_raises_on_refusal(monkeypatch: pytest.MonkeyPatch) ->
     llm = AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
 
     with pytest.raises(LLMOutputError, match="refusal"):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
+def test_anthropic_adapter_configures_a_bounded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _patch_anthropic(monkeypatch, _FakeAnthropicResponse(_Extraction()))
+    AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
+
+    assert captured["timeout"] == LLM_CALL_TIMEOUT_SECONDS
+
+
+def test_anthropic_adapter_normalizes_timeout_as_rate_limit_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    _patch_anthropic(monkeypatch, anthropic.APITimeoutError(request=request))
+    llm = AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
+
+    with pytest.raises(LLMRateLimitError):
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
 
 
