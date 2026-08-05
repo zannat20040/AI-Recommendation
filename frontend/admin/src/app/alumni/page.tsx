@@ -830,10 +830,10 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_english_requirement_waived: false,
   alumni_nationality: null,
   alumni_current_residence_country: null,
-  alumni_work_experience_years: null,
-  alumni_publications_count: null,
+  alumni_work_experience_years: 0,
+  alumni_publications_count: 0,
   alumni_got_scholarship: false,
-  alumni_scholarship_amount: null,
+  alumni_scholarship_amount: 0,
   alumni_original_pref_countries: [],
   alumni_visa_rejection_history: [],
   alumni_preferred_subjects: [],
@@ -1018,10 +1018,10 @@ function ReviewModal({
               <Checkbox checked={profile.alumni_english_requirement_waived ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_english_requirement_waived: v }))} label="English waived" source={batch.field_sources.alumni_english_requirement_waived} />
               <LabeledInput label="Nationality" value={profile.alumni_nationality ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_nationality: v || null }))} source={batch.field_sources.alumni_nationality} />
               <LabeledInput label="Residence country" value={profile.alumni_current_residence_country ?? ""} onChange={(v) => setProfile((p) => ({ ...p, alumni_current_residence_country: v || null }))} source={batch.field_sources.alumni_current_residence_country} />
-              <LabeledNumber label="Work experience (years)" value={profile.alumni_work_experience_years} onChange={(v) => setProfile((p) => ({ ...p, alumni_work_experience_years: v }))} source={batch.field_sources.alumni_work_experience_years} />
-              <LabeledNumber label="Publications" value={profile.alumni_publications_count} onChange={(v) => setProfile((p) => ({ ...p, alumni_publications_count: v }))} source={batch.field_sources.alumni_publications_count} />
+              <LabeledNumber label="Work experience (years)" value={profile.alumni_work_experience_years} onChange={(v) => setProfile((p) => ({ ...p, alumni_work_experience_years: v ?? 0 }))} source={batch.field_sources.alumni_work_experience_years} />
+              <LabeledNumber label="Publications" value={profile.alumni_publications_count} onChange={(v) => setProfile((p) => ({ ...p, alumni_publications_count: v ?? 0 }))} source={batch.field_sources.alumni_publications_count} />
               <Checkbox checked={profile.alumni_got_scholarship ?? false} onChange={(v) => setProfile((p) => ({ ...p, alumni_got_scholarship: v }))} label="Got scholarship" source={batch.field_sources.alumni_got_scholarship} />
-              {profile.alumni_got_scholarship && <LabeledNumber label="Scholarship amount" value={profile.alumni_scholarship_amount} onChange={(v) => setProfile((p) => ({ ...p, alumni_scholarship_amount: v }))} source={batch.field_sources.alumni_scholarship_amount} />}
+              {profile.alumni_got_scholarship && <LabeledNumber label="Scholarship amount" value={profile.alumni_scholarship_amount} onChange={(v) => setProfile((p) => ({ ...p, alumni_scholarship_amount: v ?? 0 }))} source={batch.field_sources.alumni_scholarship_amount} />}
               <LabeledInput
                 label="Originally preferred countries (comma-separated)"
                 value={profile.alumni_original_pref_countries.join(", ")}
