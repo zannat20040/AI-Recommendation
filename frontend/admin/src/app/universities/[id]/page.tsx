@@ -2558,6 +2558,17 @@ function PdfsCard({
                     borderBottom: "1px solid #EEF0F5",
                   }}
                 >
+                  {/* Real fix (2026-08-06): this checkbox column existed
+                      before the manual UI edit and fed selectedSectionIds ->
+                      "Refresh selected" -> a PDF-section-only selective
+                      scrape. The edit dropped the <input> itself from every
+                      row here while leaving the onToggle/selected props,
+                      the parent state, and the "Refresh selected" button's
+                      request-building logic all untouched -- so the
+                      capability was never actually removed from the
+                      backend/state layer, only the control a user would
+                      click was missing from the DOM. */}
+                  <span style={{ width: "20px" }} />
                   <span
                     style={{
                       width: "26px",
@@ -2620,6 +2631,17 @@ function PdfsCard({
                     }}
                     className="hover:bg-[#FBFCFE]"
                   >
+                    <span style={{ width: "20px", display: "flex", alignItems: "center" }}>
+                      {section.status === "active" && pdf.status === "active" && (
+                        <input
+                          type="checkbox"
+                          aria-label={`select section ${section.section_index} for scrape`}
+                          checked={selected.has(section.id)}
+                          onChange={() => onToggle(section.id)}
+                          style={{ width: "15px", height: "15px", accentColor: "#17356E", cursor: "pointer" }}
+                        />
+                      )}
+                    </span>
                     <span
                       style={{
                         width: "26px",
