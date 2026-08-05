@@ -221,6 +221,7 @@ class SubmissionDocumentInfo(BaseModel):
     document_type: str | None
     extraction_error: str | None
     uploaded_at: datetime
+    file_size_bytes: int | None  # migration b3d9f27a5e61; NULL for pre-migration documents
 
 
 class RecordCandidateSummary(BaseModel):
@@ -410,6 +411,7 @@ class LeadListItem(BaseModel):
     priority_label: str
     created_at: datetime
     suggested_universities: list[str]
+    document_count: int
 
 
 class ChangeContactEmailRequest(BaseModel):
@@ -521,10 +523,10 @@ _INSERT_CONTACT = text("""
 _INSERT_DOCUMENT = text("""
     INSERT INTO student_submission_documents
         (document_id, submission_id, original_filename, storage_path,
-         document_type, extraction_error)
+         document_type, extraction_error, file_size_bytes)
     VALUES
         (:document_id, :submission_id, :original_filename, :storage_path,
-         :document_type, :extraction_error)
+         :document_type, :extraction_error, :file_size_bytes)
     """)
 
 # Admin lead-visibility Phase 1 (migration c7f1a94e2b83): one row per real
@@ -585,7 +587,8 @@ _SELECT_SUBMISSION = text("""
     """)
 
 _SELECT_DOCUMENTS_FOR_SUBMISSION = text("""
-    SELECT document_id, original_filename, document_type, extraction_error, uploaded_at
+    SELECT document_id, original_filename, document_type, extraction_error, uploaded_at,
+           file_size_bytes
     FROM student_submission_documents
     WHERE submission_id = :submission_id
     ORDER BY uploaded_at
@@ -645,7 +648,8 @@ _SELECT_RECORDS_LIST = text("""
 # most recent response (if more than one real retry exists) is consulted.
 _SELECT_LEADS_LIST = text("""
     SELECT s.submission_id, c.name, c.email, c.phone, s.priority, s.created_at,
-           ai.review_status, ai.response_json
+           ai.review_status, ai.response_json,
+           COALESCE(doc_count.document_count, 0) AS document_count
     FROM student_submissions s
     JOIN student_submission_contacts c ON c.submission_id = s.submission_id
     LEFT JOIN LATERAL (
@@ -655,6 +659,11 @@ _SELECT_LEADS_LIST = text("""
         ORDER BY created_at DESC
         LIMIT 1
     ) ai ON true
+    LEFT JOIN LATERAL (
+        SELECT count(*) AS document_count
+        FROM student_submission_documents
+        WHERE submission_id = s.submission_id
+    ) doc_count ON true
     ORDER BY s.created_at DESC
     """)
 
@@ -775,6 +784,7 @@ async def submit_documents(
                 "storage_path": storage_path,
                 "document_type": document_type,
                 "extraction_error": extraction_error,
+                "file_size_bytes": len(data),
             }
         )
 
@@ -1329,6 +1339,7 @@ def _lead_from_row(row: Any) -> LeadListItem:
         priority_label=priority_label(row.priority),
         created_at=row.created_at,
         suggested_universities=names,
+        document_count=row.document_count,
     )
 
 

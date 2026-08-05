@@ -427,6 +427,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
         priority_label="High",
         created_at="2026-08-01T12:00:00",  # type: ignore[arg-type]
         suggested_universities=["Greenwich", "Brunel"],
+        document_count=3,
     )
     lead_with_no_suggestion = LeadListItem(
         submission_id="sub-y",
@@ -439,6 +440,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
         priority_label="Low",
         created_at="2026-08-01T12:05:00",  # type: ignore[arg-type]
         suggested_universities=[],
+        document_count=0,
     )
 
     async def fake_list_leads(engine: object) -> list[LeadListItem]:
@@ -454,9 +456,11 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
     assert body[0]["priority"] == "high"
     assert body[0]["priority_label"] == "High"
     assert body[0]["suggested_universities"] == ["Greenwich", "Brunel"]
+    assert body[0]["document_count"] == 3
     assert body[1]["priority"] is None
     assert body[1]["priority_label"] == "Low"
     assert body[1]["suggested_universities"] == []
+    assert body[1]["document_count"] == 0
 
 
 @pytest.mark.enforce_admin_auth

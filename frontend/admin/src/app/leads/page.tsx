@@ -224,11 +224,11 @@ export default function LeadsPage() {
                       <button type="button"
                         title={isOpen ? "Hide documents" : "See documents"}
                         onClick={() => setExpandedDocumentsFor(isOpen ? null : lead.submission_id)}
-                        style={{ display: "inline-flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 11px", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: "#4A5567", fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                        style={{ display: "inline-flex", alignItems: "center", gap: "5px", height: "30px", padding: "0 10px", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: "#4A5567", fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
                         className="hover:bg-[#F1F3F8] hover:text-[#101B33]"
                       >
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>
-                        Docs
+                        {lead.document_count}
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: isOpen ? "rotate(180deg)" : "none", transition: "transform .12s ease" }}><path d="m6 9 6 6 6-6"></path></svg>
                       </button>
                     </div>

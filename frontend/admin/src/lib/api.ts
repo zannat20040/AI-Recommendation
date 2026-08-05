@@ -475,6 +475,8 @@ export const SubmissionDocumentInfoSchema = z.object({
   document_type: z.string().nullable(),
   extraction_error: z.string().nullable(),
   uploaded_at: z.string(),
+  // migration b3d9f27a5e61 (2026-08-06): null for documents uploaded before it existed.
+  file_size_bytes: z.number().nullable(),
 });
 export type SubmissionDocumentInfo = z.infer<typeof SubmissionDocumentInfoSchema>;
 
@@ -573,6 +575,7 @@ export const LeadListItemSchema = z.object({
   priority_label: z.string(),
   created_at: z.string(),
   suggested_universities: z.array(z.string()),
+  document_count: z.number(),
 });
 export type LeadListItem = z.infer<typeof LeadListItemSchema>;
 

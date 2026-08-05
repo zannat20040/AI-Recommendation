@@ -518,7 +518,11 @@ CREATE TABLE student_submission_documents (
                                                     -- was never classified)
     extraction_error          TEXT,  -- non-NULL = Pass 2 failed for this specific file; the
                                                     -- file is still kept for a human to read
-    uploaded_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    uploaded_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    file_size_bytes           INTEGER  -- migration b3d9f27a5e61 (2026-08-06): populated at
+                                                    -- upload time via len(data), already in scope;
+                                                    -- NULL for documents uploaded before this
+                                                    -- migration -- deliberately not backfilled
 );
 
 -- 3rd matching tier corpus (migration b6f3e08c9a17, §9.15 picked up once
