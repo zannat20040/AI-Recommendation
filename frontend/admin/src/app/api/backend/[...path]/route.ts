@@ -38,7 +38,12 @@ async function proxy(request: Request, path: string[]): Promise<NextResponse> {
   });
 
   const body = await response.arrayBuffer();
-  return new NextResponse(body, {
+  // The Fetch spec forbids a body on a null-body status (204/205/304) --
+  // constructing a Response/NextResponse with one throws, even an empty
+  // ArrayBuffer. Every backend delete endpoint until now returned a small
+  // 200 report body instead of a bare 204, so this never came up.
+  const isNullBodyStatus = [204, 205, 304].includes(response.status);
+  return new NextResponse(isNullBodyStatus ? null : body, {
     status: response.status,
     headers: { "Content-Type": response.headers.get("content-type") ?? "application/json" },
   });

@@ -108,6 +108,19 @@ async def create_role(request: Request, payload: CreateRoleRequest) -> AdminRole
     return AdminRoleResponse(**role.__dict__)
 
 
+@router.delete("/roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_role(request: Request, role_id: str) -> None:
+    """Blocked with 409 while any real admin_users row still has this role
+    -- see admin_users.delete_role's own docstring for why that check has
+    to happen before the DELETE, not after."""
+    try:
+        await service.delete_role(request.app.state.clients.engine, role_id)
+    except service.RoleNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown role: {exc}") from exc
+    except service.RoleInUseError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
 @router.patch("/roles/{role_id}/permissions", response_model=AdminRoleResponse)
 async def set_role_permissions(
     request: Request, role_id: str, payload: SetRolePermissionsRequest

@@ -51,6 +51,26 @@ class RoleAlreadyExistsError(Exception):
     pass
 
 
+class RoleInUseError(Exception):
+    """role_id is real and exists, but at least one admin_users row still
+    points at it. admin_users.role_id has no ON DELETE clause (implicit
+    RESTRICT) -- delete_role() checks this BEFORE issuing the DELETE so the
+    caller gets this clear message instead of a raw IntegrityError."""
+
+    _MAX_EMAILS_SHOWN = 10
+
+    def __init__(self, role_id: str, emails: list[str]) -> None:
+        shown = ", ".join(emails[: self._MAX_EMAILS_SHOWN])
+        if len(emails) > self._MAX_EMAILS_SHOWN:
+            shown += f", and {len(emails) - self._MAX_EMAILS_SHOWN} more"
+        super().__init__(
+            f"role {role_id!r} still has {len(emails)} user(s) assigned ({shown}) -- "
+            "reassign them to a different role before deleting this one"
+        )
+        self.role_id = role_id
+        self.emails = emails
+
+
 class WeakPasswordError(Exception):
     pass
 
@@ -206,6 +226,10 @@ _INSERT_ROLE_PERMISSION = text(
     "INSERT INTO admin_role_permissions (role_id, permission_key) "
     "VALUES (:role_id, :permission_key)"
 )
+_SELECT_USER_EMAILS_FOR_ROLE = text(
+    "SELECT email FROM admin_users WHERE role_id = :role_id ORDER BY email"
+)
+_DELETE_ROLE = text("DELETE FROM admin_roles WHERE role_id = :role_id")
 
 
 async def get_permissions_for_role(engine: AsyncEngine, role_id: str) -> list[str]:
@@ -247,6 +271,25 @@ async def create_role(engine: AsyncEngine, role_id: str, display_name: str) -> A
             raise RoleAlreadyExistsError(role_id)
         await conn.execute(_INSERT_ROLE, {"role_id": role_id, "display_name": display_name})
     return AdminRoleRecord(role_id=role_id, display_name=display_name, permission_keys=[])
+
+
+async def delete_role(engine: AsyncEngine, role_id: str) -> None:
+    """Real safety check before the actual DELETE, not just a frontend
+    guess: admin_role_permissions cascades on delete, but admin_users.role_id
+    (schema.sql) has no ON DELETE clause -- an unguarded DELETE while a real
+    user still has this role would fail as a raw IntegrityError. This checks
+    first and raises RoleInUseError with the real, current list of affected
+    emails instead."""
+    async with engine.begin() as conn:
+        role_exists = (await conn.execute(_SELECT_ROLE_EXISTS, {"role_id": role_id})).first()
+        if role_exists is None:
+            raise RoleNotFoundError(role_id)
+        emails = list(
+            (await conn.execute(_SELECT_USER_EMAILS_FOR_ROLE, {"role_id": role_id})).scalars()
+        )
+        if emails:
+            raise RoleInUseError(role_id, emails)
+        await conn.execute(_DELETE_ROLE, {"role_id": role_id})
 
 
 async def set_role_permissions(

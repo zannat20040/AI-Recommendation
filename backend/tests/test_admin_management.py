@@ -208,6 +208,65 @@ def test_set_role_permissions_rejects_an_unknown_key(cleanup_role) -> None:
     assert response.status_code == 422
 
 
+def test_delete_role_succeeds_when_no_user_is_assigned(cleanup_role) -> None:
+    role_id = f"test-role-{uuid4().hex[:8]}"
+    cleanup_role(role_id)
+    with TestClient(app) as client:
+        client.post(
+            "/admin-management/roles", json={"role_id": role_id, "display_name": "Unused"}
+        )
+        response = client.delete(f"/admin-management/roles/{role_id}")
+    assert response.status_code == 204
+    with TestClient(app) as client:
+        listed = client.get("/admin-management/roles")
+    assert not any(r["role_id"] == role_id for r in listed.json())
+
+
+def test_delete_role_rejects_an_unknown_role() -> None:
+    with TestClient(app) as client:
+        response = client.delete("/admin-management/roles/this-role-does-not-exist")
+    assert response.status_code == 404
+
+
+def test_delete_role_blocked_while_a_real_user_is_assigned(cleanup_role, cleanup_user) -> None:
+    """The real safety check (requirement #1/#2): a role with a real user
+    still assigned to it must be BLOCKED, not silently deleted -- and the
+    error message must name the real, current blocker (the user's email),
+    not a generic refusal."""
+    role_id = f"test-role-{uuid4().hex[:8]}"
+    cleanup_role(role_id)
+    email = f"role-in-use-{uuid4().hex[:8]}@example.com"
+
+    with TestClient(app) as client:
+        client.post(
+            "/admin-management/roles", json={"role_id": role_id, "display_name": "In Use"}
+        )
+        created_user = client.post(
+            "/admin-management/users",
+            json={"email": email, "password": "a-real-password-123", "role_id": role_id},
+        )
+        cleanup_user(created_user.json()["user_id"])
+
+        delete_attempt = client.delete(f"/admin-management/roles/{role_id}")
+        assert delete_attempt.status_code == 409
+        assert email in delete_attempt.json()["detail"]
+
+        # the role must still be there -- a blocked delete is a real no-op,
+        # not a partial/silent one
+        still_listed = client.get("/admin-management/roles")
+        assert any(r["role_id"] == role_id for r in still_listed.json())
+
+        # reassign the blocking user to a different role, then the same
+        # delete must now succeed (requirement #3)
+        client.patch(
+            f"/admin-management/users/{created_user.json()['user_id']}",
+            json={"role_id": "admin", "is_active": True},
+        )
+        retry = client.delete(f"/admin-management/roles/{role_id}")
+
+    assert retry.status_code == 204
+
+
 def test_list_all_permissions_returns_the_real_fixed_set() -> None:
     with TestClient(app) as client:
         response = client.get("/admin-management/permissions")

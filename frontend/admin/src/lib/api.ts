@@ -871,6 +871,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ permission_keys: permissionKeys }),
     }),
+  // 204 No Content on success. Blocked server-side with a 409 (surfaced as
+  // an ApiError) while any real admin_users row still has this role --
+  // real safety check, not just the frontend's own pre-check below.
+  deleteAdminRole: (roleId: string) =>
+    request(z.null(), `/admin-management/roles/${roleId}`, { method: "DELETE" }),
   listAllPermissions: () => request(z.array(z.string()), "/admin-management/permissions"),
 
   // RouteGuard (2026-08-04)

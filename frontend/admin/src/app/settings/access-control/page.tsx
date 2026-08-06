@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, type AdminRole } from "@/lib/api";
+import { api, type AdminRole, type AdminUser } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
 
 const PERMISSION_GROUPS = [
   {
@@ -33,6 +34,7 @@ const ROLE_ACCENTS = ["#17356E", "#0D9488", "#7C3AED", "#DB2777", "#C2810B", "#0
 
 export default function AccessControlPage() {
   const [roles, setRoles] = useState<AdminRole[] | null>(null);
+  const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [allPermissions, setAllPermissions] = useState<string[] | null>(null);
   const [banner, setBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [activeRoleId, setActiveRoleId] = useState<string | null>(null);
@@ -42,6 +44,7 @@ export default function AccessControlPage() {
   const [newName, setNewName] = useState("");
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [deletingRoleId, setDeletingRoleId] = useState<string | null>(null);
   const [twoCol, setTwoCol] = useState(true);
   const [narrow, setNarrow] = useState(false);
 
@@ -54,8 +57,12 @@ export default function AccessControlPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const [r] = await Promise.all([api.listAdminRoles()]);
+      // Real users list too, not just roles -- backs the "N users still
+      // have this role" check below with real, current data instead of a
+      // frontend guess.
+      const [r, u] = await Promise.all([api.listAdminRoles(), api.listAdminUsers()]);
       setRoles(r);
+      setUsers(u);
       if (!activeRoleId || !r.find((x) => x.role_id === activeRoleId)) {
         if (r.length > 0) setActiveRoleId(r[0].role_id);
       }
@@ -111,6 +118,53 @@ export default function AccessControlPage() {
       setBanner({ type: "error", message: exc instanceof Error ? exc.message : "We couldn't create that role." });
     } finally {
       setCreating(false);
+    }
+  }
+
+  function usersForRole(roleId: string): AdminUser[] {
+    return (users ?? []).filter((u) => u.role_id === roleId);
+  }
+
+  // Proactive frontend check, purely for a smoother UX (surfaces the block
+  // before even attempting the request) -- the real enforcement is
+  // DELETE /admin-management/roles/{role_id} itself, which re-checks this
+  // server-side and 409s regardless of what this function decides.
+  function requestDeleteRole(role: AdminRole) {
+    const assigned = usersForRole(role.role_id);
+    if (assigned.length > 0) {
+      const shown = assigned
+        .slice(0, 5)
+        .map((u) => u.email)
+        .join(", ");
+      const more = assigned.length > 5 ? `, and ${assigned.length - 5} more` : "";
+      setBanner({
+        type: "error",
+        message: `${assigned.length} user(s) still have the "${role.display_name}" role (${shown}${more}). Reassign them to a different role before deleting it.`,
+      });
+      return;
+    }
+    confirmAction({
+      title: "Delete this role?",
+      description: `"${role.display_name}" will be permanently deleted. This can't be undone.`,
+      confirmLabel: "Delete role",
+      destructive: true,
+      onConfirm: () => void performDeleteRole(role),
+    });
+  }
+
+  async function performDeleteRole(role: AdminRole) {
+    setDeletingRoleId(role.role_id);
+    try {
+      await api.deleteAdminRole(role.role_id);
+      setBanner({ type: "success", message: `Deleted ${role.display_name}.` });
+      await refresh();
+    } catch (exc) {
+      setBanner({
+        type: "error",
+        message: exc instanceof Error ? exc.message : "We couldn't delete that role.",
+      });
+    } finally {
+      setDeletingRoleId(null);
     }
   }
 
@@ -207,6 +261,22 @@ export default function AccessControlPage() {
                   <span style={{ fontSize: "12px", color: isAdmin ? "#9AA3B2" : dirty ? "#B4791A" : "#9AA3B2", whiteSpace: "nowrap" }}>
                     {isAdmin ? "" : dirty ? "Unsaved changes" : "All changes saved"}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => requestDeleteRole(activeRole)}
+                    disabled={deletingRoleId === activeRole.role_id}
+                    style={{
+                      display: "inline-flex", alignItems: "center", gap: "7px", height: "32px", padding: "0 13px",
+                      borderRadius: "7px", border: "1px solid #F5D3DA", background: "#FEF3F5", color: "#D6224A",
+                      fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600,
+                      cursor: deletingRoleId === activeRole.role_id ? "not-allowed" : "pointer",
+                      opacity: deletingRoleId === activeRole.role_id ? 0.6 : 1,
+                    }}
+                    className="hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path></svg>
+                    {deletingRoleId === activeRole.role_id ? "Deleting…" : "Delete role"}
+                  </button>
                   <button
                     type="button"
                     onClick={save}
