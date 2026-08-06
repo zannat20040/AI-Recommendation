@@ -7,7 +7,7 @@ import { StudentProfileModal } from "@/components/StudentProfileModal";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
-const PER_PAGE = 4;
+const PER_PAGE = 10;
 
 export default function RecordsPage() {
   const [records, setRecords] = useState<RecordListItem[] | null>(null);

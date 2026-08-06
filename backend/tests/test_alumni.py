@@ -1159,6 +1159,16 @@ def test_list_stored_returns_only_stored_batches() -> None:
     assert batch.existing_outcome.enrolled_course == "MSc Data Science"
 
 
+def test_count_profiles_returns_the_real_total() -> None:
+    """Unlike list_stored's 20-row browsing window, count_profiles reports
+    the actual alumni_profiles row count."""
+    engine = _FakeEngine({alumni._COUNT_ALUMNI_PROFILES: _FakeResult(scalar=42)})
+
+    result = asyncio.run(alumni.count_profiles(engine))  # type: ignore[arg-type]
+
+    assert result == 42
+
+
 # ── review ──
 
 
@@ -1806,6 +1816,19 @@ def test_stored_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 200
     assert response.json()[0]["alumni_id"] == "alm-xyz"
+
+
+def test_count_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_count(engine: object) -> int:
+        return 7
+
+    monkeypatch.setattr("app.services.alumni.count_profiles", fake_count)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/alumni/count")
+
+    assert response.status_code == 200
+    assert response.json() == {"total": 7}
 
 
 def test_add_documents_route(monkeypatch: pytest.MonkeyPatch) -> None:

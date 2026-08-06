@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, type UniversitySummary } from "@/lib/api";
+import { api } from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
 import {
   IconDatabase,
@@ -57,6 +57,27 @@ const NAV_SECTIONS: NavSection[] = [
 
 const NARROW_BREAKPOINT_PX = 940;
 
+// One real API call per badge, each gated on the same permission its own
+// page already requires -- a role without it would just 403, so this skips
+// the wasted call and quietly shows no badge rather than an error state for
+// a sidebar decoration. listRecords/listLeads/listAdminRoles are already
+// the same unbounded, uncapped calls their own pages use for their own tab
+// counters, so these badges can't disagree with what the page itself shows.
+// alumniCount is the one exception: alumniStored() alone only returns a
+// 20-row "recently stored" browsing window (see its own comment in
+// api.ts), which would undercount past 20 -- /alumni/count is a real,
+// dedicated backend total instead.
+const COUNT_SOURCES: Record<string, { permission: string; fetch: () => Promise<number> }> = {
+  "/": { permission: "universities:read", fetch: () => api.listUniversities().then((l) => l.length) },
+  "/alumni": { permission: "alumni:read", fetch: () => api.alumniCount().then((r) => r.total) },
+  "/records": { permission: "records:read", fetch: () => api.listRecords().then((l) => l.length) },
+  "/leads": { permission: "leads:read", fetch: () => api.listLeads().then((l) => l.length) },
+  "/settings/access-control": {
+    permission: "admin:manage_users",
+    fetch: () => api.listAdminRoles().then((l) => l.length),
+  },
+};
+
 // Replaces the old horizontal SiteHeader with a persistent left sidebar,
 // per the current design reference. Same real behavior as before (active-
 // route highlighting, hidden on /login, real sign-out) plus a real user
@@ -67,7 +88,7 @@ export function Sidebar() {
   const router = useRouter();
   const { email, roleId, permissionKeys } = usePermissions();
   const [narrow, setNarrow] = useState(false);
-  const [universities, setUniversities] = useState<UniversitySummary[] | null>(null);
+  const [counts, setCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     function sync() {
@@ -78,19 +99,18 @@ export function Sidebar() {
     return () => window.removeEventListener("resize", sync);
   }, []);
 
-  // Only fetched once permissionKeys confirms this role can actually read
-  // universities -- a role without it would just 403, so skip the wasted
-  // call and quietly show no sync-health widget rather than an error state
-  // for a sidebar decoration.
   useEffect(() => {
-    if (pathname === "/login" || !permissionKeys?.includes("universities:read")) return;
+    if (pathname === "/login" || !permissionKeys) return;
     let cancelled = false;
-    api
-      .listUniversities()
-      .then((list) => {
-        if (!cancelled) setUniversities(list);
-      })
-      .catch(() => undefined);
+    for (const [href, source] of Object.entries(COUNT_SOURCES)) {
+      if (!permissionKeys.includes(source.permission)) continue;
+      source
+        .fetch()
+        .then((n) => {
+          if (!cancelled) setCounts((prev) => ({ ...prev, [href]: n }));
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
@@ -143,10 +163,10 @@ export function Sidebar() {
               // --color-ink-faint regardless of its label's text color, the
               // active item's icon switches to primary same as its text,
               // Records uses the brand teal, and Leads uses a one-off
-              // purple #7C3AED) even at rest. Only the reference's "24 new"
-              // BADGE next to Leads is left off (no real count backs it in
-              // this app) -- the icon's own color isn't a data claim, so it
-              // still matches the reference exactly.
+              // purple #7C3AED) even at rest. The count badge (below) reuses
+              // this exact class so it always matches its own item's icon,
+              // active or not -- rather than the reference's hardcoded "24
+              // new" next to Leads, which had no real count behind it.
               const iconColorClass = active
                 ? "text-primary"
                 : item.href === "/records"
@@ -169,9 +189,11 @@ export function Sidebar() {
                   {!narrow && (
                     <>
                       <span className="truncate">{item.label}</span>
-                      {item.href === "/" && universities && (
-                        <span className="ml-auto rounded-full border border-[#d6deef] bg-surface px-[7px] py-px font-mono text-[10.5px] font-bold text-primary">
-                          {universities.length}
+                      {counts[item.href] !== undefined && (
+                        <span
+                          className={`ml-auto rounded-full border border-[#d6deef] bg-surface px-[7px] py-px font-mono text-[10.5px] font-bold ${iconColorClass}`}
+                        >
+                          {counts[item.href]}
                         </span>
                       )}
                     </>

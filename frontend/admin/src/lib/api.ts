@@ -789,6 +789,10 @@ export const api = {
   checkUploadStatus: (attemptId: string) =>
     request(UploadStatusResponseSchema, `/alumni/upload-status/${attemptId}`),
   alumniPending: () => request(z.array(StagedBatchSchema), "/alumni/pending"),
+  // Real total alumni_profiles row count -- unlike alumniStored's 20-row
+  // "recently stored" browsing window, this is the actual count (e.g. for
+  // the sidebar nav badge).
+  alumniCount: () => request(z.object({ total: z.number() }), "/alumni/count"),
   alumniStored: (limit?: number) =>
     request(
       z.array(StagedBatchSchema),

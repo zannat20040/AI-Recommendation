@@ -254,6 +254,8 @@ _COUNT_BATCH_DOCUMENTS = text("""
     SELECT COUNT(*) FROM alumni_staging WHERE batch_id = :batch_id
     """)
 
+_COUNT_ALUMNI_PROFILES = text("SELECT COUNT(*) FROM alumni_profiles")
+
 # the stored_at IS NULL guard is the real safety net, not just the earlier
 # read in discard_batch() -- it also covers the race where outcome() mints
 # alumni_id and commits between that read and this delete. alumni_staging
@@ -832,6 +834,15 @@ async def list_stored(engine: AsyncEngine, limit: int = 20) -> list[StagedBatch]
         await _build_staged_batch(engine, row, docs_by_batch.get(row.batch_id, []))
         for row in batch_rows
     ]
+
+
+async def count_profiles(engine: AsyncEngine) -> int:
+    """Total real, stored alumni (alumni_profiles rows) -- unlike
+    list_stored's 20-row "recently stored" window, this is the actual total,
+    for callers that need a real count rather than a browsable list (e.g.
+    the sidebar nav badge)."""
+    async with engine.connect() as conn:
+        return (await conn.execute(_COUNT_ALUMNI_PROFILES)).scalar_one()
 
 
 async def get_batch(engine: AsyncEngine, batch_id: str) -> StagedBatch:

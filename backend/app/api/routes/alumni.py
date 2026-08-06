@@ -41,6 +41,10 @@ class UploadStatusResponse(BaseModel):
     error: str | None = None
 
 
+class AlumniCountResponse(BaseModel):
+    total: int
+
+
 @router.post(
     "/bulk-upload",
     response_model=BulkUploadResult,
@@ -79,9 +83,9 @@ async def bulk_upload(
     return result
 
 
-# NOTE: /pending, /stored, and /upload-status must stay declared before
-# /{batch_id} — route matching is registration-order-based, and a dynamic
-# path declared first would swallow these literal paths.
+# NOTE: /pending, /stored, /count, and /upload-status must stay declared
+# before /{batch_id} — route matching is registration-order-based, and a
+# dynamic path declared first would swallow these literal paths.
 @router.get("/pending", response_model=list[StagedBatch], dependencies=[_read])
 async def list_pending(request: Request) -> list[StagedBatch]:
     """Batches awaiting review or outcome mapping (stored ones drop off)."""
@@ -93,6 +97,15 @@ async def list_stored(request: Request, limit: int = 20) -> list[StagedBatch]:
     """Recently-stored batches — lets staff find one to amend via /documents
     after a document is discovered missing post-storage."""
     return await alumni_service.list_stored(request.app.state.clients.engine, limit)
+
+
+@router.get("/count", response_model=AlumniCountResponse, dependencies=[_read])
+async def count_alumni(request: Request) -> AlumniCountResponse:
+    """Real total of stored alumni_profiles rows -- unlike /stored's
+    20-row browsing window, this is the actual count (e.g. for the sidebar
+    nav badge)."""
+    total = await alumni_service.count_profiles(request.app.state.clients.engine)
+    return AlumniCountResponse(total=total)
 
 
 @router.get(
