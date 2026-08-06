@@ -86,21 +86,30 @@ function toTitleCase(value: string): string {
 // CHUNK_TILES already uses for these two states (universities/[id]/page.tsx)
 // -- reused here, not reinvented, so the two pages can never show a
 // different color for the same real status.
+// pillClassName/dotClassName are literal Tailwind utility strings (not
+// built from a template expression) so Tailwind's static class scanner
+// picks them up even though they're only ever read dynamically at render
+// time -- same technique INDEX_ACCENTS below uses for the row index badge.
+// Colors matching an existing design token (docs/design-tokens.md) use that
+// token; the rest (no exact token defined) use an arbitrary-value class
+// with the exact same hex/rgba this file always used.
 function chunkCountItems(u: UniversitySummary) {
-  const items: { count: number; label: string; dotColor: string; style: Record<string, string> }[] = [];
+  const items: {
+    count: number;
+    label: string;
+    isStatus: boolean;
+    dotClassName: string;
+    pillClassName: string;
+  }[] = [];
 
   const liveCount = u.chunks.scraped;
   if (liveCount > 0) {
     items.push({
       count: liveCount,
       label: " live",
-      dotColor: "#10B981",
-      style: {
-        color: "#0F7A5A",
-        background: "rgba(16,185,129,0.10)",
-        borderRadius: "999px",
-        padding: "3px 9px",
-      },
+      isStatus: true,
+      dotClassName: "bg-status-green-dot",
+      pillClassName: "text-status-green bg-status-green-bg rounded-full py-0.75 px-2.25",
     });
   }
 
@@ -108,13 +117,9 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.chunks.staging,
       label: " staging",
-      dotColor: "#0D9488",
-      style: {
-        color: "#0D9488",
-        background: "rgba(13,148,136,0.10)",
-        borderRadius: "999px",
-        padding: "3px 9px",
-      },
+      isStatus: true,
+      dotClassName: "bg-brand",
+      pillClassName: "text-brand bg-brand/10 rounded-full py-0.75 px-2.25",
     });
   }
 
@@ -122,13 +127,9 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.chunks.flagged,
       label: " flagged",
-      dotColor: "#F59E0B",
-      style: {
-        color: "#96620A",
-        background: "rgba(245,158,11,0.13)",
-        borderRadius: "999px",
-        padding: "3px 9px",
-      },
+      isStatus: true,
+      dotClassName: "bg-health-amber",
+      pillClassName: "text-status-amber bg-status-amber-bg rounded-full py-0.75 px-2.25",
     });
   }
 
@@ -136,13 +137,9 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.chunks.purge_failed,
       label: " purge retry",
-      dotColor: "#DB2777",
-      style: {
-        color: "#E11D48",
-        background: "rgba(219,39,119,0.10)",
-        borderRadius: "999px",
-        padding: "3px 9px",
-      },
+      isStatus: true,
+      dotClassName: "bg-[#DB2777]",
+      pillClassName: "text-status-red bg-[rgba(219,39,119,0.10)] rounded-full py-0.75 px-2.25",
     });
   }
 
@@ -150,13 +147,9 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.active_urls,
       label: "WEB ",
-      dotColor: "", // chips render no dot -- see isStatusPill below
-      style: {
-        color: "#2563C9",
-        background: "rgba(37,99,201,0.10)",
-        borderRadius: "4px",
-        padding: "3px 6px",
-      },
+      isStatus: false, // chips render no dot -- see isStatusPill below
+      dotClassName: "",
+      pillClassName: "text-[#2563C9] bg-[rgba(37,99,201,0.10)] rounded px-1.5 py-0.75",
     });
   }
 
@@ -164,13 +157,9 @@ function chunkCountItems(u: UniversitySummary) {
     items.push({
       count: u.active_pdfs,
       label: "PDF ",
-      dotColor: "",
-      style: {
-        color: "#DB2777",
-        background: "rgba(219,39,119,0.10)",
-        borderRadius: "4px",
-        padding: "3px 6px",
-      },
+      isStatus: false,
+      dotClassName: "",
+      pillClassName: "text-[#DB2777] bg-[rgba(219,39,119,0.10)] rounded px-1.5 py-0.75",
     });
   }
 
@@ -181,43 +170,25 @@ function ContentSummary({ university: u }: { university: UniversitySummary }) {
   const items = chunkCountItems(u);
   if (items.length === 0) {
     return (
-      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 600, color: "#E11D48", background: "rgba(225,29,72,.06)", borderRadius: "999px", padding: "3px 9px", whiteSpace: "nowrap" }}>
+      <span className="inline-flex items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap text-status-red bg-status-red/6 rounded-full py-0.75 px-2.25">
         No content yet
       </span>
     );
   }
   // Status pills (live/staging/flagged/purge-retry) carry a colored dot and
   // use the body font; source chips (WEB/PDF) don't have a dot and use mono
-  // -- distinguished by dotColor being set, not by re-deriving it from the
-  // label text (which only worked while there were exactly 2 status pills).
-  const isStatusPill = (item: (typeof items)[number]) => item.dotColor !== "";
+  // -- distinguished by isStatus, not by re-deriving it from the label text
+  // (which only worked while there were exactly 2 status pills).
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "7px" }}>
+    <div className="flex flex-wrap items-center gap-1.75">
       {items.map((item) => (
         <span
           key={item.label}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "5px",
-            fontSize: "11.5px",
-            fontWeight: 600,
-            whiteSpace: "nowrap",
-            fontFamily: isStatusPill(item) ? "var(--font-sans)" : "var(--font-mono)",
-            letterSpacing: isStatusPill(item) ? undefined : "0.04em",
-            ...item.style,
-          }}
+          className={`inline-flex items-center gap-1.25 text-[11.5px] font-semibold whitespace-nowrap ${
+            item.isStatus ? "font-sans" : "font-mono tracking-[0.04em]"
+          } ${item.pillClassName}`}
         >
-          {isStatusPill(item) && (
-            <span
-              style={{
-                width: "5px",
-                height: "5px",
-                borderRadius: "999px",
-                background: item.dotColor,
-              }}
-            />
-          )}
+          {item.isStatus && <span className={`h-1.25 w-1.25 rounded-full ${item.dotClassName}`} />}
           {item.label === "WEB " || item.label === "PDF " ? (
             <>{item.label}{item.count}</>
           ) : (
@@ -481,17 +452,7 @@ export default function UniversitiesPage() {
 
   return (
     <>
-      <div
-        style={{
-          width: "100%",
-          maxWidth: "1280px",
-          margin: "0 auto",
-          padding: "clamp(20px, 3vw, 34px) clamp(16px, 3vw, 32px) 96px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "20px",
-        }}
-      >
+      <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-5">
         <div>
           <div className="mb-[7px] flex items-center gap-2">
@@ -590,10 +551,7 @@ export default function UniversitiesPage() {
             Kept as a relative/absolute layout (not the component's own flex
             row) since that's this project's existing input-with-adornments
             pattern -- the visual result is identical either way. */}
-        <label
-          className="relative flex-1"
-          style={{ minWidth: 0, flex: "1 1 260px" }}
-        >
+        <label className="relative min-w-0 flex-[1_1_260px]">
           <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-ink-placeholder" />
           <input
             ref={searchInputRef}
@@ -611,7 +569,7 @@ export default function UniversitiesPage() {
             positioned chevron (14px, --text-muted), not the browser's own
             native arrow -- the reference wants one consistent chevron glyph
             across browsers, not each OS's default. */}
-        <span className="relative inline-block flex-none" style={{ minWidth: "140px", flex: "0 1 190px" }}>
+        <span className="relative inline-block min-w-35 flex-[0_1_190px]">
           <select
             value={countryFilter}
             onChange={(e) => setCountryFilter(e.target.value)}
@@ -627,7 +585,7 @@ export default function UniversitiesPage() {
           </select>
           <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
         </span>
-        <span className="relative inline-block flex-none" style={{ minWidth: "140px", flex: "0 1 190px" }}>
+        <span className="relative inline-block min-w-35 flex-[0_1_190px]">
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as typeof sort)}
@@ -733,42 +691,18 @@ export default function UniversitiesPage() {
           to fill short-content cases, matching the reference's full-width
           treatment exactly. */}
       {universities !== null && filteredUniversities && filteredUniversities.length > 0 && (
-        <div
-          style={{
-            position: "sticky",
-            bottom: 0,
-            zIndex: 7,
-            background: "rgba(255,255,255,0.9)",
-            backdropFilter: "blur(10px)",
-            borderTop: "1px solid var(--color-line, #E4E7EF)",
-            padding: "0 clamp(16px, 3vw, 32px)",
-            minHeight: "56px",
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "12px",
-            marginTop: "auto",
-          }}
-        >
-          <div
-            style={{
-              fontSize: "12.5px",
-              color: "#7D8799",
-              whiteSpace: "nowrap",
-              padding: "8px 0",
-            }}
-          >
+        <div className="sticky bottom-0 z-7 bg-white/90 backdrop-blur-[10px] border-t border-line px-[clamp(16px,3vw,32px)] min-h-14 flex flex-wrap items-center justify-between gap-3 mt-auto">
+          <div className="text-[12.5px] text-ink-faint whitespace-nowrap py-2">
             Showing{" "}
-            <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, color: "#101B33" }}>
+            <span className="font-mono font-semibold text-ink">
               {pageFrom}–{pageTo}
             </span>{" "}
             of{" "}
-            <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, color: "#101B33" }}>
+            <span className="font-mono font-semibold text-ink">
               {filteredUniversities.length}
             </span>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: "6px", padding: "8px 0" }}>
+          <div className="flex flex-wrap items-center justify-end gap-1.5 py-2">
             <button
               type="button"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
@@ -846,16 +780,20 @@ function EmptyState({
 // its mock-data generator's own `const ACCENTS = [...]`, cycled by
 // `ACCENTS[i % ACCENTS.length]` as the badge's text color, with the same
 // hex at 10% opacity as its background (`tintOf(accent, 0.1)`) -- not
-// guessed, pulled straight from the reference's own script block. Inline
-// style (not a Tailwind class) since the color is picked at runtime from
-// this array -- an arbitrary-value class built from a template string
-// wouldn't be in Tailwind's statically-scanned class list.
-const INDEX_ACCENTS = ["#2563c9", "#0d9488", "#7c3aed", "#db2777", "#c2810b", "#0e7490"] as const;
-
-function hexToRgba(hex: string, alpha: number): string {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
+// guessed, pulled straight from the reference's own script block.
+// text/bg are literal Tailwind classes (not built from a template
+// expression) precomputed once here -- the SAME hexToRgba(hex, 0.1) math
+// this used to compute at render time via inline style, just baked into the
+// source as a string so Tailwind's static scanner picks it up despite the
+// color being chosen dynamically by index at render time.
+const INDEX_ACCENTS = [
+  { text: "text-[#2563c9]", bg: "bg-[rgba(37,99,201,0.1)]" },
+  { text: "text-[#0d9488]", bg: "bg-[rgba(13,148,136,0.1)]" },
+  { text: "text-[#7c3aed]", bg: "bg-[rgba(124,58,237,0.1)]" },
+  { text: "text-[#db2777]", bg: "bg-[rgba(219,39,119,0.1)]" },
+  { text: "text-[#c2810b]", bg: "bg-[rgba(194,129,11,0.1)]" },
+  { text: "text-[#0e7490]", bg: "bg-[rgba(14,116,144,0.1)]" },
+] as const;
 
 function UniversityRow({
   university: u,
@@ -890,12 +828,11 @@ function UniversityRow({
     <li className="flex flex-wrap items-center gap-4 rounded-xl border border-line bg-surface px-4.5 py-3.75 transition duration-200 ease-[cubic-bezier(.16,1,.3,1)] hover:-translate-y-0.5 hover:border-primary-border hover:shadow-[0_8px_30px_rgba(12,23,48,0.08)]">
       <span
         aria-hidden="true"
-        style={{ color: accent, backgroundColor: hexToRgba(accent, 0.1) }}
-        className="flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-badge font-mono text-xs font-semibold"
+        className={`flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-badge font-mono text-xs font-semibold ${accent.text} ${accent.bg}`}
       >
         {String(index + 1).padStart(2, "0")}
       </span>
-      <div className="flex-1" style={{ minWidth: "140px", flex: "1 1 220px" }}>
+      <div className="min-w-35 flex-[1_1_220px]">
         <Link
           href={`/universities/${u.master_university_id}`}
           className="rounded-sm font-display text-[15px] font-semibold tracking-[-0.015em] text-ink-strong outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-primary"
@@ -911,7 +848,7 @@ function UniversityRow({
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col gap-1.5" style={{ minWidth: "140px", flex: "1 1 230px" }}>
+      <div className="flex flex-col gap-1.5 min-w-35 flex-[1_1_230px]">
         <ContentSummary university={u} />
         {u.delta_check_failed && (
           <span className="text-xs font-medium text-status-red">
