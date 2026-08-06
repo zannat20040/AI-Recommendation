@@ -8,6 +8,7 @@ import { usePermissions } from "@/lib/permissions-context";
 import {
   IconDatabase,
   IconGraduationCap,
+  IconLock,
   IconLogout,
   IconSettings,
   IconTrendUp,
@@ -19,8 +20,17 @@ type NavSection = { heading: string; items: NavItem[] };
 
 // Only real, working destinations -- no placeholder links to pages that
 // don't exist (the design reference has a few of those, e.g. "Overview"/
-// "Sources"/"Access control" as their own nav items; this app doesn't have
-// separate pages for any of them, so they're left out rather than faked).
+// "Sources" as their own nav items; this app doesn't have separate pages
+// for those, so they're left out rather than faked). "Access control" WAS
+// one of these placeholders too, until 2026-08-06: role/permission
+// management got split off settings/users/page.tsx onto its own route
+// (settings/access-control/page.tsx), so it's real now -- same
+// "admin:manage_users" permission gate as User management
+// (route-permissions.ts's "/settings" prefix already covers it, no change
+// needed there). Same day, the old settings/users/page.tsx (Staff accounts
+// create/list/role-assign) moved onto its own settings/user-management
+// route too -- content/logic untouched, just relocated + relabeled off the
+// generic "Settings" name.
 const NAV_SECTIONS: NavSection[] = [
   {
     heading: "Workspace",
@@ -38,7 +48,10 @@ const NAV_SECTIONS: NavSection[] = [
   },
   {
     heading: "System",
-    items: [{ href: "/settings/users", label: "Settings", icon: IconSettings }],
+    items: [
+      { href: "/settings/user-management", label: "User management", icon: IconSettings },
+      { href: "/settings/access-control", label: "Access control", icon: IconLock },
+    ],
   },
 ];
 

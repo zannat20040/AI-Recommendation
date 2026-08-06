@@ -92,7 +92,7 @@ Mono entirely through Tailwind's `font-display`/`font-sans`/`font-mono` utility 
 inline `style={{ fontFamily: ... }}` overrides on any of them.
 
 **Every other admin page is unchanged and still uses Outfit** (`alumni`, `leads`, `records`,
-`settings/users`, `universities/[id]`, `StudentProfileModal`) — each references `var(--font-outfit)`
+`settings/user-management`, `universities/[id]`, `StudentProfileModal`) — each references `var(--font-outfit)`
 directly via inline style, bypassing the token layer entirely, exactly as before this pass. Outfit
 stays loaded in `layout.tsx` (not wired into any `--font-*` token) purely so those pages keep
 working; removing it wouldn't error, it would just silently drop their heading font to a generic

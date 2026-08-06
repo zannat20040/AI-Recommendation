@@ -125,11 +125,11 @@ in a real browser and log in with the `BOOTSTRAP_ADMIN_EMAIL`/
 whole chain (backend session issuance, the Next.js login route's HttpOnly
 cookie, `middleware.ts`'s session gate, and a real gated page load) actually
 works, not just that each container individually boots. **Immediately after
-this first login**, create your real personal account via `/settings/users`
-and disable the bootstrap account (toggle `is_active` off on that same
-page) — it's a one-time credential, not meant for ongoing use. Additional
-staff accounts after that are created through the admin panel itself, same
-page.
+this first login**, create your real personal account via
+`/settings/user-management` and disable the bootstrap account (toggle
+`is_active` off on that same page) — it's a one-time credential, not meant
+for ongoing use. Additional staff accounts after that are created through
+the admin panel itself, same page.
 
 (If the sslip.io hostnames above ever change — e.g. the Dokploy service is
 recreated — re-check `nginx.conf`'s own header comment for the current real

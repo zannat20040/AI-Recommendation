@@ -10,7 +10,7 @@ import "./globals.css";
 // DM Sans + JetBrains Mono, reached via --font-display/--font-sans/--font-mono
 // in globals.css, are this redesign's real theme -- used by "/", "/login",
 // and AccessDenied. Outfit is kept loaded ONLY because several untouched
-// pages (alumni, leads, records, settings/users, universities/[id],
+// pages (alumni, leads, records, settings/user-management, universities/[id],
 // StudentProfileModal) reference `var(--font-outfit)` directly via inline
 // style, bypassing the token layer entirely -- removing this load doesn't
 // error, it just silently drops their heading font to the generic

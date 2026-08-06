@@ -23,6 +23,11 @@ function guessCrumb(pathname: string): string {
   if (pathname.startsWith("/alumni")) return "Alumni";
   if (pathname.startsWith("/records")) return "Records";
   if (pathname.startsWith("/leads")) return "Leads";
+  // More specific prefix first -- same ordering rule route-permissions.ts
+  // already documents for its own prefix list, needed now that /settings
+  // has two real sub-routes instead of one.
+  if (pathname.startsWith("/settings/access-control")) return "Access control";
+  if (pathname.startsWith("/settings/user-management")) return "User management";
   if (pathname.startsWith("/settings")) return "Settings";
   if (pathname.startsWith("/universities/")) return "";
   return "";
@@ -52,7 +57,7 @@ export function TopBar() {
 
   if (pathname === "/login") return null;
 
-  const isAlumni = pathname?.startsWith("/alumni");
+  const isAlumni = pathname?.startsWith("/alumni") || pathname?.startsWith("/records") || pathname?.startsWith("/leads") || pathname?.startsWith("/settings");
 
   return (
     <header

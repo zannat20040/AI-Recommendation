@@ -44,7 +44,8 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
     ├── admin/                # Next.js admin panel (Tailwind v4 + Zod; strict TS)
     │   └── src/
     │       ├── app/          # pages: universities list + detail, alumni, leads, records,
-    │       │                 #   login (RBAC), settings/users (staff + role management)
+    │       │                 #   login (RBAC), settings/user-management (staff accounts),
+    │       │                 #   settings/access-control (role/permission management)
     │       ├── components/   # SiteHeader, DocumentsPanel, StudentProfileModal, icons,
     │       │                 #   RouteGuard (per-permission page gate), AccessDenied
     │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers,

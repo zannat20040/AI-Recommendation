@@ -842,8 +842,9 @@ export const api = {
   // shape from /records, same proxy-route reasoning.
   listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
 
-  // Admin RBAC (2026-08-03) -- /settings/users' own CRUD, gated backend-side
-  // on the 'admin:manage_users' permission.
+  // Admin RBAC (2026-08-03) -- /settings/user-management's own CRUD (moved
+  // from /settings/users 2026-08-06), gated backend-side on the
+  // 'admin:manage_users' permission.
   listAdminUsers: () => request(z.array(AdminUserSchema), "/admin-management/users"),
   createAdminUser: (email: string, password: string, roleId: string) =>
     request(AdminUserSchema, "/admin-management/users", {

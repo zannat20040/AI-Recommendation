@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { IconEye, IconEyeOff } from "@/components/icons";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// Every real admin password is created via settings/users' own 12-char
+// Every real admin password is created via settings/user-management's own 12-char
 // minimum (see that page's <input minLength={12}>) -- so any correctly
 // provisioned account's real password is always >= 12 chars. Flagging
 // shorter input here is a real, grounded pre-check, not an invented rule.
