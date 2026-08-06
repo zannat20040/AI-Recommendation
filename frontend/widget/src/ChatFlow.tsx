@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   searchMatchesWithRetry,
   submitProfile,
@@ -91,8 +91,18 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   // fails -- never re-collected from the student, since they already
   // provided it once.
   const [matchPayload, setMatchPayload] = useState<StudentProfilePayload | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const step = STEPS[stepId];
+
+  // Keeps the newest message/typing-indicator/inline choice in view without
+  // the student ever needing to scroll manually -- re-runs on every state
+  // change that can add content to the scrollable list below (a new
+  // message, the typing indicator appearing, or the yes/no & select pill
+  // groups mounting for the current step).
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, phase, stepId]);
 
   async function runMatchSearch(payload: StudentProfilePayload) {
     setMatchPayload(payload);
@@ -417,6 +427,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
             />
           </div>
         )}
+        <div ref={bottomRef} />
       </div>
 
       {phase === "chatting" && (

@@ -106,7 +106,13 @@ export function App() {
 
   return (
     <div
-      class="tw:flex tw:min-h-dvh tw:flex-col tw:items-center tw:px-5 tw:pb-14 tw:font-jakarta"
+      // h-dvh (a fixed height), NOT min-h-dvh -- min-h-dvh has no upper
+      // bound, so once chat content grew past one screen the WHOLE host
+      // page scrolled instead of just the message list below (ChatFlow's
+      // own overflow-y-auto region needs a genuinely bounded ancestor
+      // height to have anything to scroll within; min-h-dvh never gives it
+      // one, it just keeps growing).
+      class="tw:flex tw:h-dvh tw:flex-col tw:items-center tw:px-5 tw:pb-14 tw:font-jakarta"
       style={{
         backgroundImage: "radial-gradient(#E1E6F2 1px, transparent 1px)",
         backgroundSize: "22px 22px",

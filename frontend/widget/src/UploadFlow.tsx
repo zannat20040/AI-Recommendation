@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import {
   CGPA_SCALES,
   reviewSubmission,
@@ -94,6 +94,31 @@ const FIELD_INPUT_CLASSES =
 function borderClass(hasError: boolean): string {
   return hasError ? "tw:border-widget-error/50" : "tw:border-widget-border";
 }
+
+// True on-screen (JSX) order of every error-bearing review field -- NOT the
+// order handleReviewSubmit validates them in, which differs (e.g.
+// desired_degree_level/desired_course are validated before cgpa/
+// grade_descriptor there, but rendered after them here). Object.keys(errors)
+// would follow validation order, so picking "the first error" from it can
+// point at a field that isn't actually the topmost one on screen -- this
+// array is what scroll-to-first-error uses instead.
+const FIELD_ORDER = [
+  "previous_major",
+  "previous_degree_level",
+  "cgpa",
+  "grade_descriptor",
+  "desired_degree_level",
+  "desired_course",
+  "english_test_score",
+  "work_experience_years",
+  "publications_count",
+  "nationality",
+  "current_residence_country",
+  "visa_rejection_history",
+  "budget_annual_gbp",
+  "preferred_countries",
+  "priority",
+] as const;
 
 // Contact phase (name/email/phone) uses a slightly larger radius/padding
 // than the review screen's fields per the reference design -- its own
@@ -198,6 +223,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   // provided it once.
   const [matchPayload, setMatchPayload] = useState<StudentProfilePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const fieldRefs = useRef<Record<string, HTMLElement | null>>({});
 
   async function runMatchSearch(payload: StudentProfilePayload) {
     setMatchPayload(payload);
@@ -443,6 +469,10 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
+      const firstErrorKey = FIELD_ORDER.find((key) => key in errors);
+      if (firstErrorKey) {
+        fieldRefs.current[firstErrorKey]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
       return;
     }
     setFormErrors({});
@@ -607,7 +637,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               </div>
             )}
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.previous_major = el; }}>
               <FieldLabel source={fieldSources.previous_major}>Previous major / field of study</FieldLabel>
               <input
                 maxLength={255}
@@ -622,7 +652,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.previous_degree_level = el; }}>
               <FieldLabel source={fieldSources.previous_degree_level}>Previous degree level</FieldLabel>
               <input
                 maxLength={100}
@@ -652,7 +682,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               </select>
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.cgpa = el; }}>
               <FieldLabel source={fieldSources.cgpa}>
                 CGPA/GPA (optional if you have a grade descriptor instead)
               </FieldLabel>
@@ -668,7 +698,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.grade_descriptor = el; }}>
               <FieldLabel source={fieldSources.grade_descriptor}>
                 Grade descriptor (optional if you have a CGPA/GPA instead)
               </FieldLabel>
@@ -686,7 +716,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.desired_degree_level = el; }}>
               <FieldLabel>Degree level you&apos;re applying for next</FieldLabel>
               <input
                 maxLength={100}
@@ -701,7 +731,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.desired_course = el; }}>
               <FieldLabel>Specific course or program (optional)</FieldLabel>
               <input
                 maxLength={255}
@@ -743,7 +773,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                     <option value="other">Other</option>
                   </select>
                 </label>
-                <label>
+                <label ref={(el) => { fieldRefs.current.english_test_score = el; }}>
                   <FieldLabel>Score</FieldLabel>
                   <input
                     type="number"
@@ -787,7 +817,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               </>
             )}
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.work_experience_years = el; }}>
               <FieldLabel source={fieldSources.work_experience_years}>Years of work experience (optional)</FieldLabel>
               <input
                 type="number"
@@ -803,7 +833,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.publications_count = el; }}>
               <FieldLabel source={fieldSources.publications_count}>Publications (optional)</FieldLabel>
               <input
                 type="number"
@@ -819,7 +849,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.nationality = el; }}>
               {/* "Country of nationality" not "Nationality" -- validation
                   checks real ISO country names, which don't recognize a
                   demonym adjective ("Bangladeshi"); see steps.ts's
@@ -838,7 +868,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.current_residence_country = el; }}>
               <FieldLabel source={fieldSources.current_residence_country}>
                 Country you currently live in (optional)
               </FieldLabel>
@@ -855,7 +885,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <div>
+            <div ref={(el) => { fieldRefs.current.visa_rejection_history = el; }}>
               <FieldLabel source={fieldSources.visa_rejection_history}>
                 Visa rejection history, if any (optional)
               </FieldLabel>
@@ -879,7 +909,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               preference, or leave them blank.
             </p>
 
-            <label>
+            <label ref={(el) => { fieldRefs.current.budget_annual_gbp = el; }}>
               <FieldLabel>Annual budget in GBP (optional)</FieldLabel>
               <input
                 type="number"
@@ -895,7 +925,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <div>
+            <div ref={(el) => { fieldRefs.current.preferred_countries = el; }}>
               <FieldLabel>Preferred countries (optional)</FieldLabel>
               <TagChipInput
                 chips={form.preferred_countries}
@@ -932,7 +962,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               Would you need a scholarship to help fund your studies?
             </label>
 
-            <div>
+            <div ref={(el) => { fieldRefs.current.priority = el; }}>
               <FieldLabel>Would you like a counsellor to reach out to you directly?</FieldLabel>
               <div class="tw:flex tw:gap-2.5">
                 <button
