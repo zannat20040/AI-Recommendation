@@ -158,7 +158,7 @@ export default function LeadsPage() {
               </button>
             ))}
           </div>
-          <div style={{ marginLeft: "auto", paddingBottom: "7px", position: "relative", minWidth: "200px" }}>
+          <div style={{ marginLeft: "auto", paddingBottom: "7px", position: "relative", minWidth: "140px", flex: "0 1 200px" }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" style={{ position: "absolute", left: 0, top: "8px" }}><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
             <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, email or phone" style={{ width: "100%", height: "26px", border: 0, background: "transparent", padding: "0 0 0 22px", fontFamily: "var(--font-sans)", fontSize: "13px", color: "#101B33", outline: "none" }} />
           </div>
@@ -167,13 +167,13 @@ export default function LeadsPage() {
 
       {/* Leads table */}
       {leads && leads.length > 0 && (
-        <div style={{ background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "16px", padding: "10px 20px", borderBottom: "1px solid #EEF0F5", background: "#FBFCFE", borderRadius: "12px 12px 0 0" }}>
-            <span style={{ flex: "1 1 260px", minWidth: "200px", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Student</span>
-            <span style={{ width: "230px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Latest suggestion</span>
-            <span style={{ width: "112px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
-            <span style={{ width: "100px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Priority</span>
-            <span style={{ width: "190px", flex: "0 0 auto" }} />
+        <div style={{ background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px", overflow: "hidden" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px", padding: "10px 20px", borderBottom: "1px solid #EEF0F5", background: "#FBFCFE", borderRadius: "12px 12px 0 0" }}>
+            <span style={{ flex: "1 1 260px", minWidth: "120px", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Student</span>
+            <span style={{ flex: "0 1 230px", minWidth: "0", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Latest suggestion</span>
+            <span style={{ flex: "0 1 auto", minWidth: "80px", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
+            <span style={{ flex: "0 1 auto", minWidth: "60px", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Priority</span>
+            <span style={{ flex: "0 0 auto", marginLeft: "auto" }} />
           </div>
 
           {filtered.length === 0 ? (
@@ -192,27 +192,27 @@ export default function LeadsPage() {
 
               return (
                 <div key={lead.submission_id} style={{ borderBottom: "1px solid #F2F4F8" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "16px", padding: "14px 20px" }} className="hover:bg-[#FBFCFE]">
-                    <div style={{ flex: "1 1 260px", minWidth: "200px", display: "flex", alignItems: "center", gap: "11px" }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", padding: "14px 20px" }} className="hover:bg-[#FBFCFE]">
+                    <div style={{ flex: "1 1 260px", minWidth: "120px", display: "flex", alignItems: "center", gap: "11px" }}>
                       <div style={{ width: "32px", height: "32px", flex: "0 0 auto", borderRadius: "999px", background: pair[0], color: pair[1], display: "grid", placeItems: "center", fontSize: "11.5px", fontWeight: 700 }}>{initials}</div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: "14px", fontWeight: 600, color: "#0C1730", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{lead.name}</div>
                         <div style={{ marginTop: "2px", fontSize: "12px", color: "#7D8799", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{lead.email} · {lead.phone}</div>
                       </div>
                     </div>
-                    <div style={{ width: "230px", flex: "0 0 auto", fontSize: "12.5px", lineHeight: 1.45, color: lead.suggested_universities.length > 0 ? "#4A5567" : "#A7AEBC", fontStyle: lead.suggested_universities.length > 0 ? "normal" : "italic" }}>
+                    <div style={{ flex: "0 1 230px", minWidth: "120px", fontSize: "12.5px", lineHeight: 1.45, color: lead.suggested_universities.length > 0 ? "#4A5567" : "#A7AEBC", fontStyle: lead.suggested_universities.length > 0 ? "normal" : "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {suggestionText}
                     </div>
-                    <div style={{ width: "112px", flex: "0 0 auto" }}>
+                    <div style={{ flex: "0 0 auto" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "12.5px", fontWeight: 600, color: st.color }}>
                         <span style={{ width: "6px", height: "6px", borderRadius: "999px", flex: "0 0 auto", background: st.dot }} />
                         {st.label}
                       </span>
                     </div>
-                    <div style={{ width: "100px", flex: "0 0 auto" }}>
+                    <div style={{ flex: "0 0 auto" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", height: "22px", padding: "0 9px", borderRadius: "999px", fontSize: "11.5px", fontWeight: 600, color: prio.fg, background: prio.bg }}>{prio.label}</span>
                     </div>
-                    <div style={{ width: "190px", flex: "0 0 auto", display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                    <div style={{ flex: "0 0 auto", display: "flex", justifyContent: "flex-end", gap: "6px", marginLeft: "auto" }}>
                       <button type="button"
                         onClick={() => setProfileLead(lead)}
                         style={{ display: "inline-flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 11px", borderRadius: "6px", border: "1px solid #D6E0F3", background: "#EEF3FC", color: "#17356E", fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
@@ -256,7 +256,7 @@ export default function LeadsPage() {
               <span style={{ fontSize: "12.5px", color: "#7D8799" }}>
                 Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filtered.length)}–{Math.min(currentPage * PER_PAGE, filtered.length)} of {filtered.length} leads
               </span>
-              <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "6px" }}>
+              <div style={{ marginLeft: "auto", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: "6px" }}>
                 <button type="button" title="Previous" disabled={currentPage <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: currentPage > 1 ? "#4A5567" : "#C7CDD9", cursor: currentPage > 1 ? "pointer" : "not-allowed" }}

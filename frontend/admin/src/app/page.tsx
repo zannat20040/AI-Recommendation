@@ -590,7 +590,10 @@ export default function UniversitiesPage() {
             Kept as a relative/absolute layout (not the component's own flex
             row) since that's this project's existing input-with-adornments
             pattern -- the visual result is identical either way. */}
-        <label className="relative min-w-60 flex-1">
+        <label
+          className="relative flex-1"
+          style={{ minWidth: 0, flex: "1 1 260px" }}
+        >
           <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-ink-placeholder" />
           <input
             ref={searchInputRef}
@@ -608,7 +611,7 @@ export default function UniversitiesPage() {
             positioned chevron (14px, --text-muted), not the browser's own
             native arrow -- the reference wants one consistent chevron glyph
             across browsers, not each OS's default. */}
-        <span className="relative inline-block w-47.5 min-w-40 flex-none">
+        <span className="relative inline-block flex-none" style={{ minWidth: "140px", flex: "0 1 190px" }}>
           <select
             value={countryFilter}
             onChange={(e) => setCountryFilter(e.target.value)}
@@ -624,7 +627,7 @@ export default function UniversitiesPage() {
           </select>
           <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
         </span>
-        <span className="relative inline-block w-47.5 min-w-40 flex-none">
+        <span className="relative inline-block flex-none" style={{ minWidth: "140px", flex: "0 1 190px" }}>
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as typeof sort)}
@@ -765,7 +768,7 @@ export default function UniversitiesPage() {
               {filteredUniversities.length}
             </span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "8px 0" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: "6px", padding: "8px 0" }}>
             <button
               type="button"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
@@ -892,7 +895,7 @@ function UniversityRow({
       >
         {String(index + 1).padStart(2, "0")}
       </span>
-      <div className="min-w-55 flex-1">
+      <div className="flex-1" style={{ minWidth: "140px", flex: "1 1 220px" }}>
         <Link
           href={`/universities/${u.master_university_id}`}
           className="rounded-sm font-display text-[15px] font-semibold tracking-[-0.015em] text-ink-strong outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-primary"
@@ -908,7 +911,7 @@ function UniversityRow({
         </div>
       </div>
 
-      <div className="min-w-60 flex-1 flex flex-col gap-1.5">
+      <div className="flex-1 flex flex-col gap-1.5" style={{ minWidth: "140px", flex: "1 1 230px" }}>
         <ContentSummary university={u} />
         {u.delta_check_failed && (
           <span className="text-xs font-medium text-status-red">
