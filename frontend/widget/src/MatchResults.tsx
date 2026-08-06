@@ -5,23 +5,6 @@ import type { MatchResult, RankedCandidate } from "./api";
 // Static, never LLM-generated (2026-07-31 response-structure spec) --
 // always shown once a real result (match or no_match) has resolved, in
 // both branches below.
-function BookingBlock() {
-  return (
-    <p class="tw:mt-4 tw:text-[12.5px] tw:leading-normal tw:text-widget-ink/60">
-      Want more guidance? Book a free session with our counsellors:{" "}
-      <a
-        href="https://shabujglobal.com/apply"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="tw:font-semibold tw:text-widget-brand tw:underline"
-      >
-        Book now
-      </a>
-    </p>
-  );
-}
-
-// Part C (2026-07-31): honest, visible label distinguishing which of the
 // 3 matching tiers a SPECIFIC candidate actually came from. Widened
 // 2026-08-02 (real bug fix): alumni_id alone used to be enough (only 2
 // tiers existed), but a single response can now genuinely mix all three --
@@ -51,7 +34,7 @@ function SourceLabel({ candidate }: { candidate: RankedCandidate }) {
 function DataQualityNote({ note }: { note: string }) {
   return (
     <div class="tw:mb-3 tw:rounded-lg tw:border tw:border-widget-ink/20 tw:bg-widget-ink/5 tw:p-3">
-      <p class="tw:text-widget-ink/80">{note}</p>
+      <p class="tw:text-widget-ink-muted">{note}</p>
     </div>
   );
 }
@@ -79,11 +62,11 @@ function CandidateCard({ candidate }: { candidate: RankedCandidate }) {
           Other option to consider
         </p>
       )}
-      <p class="tw:font-semibold tw:text-white">
+      <p class="tw:font-semibold tw:text-widget-ink">
         {candidate.rank}. {candidate.university_name}
       </p>
       <SourceLabel candidate={candidate} />
-      <p class="tw:mt-1.5 tw:whitespace-pre-line tw:text-widget-ink/80">
+      <p class="tw:mt-1.5 tw:whitespace-pre-line tw:text-widget-ink-muted">
         {candidate.justification || "Details unavailable for this match right now."}
       </p>
       {candidate.apply_url && (
@@ -216,11 +199,11 @@ function UnlockPanel({
   }
 
   return (
-    <div class="tw:mt-4 tw:rounded-xl tw:border tw:border-widget-primary/30 tw:bg-widget-primary/6 tw:p-4">
-      <p class="tw:font-outfit tw:text-[13.5px] tw:font-bold tw:text-white">
+    <div class="tw:mt-4 tw:rounded-xl tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:p-4">
+      <p class="tw:text-[13.5px] tw:font-bold tw:text-[#0C1730]">
         Verify your email to see your full results
       </p>
-      <p class="tw:mt-1 tw:text-[12px] tw:text-widget-ink/70">
+      <p class="tw:mt-1 tw:text-[12px] tw:text-widget-ink-muted">
         We've sent a 6-digit code to your email. Enter it below to unlock the rest of your
         recommendation.
       </p>
@@ -239,12 +222,12 @@ function UnlockPanel({
             maxLength={6}
             placeholder="000000"
             aria-label="Verification code"
-            class="tw:min-w-0 tw:flex-1 tw:rounded-lg tw:border tw:border-white/10 tw:bg-widget-paper tw:px-3.5 tw:py-2.5 tw:text-center tw:font-mono tw:text-[15px] tw:tracking-[0.3em] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+            class="tw:min-w-0 tw:flex-1 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-3.5 tw:py-2.5 tw:text-center tw:font-mono tw:text-[15px] tw:tracking-[0.3em] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary"
           />
           <button
             type="submit"
             disabled={stage === "verifying" || code.trim().length === 0}
-            class="tw:shrink-0 tw:rounded-lg tw:bg-widget-primary tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary-hover"
+            class="tw:shrink-0 tw:rounded-lg tw:bg-widget-navy-deep tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary "
           >
             {stage === "verifying" ? "Checking..." : "Verify"}
           </button>
@@ -273,16 +256,17 @@ function UnlockPanel({
         >
           <input
             key="change-email-input"
-            type="email"
             value={newEmail}
             onInput={(e) => setNewEmail((e.target as HTMLInputElement).value)}
-            placeholder="New email address"
-            class="tw:min-w-0 tw:flex-1 tw:rounded-lg tw:border tw:border-white/10 tw:bg-widget-paper tw:px-3.5 tw:py-2.5 tw:text-[13px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+            type="email"
+            placeholder="Enter a new email…"
+            aria-label="New email address"
+            class="tw:min-w-0 tw:flex-1 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-3.5 tw:py-2.5 tw:text-[13px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary"
           />
           <button
             type="submit"
             disabled={stage === "changing_email"}
-            class="tw:shrink-0 tw:rounded-lg tw:bg-widget-primary tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary-hover"
+            class="tw:shrink-0 tw:rounded-lg tw:bg-widget-navy-deep tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary"
           >
             {stage === "changing_email" ? "Updating..." : "Update & resend"}
           </button>
@@ -304,14 +288,14 @@ function UnlockPanel({
           type="button"
           onClick={handleResend}
           disabled={stage === "resending"}
-          class="tw:text-widget-brand-tint tw:underline tw:outline-none tw:disabled:opacity-50"
+          class="tw:text-widget-primary tw:underline tw:outline-none tw:disabled:opacity-50"
         >
           {stage === "resending" ? "Sending..." : "Resend code"}
         </button>
         <button
           type="button"
           onClick={() => setShowChangeEmail((v) => !v)}
-          class="tw:text-widget-ink/50 tw:underline tw:outline-none"
+          class="tw:text-widget-ink-muted tw:underline tw:outline-none"
         >
           {/* Real UX fix (2026-08-02): a real user landed on the
               email-change sub-form (via this same toggle) and read the
@@ -357,7 +341,7 @@ export function MatchResults({
 }) {
   if (loading) {
     return (
-      <p class="tw:mt-4 tw:font-semibold tw:text-white">
+      <p class="tw:mt-4 tw:font-semibold tw:text-widget-ink">
         Finding your best-fit universities…
       </p>
     );
@@ -365,7 +349,7 @@ export function MatchResults({
   if (error) {
     return (
       <div class="tw:mt-4">
-        <p class="tw:text-widget-ink/80">
+        <p class="tw:text-widget-ink-muted">
           We couldn&apos;t fetch your matches right now. Your profile is saved --
           no need to start over.
         </p>
@@ -391,9 +375,9 @@ export function MatchResults({
       <div class="tw:mt-4">
         {result.data_quality_note && <DataQualityNote note={result.data_quality_note} />}
         {result.opening_message && (
-          <p class="tw:font-semibold tw:text-white">{result.opening_message}</p>
+          <p class="tw:font-semibold tw:text-widget-ink">{result.opening_message}</p>
         )}
-        <p class="tw:mt-1 tw:text-widget-ink/80">
+        <p class="tw:mt-1 tw:text-widget-ink-muted">
           {result.message ??
             "No strong match was found among current alumni or university records for this profile."}
         </p>
@@ -406,7 +390,7 @@ export function MatchResults({
             <p class="tw:text-[11px] tw:font-bold tw:uppercase tw:tracking-wide tw:text-widget-brand">
               Advisor note
             </p>
-            <p class="tw:mt-1 tw:text-widget-ink/80">{result.improvement_advice}</p>
+            <p class="tw:mt-1 tw:text-widget-ink-muted">{result.improvement_advice}</p>
           </div>
         )}
         {result.locked && (
@@ -418,10 +402,9 @@ export function MatchResults({
           </div>
         )}
         {!result.locked && result.closing_advice && (
-          <p class="tw:mt-3 tw:text-widget-ink/80">{result.closing_advice}</p>
+          <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
         )}
         {unlockPanel}
-        <BookingBlock />
       </div>
     );
   }
@@ -429,7 +412,7 @@ export function MatchResults({
   return (
     <div class="tw:mt-4">
       {result.data_quality_note && <DataQualityNote note={result.data_quality_note} />}
-      <p class="tw:font-semibold tw:text-white">
+      <p class="tw:font-semibold tw:text-widget-ink">
         {result.opening_message || "Your best-fit universities:"}
       </p>
       <ul class="tw:mt-2 tw:space-y-3">
@@ -457,10 +440,9 @@ export function MatchResults({
         </p>
       ) : null}
       {!result.locked && result.closing_advice && (
-        <p class="tw:mt-3 tw:text-widget-ink/80">{result.closing_advice}</p>
+        <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
       )}
       {unlockPanel}
-      <BookingBlock />
     </div>
   );
 }

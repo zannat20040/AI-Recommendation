@@ -47,7 +47,7 @@ function Spinner() {
   return (
     <span
       aria-hidden="true"
-      class="tw:h-10 tw:w-10 tw:animate-[spin_0.9s_linear_infinite] tw:rounded-full tw:border-[3px] tw:border-widget-primary/20 tw:border-t-widget-primary"
+      class="tw:h-9 tw:w-9 tw:animate-[spin_0.9s_linear_infinite] tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary"
     />
   );
 }
@@ -67,14 +67,13 @@ function SourceTag({ source }: { source?: FieldSourceInfo }) {
   // genuine errors/destructive actions (matches the admin panel's status-
   // color split and its --color-health-amber token, same #ffb43c value).
   const cls = source.conflicting
-    ? "tw:border-widget-conflict/35 tw:bg-widget-conflict/14 tw:text-widget-conflict"
-    : "tw:border-widget-brand/32 tw:bg-widget-brand/14 tw:font-mono tw:text-widget-brand-tint";
+    ? "tw:border-[#EADFC4] tw:bg-[rgba(217,145,32,0.12)] tw:text-[#B4791A]"
+    : "tw:border-widget-border tw:bg-[#F1F3F8] tw:text-widget-ink-faint";
   return (
     <span
       title={source.conflicting ? `Sources disagree: ${filenames}` : filenames}
-      class={`tw:max-w-[220px] tw:truncate tw:rounded-full tw:border tw:px-2.5 tw:py-[3px] tw:text-[10.5px] tw:font-bold ${cls}`}
+      class={`tw:max-w-[220px] tw:truncate tw:rounded-full tw:border tw:px-[9px] tw:h-5 tw:text-[10px] tw:font-semibold tw:leading-5 tw:font-mono tw:inline-flex tw:items-center ${cls}`}
     >
-      {source.conflicting ? "⚠ " : ""}
       {filenames}
     </span>
   );
@@ -83,17 +82,17 @@ function SourceTag({ source }: { source?: FieldSourceInfo }) {
 function FieldLabel({ children, source }: { children: ComponentChildren; source?: FieldSourceInfo }) {
   return (
     <div class="tw:mb-2 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-      <span class="tw:text-[12.5px] tw:font-bold tw:text-white">{children}</span>
+      <span class="tw:text-[12.5px] tw:font-semibold tw:text-[#0C1730]">{children}</span>
       <SourceTag source={source} />
     </div>
   );
 }
 
 const FIELD_INPUT_CLASSES =
-  "tw:w-full tw:box-border tw:rounded-[10px] tw:border tw:bg-widget-paper tw:px-3.5 tw:py-3 tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
+  "tw:w-full tw:box-border tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:h-10 tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface";
 
 function borderClass(hasError: boolean): string {
-  return hasError ? "tw:border-widget-error/50" : "tw:border-white/10";
+  return hasError ? "tw:border-widget-error/50" : "tw:border-widget-border";
 }
 
 // Contact phase (name/email/phone) uses a slightly larger radius/padding
@@ -102,7 +101,7 @@ function borderClass(hasError: boolean): string {
 // the review screen's inputs exactly (10px radius, 14px/12px padding) and
 // isn't meant to double as the contact screen's (11px radius, 16px/13px).
 const CONTACT_INPUT_CLASSES =
-  "tw:w-full tw:box-border tw:rounded-[11px] tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
+  "tw:w-full tw:box-border tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface";
 
 type ReviewForm = {
   previous_major: string;
@@ -496,131 +495,108 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <WidgetShell onBack={onBack}>
+    <WidgetShell
+      onBack={onBack}
+      title={phase === "review" ? "Review your details" : phase === "uploading" ? "Analysing" : phase === "result" ? "All done" : phase === "files" ? "Upload documents" : "Upload documents"}
+      subtitle={phase === "review" ? "Everything here is editable before you submit" : phase === "uploading" ? "This usually takes a few seconds" : phase === "result" ? "We'll be in touch shortly" : phase === "contact" ? "Last step before we analyse" : "PDF, DOCX or JPG"}
+    >
       <div
         class={
-          // Fills whatever height WidgetShell has available (matching
-          // ChatFlow's message area) instead of a fixed vh cap, so the card
-          // always occupies the full viewport rather than shrink-wrapping
-          // to whichever phase's content is shortest. Review keeps its own
-          // tighter padding (22px/24px vs the other phases' 26px/24px) --
-          // it's the one screen dense enough to want less breathing room.
           phase === "review"
-            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-5.5"
-            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-6.5"
+            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
+            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
         }
       >
         {phase === "files" && (
-          <>
-            <p class="tw:mb-4.5 tw:text-[14.5px] tw:font-semibold tw:leading-[1.6] tw:text-white">
-              Upload your transcript, certificate, CV, IELTS score report, or similar documents —
-              we&apos;ll pull your details out automatically so you don&apos;t have to type them in.
+          <div class="tw:flex tw:flex-col tw:gap-[14px]">
+            <p class="tw:text-[13.5px] tw:leading-[1.6] tw:text-widget-ink-nav tw:text-pretty">
+              Add your transcript, certificate, CV or IELTS score report. We'll read the details out of them so you don't have to type anything twice.
             </p>
-            <label class="tw:mb-4 tw:flex tw:cursor-pointer tw:flex-col tw:items-center tw:gap-2.5 tw:rounded-2xl tw:border-[1.5px] tw:border-dashed tw:border-widget-brand/35 tw:bg-widget-brand/5 tw:px-5 tw:py-8 tw:text-center tw:hover:border-widget-brand/55 tw:hover:bg-widget-brand/9">
+            <label
+              class="tw:flex tw:cursor-pointer tw:flex-col tw:items-center tw:gap-2 tw:text-center tw:rounded-xl tw:border-[1.5px] tw:border-dashed tw:border-[#C9D9F2] tw:bg-[#F6F9FF] tw:px-[18px] tw:py-[26px] tw:hover:bg-[#EEF3FC] tw:hover:border-[#9FBBE6]"
+              onDragOver={(e) => { e.preventDefault(); }}
+              onDrop={(e) => { e.preventDefault(); handleFilesChosen({ target: { files: e.dataTransfer?.files ?? null } } as unknown as Event); }}
+            >
               <input type="file" multiple accept={ACCEPTED_EXTENSIONS} onChange={handleFilesChosen} class="tw:hidden" />
-              <span class="tw:flex tw:h-11 tw:w-11 tw:items-center tw:justify-center tw:rounded-[13px] tw:bg-widget-brand/16 tw:text-widget-brand-tint">
+              <span class="tw:flex tw:h-10 tw:w-10 tw:items-center tw:justify-center tw:rounded-[11px] tw:bg-widget-surface tw:border tw:border-[#DCE5F5] tw:text-widget-primary">
                 <UploadIcon />
               </span>
-              <span class="tw:font-outfit tw:text-sm tw:font-bold tw:text-white">
-                Drop files here, or <span class="tw:text-widget-brand-tint">browse</span>
-              </span>
-              <span class="tw:text-[11.5px] tw:font-medium tw:text-white/35">
-                PDF, DOCX, JPG — up to 25MB each
-              </span>
+              <span class="tw:text-[13.5px] tw:font-semibold tw:text-[#0C1730]">Drop files here, or browse</span>
+              <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF, DOCX or JPG · up to 25 MB each</span>
             </label>
+
             {files.length > 0 && (
-              <div class="tw:mb-5 tw:flex tw:flex-col tw:gap-2">
+              <div class="tw:flex tw:flex-col tw:gap-2">
                 {files.map((f, i) => (
-                  <div
-                    key={i}
-                    class="tw:flex tw:items-center tw:justify-between tw:gap-2.5 tw:rounded-[10px] tw:border tw:border-white/[0.06] tw:bg-widget-paper tw:px-3.5 tw:py-2.5"
-                  >
-                    <span class="tw:truncate tw:text-[12.5px] tw:font-medium tw:text-white/70">{f.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeFile(i)}
-                      aria-label={`Remove ${f.name}`}
-                      class="tw:flex tw:h-5 tw:w-5 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-full tw:text-widget-error tw:outline-none tw:hover:bg-widget-error-bg"
-                    >
-                      <RemoveIcon />
+                  <div key={i} class="tw:flex tw:items-center tw:gap-[11px] tw:rounded-[9px] tw:border tw:border-[#E9EDF5] tw:bg-[#FBFCFE] tw:px-3 tw:py-[9px]">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94A0B4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tw:shrink-0"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>
+                    <span class="tw:min-w-0 tw:flex-1 tw:truncate tw:text-[12.5px] tw:text-[#2B3B57]">{f.name}</span>
+                    <span class="tw:shrink-0 tw:inline-flex tw:items-center tw:gap-[6px] tw:text-[11.5px] tw:font-semibold tw:text-widget-success">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>Ready
+                    </span>
+                    <button type="button" onClick={() => removeFile(i)} aria-label={`Remove ${f.name}`} class="tw:flex tw:h-[26px] tw:w-[26px] tw:shrink-0 tw:items-center tw:justify-center tw:rounded-md tw:border tw:border-widget-border tw:bg-widget-surface tw:text-[#8A93A3] tw:hover:bg-[#FEF3F5] tw:hover:border-[#F5D3DA] tw:hover:text-[#D6224A]">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
                     </button>
                   </div>
                 ))}
               </div>
             )}
+
             <button
               type="button"
               disabled={files.length === 0}
               onClick={() => setPhase("contact")}
-              class="tw:w-full tw:rounded-xl tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:disabled:cursor-not-allowed"
-              style={{ background: files.length === 0 ? "rgba(105,108,255,0.4)" : "#696CFF" }}
+              class="tw:h-[42px] tw:w-full tw:rounded-lg tw:border-0 tw:text-[13.5px] tw:font-semibold tw:text-white tw:cursor-pointer tw:outline-none tw:hover:brightness-110 tw:disabled:cursor-not-allowed"
+              style={{ background: files.length === 0 ? "#B9C2D2" : "#0F2450" }}
             >
-              Continue
+              {files.length ? `Continue with ${files.length} ${files.length === 1 ? "file" : "files"}` : "Add a file to continue"}
             </button>
-          </>
+          </div>
         )}
 
         {phase === "contact" && (
-          <form onSubmit={handleContactSubmit}>
-            <p class="tw:mb-4.5 tw:font-outfit tw:text-[17px] tw:font-bold tw:text-white">
-              Almost there — who should we send your results to?
-            </p>
-            <div class="tw:mb-4 tw:flex tw:flex-col tw:gap-3">
-              <input
-                autofocus
-                value={name}
-                onInput={(e) => setName((e.target as HTMLInputElement).value)}
-                placeholder="Your name"
-                maxLength={255}
-                class={CONTACT_INPUT_CLASSES}
-              />
-              <input
-                type="email"
-                value={email}
-                onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
-                placeholder="Email address"
-                class={CONTACT_INPUT_CLASSES}
-              />
-              <div class="tw:flex tw:gap-2">
-                <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
-                <input
-                  type="tel"
-                  value={phone}
-                  onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
-                  placeholder="Phone number"
-                  class={`${CONTACT_INPUT_CLASSES} tw:min-w-0 tw:flex-1`}
-                />
-              </div>
+          <form onSubmit={handleContactSubmit} class="tw:flex tw:flex-col tw:gap-[14px]">
+            <div>
+              <div class="tw:text-base tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">Almost there — where should we send your matches?</div>
+              <div class="tw:mt-[5px] tw:text-[12.5px] tw:text-widget-ink-faint">We only use this to share your results and follow up if you ask us to.</div>
             </div>
-            {contactError && (
-              <p class="tw:mb-3 tw:text-xs tw:font-semibold tw:text-widget-error-tint">{contactError}</p>
-            )}
-            <button
-              type="submit"
-              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
-            >
-              Upload documents
-            </button>
+            <div class="tw:grid tw:gap-[10px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
+              <label class="tw:flex tw:flex-col tw:gap-[6px]">
+                <span class="tw:text-[10.5px] tw:font-semibold tw:tracking-[0.09em] tw:uppercase tw:text-widget-ink-subtle">Your name</span>
+                <input autofocus value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} placeholder="Rafi Ahmed" maxLength={255} class={CONTACT_INPUT_CLASSES} />
+              </label>
+              <label class="tw:flex tw:flex-col tw:gap-[6px]">
+                <span class="tw:text-[10.5px] tw:font-semibold tw:tracking-[0.09em] tw:uppercase tw:text-widget-ink-subtle">Phone</span>
+                <div class="tw:flex tw:gap-2">
+                  <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
+                  <input type="tel" value={phone} onInput={(e) => setPhone((e.target as HTMLInputElement).value)} placeholder="+880 1XXX XXXXXX" class={`${CONTACT_INPUT_CLASSES} tw:min-w-0 tw:flex-1`} />
+                </div>
+              </label>
+            </div>
+            <label class="tw:flex tw:flex-col tw:gap-[6px]">
+              <span class="tw:text-[10.5px] tw:font-semibold tw:tracking-[0.09em] tw:uppercase tw:text-widget-ink-subtle">Email address</span>
+              <input type="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} placeholder="you@example.com" class={CONTACT_INPUT_CLASSES} />
+            </label>
+            <button type="submit" class="tw:h-[42px] tw:rounded-lg tw:border-0 tw:bg-widget-navy-deep tw:text-[13.5px] tw:font-semibold tw:text-white tw:cursor-pointer tw:hover:bg-widget-primary">Upload and analyse</button>
           </form>
         )}
 
         {phase === "uploading" && (
-          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
-            <Spinner />
-            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">
-              Analyzing your documents...
-            </p>
-            <p class="tw:text-[13px] tw:font-medium tw:text-white/50">
-              This can take a few minutes for larger files -- please don&apos;t close this window.
-            </p>
+          <div class="tw:flex tw:flex-1 tw:flex-col tw:items-center tw:justify-center tw:gap-[14px] tw:text-center tw:py-[52px]">
+            <span class="tw:inline-block tw:h-9 tw:w-9 tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary tw:animate-[spin_0.9s_linear_infinite]" />
+            <div>
+              <div class="tw:text-[15.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">Reading your documents…</div>
+              <div class="tw:mt-[5px] tw:text-[12.5px] tw:text-widget-ink-faint">Pulling out your major, grades and test scores.</div>
+            </div>
           </div>
         )}
 
         {phase === "review" && form && (
-          <form onSubmit={handleReviewSubmit} class="tw:flex tw:flex-col tw:gap-5">
-            <p class="tw:font-outfit tw:text-base tw:font-bold tw:leading-[1.5] tw:text-white">
-              Here&apos;s what we found — please check it over and fill in anything missing.
-            </p>
+          <form onSubmit={handleReviewSubmit} class="tw:flex tw:flex-col tw:gap-[18px]">
+            <div class="tw:flex tw:items-start tw:gap-[11px] tw:rounded-[10px] tw:bg-[#ECF8F3] tw:border tw:border-[#C9E9DC] tw:p-[12px_14px]">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#0F7A5A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" class="tw:shrink-0 tw:mt-px"><path d="M20 6 9 17l-5-5"></path></svg>
+              <span class="tw:text-[13px] tw:leading-[1.55] tw:text-[#12604A]">We pulled details out of your documents. Check them over and fill in whatever's missing.</span>
+            </div>
 
             {Object.keys(documentErrors).length > 0 && (
               <div class="tw:rounded-xl tw:border tw:border-widget-error/30 tw:bg-widget-error-bg tw:px-4 tw:py-3 tw:text-xs tw:font-semibold tw:leading-relaxed tw:text-widget-error-tint">
@@ -740,7 +716,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </label>
 
-            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
+            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-widget-ink/70">
               <input
                 type="checkbox"
                 checked={form.has_english_test}
@@ -788,7 +764,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             )}
             {!form.has_english_test && (
               <>
-                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
+                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-widget-ink/70">
                   <input
                     type="checkbox"
                     checked={form.previous_education_fully_english}
@@ -798,7 +774,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                   Was your previous degree taught entirely in English?{" "}
                   <SourceTag source={fieldSources.previous_education_fully_english} />
                 </label>
-                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
+                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-widget-ink/70">
                   <input
                     type="checkbox"
                     checked={form.moi_accepted}
@@ -898,7 +874,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             </div>
 
             <div class="tw:mt-0.5 tw:-mb-0.5 tw:border-t tw:border-white/[0.07]" />
-            <p class="tw:text-[11.5px] tw:font-medium tw:leading-[1.6] tw:text-white/35">
+            <p class="tw:text-[11.5px] tw:font-medium tw:leading-[1.6] tw:text-widget-ink/35">
               These last four can&apos;t come from your documents — fill them in if you have a
               preference, or leave them blank.
             </p>
@@ -946,7 +922,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               />
             </label>
 
-            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
+            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-widget-ink/70">
               <input
                 type="checkbox"
                 checked={form.scholarship_required}
@@ -964,8 +940,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                   onClick={() => set("priority", "high")}
                   class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
                     form.priority === "high"
-                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
-                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
+                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-widget-ink"
+                      : "tw:border-widget-border tw:bg-[#FBFCFE] tw:text-widget-ink/60"
                   }`}
                 >
                   Yes
@@ -975,8 +951,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
                   onClick={() => set("priority", "low")}
                   class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
                     form.priority === "low"
-                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
-                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
+                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-widget-ink"
+                      : "tw:border-widget-border tw:bg-[#FBFCFE] tw:text-widget-ink/60"
                   }`}
                 >
                   No
@@ -989,42 +965,56 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
               )}
             </div>
 
+            <div class="tw:pt-0.5 tw:border-t tw:border-widget-border-subtle"></div>
+            <span class="tw:text-xs tw:leading-[1.6] tw:text-[#8A93A3]">The last few can't come from documents — add them if you have a preference, or leave them blank.</span>
             <button
               type="submit"
-              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
+              class="tw:h-[42px] tw:w-full tw:rounded-lg tw:border-0 tw:bg-widget-navy-deep tw:text-[13.5px] tw:font-semibold tw:text-white tw:cursor-pointer tw:hover:bg-widget-primary"
             >
-              Submit
+              Submit and see my matches
             </button>
           </form>
         )}
 
         {phase === "submitting" && (
-          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
-            <Spinner />
-            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">One moment...</p>
+          <div class="tw:flex tw:flex-1 tw:flex-col tw:items-center tw:justify-center tw:gap-[14px] tw:text-center tw:py-[52px]">
+            <span class="tw:inline-block tw:h-9 tw:w-9 tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary tw:animate-[spin_0.9s_linear_infinite]" />
+            <div>
+              <div class="tw:text-[15.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">Submitting your details…</div>
+            </div>
           </div>
         )}
 
         {phase === "error" && (
-          <div class="tw:rounded-2xl tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint">
+          <div class="tw:rounded-[10px] tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-[14px] tw:py-3.5 tw:text-[13px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint">
             Something went wrong: {error}
           </div>
         )}
 
         {phase === "result" && result && (
-          <div class="tw:rounded-2xl tw:bg-widget-paper tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink/85">
-            <ClassificationResult result={result} />
-            {result.status === "classified" && (
-              <MatchResults
-                loading={matchLoading}
-                result={matchResult}
-                error={matchError}
-                onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
-                submissionId={matchPayload?.submission_id}
-                onUnlocked={setMatchResult}
-              />
-            )}
-          </div>
+          <>
+            <div class="tw:flex tw:flex-col tw:items-center tw:gap-3 tw:text-center tw:py-[46px] tw:px-[22px]">
+              <span class="tw:flex tw:h-[46px] tw:w-[46px] tw:items-center tw:justify-center tw:rounded-full tw:bg-[#ECF8F3] tw:text-widget-success">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
+              </span>
+              <div class="tw:text-[18px] tw:font-bold tw:tracking-[-0.025em] tw:text-[#0C1730]">You're all set.</div>
+              <p class="tw:max-w-[40ch] tw:text-[13.5px] tw:leading-[1.6] tw:text-widget-ink-muted tw:text-pretty">Your matches are ready — just wait a minitue to get the results.</p>
+              <button type="button" onClick={onBack} class="tw:mt-[6px] tw:h-[38px] tw:rounded-lg tw:border tw:border-widget-border tw:bg-widget-surface tw:px-4 tw:text-[13px] tw:font-semibold tw:text-widget-ink-nav tw:hover:bg-[#F1F3F8] tw:hover:text-widget-ink">Back to start</button>
+            </div>
+            <div class="tw:rounded-2xl tw:bg-[#FBFCFE] tw:px-[18px] tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink">
+              <ClassificationResult result={result} />
+              {result.status === "classified" && (
+                <MatchResults
+                  loading={matchLoading}
+                  result={matchResult}
+                  error={matchError}
+                  onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+                  submissionId={matchPayload?.submission_id}
+                  onUnlocked={setMatchResult}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
     </WidgetShell>

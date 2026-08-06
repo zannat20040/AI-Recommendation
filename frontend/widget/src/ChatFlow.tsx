@@ -45,7 +45,7 @@ function progressLabel(stepId: StepId): string {
 
 function BotAvatar() {
   return (
-    <span class="tw:flex tw:h-6.5 tw:w-6.5 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-lg tw:bg-widget-primary/18 tw:text-[12px] tw:font-extrabold tw:text-widget-primary-tint">
+    <span class="tw:flex tw:h-[26px] tw:w-[26px] tw:shrink-0 tw:items-center tw:justify-center tw:rounded-full tw:bg-[#EEF2FB] tw:text-[11px] tw:font-bold tw:text-widget-primary">
       S
     </span>
   );
@@ -53,12 +53,12 @@ function BotAvatar() {
 
 function TypingIndicator() {
   return (
-    <div class="tw:flex tw:items-end tw:gap-2">
+    <div class="tw:flex tw:items-end tw:gap-[9px]">
       <BotAvatar />
-      <div class="tw:flex tw:gap-1.25 tw:rounded-2xl tw:rounded-tl-[4px] tw:bg-widget-paper tw:px-4 tw:py-[13px]">
-        <span class="tw:h-1.5 tw:w-1.5 tw:animate-[widget-typing-bounce_1.2s_infinite] tw:rounded-full tw:bg-white/40" />
-        <span class="tw:h-1.5 tw:w-1.5 tw:animate-[widget-typing-bounce_1.2s_infinite] tw:rounded-full tw:bg-white/40 tw:[animation-delay:150ms]" />
-        <span class="tw:h-1.5 tw:w-1.5 tw:animate-[widget-typing-bounce_1.2s_infinite] tw:rounded-full tw:bg-white/40 tw:[animation-delay:300ms]" />
+      <div class="tw:flex tw:gap-[5px] tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-[13px]">
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite]" />
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:150ms]" />
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:300ms]" />
       </div>
     </div>
   );
@@ -334,11 +334,11 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   const showSkip = step.kind === "tags" || ((step.kind === "text" || step.kind === "number") && step.optional);
 
   return (
-    <WidgetShell onBack={onBack}>
+    <WidgetShell onBack={onBack} title="Quick chat" subtitle="Answer in your own words — skip anything you're unsure of">
       {phase === "chatting" && (
-        <div class="tw:flex tw:shrink-0 tw:items-center tw:gap-2.5 tw:px-6 tw:pb-1.5 tw:pt-2.5">
+        <div class="tw:flex tw:shrink-0 tw:items-center tw:gap-3 tw:px-[18px] tw:py-[12px] tw:border-b tw:border-widget-border-subtle">
           <div
-            class="tw:h-1.25 tw:flex-1 tw:overflow-hidden tw:rounded-full tw:bg-white/[0.06]"
+            class="tw:h-[6px] tw:flex-1 tw:overflow-hidden tw:rounded-full tw:bg-widget-border-subtle"
             role="progressbar"
             aria-label="Progress through the questions"
             aria-valuemin={0}
@@ -346,20 +346,17 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
             aria-valuenow={Math.round(progress * 100)}
           >
             <div
-              class="tw:h-full tw:rounded-full tw:transition-[width]"
-              style={{
-                width: `${Math.max(progress * 100, 4)}%`,
-                backgroundImage: "linear-gradient(90deg, #696CFF, #00CFE8)",
-              }}
+              class="tw:h-full tw:rounded-full tw:bg-widget-primary tw:transition-[width] tw:duration-300"
+              style={{ width: `${Math.max(progress * 100, 4)}%` }}
             />
           </div>
-          <span class="tw:whitespace-nowrap tw:text-[11px] tw:font-bold tw:text-white/35">
+          <span class="tw:shrink-0 tw:text-[11.5px] tw:font-semibold tw:text-widget-ink-muted tw:whitespace-nowrap">
             {progressLabel(stepId)}
           </span>
         </div>
       )}
 
-      <div class="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:gap-4 tw:overflow-y-auto tw:px-6 tw:pb-5.5 tw:pt-4.5">
+      <div class="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:gap-3 tw:overflow-y-auto tw:px-[18px] tw:py-4">
         {messages.map((m, i) => (
           <div key={i} class={`tw:flex tw:flex-col tw:gap-1 ${m.from === "bot" ? "tw:items-start" : "tw:items-end"}`}>
             <div class="tw:flex tw:max-w-[86%] tw:items-end tw:gap-2">
@@ -368,11 +365,11 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                 class={
                   m.from === "bot"
                     ? m.isError
-                      ? "tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-error-bg tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-message tw:break-words"
-                      : "tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-ink/85 tw:break-words"
+                      ? "tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-widget-error-bg tw:border tw:border-widget-error/30 tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint"
+                      : "tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-[#2B3B57]"
                     : m.skipped
-                      ? "tw:min-w-0 tw:rounded-2xl tw:rounded-br-[4px] tw:border tw:border-dashed tw:border-white/15 tw:bg-white/5 tw:px-4 tw:py-2.25 tw:text-[12.5px] tw:font-semibold tw:italic tw:text-white/40 tw:break-words"
-                      : "tw:min-w-0 tw:rounded-2xl tw:rounded-br-[4px] tw:bg-widget-primary tw:px-4 tw:py-2.75 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-white tw:shadow-[0_4px_14px_-6px_rgba(105,108,255,0.5)] tw:break-words"
+                      ? "tw:min-w-0 tw:rounded-[12px] tw:rounded-br-[4px] tw:border tw:border-widget-border tw:bg-widget-surface tw:px-[14px] tw:py-2 tw:text-[12.5px] tw:font-semibold tw:italic tw:text-widget-ink-subtle"
+                      : "tw:min-w-0 tw:rounded-[12px] tw:rounded-br-[4px] tw:bg-widget-primary tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-white"
                 }
               >
                 {m.text}
@@ -384,7 +381,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
         {phase === "result" && result && (
           <div class="tw:flex tw:max-w-[92%] tw:items-end tw:gap-2">
             <BotAvatar />
-            <div class="tw:min-w-0 tw:rounded-2xl tw:rounded-bl-[4px] tw:bg-widget-paper tw:px-4 tw:py-3 tw:text-[13.5px] tw:text-widget-ink/85 tw:break-words">
+            <div class="tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-3 tw:text-[13.5px] tw:text-widget-ink tw:break-words">
               <ClassificationResult result={result} />
               {result.status === "classified" && (
                 <MatchResults
@@ -404,8 +401,8 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
             <PillRadioGroup
               ariaLabel={step.prompt}
               options={[
-                { value: "yes", label: "Yes", dotColor: "#00cfe8" },
-                { value: "no", label: "No", dotColor: "#ff3e4d" },
+                { value: "yes", label: "Yes", dotColor: "#0D9488" },
+                { value: "no", label: "No", dotColor: "#E11D48" },
               ]}
               onSelect={(opt) => handleYesNo(opt.value === "yes")}
             />
@@ -423,16 +420,16 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
       </div>
 
       {phase === "chatting" && (
-        <div class="tw:flex tw:shrink-0 tw:flex-col tw:gap-2.5 tw:border-t tw:border-white/[0.06] tw:px-6 tw:pb-5 tw:pt-4">
+        <div class="tw:flex tw:shrink-0 tw:flex-col tw:gap-2 tw:border-t tw:border-widget-border-subtle tw:px-[18px] tw:py-[14px]">
           {step.kind === "text" && (
-            <form onSubmit={handleTextSubmit} class="tw:flex tw:flex-wrap tw:gap-2.5">
+            <form onSubmit={handleTextSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
               <input
                 autofocus
                 maxLength={step.maxLength}
                 value={inputValue}
                 onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
                 placeholder="Type your answer..."
-                class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
               />
               {showSkip && <SkipButton onClick={handleSkip} />}
               <SendButton />
@@ -440,7 +437,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
           )}
 
           {step.kind === "number" && (
-            <form onSubmit={handleNumberSubmit} class="tw:flex tw:flex-wrap tw:gap-2.5">
+            <form onSubmit={handleNumberSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
               <input
                 autofocus
                 type="number"
@@ -448,7 +445,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                 value={inputValue}
                 onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
                 placeholder="Type a number..."
-                class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
               />
               {showSkip && <SkipButton onClick={handleSkip} />}
               <SendButton />
@@ -456,7 +453,7 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
           )}
 
           {step.kind === "tags" && (
-            <form onSubmit={handleTagsContinue} class="tw:flex tw:flex-wrap tw:items-start tw:gap-2.5">
+            <form onSubmit={handleTagsContinue} class="tw:flex tw:flex-wrap tw:items-start tw:gap-2">
               <TagChipInput
                 chips={tagChips}
                 onAdd={handleTagAdd}
@@ -470,14 +467,14 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
           )}
 
           {step.kind === "contact" && (
-            <form onSubmit={handleContactSubmit} class="tw:flex tw:flex-wrap tw:gap-2.5">
+            <form onSubmit={handleContactSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
               <input
                 autofocus
                 type="email"
                 value={emailValue}
                 onInput={(e) => setEmailValue((e.target as HTMLInputElement).value)}
                 placeholder="Email address"
-                class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
               />
               <div class="tw:flex tw:min-w-0 tw:flex-1 tw:gap-2">
                 <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
@@ -486,14 +483,14 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
                   value={phoneValue}
                   onInput={(e) => setPhoneValue((e.target as HTMLInputElement).value)}
                   placeholder="Phone number"
-                  class="tw:min-w-0 tw:flex-1 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+                  class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
                 />
               </div>
               <SendButton />
             </form>
           )}
 
-          {inputError && <p class="tw:text-xs tw:font-medium tw:text-widget-error-tint">{inputError}</p>}
+          {inputError && <p class="tw:text-xs tw:font-semibold tw:text-widget-error">{inputError}</p>}
         </div>
       )}
     </WidgetShell>
@@ -504,10 +501,10 @@ function SendButton({ label = "Send" }: { label?: string }) {
   return (
     <button
       type="submit"
-      class="tw:flex tw:shrink-0 tw:items-center tw:gap-[7px] tw:whitespace-nowrap tw:rounded-xl tw:bg-widget-primary tw:px-6 tw:py-[13px] tw:text-[13px] tw:font-bold tw:text-white tw:shadow-[0_6px_16px_-6px_rgba(105,108,255,0.6)] tw:outline-none tw:transition-colors tw:hover:bg-widget-primary-hover tw:focus-visible:ring-2 tw:focus-visible:ring-widget-primary tw:focus-visible:ring-offset-2 tw:focus-visible:ring-offset-widget-surface"
+      class="tw:flex tw:shrink-0 tw:items-center tw:gap-[7px] tw:whitespace-nowrap tw:rounded-lg tw:bg-widget-navy-deep tw:px-[17px] tw:h-10 tw:text-[13px] tw:font-semibold tw:text-white tw:outline-none tw:hover:bg-widget-primary tw:focus-visible:ring-2 tw:focus-visible:ring-widget-primary"
     >
       {label}
-      <span aria-hidden="true">→</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="tw:h-[14px] tw:w-[14px]" aria-hidden="true"><path d="M5 12h14" stroke-linecap="round" stroke-linejoin="round" /><path d="m13 6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button>
   );
 }
@@ -517,10 +514,9 @@ function SkipButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      class="tw:flex tw:shrink-0 tw:items-center tw:gap-1.5 tw:whitespace-nowrap tw:rounded-xl tw:border-[1.5px] tw:border-dashed tw:border-white/18 tw:bg-transparent tw:px-4.5 tw:py-[13px] tw:text-[12.5px] tw:font-bold tw:text-white/50 tw:outline-none tw:transition-colors tw:hover:border-white/30 tw:hover:bg-white/[0.06] tw:hover:text-white"
+      class="tw:flex tw:shrink-0 tw:items-center tw:gap-1 tw:whitespace-nowrap tw:rounded-lg tw:border tw:border-dashed tw:border-[#D3D9E5] tw:bg-widget-surface tw:h-10 tw:px-[14px] tw:text-[12.5px] tw:font-semibold tw:text-widget-ink-faint tw:outline-none tw:hover:bg-[#F1F3F8] tw:hover:text-widget-ink tw:hover:border-[#B9C2D2]"
     >
       Skip
-      <span aria-hidden="true" class="tw:opacity-60">›</span>
     </button>
   );
 }
