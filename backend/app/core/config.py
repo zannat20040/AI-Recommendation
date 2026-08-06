@@ -92,6 +92,30 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     resend_from_email: str = "onboarding@resend.dev"
 
+    # EmailJS (2026-08-06) -- the real, working send path while
+    # shabujglobal.com stays domain-unverified in Resend (see above): EmailJS
+    # sends AS a real connected Gmail/Outlook account (set up once in the
+    # EmailJS dashboard, not here), so it needs no domain verification at all
+    # and can actually deliver to real student inboxes today. app/services/
+    # email.py prefers this provider whenever every one of these four is set;
+    # blank (any one of them) falls through to Resend, then to the existing
+    # log-the-code dev fallback if that's blank too -- same "an optional
+    # integration being unconfigured must never take down the real feature"
+    # posture as everything else in this file.
+    #
+    # emailjs_public_key is EmailJS's own "user_id" REST param; emailjs_
+    # private_key is the ACCOUNT'S private key, required as the "accessToken"
+    # param for any non-browser (server-side) call -- EmailJS blocks API
+    # calls from outside a browser origin by default, until "Allow EmailJS
+    # API for non-browser applications" is switched on in Account > Security
+    # AND the request includes this token. Never send the private key to a
+    # browser (same posture as crm_shared_secret above) -- it grants full
+    # send-as-this-account permission, unlike the public key.
+    emailjs_service_id: str = ""
+    emailjs_template_id: str = ""
+    emailjs_public_key: str = ""
+    emailjs_private_key: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -119,8 +143,20 @@ def validate_production_config(settings: Settings) -> None:
         missing.append("CRM_SHARED_SECRET")
     if not settings.pinecone_api_key:
         missing.append("PINECONE_API_KEY")
-    if not settings.resend_api_key:
-        missing.append("RESEND_API_KEY")
+    # Either real provider is acceptable -- EmailJS is the one that can
+    # actually deliver to real students today (see this file's own comment
+    # above), Resend is kept for when shabujglobal.com is domain-verified.
+    emailjs_configured = bool(
+        settings.emailjs_service_id
+        and settings.emailjs_template_id
+        and settings.emailjs_public_key
+        and settings.emailjs_private_key
+    )
+    if not settings.resend_api_key and not emailjs_configured:
+        missing.append(
+            "RESEND_API_KEY or EMAILJS_SERVICE_ID/EMAILJS_TEMPLATE_ID/"
+            "EMAILJS_PUBLIC_KEY/EMAILJS_PRIVATE_KEY"
+        )
     if settings.llm_provider == "gemini" and not settings.gemini_api_key:
         missing.append("GEMINI_API_KEY")
     elif settings.llm_provider == "anthropic" and not settings.anthropic_api_key:

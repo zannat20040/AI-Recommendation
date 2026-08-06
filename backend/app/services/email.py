@@ -1,4 +1,59 @@
-"""Resend dispatch for the widget's email-OTP unlock (Sprint 8/9.x).
+"""Resend + EmailJS dispatch for the widget's email-OTP unlock (Sprint 8/9.x).
+
+EmailJS added 2026-08-06 as the real, WORKING send path: Resend's
+onboarding@resend.dev test-mode sender (below) can only deliver to the
+Resend account's own signup email, not real students, until
+shabujglobal.com is domain-verified (still pending real DNS access).
+EmailJS sends AS a real, already-owned Gmail/Outlook account (connected
+once in the EmailJS dashboard, not in this codebase) instead of a
+verified custom domain, so it can deliver to real student inboxes today.
+
+send_otp_email() tries EmailJS first (only if fully configured -- all
+four of emailjs_service_id/template_id/public_key/private_key set), falls
+back to Resend on either "not configured" or a real EmailJS failure, and
+falls back further to logging the code (existing dev/test posture) if
+Resend isn't configured either. This is provider PRECEDENCE, not a
+double-send: exactly one provider's attempt counts as "sent" per call.
+Chaining to Resend after an EmailJS failure costs nothing today (Resend
+can't deliver to a real student either way, same test-mode limitation)
+and needs zero code change to become useful the moment shabujglobal.com
+is verified -- same "config-only swap" reasoning this file already
+documents for resend_from_email below.
+
+EmailJS's real REST API (https://www.emailjs.com/docs/rest-api/send/):
+POST https://api.emailjs.com/api/v1.0/email/send, NOT the browser JS SDK
+(@emailjs/browser) -- that SDK is a thin wrapper around this exact same
+endpoint and would just be a second HTTP client for one POST, same
+reasoning as the Resend call below. Two things make a SERVER-SIDE call to
+this endpoint possible at all, confirmed via EmailJS's own docs + an
+EmailJS maintainer's own words in github.com/orgs/emailjs-com/discussions
+(2026-08-06 investigation, not assumed):
+  1. "Allow EmailJS API for non-browser applications" must be switched on
+     in the EmailJS dashboard under Account > Security -- OFF by default,
+     rejects a plain server call otherwise.
+  2. The request must include the account's PRIVATE key as `accessToken`
+     (config.py's emailjs_private_key) alongside the public key (`user_id`)
+     -- the public key alone authenticates a browser-origin call, not this.
+Free tier: 200 requests/month per ACCOUNT (not per template/service), 2
+templates max, 50KB request cap, no attachments (emailjs.com/pricing/).
+Exceeding the monthly 200 returns HTTP 426 specifically (confirmed by
+EmailJS maintainer xr0master, github.com/orgs/emailjs-com/discussions/70)
+plus an alarm email to the account owner -- _send_via_emailjs below logs
+that case by name instead of a generic failure, so a quota exhaustion
+reads differently in the logs than a real outage/misconfiguration.
+
+EmailJS renders its OWN dashboard-authored template, not raw HTML/text we
+send -- template_params below ships the raw `code`/`expiry_minutes` AND
+pre-rendered `html_body`/`text_body` (the exact same renderers Resend
+uses) so the EmailJS template can be built either way: individual
+{{code}}/{{expiry_minutes}} fields dropped into a template designed in
+EmailJS's own editor, or a single {{{html_body}}} (EmailJS's own
+triple-brace = unescaped-HTML convention) wrapping this file's whole
+rendered email. Either way, the template's own "To Email" field must be
+set to {{to_email}} in the EmailJS dashboard for the recipient to be
+dynamic per send -- EmailJS templates default that field to the
+account's own test address.
+
 
 Real state confirmed before this file existed (2026-08-01 investigation): no
 email-provider integration anywhere in this codebase -- docs/roadmap.md lists
@@ -56,6 +111,10 @@ logger = logging.getLogger(__name__)
 
 RESEND_TIMEOUT_SECONDS = 10
 _RESEND_URL = "https://api.resend.com/emails"
+
+EMAILJS_TIMEOUT_SECONDS = 10
+_EMAILJS_URL = "https://api.emailjs.com/api/v1.0/email/send"
+_EMAILJS_QUOTA_EXCEEDED_STATUS = 426
 
 _FONT_STACK = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
 _INDIGO = "#696cff"  # --color-widget-primary
@@ -140,6 +199,69 @@ def _render_otp_email_text(code: str, expiry_minutes: int) -> str:
     )
 
 
+def _emailjs_configured(settings: Settings) -> bool:
+    return bool(
+        settings.emailjs_service_id
+        and settings.emailjs_template_id
+        and settings.emailjs_public_key
+        and settings.emailjs_private_key
+    )
+
+
+async def _send_via_emailjs(
+    settings: Settings, to_email: str, code: str, expiry_minutes: int
+) -> bool:
+    """Real EmailJS REST API call (see this module's own docstring for the
+    endpoint, the non-browser accessToken requirement, and why
+    template_params ships both raw and pre-rendered fields). Returns True
+    only on a confirmed 200 -- never raises, so a caller can fall back to
+    Resend on False exactly like a blank api key falls back to logging."""
+    body = {
+        "service_id": settings.emailjs_service_id,
+        "template_id": settings.emailjs_template_id,
+        "user_id": settings.emailjs_public_key,
+        "accessToken": settings.emailjs_private_key,
+        "template_params": {
+            # Both `email` and `to_email` sent (identical value) -- the real
+            # dashboard template this was tested against (2026-08-06) turned
+            # out to reference `email` for its "To Email" field, not
+            # `to_email`; shipping both means this doesn't silently break
+            # again if the template is ever rebuilt using the other name.
+            # EmailJS ignores template_params keys a template doesn't
+            # reference (confirmed during that same real test), so this
+            # costs nothing.
+            "email": to_email,
+            "to_email": to_email,
+            # Bound to the template's "From Name" field, confirmed via a real
+            # send (2026-08-06) -- NOT a recipient display name, so this is
+            # always the sender's own name, never the student's.
+            "name": "ShabujGlobal",
+            "subject": "Your ShabujGlobal verification code",
+            "code": code,
+            "expiry_minutes": expiry_minutes,
+            "html_body": _render_otp_email_html(code, expiry_minutes),
+            "text_body": _render_otp_email_text(code, expiry_minutes),
+        },
+    }
+    try:
+        async with httpx.AsyncClient(timeout=EMAILJS_TIMEOUT_SECONDS) as client:
+            response = await client.post(_EMAILJS_URL, json=body)
+            if response.status_code == _EMAILJS_QUOTA_EXCEEDED_STATUS:
+                logger.warning(
+                    "EmailJS free-tier monthly quota (200/month, account-wide) "
+                    "exhausted -- falling back for %s. EmailJS also emails an "
+                    "alarm notice to the account owner when this happens; "
+                    "resets next billing cycle or on a plan upgrade.",
+                    to_email,
+                )
+                return False
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("EmailJS send failed for %s (%s: %s)", to_email, type(exc).__name__, exc)
+        return False
+    return True
+
+
 async def send_otp_email(
     settings: Settings, to_email: str, code: str, expiry_minutes: int = 10
 ) -> None:
@@ -153,6 +275,12 @@ async def send_otp_email(
     otp.CODE_TTL_SECONDS) only for callers outside otp.py -- otp.py's own
     call site always passes the real value explicitly, see that module's
     own _send_code."""
+    if _emailjs_configured(settings):
+        if await _send_via_emailjs(settings, to_email, code, expiry_minutes):
+            return
+        # EmailJS is configured but this specific send failed (quota, outage,
+        # bad config) -- fall through to Resend/log below rather than lose
+        # the code entirely.
     if not settings.resend_api_key:
         logger.warning(
             "Resend not configured (resend_api_key is blank) -- OTP code for %s is %s "
