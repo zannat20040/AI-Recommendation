@@ -154,6 +154,58 @@ def test_update_user_can_disable_the_account(cleanup_user) -> None:
     assert update.json()["is_active"] is False
 
 
+# ── reset-password icon (POST .../reset-password) ────────────────────────
+
+
+def test_trigger_password_reset_creates_a_real_token_without_a_real_email(
+    cleanup_user, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Redis token via the real service call, but the actual outbound
+    email is mocked -- backend/.env has real EmailJS credentials configured
+    (2026-08-06), so a naive test here would send a real email and burn
+    real monthly quota on every single test run. This still proves the
+    real thing that matters at this layer: a real user lookup, a real
+    token, and a real reset_url handed to the send call."""
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(settings: object, to_email: str, reset_url: str) -> None:
+        sent.append((to_email, reset_url))
+
+    monkeypatch.setattr(
+        "app.api.routes.admin_management.email_service.send_password_reset_email", fake_send
+    )
+
+    email = f"reset-trigger-{uuid4().hex[:8]}@example.com"
+    with TestClient(app) as client:
+        create = client.post(
+            "/admin-management/users",
+            json={"email": email, "password": "a-real-password-123", "role_id": "admin"},
+        )
+        user_id = create.json()["user_id"]
+        cleanup_user(user_id)
+
+        response = client.post(f"/admin-management/users/{user_id}/reset-password")
+
+    assert response.status_code == 200
+    assert response.json() == {"sent": True}
+    assert len(sent) == 1
+    assert sent[0][0] == email
+    assert "/reset-password?token=" in sent[0][1]
+
+
+def test_trigger_password_reset_rejects_an_unknown_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_send(settings: object, to_email: str, reset_url: str) -> None:
+        raise AssertionError("must never be called for an unknown user")
+
+    monkeypatch.setattr(
+        "app.api.routes.admin_management.email_service.send_password_reset_email", fake_send
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/admin-management/users/usr-does-not-exist/reset-password")
+    assert response.status_code == 404
+
+
 # ── roles + permissions -- the real CRUD editor ─────────────────────────
 
 

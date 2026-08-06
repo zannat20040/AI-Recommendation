@@ -11,8 +11,15 @@ a login endpoint is a classic brute-force target.
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
-from app.core.admin_auth import AdminUser, create_session, delete_session, get_current_admin_user
+from app.core.admin_auth import (
+    AdminUser,
+    create_session,
+    delete_session,
+    get_current_admin_user,
+    revoke_all_sessions,
+)
 from app.services import admin_users as service
+from app.services import password_reset as password_reset_service
 from app.services.rate_limit import rate_limiter
 
 router = APIRouter(prefix="/admin-auth", tags=["admin-auth"])
@@ -23,6 +30,15 @@ router = APIRouter(prefix="/admin-auth", tags=["admin-auth"])
 ADMIN_LOGIN_LIMIT = 10
 ADMIN_LOGIN_WINDOW_SECONDS = 10 * 60
 admin_login_rate_limit = rate_limiter("admin_login", ADMIN_LOGIN_LIMIT, ADMIN_LOGIN_WINDOW_SECONDS)
+
+# /reset-password is hit by whoever holds the emailed link, unauthenticated,
+# same brute-force-target reasoning as login above (a token-guessing script
+# hammering this endpoint) -- same limit/window.
+RESET_PASSWORD_LIMIT = 10
+RESET_PASSWORD_WINDOW_SECONDS = 10 * 60
+reset_password_rate_limit = rate_limiter(
+    "reset_password", RESET_PASSWORD_LIMIT, RESET_PASSWORD_WINDOW_SECONDS
+)
 
 
 class LoginRequest(BaseModel):
@@ -44,6 +60,15 @@ class MeResponse(BaseModel):
     email: str
     role_id: str
     permission_keys: list[str]
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+class ResetPasswordResponse(BaseModel):
+    ok: bool
 
 
 @router.post("/login", response_model=LoginResponse, dependencies=[Depends(admin_login_rate_limit)])
@@ -73,3 +98,36 @@ async def me(request: Request, user: AdminUser = Depends(get_current_admin_user)
     engine = request.app.state.clients.engine
     permission_keys = await service.get_permissions_for_role(engine, user.role_id)
     return MeResponse(email=user.email, role_id=user.role_id, permission_keys=permission_keys)
+
+
+@router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    dependencies=[Depends(reset_password_rate_limit)],
+)
+async def reset_password(request: Request, payload: ResetPasswordRequest) -> ResetPasswordResponse:
+    """Hit by whoever clicks the emailed link -- genuinely unauthenticated,
+    no session yet (that's the whole point). consume_reset_token is the
+    real security boundary: GETDEL makes it single-use atomically, and it
+    never distinguishes invalid/expired/already-used (same "don't leak
+    which" reasoning otp.py's own verify_code already documents), so every
+    failure here reports the exact same generic 400. On success, revokes
+    every session this user currently holds (app.core.admin_auth.
+    revoke_all_sessions) -- a session created before this reset, e.g. one
+    held by whoever actually needed the password changed, must not
+    silently survive it."""
+    clients = request.app.state.clients
+    user_id = await password_reset_service.consume_reset_token(clients.redis, payload.token)
+    if user_id is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This reset link is invalid or has expired. Please request a new one.",
+        )
+    try:
+        await service.set_password(clients.engine, user_id, payload.new_password)
+    except service.WeakPasswordError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except service.UserNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown user: {exc}") from exc
+    await revoke_all_sessions(clients.redis, user_id)
+    return ResetPasswordResponse(ok=True)

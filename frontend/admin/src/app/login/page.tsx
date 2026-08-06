@@ -165,10 +165,12 @@ export default function LoginPage() {
                 />
                 Keep me signed in
               </label>
-              {/* Not wired -- there's no password-reset flow in this app yet.
-                  Left as a real, inert control (no onClick) rather than a
-                  fake href, so it visibly does nothing instead of
-                  misleadingly navigating anywhere. */}
+              {/* Still not wired -- a real reset flow exists now (2026-08-06,
+                  app/reset-password/page.tsx), but only admin-triggered (the
+                  reset icon in /settings/user-management), not self-serve
+                  from here. Left as a real, inert control (no onClick)
+                  rather than a fake href, so it visibly does nothing instead
+                  of misleadingly navigating anywhere. */}
               <button
                 type="button"
                 className="text-[12.5px] font-medium text-[#1d4ed8] hover:text-primary-hover hover:underline"

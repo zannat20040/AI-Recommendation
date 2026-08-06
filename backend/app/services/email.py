@@ -1,4 +1,10 @@
-"""Resend + EmailJS dispatch for the widget's email-OTP unlock (Sprint 8/9.x).
+"""Resend + EmailJS dispatch for the widget's email-OTP unlock (Sprint 8/9.x)
+and the admin panel's password-reset email (2026-08-06, app.services.
+password_reset). Both go through the SAME _dispatch_email provider-
+precedence chain (EmailJS -> Resend -> log) -- send_otp_email/
+send_password_reset_email are just two different rendered subject/html/text
+triples handed to it, not two independent implementations of the fallback
+logic.
 
 EmailJS added 2026-08-06 as the real, WORKING send path: Resend's
 onboarding@resend.dev test-mode sender (below) can only deliver to the
@@ -199,6 +205,78 @@ def _render_otp_email_text(code: str, expiry_minutes: int) -> str:
     )
 
 
+_RESET_INDIGO_BUTTON_STYLE = (
+    f"display:inline-block;background-color:{_INDIGO};color:#ffffff;"
+    "font-size:14px;font-weight:700;text-decoration:none;padding:13px 28px;"
+    "border-radius:9px;"
+)
+
+
+def _render_password_reset_email_html(reset_url: str, expiry_minutes: int) -> str:
+    return f"""\
+<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:{_FONT_STACK};">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f7;padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="max-width:480px;width:100%;background-color:#ffffff;border-radius:16px;border:1px solid #e5e7eb;overflow:hidden;">
+            <tr>
+              <td style="background-color:{_INDIGO};padding:22px 32px;">
+                <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background-color:{_CYAN};margin-right:9px;vertical-align:middle;"></span>
+                <span style="font-size:17px;font-weight:800;color:#ffffff;letter-spacing:-0.2px;vertical-align:middle;">ShabujGlobal</span>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:36px 32px 8px 32px;">
+                <p style="margin:0 0 4px 0;font-size:13px;font-weight:700;color:{_INK_MUTED};text-transform:uppercase;letter-spacing:0.6px;">
+                  Password reset
+                </p>
+                <p style="margin:0;font-size:15px;line-height:1.55;color:{_INK};">
+                  Someone requested a password reset for your ShabujGlobal admin account. Click below to choose a new password.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td align="center" style="padding:26px 32px;">
+                <a href="{reset_url}" style="{_RESET_INDIGO_BUTTON_STYLE}">Reset password</a>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 32px 32px 32px;">
+                <p style="margin:0 0 14px 0;font-size:13.5px;line-height:1.6;color:{_INK_MUTED};">
+                  This link expires in {expiry_minutes} minutes and can only be used once.
+                </p>
+                <p style="margin:0;font-size:13.5px;line-height:1.6;color:{_INK_MUTED};">
+                  If you didn't request this, you can safely ignore this email -- your password won't change unless you click the button above.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 32px;background-color:#fafafa;border-top:1px solid #eeeeee;">
+                <p style="margin:0;font-size:12px;color:#9ca3af;">
+                  ShabujGlobal &mdash; admin panel.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
+"""
+
+
+def _render_password_reset_email_text(reset_url: str, expiry_minutes: int) -> str:
+    return (
+        f"A password reset was requested for your ShabujGlobal admin account. "
+        f"Open this link to choose a new password: {reset_url} . "
+        f"It expires in {expiry_minutes} minutes and can only be used once. "
+        "If you didn't request this, you can ignore this email."
+    )
+
+
 def _emailjs_configured(settings: Settings) -> bool:
     return bool(
         settings.emailjs_service_id
@@ -209,7 +287,12 @@ def _emailjs_configured(settings: Settings) -> bool:
 
 
 async def _send_via_emailjs(
-    settings: Settings, to_email: str, code: str, expiry_minutes: int
+    settings: Settings,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    extra_template_params: dict[str, object] | None = None,
 ) -> bool:
     """Real EmailJS REST API call (see this module's own docstring for the
     endpoint, the non-browser accessToken requirement, and why
@@ -234,13 +317,12 @@ async def _send_via_emailjs(
             "to_email": to_email,
             # Bound to the template's "From Name" field, confirmed via a real
             # send (2026-08-06) -- NOT a recipient display name, so this is
-            # always the sender's own name, never the student's.
+            # always the sender's own name, never the student's/admin's.
             "name": "ShabujGlobal",
-            "subject": "Your ShabujGlobal verification code",
-            "code": code,
-            "expiry_minutes": expiry_minutes,
-            "html_body": _render_otp_email_html(code, expiry_minutes),
-            "text_body": _render_otp_email_text(code, expiry_minutes),
+            "subject": subject,
+            "html_body": html_body,
+            "text_body": text_body,
+            **(extra_template_params or {}),
         },
     }
     try:
@@ -262,6 +344,66 @@ async def _send_via_emailjs(
     return True
 
 
+async def _send_via_resend(
+    settings: Settings, to_email: str, subject: str, html_body: str, text_body: str
+) -> None:
+    """Never raises -- the caller (_dispatch_email) has no further fallback
+    after this, so a failure here just logs, same posture as every other
+    optional-integration failure in this codebase."""
+    body = {
+        "from": settings.resend_from_email,
+        "to": [to_email],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=RESEND_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                _RESEND_URL,
+                json=body,
+                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+            )
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("Resend send failed for %s (%s: %s)", to_email, type(exc).__name__, exc)
+
+
+async def _dispatch_email(
+    settings: Settings,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    *,
+    dev_fallback_detail: str,
+    extra_emailjs_params: dict[str, object] | None = None,
+) -> None:
+    """Shared EmailJS -> Resend -> log provider-precedence chain (see this
+    module's own docstring) -- used by both send_otp_email and
+    send_password_reset_email so the fallback logic can't drift between the
+    two. Never raises. `dev_fallback_detail` is whatever's safe and useful
+    to log when neither provider is configured (an OTP code, or a reset
+    link) -- same dev/test posture as before, just no longer hardcoded to
+    "the code"."""
+    if _emailjs_configured(settings):
+        if await _send_via_emailjs(
+            settings, to_email, subject, html_body, text_body, extra_emailjs_params
+        ):
+            return
+        # EmailJS is configured but this specific send failed (quota, outage,
+        # bad config) -- fall through to Resend/log below rather than lose
+        # the email entirely.
+    if not settings.resend_api_key:
+        logger.warning(
+            "Neither EmailJS nor Resend is configured -- %s "
+            "(dev-only fallback, never logged like this once a real provider is set)",
+            dev_fallback_detail,
+        )
+        return
+    await _send_via_resend(settings, to_email, subject, html_body, text_body)
+
+
 async def send_otp_email(
     settings: Settings, to_email: str, code: str, expiry_minutes: int = 10
 ) -> None:
@@ -275,34 +417,33 @@ async def send_otp_email(
     otp.CODE_TTL_SECONDS) only for callers outside otp.py -- otp.py's own
     call site always passes the real value explicitly, see that module's
     own _send_code."""
-    if _emailjs_configured(settings):
-        if await _send_via_emailjs(settings, to_email, code, expiry_minutes):
-            return
-        # EmailJS is configured but this specific send failed (quota, outage,
-        # bad config) -- fall through to Resend/log below rather than lose
-        # the code entirely.
-    if not settings.resend_api_key:
-        logger.warning(
-            "Resend not configured (resend_api_key is blank) -- OTP code for %s is %s "
-            "(dev-only fallback, never logged like this once a real key is set)",
-            to_email,
-            code,
-        )
-        return
-    body = {
-        "from": settings.resend_from_email,
-        "to": [to_email],
-        "subject": "Your ShabujGlobal verification code",
-        "html": _render_otp_email_html(code, expiry_minutes),
-        "text": _render_otp_email_text(code, expiry_minutes),
-    }
-    try:
-        async with httpx.AsyncClient(timeout=RESEND_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                _RESEND_URL,
-                json=body,
-                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
-            )
-            response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("Resend send failed for %s (%s: %s)", to_email, type(exc).__name__, exc)
+    await _dispatch_email(
+        settings,
+        to_email,
+        "Your ShabujGlobal verification code",
+        _render_otp_email_html(code, expiry_minutes),
+        _render_otp_email_text(code, expiry_minutes),
+        dev_fallback_detail=f"OTP code for {to_email} is {code}",
+        extra_emailjs_params={"code": code, "expiry_minutes": expiry_minutes},
+    )
+
+
+async def send_password_reset_email(
+    settings: Settings, to_email: str, reset_url: str, expiry_minutes: int = 30
+) -> None:
+    """Never raises -- same "an email failure must never take down the real
+    feature" posture as send_otp_email above. The reset token itself is
+    still valid in Redis either way (app.services.password_reset); an admin
+    whose reset email never arrived can just click the icon again to
+    generate a fresh one. expiry_minutes defaults to 30, matching
+    password_reset.RESET_TOKEN_TTL_SECONDS, only for callers that don't
+    pass it explicitly -- the real call site always does."""
+    await _dispatch_email(
+        settings,
+        to_email,
+        "Reset your ShabujGlobal admin password",
+        _render_password_reset_email_html(reset_url, expiry_minutes),
+        _render_password_reset_email_text(reset_url, expiry_minutes),
+        dev_fallback_detail=f"password reset link for {to_email} is {reset_url}",
+        extra_emailjs_params={"reset_url": reset_url, "expiry_minutes": expiry_minutes},
+    )

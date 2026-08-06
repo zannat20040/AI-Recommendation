@@ -878,6 +878,25 @@ export const api = {
     request(z.null(), `/admin-management/roles/${roleId}`, { method: "DELETE" }),
   listAllPermissions: () => request(z.array(z.string()), "/admin-management/permissions"),
 
+  // The reset icon next to a user (2026-08-06) -- an authenticated admin
+  // acting on someone else. Always reports `sent: true` once a real token
+  // exists in Redis and the send was attempted; a delivery failure past
+  // that point degrades silently server-side (see email.py), same as the
+  // widget's own OTP send.
+  triggerPasswordReset: (userId: string) =>
+    request(z.object({ sent: z.boolean() }), `/admin-management/users/${userId}/reset-password`, {
+      method: "POST",
+    }),
+
   // RouteGuard (2026-08-04)
   me: () => request(MeSchema, "/admin-auth/me"),
+
+  // Public (no session yet) -- whoever clicks the emailed link hits this.
+  // A 400 (invalid/expired/already-used token) or 422 (weak new password)
+  // surfaces as a real ApiError with the backend's own message.
+  resetPassword: (token: string, newPassword: string) =>
+    request(z.object({ ok: z.boolean() }), "/admin-auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, new_password: newPassword }),
+    }),
 };

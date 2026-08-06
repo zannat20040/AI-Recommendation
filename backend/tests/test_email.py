@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.services.email import send_otp_email
+from app.services.email import send_otp_email, send_password_reset_email
 
 # Every field explicit (never relying on Settings()'s bare defaults) --
 # backend/.env has a REAL RESEND_API_KEY in this dev environment, which
@@ -150,3 +150,72 @@ def test_emailjs_quota_exceeded_logs_by_name_not_a_generic_failure(
         asyncio.run(send_otp_email(_EMAILJS_SETTINGS, "student@example.com", "444444", 10))
 
     assert "quota" in caplog.text.lower()
+
+
+# ── send_password_reset_email -- same dispatch chain, a link instead of a code ──
+
+
+def test_password_reset_email_prefers_emailjs_when_fully_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = _patch_httpx(monkeypatch, lambda req: httpx.Response(200, text="OK"))
+
+    asyncio.run(
+        send_password_reset_email(
+            _BOTH_SETTINGS,
+            "admin@example.com",
+            "https://admin.example.com/reset-password?token=abc123",
+            30,
+        )
+    )
+
+    assert len(requests) == 1
+    req = requests[0]
+    assert str(req.url) == "https://api.emailjs.com/api/v1.0/email/send"
+    body = json.loads(req.content)
+    assert body["template_params"]["to_email"] == "admin@example.com"
+    assert body["template_params"]["reset_url"] == (
+        "https://admin.example.com/reset-password?token=abc123"
+    )
+    assert "abc123" in body["template_params"]["html_body"]
+    assert "abc123" in body["template_params"]["text_body"]
+
+
+def test_password_reset_email_falls_back_to_resend_on_emailjs_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "emailjs" in str(req.url):
+            return httpx.Response(500)
+        return httpx.Response(200, json={"id": "resend-id"})
+
+    requests = _patch_httpx(monkeypatch, handler)
+
+    asyncio.run(
+        send_password_reset_email(
+            _BOTH_SETTINGS, "admin@example.com", "https://x/reset-password?token=t", 30
+        )
+    )
+
+    assert len(requests) == 2
+    assert "emailjs" in str(requests[0].url)
+    assert "resend" in str(requests[1].url)
+
+
+def test_password_reset_email_logs_the_link_when_neither_provider_is_configured(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    requests = _patch_httpx(monkeypatch, lambda req: httpx.Response(200))
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(
+            send_password_reset_email(
+                _NEITHER_SETTINGS,
+                "admin@example.com",
+                "https://x/reset-password?token=secret-tok",
+                30,
+            )
+        )
+
+    assert len(requests) == 0
+    assert "secret-tok" in caplog.text

@@ -100,7 +100,7 @@ export function Sidebar() {
   }, []);
 
   useEffect(() => {
-    if (pathname === "/login" || !permissionKeys) return;
+    if (pathname === "/login" || pathname === "/reset-password" || !permissionKeys) return;
     let cancelled = false;
     for (const [href, source] of Object.entries(COUNT_SOURCES)) {
       if (!permissionKeys.includes(source.permission)) continue;
@@ -116,7 +116,7 @@ export function Sidebar() {
     };
   }, [pathname, permissionKeys]);
 
-  if (pathname === "/login") {
+  if (pathname === "/login" || pathname === "/reset-password") {
     return null;
   }
 

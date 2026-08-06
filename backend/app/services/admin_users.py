@@ -212,6 +212,44 @@ async def update_user(
     )
 
 
+async def get_user(engine: AsyncEngine, user_id: str) -> AdminUserRecord | None:
+    """The one lookup missing before password reset needed it: the admin-
+    triggered "send reset" endpoint (app.api.routes.admin_management) needs
+    this user's real email to send to, before app.services.password_reset
+    has anything to do with it."""
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_USER_BY_ID, {"user_id": user_id})).mappings().first()
+    if row is None:
+        return None
+    return AdminUserRecord(
+        user_id=row["user_id"],
+        email=row["email"],
+        role_id=row["role_id"],
+        is_active=row["is_active"],
+    )
+
+
+_UPDATE_PASSWORD_HASH = text(
+    "UPDATE admin_users SET password_hash = :password_hash WHERE user_id = :user_id"
+)
+
+
+async def set_password(engine: AsyncEngine, user_id: str, new_password: str) -> None:
+    """Consumed by the public /admin-auth/reset-password route, AFTER
+    app.services.password_reset.consume_reset_token has already proven the
+    token was real, unexpired, and unused. Reuses hash_password (Argon2id)
+    from app.core.admin_auth and the SAME _check_password_strength gate
+    create_user already applies -- no new hashing or strength logic."""
+    _check_password_strength(new_password)
+    password_hash = hash_password(new_password)
+    async with engine.begin() as conn:
+        result = await conn.execute(
+            _UPDATE_PASSWORD_HASH, {"user_id": user_id, "password_hash": password_hash}
+        )
+    if result.rowcount == 0:
+        raise UserNotFoundError(user_id)
+
+
 # ── roles + permissions ───────────────────────────────────────────────
 
 _SELECT_ALL_ROLES = text("SELECT role_id, display_name FROM admin_roles ORDER BY created_at")

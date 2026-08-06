@@ -2,233 +2,69 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AdminRole, type AdminUser } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
 
-export default function SettingsUsersPage() {
-  const [users, setUsers] = useState<AdminUser[] | null>(null);
-  const [roles, setRoles] = useState<AdminRole[] | null>(null);
-  const [banner, setBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+const AV_PAIRS = [["#DDE5F4","#17356E"],["#E4E0F7","#5B3FBF"],["#DCEFE6","#0F7A5A"],["#F6E4DC","#A2542C"]];
+function genPassword(){const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";let o="";for(let i=0;i<14;i++)o+=c[Math.floor(Math.random()*c.length)];return o}
 
-  const refresh = useCallback(async () => {
-    try {
-      // Still needs the real role list, just for the "Role" <select> on
-      // each account -- role/permission MANAGEMENT itself lives on its own
-      // /settings/access-control route, listAdminRoles() is unchanged. This
-      // page itself moved from /settings/users to /settings/user-management
-      // on 2026-08-06 (own sidebar route, "Staff accounts" content/logic
-      // untouched).
-      const [u, r] = await Promise.all([api.listAdminUsers(), api.listAdminRoles()]);
-      setUsers(u);
-      setRoles(r);
-    } catch {
-      setBanner({ type: "error", message: "We couldn't load users and roles. Please refresh." });
-    }
-  }, []);
+export default function SettingsUsersPage(){
+  const[users,setUsers]=useState<AdminUser[]|null>(null);const[roles,setRoles]=useState<AdminRole[]|null>(null);
+  const[banner,setBanner]=useState<{type:"success"|"error",message:string}|null>(null);
+  const[tab,setTab]=useState("all");const[search,setSearch]=useState("");const[inviteOpen,setInviteOpen]=useState(false);
+  const[email,setEmail]=useState("");const[password,setPassword]=useState("");const[newRoleId,setNewRoleId]=useState("admin");
+  const[creating,setCreating]=useState(false);const[narrow,setNarrow]=useState(false);const[resettingUserId,setResettingUserId]=useState<string|null>(null);
+  useEffect(()=>{function s(){setNarrow(window.innerWidth<1040)};s();window.addEventListener("resize",s);return ()=>window.removeEventListener("resize",s)},[]);
+  const refresh=useCallback(async()=>{try{const[u,r]=await Promise.all([api.listAdminUsers(),api.listAdminRoles()]);setUsers(u);setRoles(r)}catch{setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."})}},[]);
+  useEffect(()=>{void refresh()},[refresh]);
+  const roleOpts=useMemo(()=>roles??[],[roles]);
+  async function createUser(){const em=(email||"").trim();if(!em||em.indexOf("@")<0){setBanner({type:"error",message:"Enter a valid email address."});return};setCreating(true);try{await api.createAdminUser(em,password,newRoleId);setEmail("");setPassword("");setBanner({type:"success",message:`${em} was added.`});setInviteOpen(false);await refresh()}catch(exc){setBanner({type:"error",message:exc instanceof Error?exc.message:"We couldn't create that account."})}finally{setCreating(false)}}
+  async function toggleActive(user:AdminUser){try{await api.updateAdminUser(user.user_id,user.role_id,!user.is_active);await refresh()}catch(exc){setBanner({type:"error",message:exc instanceof Error?exc.message:"We couldn't update that account."})}}
+  async function changeRole(user:AdminUser,rId:string){try{await api.updateAdminUser(user.user_id,rId,user.is_active);await refresh()}catch(exc){setBanner({type:"error",message:exc instanceof Error?exc.message:"We couldn't update that account."})}}
+  function requestPasswordReset(user:AdminUser){confirmAction({title:"Send password reset?",description:`A real reset link will be emailed to ${user.email}. It expires in 30 minutes and can only be used once.`,confirmLabel:"Send reset email",destructive:false,onConfirm:()=>void performPasswordReset(user)})}
+  async function performPasswordReset(user:AdminUser){setResettingUserId(user.user_id);try{await api.triggerPasswordReset(user.user_id);setBanner({type:"success",message:`Password reset email sent to ${user.email}.`})}catch(exc){setBanner({type:"error",message:exc instanceof Error?exc.message:"We couldn't send that reset email."})}finally{setResettingUserId(null)}}
+  const tabs=useMemo(()=>[{id:"all",label:"All accounts"},...roleOpts.map(x=>({id:x.role_id,label:x.display_name}))],[roleOpts]);
+  const tabCounts=useMemo(()=>{const u=users??[];const c:Record<string,number>={all:u.length};roleOpts.forEach(r=>{c[r.role_id]=u.filter(x=>x.role_id===r.role_id).length});return c},[users,roleOpts]);
+  const filtered=(users??[]).filter(u=>{if(tab!=="all"&&u.role_id!==tab)return false;if(!search.trim())return true;const q=search.toLowerCase();return(u.email+" "+u.user_id).toLowerCase().includes(q)});
+  const activeCount=(users??[]).filter(u=>u.is_active).length;const suspendedCount=(users??[]).filter(u=>!u.is_active).length;
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const roleOptions = useMemo(() => roles ?? [], [roles]);
-
-  return (
-    <div className="space-y-8">
-      <div>
-        <div
-          className="mb-2.5 text-[11px] font-bold uppercase tracking-[2px] text-brand"
-          style={{ fontFamily: "var(--font-mono)" }}
-        >
-          Admin access
-        </div>
-        <h1
-          className="text-4xl font-extrabold tracking-tight text-ink"
-          style={{ fontFamily: "var(--font-outfit), sans-serif" }}
-        >
-          Staff accounts
-        </h1>
-        <p className="mt-2.5 max-w-md text-sm font-medium text-ink-muted">
-          Create staff accounts and assign roles. To edit what a role can do, see Access control.
-        </p>
+  return (<div style={{width:"100%",maxWidth:"1180px",margin:"0 auto",padding:"clamp(22px,3vw,36px) clamp(16px,3vw,32px) 96px",display:"flex",flexDirection:"column",gap:"22px"}}>
+    {/* Header */}
+    <div style={{display:"flex",flexWrap:"wrap",alignItems:"flex-start",gap:"16px"}}>
+      <div style={{flex:"1 1 340px",minWidth:"260px"}}>
+        <h1 style={{margin:0,fontFamily:"var(--font-display)",fontSize:"clamp(23px,3vw,28px)",fontWeight:700,letterSpacing:"-0.035em",color:"#0C1730",lineHeight:1.15}}>Staff accounts</h1>
+        <p style={{margin:"6px 0 0",fontSize:"13.5px",color:"#6B7688",maxWidth:"62ch",textWrap:"pretty"}}>Create accounts for your team and assign each one a role. To change what a role can do, edit it in Access control.</p>
       </div>
-
-      {banner && (
-        <div
-          className={`rounded-2xl border px-4.5 py-3.5 text-sm font-semibold ${
-            banner.type === "success"
-              ? "border-brand/30 bg-brand/10 text-brand-tint"
-              : "border-status-red/30 bg-status-red/10 text-status-red-tint"
-          }`}
-        >
-          {banner.message}
-        </div>
-      )}
-
-      <UsersSection
-        users={users}
-        roleOptions={roleOptions}
-        onChanged={refresh}
-        onBanner={setBanner}
-      />
+      <button type="button" onClick={()=>{setInviteOpen(!inviteOpen);if(!inviteOpen){setEmail("");setPassword(genPassword());setNewRoleId(roleOpts[0]?.role_id??"admin")}}}
+        style={{flex:"0 0 auto",display:"inline-flex",alignItems:"center",gap:"8px",height:"36px",padding:"0 14px",borderRadius:"7px",border:0,background:"#0F2450",color:"#fff",fontFamily:"var(--font-sans)",fontSize:"12.5px",fontWeight:600,whiteSpace:"nowrap",cursor:"pointer"}} className="hover:bg-[#17356E]">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M19 8v6"></path><path d="M22 11h-6"></path></svg>Add account</button>
     </div>
-  );
-}
-
-function UsersSection({
-  users,
-  roleOptions,
-  onChanged,
-  onBanner,
-}: {
-  users: AdminUser[] | null;
-  roleOptions: AdminRole[];
-  onChanged: () => Promise<void>;
-  onBanner: (b: { type: "success" | "error"; message: string }) => void;
-}) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [roleId, setRoleId] = useState("admin");
-  const [creating, setCreating] = useState(false);
-
-  async function createUser(event: React.FormEvent) {
-    event.preventDefault();
-    setCreating(true);
-    try {
-      await api.createAdminUser(email, password, roleId);
-      setEmail("");
-      setPassword("");
-      onBanner({ type: "success", message: `${email} was added.` });
-      await onChanged();
-    } catch (exc) {
-      onBanner({
-        type: "error",
-        message: exc instanceof Error ? exc.message : "We couldn't create that account.",
-      });
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function toggleActive(user: AdminUser) {
-    try {
-      await api.updateAdminUser(user.user_id, user.role_id, !user.is_active);
-      await onChanged();
-    } catch (exc) {
-      onBanner({
-        type: "error",
-        message: exc instanceof Error ? exc.message : "We couldn't update that account.",
-      });
-    }
-  }
-
-  async function changeRole(user: AdminUser, newRoleId: string) {
-    try {
-      await api.updateAdminUser(user.user_id, newRoleId, user.is_active);
-      await onChanged();
-    } catch (exc) {
-      onBanner({
-        type: "error",
-        message: exc instanceof Error ? exc.message : "We couldn't update that account.",
-      });
-    }
-  }
-
-  return (
-    <section className="space-y-4">
-      <h2
-        className="text-lg font-bold text-ink"
-        style={{ fontFamily: "var(--font-outfit), sans-serif" }}
-      >
-        Staff accounts
-      </h2>
-
-      <form
-        onSubmit={createUser}
-        className="grid gap-4 rounded-2xl bg-surface p-6.5 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:items-end"
-      >
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Email</span>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          />
-        </label>
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Initial password
-          </span>
-          <input
-            type="password"
-            required
-            minLength={12}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          />
-        </label>
-        <label className="flex flex-col gap-2 text-sm">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Role</span>
-          <select
-            value={roleId}
-            onChange={(e) => setRoleId(e.target.value)}
-            className="rounded-xl border border-line bg-paper px-3.5 py-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            {roleOptions.map((r) => (
-              <option key={r.role_id} value={r.role_id}>
-                {r.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="submit"
-          disabled={creating}
-          className="h-12 rounded-xl bg-primary px-6 text-sm font-bold text-white outline-none hover:bg-primary/90 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-        >
-          {creating ? "Adding…" : "Add account"}
-        </button>
-      </form>
-
-      {users === null ? (
-        <p className="text-sm text-ink-muted">Loading…</p>
-      ) : (
-        <ul className="flex flex-col gap-2.5">
-          {users.map((user) => (
-            <li
-              key={user.user_id}
-              className="flex flex-wrap items-center gap-4 rounded-2xl bg-surface px-5 py-4"
-            >
-              <div className="min-w-52 flex-1">
-                <p className="font-semibold text-ink">{user.email}</p>
-                <p className="font-mono text-xs text-ink-muted/80">{user.user_id}</p>
-              </div>
-              <select
-                value={user.role_id}
-                onChange={(e) => changeRole(user, e.target.value)}
-                className="rounded-xl border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                {roleOptions.map((r) => (
-                  <option key={r.role_id} value={r.role_id}>
-                    {r.display_name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => toggleActive(user)}
-                className={`rounded-xl border px-3.5 py-2 text-xs font-bold outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                  user.is_active
-                    ? "border-brand/35 text-brand hover:bg-brand/10 focus-visible:ring-brand"
-                    : "border-status-red/35 text-status-red hover:bg-status-red/10 focus-visible:ring-status-red"
-                }`}
-              >
-                {user.is_active ? "Active" : "Disabled"}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
+    {banner&&(<div style={{display:"flex",alignItems:"flex-start",gap:"10px",borderRadius:"12px",border:`1px solid ${banner.type==="success"?"rgba(13,148,136,.30)":"rgba(225,29,72,.30)"}`,padding:"14px 16px",background:banner.type==="success"?"rgba(13,148,136,.10)":"rgba(225,29,72,.10)",color:banner.type==="success"?"#0F766E":"#9F1239",fontSize:"13px",fontWeight:600}}>{banner.message}</div>)}
+    {inviteOpen&&(<div style={{background:"#fff",border:"1px solid #E4E7EF",borderRadius:"12px",padding:"16px 18px",display:"flex",flexWrap:"wrap",alignItems:"flex-end",gap:"14px",animation:"fin .16s ease-out"}}>
+      <label style={{flex:"2 1 260px",minWidth:"200px",display:"flex",flexDirection:"column",gap:"6px"}}><span style={{fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Email</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@shabujglobal.com" style={{height:"38px",border:"1px solid #E4E7EF",borderRadius:"6px",padding:"0 12px",fontFamily:"var(--font-sans)",fontSize:"13px",color:"#101B33",background:"#FBFCFE",outline:"none"}} className="focus:border-[#17356E]"/></label>
+      <label style={{flex:"1 1 200px",minWidth:"180px",display:"flex",flexDirection:"column",gap:"6px"}}><span style={{fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Initial password</span><div style={{display:"flex",gap:"6px"}}><input type="text" value={password} onChange={e=>setPassword(e.target.value)} style={{flex:1,minWidth:0,height:"38px",border:"1px solid #E4E7EF",borderRadius:"6px",padding:"0 12px",fontFamily:"var(--font-mono)",fontSize:"12px",color:"#101B33",background:"#FBFCFE",outline:"none"}}/><button type="button" title="Generate" onClick={()=>setPassword(genPassword())} style={{flex:"0 0 auto",width:"38px",height:"38px",display:"grid",placeItems:"center",border:"1px solid #E4E7EF",borderRadius:"6px",background:"#fff",color:"#4A5567",cursor:"pointer"}} className="hover:bg-[#F1F3F8]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"></path><path d="M21 3v6h-6"></path></svg></button></div></label>
+      <label style={{flex:"1 1 180px",minWidth:"160px",display:"flex",flexDirection:"column",gap:"6px"}}><span style={{fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Role</span><select value={newRoleId} onChange={e=>setNewRoleId(e.target.value)} style={{height:"38px",border:"1px solid #E4E7EF",borderRadius:"6px",padding:"0 10px",fontFamily:"var(--font-sans)",fontSize:"13px",color:"#101B33",background:"#FBFCFE",outline:"none",cursor:"pointer"}}>{roleOpts.map(r=>(<option key={r.role_id} value={r.role_id}>{r.display_name}</option>))}</select></label>
+      <div style={{display:"flex",gap:"8px",flex:"0 0 auto"}}><button type="button" onClick={createUser} disabled={creating} style={{height:"38px",padding:"0 16px",borderRadius:"7px",border:0,background:"#0F2450",color:"#fff",fontFamily:"var(--font-sans)",fontSize:"12.5px",fontWeight:600,whiteSpace:"nowrap",cursor:"pointer",opacity:creating?.5:1}} className="hover:bg-[#17356E]">{creating?"Creating…":"Create account"}</button><button type="button" onClick={()=>setInviteOpen(false)} style={{height:"38px",padding:"0 13px",borderRadius:"7px",border:"1px solid #E4E7EF",background:"#fff",fontFamily:"var(--font-sans)",fontSize:"12.5px",fontWeight:600,color:"#4A5567",cursor:"pointer"}} className="hover:bg-[#F1F3F8]">Cancel</button></div></div>)}
+    {/* Tabs */}
+    <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",gap:"18px",borderBottom:"1px solid #E4E7EF"}}>
+      <div style={{display:"flex",flexWrap:"wrap",gap:"18px"}}>{tabs.map(t=>(<button key={t.id} type="button" onClick={()=>setTab(t.id)} style={{border:0,background:"transparent",padding:"0 0 11px",fontFamily:"var(--font-sans)",fontSize:"13px",fontWeight:tab===t.id?600:500,color:tab===t.id?"#0C1730":"#7D8799",cursor:"pointer",boxShadow:tab===t.id?"inset 0 -2px 0 #17356E":"none"}} className="hover:text-[#101B33]">{t.label} <span style={{color:"#A7AEBC",fontWeight:500}}>{tabCounts[t.id]??0}</span></button>))}</div>
+      <div style={{marginLeft:"auto",paddingBottom:"7px",position:"relative",minWidth:"200px"}}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" style={{position:"absolute",left:0,top:"8px"}}><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search email or user id" style={{width:"100%",height:"26px",border:0,background:"transparent",padding:"0 0 0 22px",fontFamily:"var(--font-sans)",fontSize:"13px",color:"#101B33",outline:"none"}}/></div></div>
+    {/* Table */}
+    <div style={{background:"#fff",border:"1px solid #E4E7EF",borderRadius:"12px"}}>
+      <div style={{display:"flex",alignItems:"center",gap:"16px",padding:"10px 20px",borderBottom:"1px solid #EEF0F5",background:"#FBFCFE",borderRadius:"12px 12px 0 0"}}>
+        <span style={{flex:"1 1 240px",minWidth:"180px",fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Account</span>
+        <span style={{width:"168px",flex:"0 0 auto",fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Role</span>
+        <span style={{width:"104px",flex:"0 0 auto",fontSize:"10.5px",fontWeight:600,letterSpacing:"0.09em",textTransform:"uppercase",color:"#9AA3B2"}}>Status</span>
+        <span style={{width:"76px",flex:"0 0 auto"}}/>
+      </div>
+      {!users?<div style={{padding:"48px 20px",textAlign:"center"}}><span style={{display:"inline-block",width:"32px",height:"32px",border:"3px solid #E4E7EF",borderTopColor:"#17356E",borderRadius:"50%",animation:"spin .8s linear infinite"}}/></div>
+      :filtered.length===0?<div style={{padding:"48px 20px",textAlign:"center"}}><div style={{fontFamily:"var(--font-display)",fontSize:"15px",fontWeight:600,color:"#0C1730"}}>No accounts match this filter</div><div style={{marginTop:"5px",fontSize:"12.5px",color:"#7D8799"}}>Try another role or clear the search.</div></div>
+      :filtered.map((u,i)=>{const pair=AV_PAIRS[i%AV_PAIRS.length];return(<div key={u.user_id} style={{display:"flex",alignItems:"center",gap:"16px",padding:"12px 20px",borderBottom:"1px solid #F2F4F8"}} className="hover:bg-[#FBFCFE]">
+        <div style={{flex:"1 1 240px",minWidth:"180px",display:"flex",alignItems:"center",gap:"11px"}}><div style={{width:"32px",height:"32px",flex:"0 0 auto",borderRadius:"999px",background:u.is_active?pair[0]:"#F1F3F8",color:u.is_active?pair[1]:"#9AA3B2",display:"grid",placeItems:"center",fontSize:"11.5px",fontWeight:700}}>{u.email.slice(0,2).toUpperCase()}</div><div style={{minWidth:0}}><div style={{fontSize:"13.5px",fontWeight:600,color:u.is_active?"#0C1730":"#8A93A3",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{u.email}</div><div style={{marginTop:"2px",fontFamily:"var(--font-mono)",fontSize:"11px",color:"#9AA3B2",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{u.user_id}</div></div></div>
+        <div style={{width:"168px",flex:"0 0 auto"}}><select value={u.role_id} onChange={e=>changeRole(u,e.target.value)} style={{width:"100%",height:"32px",border:"1px solid #E4E7EF",borderRadius:"6px",padding:"0 8px",fontFamily:"var(--font-sans)",fontSize:"12.5px",color:"#101B33",background:"#fff",outline:"none",cursor:"pointer"}}>{roleOpts.map(r=>(<option key={r.role_id} value={r.role_id}>{r.display_name}</option>))}</select></div>
+        <div style={{width:"104px",flex:"0 0 auto"}}><button type="button" onClick={()=>toggleActive(u)} title={u.is_active?"Suspend":"Reactivate"} style={{display:"inline-flex",alignItems:"center",gap:"7px",height:"26px",padding:"0 10px",borderRadius:"999px",border:`1px solid ${u.is_active?"#C9E9DC":"#E4E7EF"}`,background:u.is_active?"#ECF8F3":"#F6F7FB",fontFamily:"var(--font-sans)",fontSize:"12px",fontWeight:600,color:u.is_active?"#0F7A5A":"#8A93A3",cursor:"pointer"}} className="hover:brightness-[.98]"><span style={{width:"6px",height:"6px",borderRadius:"999px",flex:"0 0 auto",background:u.is_active?"#10B981":"#B9C2D2"}}/>{u.is_active?"Active":"Suspended"}</button></div>
+        <div style={{width:"76px",flex:"0 0 auto",display:"flex",justifyContent:"flex-end",gap:"6px"}}><button type="button" title="Send password reset" onClick={()=>requestPasswordReset(u)} disabled={resettingUserId===u.user_id} style={{display:"grid",placeItems:"center",width:"30px",height:"30px",borderRadius:"6px",border:"1px solid #E4E7EF",background:"#fff",color:"#4A5567",cursor:resettingUserId===u.user_id?"not-allowed":"pointer",opacity:resettingUserId===u.user_id?.5:1}} className="hover:bg-[#F1F3F8]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></button><button type="button" title="Remove account" style={{display:"grid",placeItems:"center",width:"30px",height:"30px",borderRadius:"6px",border:"1px solid #F5D3DA",background:"#FEF3F5",color:"#D6224A",cursor:"pointer"}} className="hover:bg-[#FBE3E8]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6"></path></svg></button></div>
+      </div>)})}
+      <div style={{padding:"12px 20px",fontSize:"12.5px",color:"#7D8799"}}>{filtered.length} {filtered.length===1?"account":"accounts"} · {activeCount} active · {suspendedCount} suspended</div>
+    </div>
+  </div>)
 }

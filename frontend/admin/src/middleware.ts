@@ -26,7 +26,8 @@ import { SESSION_COOKIE_NAME } from "@/lib/admin-session";
 // fixes the truncation at its root rather than just raising the cap.
 export function middleware(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
-  const isPublic = pathname === "/login" || pathname === "/favicon.ico";
+  const isPublic =
+    pathname === "/login" || pathname === "/reset-password" || pathname === "/favicon.ico";
   if (isPublic) {
     return NextResponse.next();
   }

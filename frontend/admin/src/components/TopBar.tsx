@@ -55,7 +55,7 @@ export function TopBar() {
   const { crumb } = useBreadcrumb();
   const pathname = usePathname();
 
-  if (pathname === "/login") return null;
+  if (pathname === "/login" || pathname === "/reset-password") return null;
 
   const isAlumni = pathname?.startsWith("/alumni") || pathname?.startsWith("/records") || pathname?.startsWith("/leads") || pathname?.startsWith("/settings");
 

@@ -16,7 +16,10 @@ os.environ.setdefault("CRM_SHARED_SECRET", "test-shared-secret-not-real")
 
 import pytest  # noqa: E402
 
-from app.api.routes.admin_auth import admin_login_rate_limit  # noqa: E402
+from app.api.routes.admin_auth import (  # noqa: E402
+    admin_login_rate_limit,
+    reset_password_rate_limit,
+)
 from app.api.routes.matching import matching_search_rate_limit  # noqa: E402
 from app.api.routes.widget import submit_documents_rate_limit  # noqa: E402
 from app.core.admin_auth import AdminUser, get_current_admin_user  # noqa: E402
@@ -58,10 +61,12 @@ def _bypass_rate_limits_by_default(request: pytest.FixtureRequest):
     app.dependency_overrides[matching_search_rate_limit] = _no_rate_limit
     app.dependency_overrides[submit_documents_rate_limit] = _no_rate_limit
     app.dependency_overrides[admin_login_rate_limit] = _no_rate_limit
+    app.dependency_overrides[reset_password_rate_limit] = _no_rate_limit
     yield
     app.dependency_overrides.pop(matching_search_rate_limit, None)
     app.dependency_overrides.pop(submit_documents_rate_limit, None)
     app.dependency_overrides.pop(admin_login_rate_limit, None)
+    app.dependency_overrides.pop(reset_password_rate_limit, None)
 
 
 _FIXTURE_ADMIN_USER = AdminUser(

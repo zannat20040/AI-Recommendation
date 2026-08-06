@@ -39,8 +39,10 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     roleId: null,
   });
 
+  const isPublicRoute = pathname === "/login" || pathname === "/reset-password";
+
   useEffect(() => {
-    if (pathname === "/login") {
+    if (isPublicRoute) {
       setState({ permissionKeys: null, loading: false, email: null, roleId: null });
       return;
     }
@@ -68,9 +70,12 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately
-    // NOT re-fetching on every pathname change, only when moving to/from
-    // /login (see the comment above).
-  }, [pathname === "/login"]);
+    // NOT re-fetching on every pathname change, only when moving to/from a
+    // public route (see the comment above) -- isPublicRoute collapses both
+    // /login and /reset-password into one boolean so a transition BETWEEN
+    // them (same outcome either way) doesn't re-run this needlessly, while
+    // a transition to/from any protected page still does.
+  }, [isPublicRoute]);
 
   return <PermissionsContext.Provider value={state}>{children}</PermissionsContext.Provider>;
 }

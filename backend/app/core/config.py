@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
     pdf_storage_dir: str = "storage/pdfs"
     admin_cors_origins: str = "http://localhost:3000"  # comma-separated browser origins
+    # Admin panel's own real, public base URL (2026-08-06, password reset) --
+    # nothing needed this before: every prior email (OTP) is a code the
+    # student types back into the SAME page they're already on, never a
+    # link to a different origin. A reset email is the first thing that
+    # needs to build an absolute URL pointing back at this app from outside
+    # it. Dev default matches admin_cors_origins' own dev default.
+    admin_panel_base_url: str = "http://localhost:3000"
     crm_shared_secret: str = (
         ""  # static server-to-server secret gating /crm, /submissions/*/verify,
     )
