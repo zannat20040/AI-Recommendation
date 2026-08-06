@@ -11,6 +11,7 @@ import asyncio
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -22,6 +23,7 @@ from app.services.alumni_extraction import (
     ExtractedAlumniProfile,
 )
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
+from app.services.file_storage import get_file_storage
 from app.services.llm import LLMOutputError
 from app.services.student_submissions import (
     AiResponseNotFoundError,
@@ -31,7 +33,7 @@ from app.services.student_submissions import (
     SubmitDocumentsMetadata,
     get_contact_email,
     get_submission,
-    get_submission_document_bytes,
+    get_submission_document_location,
     list_leads,
     list_records,
     list_submissions,
@@ -46,6 +48,38 @@ from app.services.student_submissions import (
 from app.services.widget import StudentProfilePayload, WorkExperienceSchema
 
 pytestmark = pytest.mark.smoke
+
+
+async def _cleanup_r2_objects_for_submission(engine, settings, submission_id: str) -> None:
+    """Every scenario below that calls the real submit_documents() (2026-
+    08-06 on, uploads to real R2, not local disk) needs this -- called
+    BEFORE deleting the submission row (ON DELETE CASCADE would otherwise
+    take the document rows, and their storage_path, with it). R2's free
+    tier (1M writes+deletes/month) makes a real object per test run
+    harmless, but leaving them in the real bucket forever is still
+    clutter worth not accumulating. get_file_storage returns FileStorage
+    (upload-only Protocol -- see its own docstring on why delete isn't
+    part of it yet); reaching into the real R2FileStorage's own boto3
+    client is a test-only shortcut, not something production code does."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT storage_path FROM student_submission_documents "
+                    "WHERE submission_id = :id AND storage_path LIKE 'r2://%'"
+                ),
+                {"id": submission_id},
+            )
+        ).all()
+    if not rows:
+        return
+    storage = get_file_storage(settings)
+    for row in rows:
+        key = row.storage_path.removeprefix("r2://")
+        await asyncio.to_thread(
+            storage._client.delete_object, Bucket=settings.r2_bucket_name, Key=key
+        )
+
 
 _DOC_A = DocumentExtraction(
     document_type="transcript",
@@ -148,25 +182,60 @@ async def _scenario() -> None:
         assert len(detail.documents) == 1
         assert detail.documents[0].original_filename == "transcript.txt"
 
-        # ── the actual file was really written to disk ──
-        data, filename, media_type = await get_submission_document_bytes(
-            engine, settings, submission_id, detail.documents[0].document_id
-        )
-        assert data == b"some transcript text"
-        assert filename == "transcript.txt"
-
-        # ── real fix, 2026-07-31: real dev-disk audit found most historical
-        # student-submission documents' physical files are gone (199/212
-        # real rows) while their DB rows still exist -- confirm the missing-
-        # file case raises the same DocumentNotFoundError as a missing row,
-        # never a raw, unhandled FileNotFoundError that would 500 the real
-        # download route ──
+        # ── the actual file was really uploaded to R2 (2026-08-06 switch,
+        # replacing local disk) -- redirect_url is a real, currently-
+        # fetchable R2 URL, not bytes proxied through this backend ──
         document_id = detail.documents[0].document_id
-        real_file_path = Path(settings.pdf_storage_dir) / "student-submissions" / document_id
-        assert real_file_path.exists()  # confirm it's really there before deleting it
-        real_file_path.unlink()
+        location = await get_submission_document_location(
+            engine, settings, submission_id, document_id
+        )
+        assert location.redirect_url is not None
+        assert location.data is None
+        assert location.filename == "transcript.txt"
+        async with httpx.AsyncClient() as http_client:
+            fetched = await http_client.get(location.redirect_url)
+        assert fetched.status_code == 200
+        assert fetched.content == b"some transcript text"
+
+        # Real cleanup of that real R2 object -- done here, before the
+        # UPDATE below overwrites this row's storage_path to a local://
+        # value, since _cleanup_r2_objects_for_submission (finally block)
+        # only finds CURRENT r2:// rows and would otherwise never see this
+        # one again.
+        r2_key = location.redirect_url.removeprefix(f"{settings.r2_public_base_url.rstrip('/')}/")
+        storage = get_file_storage(settings)
+        await asyncio.to_thread(
+            storage._client.delete_object, Bucket=settings.r2_bucket_name, Key=r2_key
+        )
+
+        # ── legacy dual-read: a pre-R2-switch local:// row (this codebase's
+        # real, documented 2026-07-31 finding: most such rows' physical
+        # files were already gone -- 199/212 real rows, DB row survived
+        # regardless) must still translate a missing file into the same
+        # DocumentNotFoundError a missing row uses, never a raw, unhandled
+        # FileNotFoundError that would 500 the real download route.
+        # Constructed directly here (submit_documents() itself no longer
+        # writes local:// rows at all, post-switch) rather than relying on
+        # the real upload path to produce one. ──
+        legacy_path = Path(settings.pdf_storage_dir) / "student-submissions" / document_id
+        legacy_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy_path.write_bytes(b"legacy local-disk file")
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE student_submission_documents SET storage_path = :p "
+                    "WHERE document_id = :d"
+                ),
+                {"p": f"local://student-submissions/{document_id}", "d": document_id},
+            )
+        legacy_location = await get_submission_document_location(
+            engine, settings, submission_id, document_id
+        )
+        assert legacy_location.data == b"legacy local-disk file"
+        assert legacy_location.redirect_url is None
+        legacy_path.unlink()
         with pytest.raises(DocumentNotFoundError):
-            await get_submission_document_bytes(engine, settings, submission_id, document_id)
+            await get_submission_document_location(engine, settings, submission_id, document_id)
 
         # ── review screen finalize: student corrects the cgpa and fills
         # in the preference fields that were always meant to be manual ──
@@ -224,6 +293,7 @@ async def _scenario() -> None:
         module.extract_profile = original_extract
         module.merge_documents = original_merge
         if submission_id is not None:
+            await _cleanup_r2_objects_for_submission(engine, settings, submission_id)
             async with engine.begin() as conn:
                 await conn.execute(
                     text("DELETE FROM student_submissions WHERE submission_id = :id"),
@@ -364,6 +434,7 @@ def test_submit_documents_with_qualitative_grade_only() -> None:
             module.extract_profile = original_extract
             module.merge_documents = original_merge
             if submission_id is not None:
+                await _cleanup_r2_objects_for_submission(engine, settings, submission_id)
                 async with engine.begin() as conn:
                     await conn.execute(
                         text("DELETE FROM student_submissions WHERE submission_id = :id"),
@@ -462,6 +533,7 @@ async def _degraded_extraction_scenario() -> None:
         module.extract_profile = original_extract
         module.merge_documents = original_merge
         if submission_id is not None:
+            await _cleanup_r2_objects_for_submission(engine, settings, submission_id)
             async with engine.begin() as conn:
                 await conn.execute(
                     text("DELETE FROM student_submissions WHERE submission_id = :id"),

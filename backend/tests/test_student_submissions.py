@@ -15,6 +15,7 @@ from app.services.student_submissions import (
     ReviewAiResponseResponse,
     ReviewSubmissionRequest,
     SubmissionDetail,
+    SubmissionDocumentLocation,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
@@ -230,21 +231,27 @@ def test_admin_document_route_returns_401_without_login() -> None:
     assert response.status_code == 401
 
 
-def test_admin_get_document_streams_real_bytes_with_correct_secret(
+def test_admin_get_document_streams_legacy_local_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_document_bytes(
+    """A legacy local://-stored row (uploaded before the 2026-08-06 R2
+    switch) must still stream real bytes exactly as before -- dual-read,
+    see get_submission_document_location's own docstring."""
+
+    async def fake_get_document_location(
         engine: object, settings: object, submission_id: str, document_id: str
-    ) -> tuple[bytes, str, str]:
+    ) -> SubmissionDocumentLocation:
         assert submission_id == "sub-x"
         assert document_id == "doc-x"
-        return b"%PDF-1.4 real bytes", "transcript.pdf", "application/pdf"
+        return SubmissionDocumentLocation(
+            filename="transcript.pdf", data=b"%PDF-1.4 real bytes", media_type="application/pdf"
+        )
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_bytes",
-            fake_get_document_bytes,
+            "app.services.student_submissions.get_submission_document_location",
+            fake_get_document_location,
         )
         response = client.get(
             "/admin/submissions/sub-x/documents/doc-x",
@@ -256,17 +263,43 @@ def test_admin_get_document_streams_real_bytes_with_correct_secret(
     assert 'filename="transcript.pdf"' in response.headers["content-disposition"]
 
 
-def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_document_bytes(
+def test_admin_get_document_redirects_a_real_r2_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real r2://-stored row (2026-08-06 on) redirects to the object's
+    own URL rather than proxying bytes through this backend."""
+
+    async def fake_get_document_location(
         engine: object, settings: object, submission_id: str, document_id: str
-    ) -> tuple[bytes, str, str]:
+    ) -> SubmissionDocumentLocation:
+        return SubmissionDocumentLocation(
+            filename="transcript.pdf",
+            redirect_url="https://pub-abc123.r2.dev/uploads/xyz.pdf",
+        )
+
+    with TestClient(app, follow_redirects=False) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submissions.get_submission_document_location",
+            fake_get_document_location,
+        )
+        response = client.get(
+            "/admin/submissions/sub-x/documents/doc-x",
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://pub-abc123.r2.dev/uploads/xyz.pdf"
+
+
+def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_document_location(
+        engine: object, settings: object, submission_id: str, document_id: str
+    ) -> SubmissionDocumentLocation:
         raise DocumentNotFoundError(document_id)
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_bytes",
-            fake_get_document_bytes,
+            "app.services.student_submissions.get_submission_document_location",
+            fake_get_document_location,
         )
         response = client.get(
             "/admin/submissions/sub-x/documents/doc-missing",

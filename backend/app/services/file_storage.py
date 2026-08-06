@@ -34,6 +34,19 @@ is a config-only change to that one field.
 No local-disk fallback here, unlike email.py's log-the-code dev fallback:
 an upload endpoint with nothing to actually store to should fail loudly
 (503 via FileStorageNotConfiguredError), not silently pretend to succeed.
+
+2026-08-06, second real caller: student_submissions.py's widget document
+uploads switched from local disk to this same abstraction, storing
+`r2://<key>` in student_submission_documents.storage_path -- the exact
+same scheme-prefixed-string-in-one-TEXT-column convention
+university_pdf_sources.storage_path already documents (`local://` dev,
+never-built `spaces://` prod). resolve_r2_url below is the read-side
+counterpart, resolving that prefix back to a real URL without needing a
+live client. The two download routes now issue a real redirect to that
+URL for r2:// rows instead of proxying bytes through this backend --
+content_disposition on upload is what keeps "downloads as the original
+filename" working once the browser talks to R2 directly instead of this
+backend's own Content-Disposition header.
 """
 
 from __future__ import annotations
@@ -61,10 +74,16 @@ class FileTooLargeError(Exception):
 
 
 class FileStorage(Protocol):
-    async def upload(self, data: bytes, key: str, content_type: str) -> str:
+    async def upload(
+        self, data: bytes, key: str, content_type: str, content_disposition: str | None = None
+    ) -> str:
         """Stores `data` under `key` and returns a real, permanent, publicly
         reachable URL. Never raises for "already exists" -- overwrites, same
-        as S3 PutObject semantics."""
+        as S3 PutObject semantics. content_disposition (e.g. 'attachment;
+        filename="report.pdf"') is stored as real object metadata, returned
+        on every future GET -- this is how a caller preserves "downloads as
+        the original filename" once serving switches from proxying bytes
+        through this backend to a direct redirect to the object's own URL."""
         ...
 
 
@@ -91,14 +110,18 @@ class R2FileStorage:
             region_name="auto",
         )
 
-    async def upload(self, data: bytes, key: str, content_type: str) -> str:
-        await asyncio.to_thread(
-            self._client.put_object,
-            Bucket=self._bucket_name,
-            Key=key,
-            Body=data,
-            ContentType=content_type,
-        )
+    async def upload(
+        self, data: bytes, key: str, content_type: str, content_disposition: str | None = None
+    ) -> str:
+        kwargs: dict[str, object] = {
+            "Bucket": self._bucket_name,
+            "Key": key,
+            "Body": data,
+            "ContentType": content_type,
+        }
+        if content_disposition is not None:
+            kwargs["ContentDisposition"] = content_disposition
+        await asyncio.to_thread(self._client.put_object, **kwargs)
         return f"{self._public_base_url}/{key}"
 
 
@@ -130,7 +153,12 @@ def get_file_storage(settings: Settings) -> FileStorage:
 
 
 async def upload_file(
-    storage: FileStorage, data: bytes, original_filename: str, content_type: str
+    storage: FileStorage,
+    data: bytes,
+    original_filename: str,
+    content_type: str,
+    *,
+    content_disposition: str | None = None,
 ) -> tuple[str, str, int]:
     """The policy layer on top of the raw FileStorage.upload -- size limit
     and key generation, so every FileStorage implementation only has to
@@ -147,5 +175,22 @@ async def upload_file(
         raise FileTooLargeError(len(data))
     extension = Path(original_filename).suffix
     key = f"uploads/{uuid4().hex}{extension}"
-    url = await storage.upload(data, key, content_type)
+    url = await storage.upload(data, key, content_type, content_disposition)
     return key, url, len(data)
+
+
+_R2_SCHEME = "r2://"
+
+
+def resolve_r2_url(settings: Settings, storage_path: str) -> str:
+    """Turns an `r2://<key>` storage_path back into a real, fetchable URL --
+    the read-side counterpart to upload_file's key generation. A pure
+    string operation, no network call (unlike R2FileStorage.upload) --
+    matches pdf_sources._local_path's own role as a resolve-only seam, not
+    an I/O function. Kept as a plain function rather than a FileStorage
+    method since resolving a key to a URL needs no live client/credentials,
+    only the same public_base_url config already used at upload time."""
+    if not storage_path.startswith(_R2_SCHEME):
+        raise ValueError(f"not an r2:// storage_path: {storage_path!r}")
+    key = storage_path.removeprefix(_R2_SCHEME)
+    return f"{settings.r2_public_base_url.rstrip('/')}/{key}"

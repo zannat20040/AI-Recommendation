@@ -15,6 +15,12 @@ leads:review, per-route.
 POST /widget/submit-documents (the public upload endpoint) lives in
 widget.py instead, since it must NOT be behind either gate.
 
+2026-08-06: real documents now go to Cloudflare R2
+(app.services.file_storage) instead of local disk -- crm_get_document/
+admin_get_document below redirect to the real R2 URL for those rows
+rather than proxying bytes, see student_submissions.py's own
+get_submission_document_location docstring.
+
 CRITICAL: the shared secret crm_router/submissions_router require must only
 ever be sent server-to-server. Any future embedding widget that wants to
 call these routes MUST proxy the request through its own backend -- never
@@ -22,6 +28,7 @@ call them directly from browser-side JS.
 """
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
@@ -70,10 +77,14 @@ async def crm_get_submission(request: Request, submission_id: str) -> Submission
 
 @crm_router.get("/submissions/{submission_id}/documents/{document_id}")
 async def crm_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Streams the actual file bytes -- kept separate from the metadata
-    call above so a submission listing never has to inline binary data."""
+    """Real documents (2026-08-06 on) live in R2 -- this redirects to the
+    object's own URL rather than proxying bytes through this backend.
+    Legacy local://-stored rows (uploaded before that switch) still stream
+    bytes directly, same as always. Kept as a separate route from the
+    metadata call above so a submission listing never has to inline binary
+    data."""
     try:
-        data, filename, media_type = await service.get_submission_document_bytes(
+        location = await service.get_submission_document_location(
             request.app.state.clients.engine,
             request.app.state.settings,
             submission_id,
@@ -81,10 +92,14 @@ async def crm_get_document(request: Request, submission_id: str, document_id: st
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if location.redirect_url is not None:
+        return RedirectResponse(
+            location.redirect_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        )
     return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content=location.data,
+        media_type=location.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{location.filename}"'},
     )
 
 
@@ -139,13 +154,13 @@ async def admin_get_submission(request: Request, submission_id: str) -> Submissi
     "/submissions/{submission_id}/documents/{document_id}", dependencies=[_records_read]
 )
 async def admin_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Streams the real original uploaded file back -- same service call
-    and same Response shape as crm_get_document above (separate route,
-    same underlying data, mirroring the existing admin_get_submission/
-    crm_get_submission split elsewhere in this file: one namespace per
-    consumer, same shared secret, no duplicated logic below the route)."""
+    """Same service call and same real-R2-redirect-or-legacy-stream shape
+    as crm_get_document above (separate route, same underlying data,
+    mirroring the existing admin_get_submission/crm_get_submission split
+    elsewhere in this file: one namespace per consumer, same shared
+    secret, no duplicated logic below the route)."""
     try:
-        data, filename, media_type = await service.get_submission_document_bytes(
+        location = await service.get_submission_document_location(
             request.app.state.clients.engine,
             request.app.state.settings,
             submission_id,
@@ -153,10 +168,14 @@ async def admin_get_document(request: Request, submission_id: str, document_id: 
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if location.redirect_url is not None:
+        return RedirectResponse(
+            location.redirect_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        )
     return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content=location.data,
+        media_type=location.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{location.filename}"'},
     )
 
 

@@ -23,8 +23,8 @@ third-party historical record.
 import asyncio
 import logging
 import mimetypes
+from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -48,6 +48,7 @@ from app.services.display_labels import (
     priority_label,
     review_status_label,
 )
+from app.services.file_storage import get_file_storage, resolve_r2_url, upload_file
 from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pdf_sources import load_pdf_bytes
@@ -478,19 +479,35 @@ class ReviewSubmissionRequest(BaseModel):
     priority: Literal["high", "low"]
 
 
-# ── storage (reuses pdf_sources.load_pdf_bytes for reads; writes are
-# independent of save_pdf since that validates PDF-only magic bytes,
-# too restrictive for docx/txt student uploads) ──
+# ── storage: real documents go to R2 (app.services.file_storage) as of
+# 2026-08-06 -- storage_path is now `r2://<key>`, resolved at read time via
+# resolve_r2_url, same one-column-scheme-prefix convention
+# university_pdf_sources.storage_path already documents. load_pdf_bytes
+# (pdf_sources.py) is kept as the READ path for any pre-existing
+# `local://student-submissions/...` row uploaded before this switch --
+# dual-read, no forced backfill of already-uploaded files. ──
 
 
-def _write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-async def _save_document_bytes(settings: Settings, storage_path: str, data: bytes) -> None:
-    path = Path(settings.pdf_storage_dir) / storage_path.removeprefix("local://")
-    await asyncio.to_thread(_write_bytes, path, data)
+async def _upload_document(settings: Settings, filename: str, data: bytes) -> str:
+    """Returns the new r2:// storage_path. Deliberately NOT wrapped in a
+    try/except-and-degrade the way a text-extraction failure is elsewhere
+    in this module -- a document this backend can't actually store has
+    nothing for storage_path to point at, and silently accepting the
+    submission anyway would mean a counsellor later clicks download on a
+    row that can never resolve. Same "fail loudly, don't pretend to
+    succeed" posture file_storage.py's own docstring already commits to;
+    the route layer (widget.py) maps FileStorageNotConfiguredError to a
+    real 503 rather than this propagating as a bare 500."""
+    storage = get_file_storage(settings)
+    content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    key, _url, _size = await upload_file(
+        storage,
+        data,
+        filename,
+        content_type,
+        content_disposition=f'attachment; filename="{filename}"',
+    )
+    return f"r2://{key}"
 
 
 # ── SQL ───────────────────────────────────────────────────
@@ -772,11 +789,7 @@ async def submit_documents(
         if extraction_error is not None:
             document_errors[filename] = extraction_error
 
-        # ID-only storage path, never the raw filename -- avoids path
-        # traversal from a hostile filename entirely, by construction
-        # (matches app/services/pdf_sources.py's own pattern).
-        storage_path = f"local://student-submissions/{document_id}"
-        await _save_document_bytes(settings, storage_path, data)
+        storage_path = await _upload_document(settings, filename, data)
         document_records.append(
             {
                 "document_id": document_id,
@@ -1105,19 +1118,34 @@ async def list_submissions(engine: AsyncEngine) -> list[SubmissionSummary]:
     return [SubmissionSummary(**dict(r._mapping)) for r in rows]
 
 
-async def get_submission_document_bytes(
-    engine: AsyncEngine, settings: Settings, submission_id: str, document_id: str
-) -> tuple[bytes, str, str]:
-    """Returns (bytes, original_filename, guessed_media_type).
+@dataclass
+class SubmissionDocumentLocation:
+    """Exactly one of (redirect_url) or (data + media_type) is set --
+    redirect_url for a real r2:// row (the caller issues a real redirect
+    to R2 directly, not a proxy), data+media_type for a legacy local://
+    row (streamed the same way this endpoint always has, dual-read, no
+    forced backfill of files uploaded before the 2026-08-06 R2 switch)."""
 
-    Real finding (2026-07-31): most historical student-submission
-    documents' physical files are no longer present on the real dev disk
-    (199/212 real rows, confirmed via a real directory listing) -- only
-    the row survives. `load_pdf_bytes` raises a raw FileNotFoundError in
-    that case, which would otherwise 500 both this function's real
-    callers (crm_get_document, admin_get_document) instead of a clean
-    404 -- translated into the same DocumentNotFoundError the missing-row
-    case already uses, with an accurate detail message."""
+    filename: str
+    redirect_url: str | None = None
+    data: bytes | None = None
+    media_type: str | None = None
+
+
+async def get_submission_document_location(
+    engine: AsyncEngine, settings: Settings, submission_id: str, document_id: str
+) -> SubmissionDocumentLocation:
+    """Real finding (2026-07-31): most historical student-submission
+    documents' physical local-disk files were no longer present on the
+    real dev disk at that time (199/212 real rows, confirmed via a real
+    directory listing) -- only the row survived. `load_pdf_bytes` raises a
+    raw FileNotFoundError in that case, which would otherwise 500 both this
+    function's real callers (crm_get_document, admin_get_document) instead
+    of a clean 404 -- translated into the same DocumentNotFoundError the
+    missing-row case already uses, with an accurate detail message. R2
+    rows (2026-08-06 on) don't have this failure mode at all -- resolving
+    r2:// is a pure string operation (resolve_r2_url), no filesystem call
+    that could 404 on a missing file."""
     async with engine.connect() as conn:
         row = (
             await conn.execute(
@@ -1127,6 +1155,11 @@ async def get_submission_document_bytes(
         ).first()
     if row is None:
         raise DocumentNotFoundError(document_id)
+    if row.storage_path.startswith("r2://"):
+        return SubmissionDocumentLocation(
+            filename=row.original_filename,
+            redirect_url=resolve_r2_url(settings, row.storage_path),
+        )
     try:
         data = await load_pdf_bytes(settings, row.storage_path)
     except FileNotFoundError as exc:
@@ -1135,7 +1168,9 @@ async def get_submission_document_bytes(
             detail=f"document {document_id!r} exists but its original file is no longer available",
         ) from exc
     media_type = mimetypes.guess_type(row.original_filename)[0] or "application/octet-stream"
-    return data, row.original_filename, media_type
+    return SubmissionDocumentLocation(
+        filename=row.original_filename, data=data, media_type=media_type
+    )
 
 
 # ── admin lead-visibility Phase 1 (2026-07-31): fire-and-forget

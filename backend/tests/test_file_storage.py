@@ -126,3 +126,50 @@ def test_upload_file_rejects_a_file_over_the_size_limit(monkeypatch: pytest.Monk
         )
 
     assert fake_client.put_object_calls == []  # rejected before ever reaching the network
+
+
+def test_upload_file_passes_content_disposition_through_to_put_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage, fake_client = _r2_storage(monkeypatch)
+
+    asyncio.run(
+        file_storage.upload_file(
+            storage,
+            b"pdf bytes",
+            "transcript.pdf",
+            "application/pdf",
+            content_disposition='attachment; filename="transcript.pdf"',
+        )
+    )
+
+    assert fake_client.put_object_calls[0]["ContentDisposition"] == (
+        'attachment; filename="transcript.pdf"'
+    )
+
+
+def test_upload_omits_content_disposition_when_not_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage, fake_client = _r2_storage(monkeypatch)
+
+    asyncio.run(file_storage.upload_file(storage, b"x", "x.txt", "text/plain"))
+
+    assert "ContentDisposition" not in fake_client.put_object_calls[0]
+
+
+def test_resolve_r2_url_builds_the_real_url_from_the_key() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(r2_public_base_url="https://pub-abc.r2.dev/")
+
+    url = file_storage.resolve_r2_url(settings, "r2://uploads/xyz.pdf")
+
+    assert url == "https://pub-abc.r2.dev/uploads/xyz.pdf"
+
+
+def test_resolve_r2_url_rejects_a_non_r2_storage_path() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(r2_public_base_url="https://pub-abc.r2.dev")
+
+    with pytest.raises(ValueError):
+        file_storage.resolve_r2_url(settings, "local://student-submissions/doc-x")
