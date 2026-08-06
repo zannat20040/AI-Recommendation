@@ -37,21 +37,21 @@ import {
 } from "@/components/icons";
 import { useBreadcrumb } from "@/components/TopBar";
 
+// text/bg are literal Tailwind classes (not built from a template
+// expression) precomputed here -- the SAME hexToRgba(hex, 0.1) math this
+// used to compute at render time via inline style, just baked into the
+// source so Tailwind's static scanner picks it up despite the color being
+// chosen dynamically by hash at render time.
 const ACCENTS = [
-  "#2563c9",
-  "#0d9488",
-  "#7c3aed",
-  "#db2777",
-  "#c2810b",
-  "#0e7490",
+  { text: "text-[#2563c9]", bg: "bg-[rgba(37,99,201,0.1)]" },
+  { text: "text-[#0d9488]", bg: "bg-[rgba(13,148,136,0.1)]" },
+  { text: "text-[#7c3aed]", bg: "bg-[rgba(124,58,237,0.1)]" },
+  { text: "text-[#db2777]", bg: "bg-[rgba(219,39,119,0.1)]" },
+  { text: "text-[#c2810b]", bg: "bg-[rgba(194,129,11,0.1)]" },
+  { text: "text-[#0e7490]", bg: "bg-[rgba(14,116,144,0.1)]" },
 ] as const;
 
-function hexToRgba(hex: string, alpha: number): string {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
-
-function hashAccent(id: string): string {
+function hashAccent(id: string): (typeof ACCENTS)[number] {
   let hash = 0;
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
   return ACCENTS[Math.abs(hash) % ACCENTS.length];
@@ -246,40 +246,15 @@ export default function UniversityDetailPage() {
     );
   }
 
-  const tint = hexToRgba(accent, 0.1);
   const flaggedCount = detail?.chunks?.flagged ?? 0;
   const hasFlagged = flaggedCount > 0;
 
   return (
-    <div
-      style={{
-        width: "100%",
-        maxWidth: "1080px",
-        margin: "0 auto",
-        padding: "clamp(18px, 2.5vw, 30px) clamp(16px, 3vw, 32px) 72px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "18px",
-      }}
-    >
+    <div className="w-full max-w-[1080px] mx-auto pt-[clamp(18px,2.5vw,30px)] px-[clamp(16px,3vw,32px)] pb-18 flex flex-col gap-4.5">
       {/* Back button */}
       <Link
         href="/"
-        style={{
-          alignSelf: "flex-start",
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "7px",
-          background: "transparent",
-          border: 0,
-          padding: 0,
-          fontFamily: "var(--font-sans)",
-          fontSize: "12.5px",
-          fontWeight: 600,
-          color: "#17356E",
-          textDecoration: "none",
-        }}
-        className="hover:text-[#0E2450]"
+        className="self-start inline-flex items-center gap-1.75 bg-transparent border-0 p-0 font-sans text-[12.5px] font-semibold text-primary no-underline hover:text-[#0E2450]"
       >
         <IconArrowLeft className="h-[14px] w-[14px]" />
         Back to universities
@@ -287,84 +262,33 @@ export default function UniversityDetailPage() {
 
       {/* Header */}
       {detail && (
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: "16px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "flex-start", gap: "14px", minWidth: "260px" }}>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-65">
             <span
               aria-hidden="true"
-              style={{
-                width: "44px",
-                height: "44px",
-                flex: "0 0 auto",
-                borderRadius: "12px",
-                display: "grid",
-                placeItems: "center",
-                fontFamily: "var(--font-mono)",
-                fontSize: "13px",
-                fontWeight: 600,
-                background: tint,
-                color: accent,
-              }}
+              className={`h-11 w-11 flex-none rounded-xl grid place-items-center font-mono text-[13px] font-semibold ${accent.text} ${accent.bg}`}
             >
               {initialsOf(detail.metadata.university_name)}
             </span>
-            <div style={{ minWidth: 0 }}>
-              <h1
-                style={{
-                  margin: 0,
-                  fontFamily: "var(--font-display)",
-                  fontSize: "clamp(22px, 2.6vw, 27px)",
-                  fontWeight: 700,
-                  letterSpacing: "-0.035em",
-                  color: "#0C1730",
-                  lineHeight: 1.12,
-                  textWrap: "pretty",
-                }}
-              >
+            <div className="min-w-0">
+              <h1 className="m-0 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
                 {detail.metadata.university_name}
               </h1>
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: "9px",
-                  marginTop: "6px",
-                }}
-              >
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "#9AA3B2" }}>
+              <div className="flex flex-wrap items-center gap-2.25 mt-1.5">
+                <span className="font-mono text-[11.5px] text-ink-subtle">
                   {id}
                 </span>
                 {detail.metadata.country && (
                   <>
-                    <span style={{ color: "#D3D9E4" }}>/</span>
-                    <span style={{ fontSize: "12.5px", fontWeight: 500, color: "#6B7688" }}>
+                    <span className="text-[#D3D9E4]">/</span>
+                    <span className="text-[12.5px] font-medium text-ink-muted">
                       {detail.metadata.country}
                     </span>
                   </>
                 )}
                 {hasFlagged && (
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      fontSize: "11.5px",
-                      fontWeight: 600,
-                      color: "#96620A",
-                      background: "rgba(245,158,11,0.13)",
-                      borderRadius: "999px",
-                      padding: "3px 9px",
-                    }}
-                  >
-                    <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#F59E0B" }} />
+                  <span className="inline-flex items-center gap-1.25 text-[11.5px] font-semibold text-status-amber bg-status-amber-bg rounded-full py-0.75 px-2.25">
+                    <span className="h-1.25 w-1.25 rounded-full bg-health-amber" />
                     {flaggedCount} flagged
                   </span>
                 )}
@@ -373,7 +297,7 @@ export default function UniversityDetailPage() {
           </div>
 
           {/* Action buttons */}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+          <div className="flex flex-wrap gap-2">
             {selectedCount > 0 && (
               <button
                 type="button"
@@ -395,23 +319,7 @@ export default function UniversityDetailPage() {
                     formatScrapeResult,
                   )
                 }
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  height: "34px",
-                  padding: "0 12px",
-                  borderRadius: "7px",
-                  border: "1px solid #D6DEEF",
-                  background: "#fff",
-                  color: "#17356E",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  opacity: busy ? 0.5 : 1,
-                }}
-                className="hover:bg-[#EEF2FB] hover:border-[#B9C7E6]"
+                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy ? "opacity-50" : "opacity-100"}`}
               >
                 {busyAction === "scrape" ? (
                   <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
@@ -425,23 +333,7 @@ export default function UniversityDetailPage() {
               type="button"
               disabled={busy}
               onClick={() => runTask("Refresh data", "scrape", () => api.scrape(id), SCRAPE_MAX_POLL_ATTEMPTS, formatScrapeResult)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "34px",
-                padding: "0 12px",
-                borderRadius: "7px",
-                border: "1px solid #D6DEEF",
-                background: "#fff",
-                color: "#17356E",
-                fontFamily: "var(--font-sans)",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                opacity: busy ? 0.5 : 1,
-              }}
-              className="hover:bg-[#EEF2FB] hover:border-[#B9C7E6]"
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy ? "opacity-50" : "opacity-100"}`}
             >
               {busyAction === "scrape" ? (
                 <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
@@ -456,23 +348,7 @@ export default function UniversityDetailPage() {
               onClick={() =>
                 runTask("Publish updates", "cutover", () => api.cutover(id), CUTOVER_MAX_POLL_ATTEMPTS, formatCutoverResult)
               }
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "34px",
-                padding: "0 12px",
-                borderRadius: "7px",
-                border: "1px solid transparent",
-                background: "#0F2450",
-                color: "#fff",
-                fontFamily: "var(--font-sans)",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                opacity: busy ? 0.5 : 1,
-              }}
-              className="hover:bg-[#17356E]"
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-transparent bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#17356E] ${busy ? "opacity-50" : "opacity-100"}`}
               style-hover="box-shadow:0 4px 12px rgba(15,36,80,.28)"
             >
               {busyAction === "cutover" ? (
@@ -493,23 +369,7 @@ export default function UniversityDetailPage() {
                     onConfirm: () => run("Remove Excel data", () => api.removeExcelData(id)),
                   })
                 }
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  height: "34px",
-                  padding: "0 12px",
-                  borderRadius: "7px",
-                  border: "1px solid #F2D08A",
-                  background: "rgba(245,158,11,.12)",
-                  color: "#96620A",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  opacity: busy ? 0.5 : 1,
-                }}
-                className="hover:brightness-[.97]"
+                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-[#F2D08A] bg-health-amber/12 text-status-amber font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${busy ? "opacity-50" : "opacity-100"}`}
               >
                 <IconCleanUp className="h-3.5 w-3.5" />
                 Remove Excel data
@@ -525,23 +385,9 @@ export default function UniversityDetailPage() {
                   onConfirm: () => run("Clean up", () => api.purge(id)),
                 })
               }
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "34px",
-                padding: "0 12px",
-                borderRadius: "7px",
-                border: flaggedCount > 0 ? "1px solid #F2D08A" : "1px solid #E4E7EF",
-                background: flaggedCount > 0 ? "rgba(245,158,11,.12)" : "#fff",
-                color: flaggedCount > 0 ? "#96620A" : "#4A5567",
-                fontFamily: "var(--font-sans)",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                opacity: busy ? 0.5 : 1,
-              }}
-              className="hover:brightness-[.97]"
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${
+                flaggedCount > 0 ? "border-[#F2D08A] bg-health-amber/12 text-status-amber" : "border-line bg-white text-ink-nav"
+              } ${busy ? "opacity-50" : "opacity-100"}`}
             >
               <IconCleanUp className="h-3.5 w-3.5" />
               Clean up
@@ -556,23 +402,7 @@ export default function UniversityDetailPage() {
                   onConfirm: () => run("Delete", () => api.deleteUniversity(id), { removesEntity: true }),
                 })
               }
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "34px",
-                padding: "0 12px",
-                borderRadius: "7px",
-                border: "1px solid #F3C7CE",
-                background: "#fff",
-                color: "#E11D48",
-                fontFamily: "var(--font-sans)",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                opacity: busy ? 0.5 : 1,
-              }}
-              className="hover:bg-[rgba(225,29,72,.06)]"
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-status-red-line bg-white text-status-red font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[rgba(225,29,72,.06)] ${busy ? "opacity-50" : "opacity-100"}`}
             >
               <IconTrash className="h-3.5 w-3.5" />
               Delete
@@ -581,100 +411,47 @@ export default function UniversityDetailPage() {
         </div>
       )}
 
-      {/* Banner */}
-      {banner && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "10px",
-            borderRadius: "12px",
-            border: `1px solid ${
-              banner.type === "success"
-                ? "rgba(13,148,136,.30)"
-                : banner.type === "pending"
-                  ? "rgba(245,158,11,.30)"
-                  : "rgba(225,29,72,.30)"
-            }`,
-            padding: "14px 16px",
-            background:
-              banner.type === "success"
-                ? "rgba(13,148,136,.10)"
-                : banner.type === "pending"
-                  ? "rgba(245,158,11,.10)"
-                  : "rgba(225,29,72,.10)",
-          }}
-        >
-          <span
-            style={{
-              width: "28px",
-              height: "28px",
-              flexShrink: 0,
-              borderRadius: "999px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background:
-                banner.type === "success"
-                  ? "rgba(13,148,136,.25)"
-                  : banner.type === "pending"
-                    ? "rgba(245,158,11,.25)"
-                    : "rgba(225,29,72,.25)",
-              color:
-                banner.type === "success"
-                  ? "#0F766E"
-                  : banner.type === "pending"
-                    ? "#F59E0B"
-                    : "#9F1239",
-            }}
-          >
-            {banner.type === "success" ? (
-              <IconCheck className="h-3.5 w-3.5" />
-            ) : (
+      {/* Banner -- literal per-type classes (not a template expression) so
+          the static scanner picks them up despite banner.type being chosen
+          at render time. Note the icon's own color intentionally differs
+          from the text color in the "pending" case (health-amber icon,
+          status-amber text) -- an existing distinction in this banner,
+          preserved as-is, not unified with the Banner component on /alumni. */}
+      {banner && (() => {
+        const c =
+          banner.type === "success"
+            ? { border: "border-brand/30", bg: "bg-brand/10", iconBg: "bg-brand/25", iconColor: "text-brand-tint", textColor: "text-brand-tint" }
+            : banner.type === "pending"
+              ? { border: "border-health-amber/30", bg: "bg-health-amber/10", iconBg: "bg-health-amber/25", iconColor: "text-health-amber", textColor: "text-status-amber" }
+              : { border: "border-status-red/30", bg: "bg-status-red/10", iconBg: "bg-status-red/25", iconColor: "text-status-red-tint", textColor: "text-status-red-tint" };
+        return (
+          <div className={`flex items-start gap-2.5 rounded-xl border py-3.5 px-4 ${c.border} ${c.bg}`}>
+            <span className={`h-7 w-7 shrink-0 rounded-full flex items-center justify-center ${c.iconBg} ${c.iconColor}`}>
+              {banner.type === "success" ? (
+                <IconCheck className="h-3.5 w-3.5" />
+              ) : (
+                <IconX className="h-3.5 w-3.5" />
+              )}
+            </span>
+            <div className={`flex-1 ${c.textColor}`}>
+              <p className="text-[13px] font-bold m-0">{banner.title}</p>
+              {banner.detail && (
+                <p className="mt-0.75 text-[12px] font-medium opacity-85">
+                  {banner.detail}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss"
+              className="h-6 w-6 shrink-0 flex items-center justify-center rounded-md bg-transparent border-0 cursor-pointer opacity-60 hover:opacity-100"
+            >
               <IconX className="h-3.5 w-3.5" />
-            )}
-          </span>
-          <div
-            style={{
-              flex: 1,
-              color:
-                banner.type === "success"
-                  ? "#0F766E"
-                  : banner.type === "pending"
-                    ? "#96620A"
-                    : "#9F1239",
-            }}
-          >
-            <p style={{ fontSize: "13px", fontWeight: 700, margin: 0 }}>{banner.title}</p>
-            {banner.detail && (
-              <p style={{ marginTop: "3px", fontSize: "12px", fontWeight: 500, opacity: 0.85 }}>
-                {banner.detail}
-              </p>
-            )}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            aria-label="Dismiss"
-            style={{
-              width: "24px",
-              height: "24px",
-              flexShrink: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: "6px",
-              background: "transparent",
-              border: 0,
-              cursor: "pointer",
-              opacity: 0.6,
-            }}
-            className="hover:opacity-100"
-          >
-            <IconX className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+        );
+      })()}
 
       {loading ? (
         <LoadingState />
@@ -883,69 +660,37 @@ function RequirementsCard({
   const { confirmedCount, totalCount } = requirementCompleteness(metadata);
   const unverifiedCount = totalCount - confirmedCount;
 
+  // Same verified/unverified color pair reused identically across all 4
+  // field-type blocks below -- centralized once instead of recomputing the
+  // same 3 classes 4 times. borderColor/bgColor have no matching design
+  // token (arbitrary values); note/dot map onto existing status-green /
+  // status-amber tokens exactly.
+  function fieldClasses(verified: boolean) {
+    return {
+      input: verified ? "border-[#BFE3D3] bg-[#F6FCF9]" : "border-[#EADFC4] bg-[#FFFDF7]",
+      note: verified ? "text-status-green" : "text-status-amber",
+      dot: verified ? "bg-status-green-dot" : "bg-health-amber",
+    };
+  }
+
   return (
-    <section
-      style={{
-        background: "#fff",
-        border: "1px solid #E4E7EF",
-        borderRadius: "12px",
-        overflow: "hidden",
-      }}
-    >
+    <section className="bg-white border border-line rounded-xl overflow-hidden">
       {/* Card header */}
-      <div
-        style={{
-          padding: "16px 20px",
-          borderBottom: "1px solid #EEF0F5",
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "12px",
-        }}
-      >
-        <div style={{ minWidth: "220px" }}>
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: "15px",
-              fontWeight: 600,
-              letterSpacing: "-0.02em",
-              color: "#0C1730",
-            }}
-          >
+      <div className="py-4 px-5 border-b border-[#EEF0F5] flex flex-wrap items-center gap-3">
+        <div className="min-w-55">
+          <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
             Admission requirements &amp; costs
           </div>
-          <div
-            style={{
-              marginTop: "4px",
-              fontSize: "12.5px",
-              color: "#7D8799",
-              textWrap: "pretty",
-            }}
-          >
+          <div className="mt-1 text-[12.5px] text-ink-faint text-pretty">
             What students need to qualify, and what it costs — shown to students once confirmed.
           </div>
         </div>
         <div
-          style={{
-            marginLeft: "auto",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "7px",
-            fontSize: "12px",
-            fontWeight: 600,
-            color: unverifiedCount === 0 ? "#0F7A5A" : "#96620A",
-            whiteSpace: "nowrap",
-          }}
+          className={`ml-auto inline-flex items-center gap-1.75 text-[12px] font-semibold whitespace-nowrap ${
+            unverifiedCount === 0 ? "text-status-green" : "text-status-amber"
+          }`}
         >
-          <span
-            style={{
-              width: "6px",
-              height: "6px",
-              borderRadius: "999px",
-              background: unverifiedCount === 0 ? "#10B981" : "#F59E0B",
-            }}
-          />
+          <span className={`h-1.5 w-1.5 rounded-full ${unverifiedCount === 0 ? "bg-status-green-dot" : "bg-health-amber"}`} />
           {unverifiedCount === 0
             ? "All fields confirmed"
             : `${unverifiedCount} field${unverifiedCount === 1 ? "" : "s"} need your review`}
@@ -953,31 +698,13 @@ function RequirementsCard({
       </div>
 
       {/* Fields */}
-      <div
-        style={{
-          padding: "20px",
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-          gap: "16px",
-        }}
-      >
+      <div className="p-5 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
         {NUMERIC_REQUIREMENT_FIELDS.map((field) => {
           const verified = metadata[field.key] !== null;
-          const borderColor = verified ? "#BFE3D3" : "#EADFC4";
-          const bgColor = verified ? "#F6FCF9" : "#FFFDF7";
-          const noteColor = verified ? "#0F7A5A" : "#96620A";
-          const dotColor = verified ? "#10B981" : "#F59E0B";
+          const fc = fieldClasses(verified);
           return (
-            <div key={field.key} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <label
-                style={{
-                  fontSize: "10.5px",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: "#7D8799",
-                }}
-              >
+            <div key={field.key} className="flex flex-col gap-1.5">
+              <label className="text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-faint">
                 {field.label}
               </label>
               <input
@@ -988,39 +715,11 @@ function RequirementsCard({
                 value={values[field.key] ?? ""}
                 onChange={(e) => markTouched(field.key, e.target.value)}
                 placeholder="Not yet verified"
-                style={{
-                  width: "100%",
-                  height: "38px",
-                  padding: "0 12px",
-                  borderRadius: "7px",
-                  border: `1px solid ${borderColor}`,
-                  background: bgColor,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "13px",
-                  color: "#101B33",
-                  outline: "none",
-                }}
-                className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+                className={`w-full h-9.5 px-3 rounded-[7px] border font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring ${fc.input}`}
               />
               {!touched.has(field.key) && (
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    color: noteColor,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: "5px",
-                      height: "5px",
-                      borderRadius: "999px",
-                      background: dotColor,
-                    }}
-                  />
+                <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${fc.note}`}>
+                  <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
                   {verified ? "Confirmed by you" : "Not yet verified"}
                 </span>
               )}
@@ -1029,64 +728,24 @@ function RequirementsCard({
         })}
         {TRI_STATE_REQUIREMENT_FIELDS.map((field) => {
           const verified = metadata[field.key] !== null;
-          const borderColor = verified ? "#BFE3D3" : "#EADFC4";
-          const bgColor = verified ? "#F6FCF9" : "#FFFDF7";
-          const noteColor = verified ? "#0F7A5A" : "#96620A";
-          const dotColor = verified ? "#10B981" : "#F59E0B";
+          const fc = fieldClasses(verified);
           return (
-            <div key={field.key} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <label
-                style={{
-                  fontSize: "10.5px",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: "#7D8799",
-                }}
-              >
+            <div key={field.key} className="flex flex-col gap-1.5">
+              <label className="text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-faint">
                 {field.label}
               </label>
               <select
                 value={values[field.key] ?? ""}
                 onChange={(e) => markTouched(field.key, e.target.value)}
-                style={{
-                  width: "100%",
-                  height: "38px",
-                  padding: "0 10px",
-                  borderRadius: "7px",
-                  border: `1px solid ${borderColor}`,
-                  background: bgColor,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "13px",
-                  color: "#101B33",
-                  outline: "none",
-                  cursor: "pointer",
-                }}
-                className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+                className={`w-full h-9.5 px-2.5 rounded-[7px] border font-sans text-[13px] text-ink outline-none cursor-pointer focus:border-primary focus:shadow-focus-ring ${fc.input}`}
               >
                 <option value="">Not yet verified</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
               </select>
               {!touched.has(field.key) && (
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    color: noteColor,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: "5px",
-                      height: "5px",
-                      borderRadius: "999px",
-                      background: dotColor,
-                    }}
-                  />
+                <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${fc.note}`}>
+                  <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
                   {verified ? "Confirmed by you" : "Not yet verified"}
                 </span>
               )}
@@ -1095,21 +754,10 @@ function RequirementsCard({
         })}
         {ARRAY_REQUIREMENT_FIELDS.map((field) => {
           const verified = metadata[field.key] !== null;
-          const borderColor = verified ? "#BFE3D3" : "#EADFC4";
-          const bgColor = verified ? "#F6FCF9" : "#FFFDF7";
-          const noteColor = verified ? "#0F7A5A" : "#96620A";
-          const dotColor = verified ? "#10B981" : "#F59E0B";
+          const fc = fieldClasses(verified);
           return (
-            <div key={field.key} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <label
-                style={{
-                  fontSize: "10.5px",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: "#7D8799",
-                }}
-              >
+            <div key={field.key} className="flex flex-col gap-1.5">
+              <label className="text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-faint">
                 {field.label}
               </label>
               <input
@@ -1117,39 +765,11 @@ function RequirementsCard({
                 value={values[field.key] ?? ""}
                 onChange={(e) => markTouched(field.key, e.target.value)}
                 placeholder="Not yet verified (comma-separated)"
-                style={{
-                  width: "100%",
-                  height: "38px",
-                  padding: "0 12px",
-                  borderRadius: "7px",
-                  border: `1px solid ${borderColor}`,
-                  background: bgColor,
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "13px",
-                  color: "#101B33",
-                  outline: "none",
-                }}
-                className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+                className={`w-full h-9.5 px-3 rounded-[7px] border font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring ${fc.input}`}
               />
               {!touched.has(field.key) && (
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    color: noteColor,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: "5px",
-                      height: "5px",
-                      borderRadius: "999px",
-                      background: dotColor,
-                    }}
-                  />
+                <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${fc.note}`}>
+                  <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
                   {verified ? "Confirmed by you" : "Not yet verified"}
                 </span>
               )}
@@ -1158,71 +778,23 @@ function RequirementsCard({
         })}
         {TEXT_REQUIREMENT_FIELDS.map((field) => {
           const verified = metadata[field.key] !== null;
-          const borderColor = verified ? "#BFE3D3" : "#EADFC4";
-          const bgColor = verified ? "#F6FCF9" : "#FFFDF7";
-          const noteColor = verified ? "#0F7A5A" : "#96620A";
-          const dotColor = verified ? "#10B981" : "#F59E0B";
+          const fc = fieldClasses(verified);
           return (
-            <div
-              key={field.key}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "6px",
-                gridColumn: "1 / -1",
-              }}
-            >
-              <label
-                style={{
-                  fontSize: "10.5px",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: "#7D8799",
-                }}
-              >
+            <div key={field.key} className="flex flex-col gap-1.5 col-span-full">
+              <label className="text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-faint">
                 {field.label}
               </label>
-              <div style={{ maxWidth: "420px" }}>
+              <div className="max-w-[420px]">
                 <input
                   type="text"
                   value={values[field.key] ?? ""}
                   onChange={(e) => markTouched(field.key, e.target.value)}
                   placeholder="https://university.edu/apply"
-                  style={{
-                    width: "100%",
-                    height: "38px",
-                    padding: "0 12px",
-                    borderRadius: "7px",
-                    border: `1px solid ${borderColor}`,
-                    background: bgColor,
-                    fontFamily: "var(--font-sans)",
-                    fontSize: "13px",
-                    color: "#101B33",
-                    outline: "none",
-                  }}
-                  className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+                  className={`w-full h-9.5 px-3 rounded-[7px] border font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring ${fc.input}`}
                 />
                 {!touched.has(field.key) && (
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      fontSize: "11px",
-                      fontWeight: 500,
-                      color: noteColor,
-                      marginTop: "6px",
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: "5px",
-                        height: "5px",
-                        borderRadius: "999px",
-                        background: dotColor,
-                      }}
-                    />
+                  <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium mt-1.5 ${fc.note}`}>
+                    <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
                     {verified ? "Confirmed by you" : "Not yet verified"}
                   </span>
                 )}
@@ -1233,30 +805,12 @@ function RequirementsCard({
       </div>
 
       {formError && (
-        <p style={{ padding: "0 20px", fontSize: "13px", color: "#9F1239" }}>{formError}</p>
+        <p className="px-5 text-[13px] text-status-red-tint">{formError}</p>
       )}
 
       {/* Footer */}
-      <div
-        style={{
-          padding: "14px 20px",
-          borderTop: "1px solid #EEF0F5",
-          background: "#FBFCFE",
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "14px",
-        }}
-      >
-        <div
-          style={{
-            flex: "1 1 300px",
-            fontSize: "11.5px",
-            lineHeight: 1.55,
-            color: "#7D8799",
-            textWrap: "pretty",
-          }}
-        >
+      <div className="py-3.5 px-5 border-t border-[#EEF0F5] bg-surface-subtle flex flex-wrap items-center gap-3.5">
+        <div className="flex-[1_1_300px] text-[11.5px] leading-[1.55] text-ink-faint text-pretty">
           Editing here overrides what we pulled automatically. It&apos;s recorded separately from
           scrape-confirmed values, but counts as confirmed either way.
         </div>
@@ -1269,20 +823,9 @@ function RequirementsCard({
             if (patch === null) return;
             void run("Save requirements", () => api.updateRequirements(id, patch));
           }}
-          style={{
-            height: "38px",
-            padding: "0 16px",
-            borderRadius: "7px",
-            border: "1px solid transparent",
-            background: "#0F2450",
-            color: "#fff",
-            fontFamily: "var(--font-sans)",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            cursor: "pointer",
-            opacity: busy || touched.size === 0 ? 0.45 : 1,
-          }}
-          className="hover:bg-[#17356E]"
+          className={`h-9.5 px-4 rounded-[7px] border border-transparent bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#17356E] ${
+            busy || touched.size === 0 ? "opacity-45" : "opacity-100"
+          }`}
         >
           Save changes{touched.size > 0 ? ` (${touched.size})` : ""}
         </button>
@@ -1294,97 +837,48 @@ function RequirementsCard({
 const CHUNK_TILES: {
   key: keyof UniversityDetail["chunks"];
   label: string;
-  dotColor: string;
-  textColor: string;
+  dotClassName: string;
+  textClassName: string;
 }[] = [
-  { key: "scraped", label: "Live", dotColor: "#10B981", textColor: "#0F7A5A" },
-  { key: "staging", label: "Staging (awaiting cutover)", dotColor: "#0D9488", textColor: "#0D9488" },
-  { key: "flagged", label: "Flagged (awaiting purge)", dotColor: "#F59E0B", textColor: "#96620A" },
-  { key: "superseded", label: "Superseded (awaiting purge)", dotColor: "#C2810B", textColor: "#96620A" },
-  { key: "orphaned", label: "Orphaned (no vector)", dotColor: "#E11D48", textColor: "#E11D48" },
-  { key: "purge_failed", label: "Purge retry pending", dotColor: "#DB2777", textColor: "#E11D48" },
+  { key: "scraped", label: "Live", dotClassName: "bg-status-green-dot", textClassName: "text-status-green" },
+  { key: "staging", label: "Staging (awaiting cutover)", dotClassName: "bg-brand", textClassName: "text-brand" },
+  { key: "flagged", label: "Flagged (awaiting purge)", dotClassName: "bg-health-amber", textClassName: "text-status-amber" },
+  { key: "superseded", label: "Superseded (awaiting purge)", dotClassName: "bg-[#C2810B]", textClassName: "text-status-amber" },
+  { key: "orphaned", label: "Orphaned (no vector)", dotClassName: "bg-status-red", textClassName: "text-status-red" },
+  { key: "purge_failed", label: "Purge retry pending", dotClassName: "bg-[#DB2777]", textClassName: "text-status-red" },
 ];
 
 function ChunksCard({ detail }: { detail: UniversityDetail }) {
   const c = detail.chunks;
   const total = c.scraped + c.staging + c.flagged + c.superseded + c.orphaned + c.purge_failed;
   return (
-    <section
-      style={{
-        background: "#fff",
-        border: "1px solid #E4E7EF",
-        borderRadius: "12px",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "16px 20px",
-          borderBottom: "1px solid #EEF0F5",
-        }}
-      >
-        <div
-          style={{
-            fontFamily: "var(--font-display)",
-            fontSize: "15px",
-            fontWeight: 600,
-            letterSpacing: "-0.02em",
-            color: "#0C1730",
-          }}
-        >
+    <section className="bg-white border border-line rounded-xl overflow-hidden">
+      <div className="py-4 px-5 border-b border-[#EEF0F5]">
+        <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
           Processed content
         </div>
-        <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#7D8799" }}>
+        <div className="mt-1 text-[12.5px] text-ink-faint">
           The pieces of text we&apos;ve broken this site into for matching, by state.
         </div>
       </div>
       {total === 0 ? (
-        <p style={{ padding: "20px", fontSize: "13px", color: "#6B7688" }}>
+        <p className="p-5 text-[13px] text-ink-muted">
           No chunks yet — run a scrape.
         </p>
       ) : (
-        <div
-          style={{
-            padding: "18px 20px",
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-            gap: "12px",
-          }}
-        >
+        <div className="py-4.5 px-5 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
           {CHUNK_TILES.map((tile) => (
             <div
               key={tile.key}
-              style={{
-                border: "1px solid #E9EDF5",
-                borderRadius: "10px",
-                padding: "12px 13px",
-                background: "#FBFCFE",
-              }}
+              className="border border-[#E9EDF5] rounded-badge py-3 px-3.25 bg-surface-subtle"
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
-                <span
-                  style={{
-                    width: "6px",
-                    height: "6px",
-                    flex: "0 0 auto",
-                    borderRadius: "999px",
-                    background: tile.dotColor,
-                  }}
-                />
-                <span style={{ fontSize: "11px", fontWeight: 600, color: "#6B7688", textWrap: "pretty" }}>
+              <div className="flex items-center gap-1.75">
+                <span className={`h-1.5 w-1.5 flex-none rounded-full ${tile.dotClassName}`} />
+                <span className="text-[11px] font-semibold text-ink-muted text-pretty">
                   {tile.label}
                 </span>
               </div>
-              <div
-                style={{
-                  marginTop: "7px",
-                  fontFamily: "var(--font-display)",
-                  fontSize: "20px",
-                  fontWeight: 700,
-                  letterSpacing: "-0.03em",
-                  color: "#0C1730",
-                }}
-              >
+              <div className={`mt-1.75 font-display text-[20px] font-bold tracking-[-0.03em] text-ink-strong`}>
                 {c[tile.key]}
               </div>
             </div>
@@ -1418,45 +912,18 @@ function DeltaCard({
 
   if (fields.length === 0 && !latestError) {
     return (
-      <section
-        style={{
-          background: "#fff",
-          border: "1px solid #E4E7EF",
-          borderRadius: "12px",
-          overflow: "hidden",
-        }}
-      >
-        <div
-          style={{
-            padding: "16px 20px",
-            borderBottom: "1px solid #EEF0F5",
-          }}
-        >
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: "15px",
-              fontWeight: 600,
-              letterSpacing: "-0.02em",
-              color: "#0C1730",
-            }}
-          >
+      <section className="bg-white border border-line rounded-xl overflow-hidden">
+        <div className="py-4 px-5 border-b border-[#EEF0F5]">
+          <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
             Fact-check review
           </div>
-          <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#7D8799" }}>
+          <div className="mt-1 text-[12.5px] text-ink-faint">
             Flags raised when something looks off or out of date — pick which value to keep.
           </div>
         </div>
-        <div style={{ padding: "22px 20px", display: "flex", alignItems: "center", gap: "9px" }}>
-          <span
-            style={{
-              width: "6px",
-              height: "6px",
-              borderRadius: "999px",
-              background: "#10B981",
-            }}
-          />
-          <span style={{ fontSize: "12.5px", color: "#6B7688" }}>
+        <div className="py-5.5 px-5 flex items-center gap-2.25">
+          <span className="h-1.5 w-1.5 rounded-full bg-status-green-dot" />
+          <span className="text-[12.5px] text-ink-muted">
             Nothing pending — every flagged field has been resolved.
           </span>
         </div>
@@ -1465,51 +932,17 @@ function DeltaCard({
   }
 
   return (
-    <section
-      style={{
-        background: "#fff",
-        border: "1px solid #E4E7EF",
-        borderRadius: "12px",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "16px 20px",
-          borderBottom: "1px solid #EEF0F5",
-        }}
-      >
-        <div
-          style={{
-            fontFamily: "var(--font-display)",
-            fontSize: "15px",
-            fontWeight: 600,
-            letterSpacing: "-0.02em",
-            color: "#0C1730",
-          }}
-        >
+    <section className="bg-white border border-line rounded-xl overflow-hidden">
+      <div className="py-4 px-5 border-b border-[#EEF0F5]">
+        <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
           Fact-check review
         </div>
-        <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#7D8799" }}>
+        <div className="mt-1 text-[12.5px] text-ink-faint">
           Flags raised when something looks off or out of date — pick which value to keep.
         </div>
       </div>
       {latestError && (
-        <div
-          style={{
-            margin: "16px 20px 0",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "10px",
-            borderRadius: "10px",
-            border: "1px solid rgba(225,29,72,.30)",
-            background: "rgba(225,29,72,.10)",
-            padding: "12px 14px",
-            fontSize: "12px",
-            fontWeight: 500,
-            color: "#9F1239",
-          }}
-        >
+        <div className="mt-4 mx-5 flex items-start gap-2.5 rounded-badge border border-status-red/30 bg-status-red/10 py-3 px-3.5 text-[12px] font-medium text-status-red-tint">
           <IconAlert className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
             We couldn&apos;t check this university for updates last time: {latestError} — re-scrape
@@ -1518,115 +951,58 @@ function DeltaCard({
         </div>
       )}
       {fields.length === 0 ? (
-        <div style={{ padding: "22px 20px", display: "flex", alignItems: "center", gap: "9px" }}>
-          <span style={{ width: "6px", height: "6px", borderRadius: "999px", background: "#10B981" }} />
-          <span style={{ fontSize: "12.5px", color: "#6B7688" }}>
+        <div className="py-5.5 px-5 flex items-center gap-2.25">
+          <span className="h-1.5 w-1.5 rounded-full bg-status-green-dot" />
+          <span className="text-[12.5px] text-ink-muted">
             Nothing pending — every flagged field has been resolved.
           </span>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column" }}>
+        <div className="flex flex-col">
           {fields.map((field, i) => {
             const isNew = field.current === null;
             const isEditing = editingId === field.id;
             return (
               <div
                 key={field.id}
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: "16px",
-                  padding: "14px 20px",
-                  borderTop: i > 0 ? "1px solid rgba(228,231,239,.40)" : "none",
-                }}
+                className={`flex flex-wrap items-center gap-4 py-3.5 px-5 ${i > 0 ? "border-t border-[rgba(228,231,239,.40)]" : ""}`}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span
-                    style={{
-                      width: "6px",
-                      height: "6px",
-                      borderRadius: "999px",
-                      background: isNew ? "#0D9488" : "#F59E0B",
-                    }}
-                  />
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      color: "rgba(16,27,51,0.85)",
-                    }}
-                  >
+                <div className="flex items-center gap-2">
+                  <span className={`h-1.5 w-1.5 rounded-full ${isNew ? "bg-brand" : "bg-health-amber"}`} />
+                  <span className="font-mono text-[12px] font-semibold text-ink/85">
                     {field.field_name}
                   </span>
                 </div>
-                <div
-                  style={{
-                    display: "flex",
-                    flex: 1,
-                    alignItems: "center",
-                    gap: "10px",
-                    fontSize: "13px",
-                    color: "#6B7688",
-                  }}
-                >
+                <div className="flex flex-1 items-center gap-2.5 text-[13px] text-ink-muted">
                   <span>{field.current === null ? "—" : String(field.current)}</span>
-                  <span style={{ color: "rgba(107,118,136,.40)" }}>→</span>
+                  <span className="text-ink-muted/40">→</span>
                   {isEditing ? (
                     <input
                       autoFocus
                       value={editValue}
                       aria-label={`edited value for ${field.field_name}`}
                       onChange={(e) => setEditValue(e.target.value)}
-                      style={{
-                        width: "128px",
-                        height: "32px",
-                        borderRadius: "7px",
-                        border: "1px solid #17356E",
-                        background: "#fff",
-                        padding: "0 10px",
-                        fontSize: "13px",
-                        color: "#101B33",
-                        outline: "none",
-                      }}
+                      className="w-32 h-8 rounded-[7px] border border-primary bg-white px-2.5 text-[13px] text-ink outline-none"
                     />
                   ) : (
-                    <span
-                      style={{
-                        borderRadius: "7px",
-                        background: "rgba(15, 36, 80,.10)",
-                        padding: "4px 10px",
-                        fontSize: "13px",
-                        fontWeight: 600,
-                        color: "#0f2450",
-                      }}
-                    >
+                    <span className="rounded-[7px] bg-navy-deep/10 py-1 px-2.5 text-[13px] font-semibold text-navy-deep">
                       {String(field.proposed)}
                     </span>
                   )}
                 </div>
-                <div style={{ marginLeft: "auto", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                <div className="ml-auto flex flex-wrap gap-1.5">
                   {isEditing ? (
                     <>
                       <SmallButton
                         label="Save"
                         onClick={() => resolve(field.id, "edit", editValue)}
                         disabled={busy}
-                        style={{
-                          background: "#0F2450",
-                          color: "#fff",
-                          border: "1px solid transparent",
-                        }}
+                        className="bg-navy-deep text-white border border-transparent"
                       />
                       <SmallButton
                         label="Cancel"
                         onClick={() => setEditingId(null)}
-                        style={{
-                          background: "transparent",
-                          color: "#6B7688",
-                          border: "1px solid #E4E7EF",
-                        }}
+                        className="bg-transparent text-ink-muted border border-line"
                       />
                     </>
                   ) : (
@@ -1635,21 +1011,13 @@ function DeltaCard({
                         label="Keep current"
                         onClick={() => resolve(field.id, "keep")}
                         disabled={busy}
-                        style={{
-                          background: "transparent",
-                          color: "#6B7688",
-                          border: "1px solid #E4E7EF",
-                        }}
+                        className="bg-transparent text-ink-muted border border-line"
                       />
                       <SmallButton
                         label="Accept"
                         onClick={() => resolve(field.id, "accept")}
                         disabled={busy}
-                        style={{
-                          background: "#0f2450",
-                          color: "#fff",
-                          border: "1px solid transparent",
-                        }}
+                        className="bg-navy-deep text-white border border-transparent"
                       />
                       <SmallButton
                         label="Edit"
@@ -1659,11 +1027,7 @@ function DeltaCard({
                           setEditingId(field.id);
                         }}
                         disabled={busy}
-                        style={{
-                          background: "transparent",
-                          color: "#17356E",
-                          border: "1px solid rgba(23,53,110,.40)",
-                        }}
+                        className="bg-transparent text-primary border border-primary/40"
                       />
                     </>
                   )}
@@ -1682,33 +1046,22 @@ function SmallButton({
   icon,
   onClick,
   disabled,
-  style,
+  className,
 }: {
   label: string;
   icon?: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
-  style?: React.CSSProperties;
+  className?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "4px",
-        height: "28px",
-        padding: "0 10px",
-        borderRadius: "6px",
-        fontSize: "11.5px",
-        fontWeight: 600,
-        fontFamily: "var(--font-sans)",
-        cursor: "pointer",
-        opacity: disabled ? 0.5 : 1,
-        ...style,
-      }}
+      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11.5px] font-semibold font-sans cursor-pointer ${
+        disabled ? "opacity-50" : "opacity-100"
+      } ${className ?? ""}`}
     >
       {icon}
       {label}
@@ -1720,27 +1073,11 @@ function StatusPill({ status }: { status: string }) {
   const active = status === "active";
   return (
     <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "5px",
-        fontSize: "11px",
-        fontWeight: 600,
-        whiteSpace: "nowrap",
-        borderRadius: "999px",
-        padding: "3px 9px",
-        color: active ? "#0F7A5A" : "#E11D48",
-        background: active ? "rgba(16,185,129,.10)" : "rgba(225,29,72,.06)",
-      }}
+      className={`inline-flex items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 ${
+        active ? "text-status-green bg-status-green-bg" : "text-status-red bg-status-red/6"
+      }`}
     >
-      <span
-        style={{
-          width: "5px",
-          height: "5px",
-          borderRadius: "999px",
-          background: active ? "#10B981" : "#E11D48",
-        }}
-      />
+      <span className={`h-1.25 w-1.25 rounded-full ${active ? "bg-status-green-dot" : "bg-status-red"}`} />
       {active ? "Active" : status.charAt(0).toUpperCase() + status.slice(1)}
     </span>
   );
@@ -1749,17 +1086,9 @@ function StatusPill({ status }: { status: string }) {
 function Tag({ tone = "amber", children }: { tone?: "amber" | "brand"; children: React.ReactNode }) {
   return (
     <span
-      style={{
-        alignSelf: "flex-start",
-        whiteSpace: "nowrap",
-        borderRadius: "999px",
-        padding: "2px 8px",
-        fontSize: "10.5px",
-        fontWeight: 600,
-        fontFamily: "var(--font-mono)",
-        color: tone === "brand" ? "#0D9488" : "#96620A",
-        background: tone === "brand" ? "rgba(13,148,136,.10)" : "rgba(245,158,11,.13)",
-      }}
+      className={`self-start whitespace-nowrap rounded-full py-0.5 px-2 text-[10.5px] font-semibold font-mono ${
+        tone === "brand" ? "text-brand bg-brand/10" : "text-status-amber bg-status-amber-bg"
+      }`}
     >
       {children}
     </span>
@@ -1782,48 +1111,21 @@ function LinksCard({
   onToggle: (urlId: number) => void;
 }) {
   return (
-    <section
-      style={{
-        background: "#fff",
-        border: "1px solid #E4E7EF",
-        borderRadius: "12px",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "16px 20px",
-          borderBottom: "1px solid #EEF0F5",
-        }}
-      >
-        <div
-          style={{
-            fontFamily: "var(--font-display)",
-            fontSize: "15px",
-            fontWeight: 600,
-            letterSpacing: "-0.02em",
-            color: "#0C1730",
-          }}
-        >
+    <section className="bg-white border border-line rounded-xl overflow-hidden">
+      <div className="py-4 px-5 border-b border-[#EEF0F5]">
+        <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
           Approved web pages
         </div>
-        <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#7D8799" }}>
+        <div className="mt-1 text-[12.5px] text-ink-faint">
           Pages we&apos;re allowed to read from for this university.
         </div>
       </div>
       {whitelist.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column" }}>
+        <div className="flex flex-col">
           {whitelist.map((row, i) => (
             <div
               key={row.id}
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                gap: "12px",
-                padding: "12px 20px",
-                borderBottom: i < whitelist.length - 1 ? "1px solid #F2F4F8" : "none",
-              }}
+              className={`flex flex-wrap items-center gap-3 py-3 px-5 ${i < whitelist.length - 1 ? "border-b border-[#F2F4F8]" : ""}`}
             >
               {row.status === "active" && (
                 <input
@@ -1831,36 +1133,14 @@ function LinksCard({
                   aria-label={`select ${row.url} for scrape`}
                   checked={selected.has(row.id)}
                   onChange={() => onToggle(row.id)}
-                  style={{
-                    width: "15px",
-                    height: "15px",
-                    flexShrink: 0,
-                    accentColor: "#17356E",
-                    cursor: "pointer",
-                  }}
+                  className="h-3.75 w-3.75 flex-none accent-primary cursor-pointer"
                 />
               )}
-              <span
-                style={{
-                  flex: "1 1 260px",
-                  minWidth: 0,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "11.5px",
-                  color: "#2563C9",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
+              <span className="flex-[1_1_260px] min-w-0 font-mono text-[11.5px] text-[#2563C9] overflow-hidden text-ellipsis whitespace-nowrap">
                 {row.url}
               </span>
               {row.last_scrape_error && (
-                <span
-                  style={{
-                    fontSize: "11px",
-                    color: "#9F1239",
-                  }}
-                >
+                <span className="text-[11px] text-status-red-tint">
                   last scrape failed: {row.last_scrape_error}
                 </span>
               )}
@@ -1877,35 +1157,21 @@ function LinksCard({
                     })
                   }
                   disabled={busy}
-                  style={{
-                    background: "#fff",
-                    color: "#E11D48",
-                    border: "1px solid #F3C7CE",
-                  }}
+                  className="bg-white text-status-red border border-status-red-line"
                 />
               ) : (
                 <SmallButton
                   label="Restore"
                   onClick={() => run("Restore link", () => api.restoreUrl(id, row.id))}
                   disabled={busy}
-                  style={{
-                    background: "transparent",
-                    color: "#6B7688",
-                    border: "1px solid #E4E7EF",
-                  }}
+                  className="bg-transparent text-ink-muted border border-line"
                 />
               )}
             </div>
           ))}
         </div>
       )}
-      <div
-        style={{
-          padding: "18px 20px",
-          background: "#FBFCFE",
-          borderTop: "1px solid #EEF0F5",
-        }}
-      >
+      <div className="py-4.5 px-5 bg-surface-subtle border-t border-[#EEF0F5]">
         <DiscoverPanel id={id} busy={busy} run={run} />
       </div>
     </section>
@@ -1949,125 +1215,57 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
 
   return (
     <div>
-      <div style={{ fontSize: "13px", fontWeight: 600, color: "#0C1730" }}>Find more pages</div>
-      <div style={{ marginTop: "3px", marginBottom: "12px", fontSize: "12px", color: "#7D8799" }}>
+      <div className="text-[13px] font-semibold text-ink-strong">Find more pages</div>
+      <div className="mt-0.75 mb-3 text-[12px] text-ink-faint">
         Give us a starting address and we&apos;ll suggest more pages from the same site.
       </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginBottom: "10px" }}>
+      <div className="flex flex-wrap gap-2.5 mb-2.5">
         <input
           value={siteUrl}
           onChange={(e) => setSiteUrl(e.target.value)}
           placeholder="https://university.ac.uk"
-          style={{
-            flex: "1 1 240px",
-            minWidth: "180px",
-            height: "38px",
-            padding: "0 12px",
-            borderRadius: "7px",
-            border: "1px solid #E4E7EF",
-            background: "#fff",
-            fontFamily: "var(--font-sans)",
-            fontSize: "13px",
-            color: "#101B33",
-            outline: "none",
-          }}
-          className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+          className="flex-[1_1_240px] min-w-45 h-9.5 px-3 rounded-[7px] border border-line bg-white font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring"
         />
         <input
           value={keywords}
           onChange={(e) => setKeywords(e.target.value)}
           placeholder="keywords, comma-separated (max 5)"
-          style={{
-            flex: "1 1 220px",
-            minWidth: "180px",
-            height: "38px",
-            padding: "0 12px",
-            borderRadius: "7px",
-            border: "1px solid #E4E7EF",
-            background: "#fff",
-            fontFamily: "var(--font-sans)",
-            fontSize: "13px",
-            color: "#101B33",
-            outline: "none",
-          }}
-          className="focus:border-[#17356E] focus:shadow-[0_0_0_3px_rgba(23,53,110,.12)]"
+          className="flex-[1_1_220px] min-w-45 h-9.5 px-3 rounded-[7px] border border-line bg-white font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring"
         />
         <button
           type="button"
           onClick={() => void discover()}
           disabled={discovering || siteUrl.trim() === ""}
-          style={{
-            height: "38px",
-            padding: "0 16px",
-            borderRadius: "7px",
-            border: 0,
-            background: "#0F2450",
-            color: "#fff",
-            fontFamily: "var(--font-sans)",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            cursor: "pointer",
-            opacity: discovering || siteUrl.trim() === "" ? 0.5 : 1,
-          }}
-          className="hover:brightness-110"
+          className={`h-9.5 px-4 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-110 ${
+            discovering || siteUrl.trim() === "" ? "opacity-50" : "opacity-100"
+          }`}
         >
           {discovering ? "Discovering…" : "Discover"}
         </button>
       </div>
       {discoverError && (
-        <p style={{ fontSize: "12px", fontWeight: 500, color: "#9F1239", marginBottom: "10px" }}>
+        <p className="text-[12px] font-medium text-status-red-tint mb-2.5">
           {discoverError}
         </p>
       )}
       {stale.length > 0 && (
-        <div
-          style={{
-            borderRadius: "10px",
-            border: "1px solid rgba(225,29,72,.30)",
-            background: "rgba(225,29,72,.10)",
-            padding: "14px",
-            marginBottom: "10px",
-          }}
-        >
-          <div style={{ fontSize: "12px", fontWeight: 700, color: "#9F1239", marginBottom: "10px" }}>
+        <div className="rounded-badge border border-status-red/30 bg-status-red/10 p-3.5 mb-2.5">
+          <div className="text-[12px] font-bold text-status-red-tint mb-2.5">
             Stale whitelisted links — direct probe confirmed they are gone
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div className="flex flex-col gap-2">
             {stale.map((link) => (
               <div
                 key={link.id}
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: "10px",
-                  fontSize: "12px",
-                }}
+                className="flex flex-wrap items-center gap-2.5 text-[12px]"
               >
-                <span
-                  style={{
-                    whiteSpace: "nowrap",
-                    borderRadius: "999px",
-                    padding: "2px 8px",
-                    fontSize: "10.5px",
-                    fontWeight: 600,
-                    color: "#E11D48",
-                    background: "rgba(225,29,72,.12)",
-                  }}
-                >
+                <span className="whitespace-nowrap rounded-full py-0.5 px-2 text-[10.5px] font-semibold text-status-red bg-status-red/12">
                   {link.reason}
                 </span>
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "11px",
-                    color: "#6B7688",
-                    wordBreak: "break-all",
-                  }}
-                >
+                <span className="font-mono text-[11px] text-ink-muted break-all">
                   {link.url}
                 </span>
-                <div style={{ marginLeft: "auto" }}>
+                <div className="ml-auto">
                   <SmallButton
                     label="Remove"
                     onClick={() =>
@@ -2084,11 +1282,7 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
                       })
                     }
                     disabled={busy}
-                    style={{
-                      background: "#fff",
-                      color: "#E11D48",
-                      border: "1px solid #F3C7CE",
-                    }}
+                    className="bg-white text-status-red border border-status-red-line"
                   />
                 </div>
               </div>
@@ -2098,51 +1292,21 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
       )}
       {candidates && (
         <>
-          <div
-            style={{
-              border: "1px solid #E9EDF5",
-              borderRadius: "10px",
-              background: "#fff",
-              maxHeight: "230px",
-              overflowY: "auto",
-              marginBottom: "10px",
-            }}
-          >
+          <div className="border border-[#E9EDF5] rounded-badge bg-white max-h-57.5 overflow-y-auto mb-2.5">
             {candidates.map((link) => (
               <label
                 key={link.normalized_url}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: "11px",
-                  padding: "11px 13px",
-                  borderBottom: "1px solid #F2F4F8",
-                  cursor: "pointer",
-                }}
-                className="hover:bg-[#F8FAFD]"
+                className="flex items-start gap-2.75 py-2.75 px-3.25 border-b border-[#F2F4F8] cursor-pointer hover:bg-[#F8FAFD]"
               >
                 <input
                   type="checkbox"
                   checked={selected.has(link.url)}
                   disabled={link.already_whitelisted}
                   onChange={() => toggle(link.url)}
-                  style={{
-                    marginTop: "2px",
-                    width: "15px",
-                    height: "15px",
-                    accentColor: "#17356E",
-                    cursor: "pointer",
-                  }}
+                  className="mt-0.5 h-3.75 w-3.75 accent-primary cursor-pointer"
                 />
-                <span style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: "5px" }}>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: "11.5px",
-                      color: "#4A5567",
-                      wordBreak: "break-all",
-                    }}
-                  >
+                <span className="min-w-0 flex flex-col gap-1.25">
+                  <span className="font-mono text-[11.5px] text-ink-nav break-all">
                     {link.url}
                   </span>
                   {link.suggested_data_type && <Tag>{link.suggested_data_type}</Tag>}
@@ -2162,20 +1326,9 @@ function DiscoverPanel({ id, busy, run }: { id: string; busy: boolean; run: RunF
                 return result;
               })
             }
-            style={{
-              height: "34px",
-              padding: "0 14px",
-              borderRadius: "7px",
-              border: 0,
-              background: selected.size > 0 ? "#0F2450" : "#EEF0F5",
-              color: selected.size > 0 ? "#fff" : "#A7AEBC",
-              fontFamily: "var(--font-sans)",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              cursor: "pointer",
-              opacity: busy ? 0.5 : 1,
-            }}
-            className="hover:brightness-110"
+            className={`h-8.5 px-3.5 rounded-[7px] border-0 font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-110 ${
+              selected.size > 0 ? "bg-navy-deep text-white" : "bg-[#EEF0F5] text-[#A7AEBC]"
+            } ${busy ? "opacity-50" : "opacity-100"}`}
           >
             Add {selected.size} selected to approved list
           </button>
@@ -2220,30 +1373,16 @@ function SectionReviewPanel({ id, pdfId, busy, run, onClose }: { id: string; pdf
   }
 
   return (
-    <div
-      style={{
-        borderRadius: "10px",
-        border: "1px solid #E9EDF5",
-        background: "#FBFCFE",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "12px 14px",
-          borderBottom: "1px solid #EEF0F5",
-          fontSize: "12px",
-          color: "#7D8799",
-        }}
-      >
+    <div className="rounded-badge border border-[#E9EDF5] bg-surface-subtle overflow-hidden">
+      <div className="py-3 px-3.5 border-b border-[#EEF0F5] text-[12px] text-ink-faint">
         Heading-split candidates — pick the ones worth scraping.
       </div>
-      <div style={{ maxHeight: "240px", overflowY: "auto" }}>
+      <div className="max-h-60 overflow-y-auto">
         {reviewError && (
-          <p style={{ padding: "10px 14px", fontSize: "12px", color: "#9F1239" }}>{reviewError}</p>
+          <p className="py-2.5 px-3.5 text-[12px] text-status-red-tint">{reviewError}</p>
         )}
         {candidates && candidates.length === 0 && (
-          <p style={{ padding: "10px 14px", fontSize: "12px", color: "#6B7688" }}>
+          <p className="py-2.5 px-3.5 text-[12px] text-ink-muted">
             No sections found in this PDF.
           </p>
         )}
@@ -2251,15 +1390,7 @@ function SectionReviewPanel({ id, pdfId, busy, run, onClose }: { id: string; pdf
           candidates.map((section) => (
             <label
               key={section.section_index}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "11px",
-                padding: "11px 14px",
-                borderBottom: "1px solid #F2F4F8",
-                cursor: "pointer",
-              }}
-              className="hover:bg-[#F4F7FC]"
+              className="flex items-center gap-2.75 py-2.75 px-3.5 border-b border-[#F2F4F8] cursor-pointer hover:bg-[#F4F7FC]"
             >
               <input
                 type="checkbox"
@@ -2267,24 +1398,12 @@ function SectionReviewPanel({ id, pdfId, busy, run, onClose }: { id: string; pdf
                 checked={chosen.has(section.section_index)}
                 disabled={section.already_selected}
                 onChange={() => toggle(section.section_index)}
-                style={{
-                  width: "15px",
-                  height: "15px",
-                  accentColor: "#17356E",
-                  cursor: "pointer",
-                }}
+                className="h-3.75 w-3.75 accent-primary cursor-pointer"
               />
-              <span style={{ flex: 1, minWidth: 0, fontSize: "12.5px", color: "#101B33", textWrap: "pretty" }}>
-                {section.heading ?? <em style={{ color: "#6B7688" }}>preamble</em>}
+              <span className="flex-1 min-w-0 text-[12.5px] text-ink text-pretty">
+                {section.heading ?? <em className="text-ink-muted">preamble</em>}
               </span>
-              <span
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "11px",
-                  color: "#9AA3B2",
-                  whiteSpace: "nowrap",
-                }}
-              >
+              <span className="font-mono text-[11px] text-ink-subtle whitespace-nowrap">
                 {section.char_count.toLocaleString()} chars
               </span>
               {section.suggested_data_type && <Tag>{section.suggested_data_type}</Tag>}
@@ -2292,7 +1411,7 @@ function SectionReviewPanel({ id, pdfId, busy, run, onClose }: { id: string; pdf
             </label>
           ))}
       </div>
-      <div style={{ padding: "12px 14px" }}>
+      <div className="py-3 px-3.5">
         <button
           type="button"
           disabled={busy || loading || chosen.size === 0}
@@ -2305,20 +1424,9 @@ function SectionReviewPanel({ id, pdfId, busy, run, onClose }: { id: string; pdf
               return result;
             })
           }
-          style={{
-            height: "34px",
-            padding: "0 14px",
-            borderRadius: "7px",
-            border: 0,
-            background: chosen.size > 0 ? "#0F2450" : "#EEF0F5",
-            color: chosen.size > 0 ? "#fff" : "#A7AEBC",
-            fontFamily: "var(--font-sans)",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            cursor: "pointer",
-            opacity: busy || loading ? 0.5 : 1,
-          }}
-          className="hover:brightness-110"
+          className={`h-8.5 px-3.5 rounded-[7px] border-0 font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-110 ${
+            chosen.size > 0 ? "bg-navy-deep text-white" : "bg-[#EEF0F5] text-[#A7AEBC]"
+          } ${busy || loading ? "opacity-50" : "opacity-100"}`}
         >
           Add {chosen.size} selected section{chosen.size === 1 ? "" : "s"}
         </button>
@@ -2347,7 +1455,7 @@ function UploadPdfControl({ id, busy, run }: { id: string; busy: boolean; run: R
         ref={inputRef}
         type="file"
         accept="application/pdf,.pdf"
-        style={{ display: "none" }}
+        className="hidden"
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (!file) return;
@@ -2367,23 +1475,7 @@ function UploadPdfControl({ id, busy, run }: { id: string; busy: boolean; run: R
         type="button"
         disabled={busy}
         onClick={() => inputRef.current?.click()}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "6px",
-          height: "38px",
-          padding: "0 14px",
-          borderRadius: "7px",
-          border: "1px solid #E4E7EF",
-          background: "#fff",
-          color: "#17356E",
-          fontFamily: "var(--font-sans)",
-          fontSize: "12.5px",
-          fontWeight: 600,
-          cursor: "pointer",
-          opacity: busy ? 0.5 : 1,
-        }}
-        className="hover:bg-[#EEF2FB] hover:border-[#B9C7E6]"
+        className={`inline-flex items-center gap-1.5 h-9.5 px-3.5 rounded-[7px] border border-line bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy ? "opacity-50" : "opacity-100"}`}
       >
         <IconUpload className="h-3.5 w-3.5" />
         Upload PDF
@@ -2410,78 +1502,39 @@ function PdfsCard({
   const [reviewOpenPdfId, setReviewOpenPdfId] = useState<string | null>(null);
 
   return (
-    <section
-      style={{
-        background: "#fff",
-        border: "1px solid #E4E7EF",
-        borderRadius: "12px",
-        overflow: "hidden",
-      }}
-    >
+    <section className="bg-white border border-line rounded-xl overflow-hidden">
       {/* Card header */}
-      <div
-        style={{
-          padding: "16px 20px",
-          borderBottom: "1px solid #EEF0F5",
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "12px",
-        }}
-      >
-        <div style={{ minWidth: "200px" }}>
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: "15px",
-              fontWeight: 600,
-              letterSpacing: "-0.02em",
-              color: "#0C1730",
-            }}
-          >
+      <div className="py-4 px-5 border-b border-[#EEF0F5] flex flex-wrap items-center gap-3">
+        <div className="min-w-50">
+          <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
             Uploaded documents
           </div>
-          <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#7D8799" }}>
+          <div className="mt-1 text-[12.5px] text-ink-faint">
             Brochures and fee schedules we&apos;ve read for facts.
           </div>
         </div>
-        <div style={{ marginLeft: "auto" }}>
+        <div className="ml-auto">
           <UploadPdfControl id={id} busy={busy} run={run} />
         </div>
       </div>
 
       {pdfs.length === 0 ? (
-        <p style={{ padding: "20px", fontSize: "13px", color: "#6B7688" }}>No PDFs uploaded.</p>
+        <p className="p-5 text-[13px] text-ink-muted">No PDFs uploaded.</p>
       ) : (
         pdfs.map((pdf, pi) => (
-          <div key={pdf.pdf_id} style={{ borderBottom: pi < pdfs.length - 1 ? "1px solid #EEF0F5" : "none" }}>
+          <div key={pdf.pdf_id} className={pi < pdfs.length - 1 ? "border-b border-[#EEF0F5]" : ""}>
             {/* PDF info bar */}
-            <div
-              style={{
-                padding: "16px 20px",
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                gap: "12px",
-                borderBottom: "1px solid #EEF0F5",
-              }}
-            >
-              <div style={{ flex: "1 1 240px", minWidth: 0 }}>
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "9px" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 600, color: "#0C1730" }}>
+            <div className="py-4 px-5 flex flex-wrap items-center gap-3 border-b border-[#EEF0F5]">
+              <div className="flex-[1_1_240px] min-w-0">
+                <div className="flex flex-wrap items-center gap-2.25">
+                  <span className="text-[13px] font-semibold text-ink-strong">
                     {pdf.original_filename}
                   </span>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: "11px",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="font-mono text-[11px] text-ink-subtle">
                     {pdf.pdf_id}
                   </span>
                 </div>
-                <div style={{ marginTop: "4px", fontSize: "11.5px", color: "#8A93A3" }}>
+                <div className="mt-1 text-[11.5px] text-[#8A93A3]">
                   PDF only · max 25 MB · sections are selected for scraping after upload
                 </div>
               </div>
@@ -2493,11 +1546,7 @@ function PdfsCard({
                     setReviewOpenPdfId(reviewOpenPdfId === pdf.pdf_id ? null : pdf.pdf_id)
                   }
                   disabled={busy}
-                  style={{
-                    background: "#FFFDF7",
-                    color: "#96620A",
-                    border: "1px solid #EADFC4",
-                  }}
+                  className="bg-[#FFFDF7] text-status-amber border border-[#EADFC4]"
                 />
               )}
               {pdf.status === "active" ? (
@@ -2512,29 +1561,21 @@ function PdfsCard({
                     })
                   }
                   disabled={busy}
-                  style={{
-                    background: "#fff",
-                    color: "#E11D48",
-                    border: "1px solid #F3C7CE",
-                  }}
+                  className="bg-white text-status-red border border-status-red-line"
                 />
               ) : (
                 <SmallButton
                   label="Restore"
                   onClick={() => run("Restore PDF", () => api.restorePdf(id, pdf.pdf_id))}
                   disabled={busy}
-                  style={{
-                    background: "transparent",
-                    color: "#6B7688",
-                    border: "1px solid #E4E7EF",
-                  }}
+                  className="bg-transparent text-ink-muted border border-line"
                 />
               )}
             </div>
 
             {/* Section review panel */}
             {pdf.status === "active" && reviewOpenPdfId === pdf.pdf_id && (
-              <div style={{ padding: "0 20px 16px" }}>
+              <div className="px-5 pb-4">
                 <SectionReviewPanel
                   id={id}
                   pdfId={pdf.pdf_id}
@@ -2547,17 +1588,8 @@ function PdfsCard({
 
             {/* Sections table */}
             {pdf.sections.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column" }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "12px",
-                    padding: "10px 20px",
-                    background: "#FBFCFE",
-                    borderBottom: "1px solid #EEF0F5",
-                  }}
-                >
+              <div className="flex flex-col">
+                <div className="flex items-center gap-3 py-2.5 px-5 bg-surface-subtle border-b border-[#EEF0F5]">
                   {/* Real fix (2026-08-06): this checkbox column existed
                       before the manual UI edit and fed selectedSectionIds ->
                       "Refresh selected" -> a PDF-section-only selective
@@ -2568,124 +1600,56 @@ function PdfsCard({
                       capability was never actually removed from the
                       backend/state layer, only the control a user would
                       click was missing from the DOM. */}
-                  <span style={{ width: "20px" }} />
-                  <span
-                    style={{
-                      width: "26px",
-                      fontSize: "10.5px",
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="w-5" />
+                  <span className="w-6.5 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-subtle">
                     #
                   </span>
-                  <span
-                    style={{
-                      flex: 1,
-                      fontSize: "10.5px",
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="flex-1 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-subtle">
                     Heading
                   </span>
-                  <span
-                    style={{
-                      width: "90px",
-                      fontSize: "10.5px",
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="w-22.5 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-subtle">
                     Type
                   </span>
-                  <span
-                    style={{
-                      width: "72px",
-                      fontSize: "10.5px",
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="w-18 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-subtle">
                     Status
                   </span>
-                  <span
-                    style={{
-                      width: "76px",
-                      textAlign: "right",
-                      fontSize: "10.5px",
-                      fontWeight: 600,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: "#9AA3B2",
-                    }}
-                  >
+                  <span className="w-19 text-right text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-subtle">
                     Actions
                   </span>
                 </div>
                 {pdf.sections.map((section, si) => (
                   <div
                     key={section.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "12px",
-                      padding: "12px 20px",
-                      borderBottom: si < pdf.sections.length - 1 ? "1px solid #F2F4F8" : "none",
-                    }}
-                    className="hover:bg-[#FBFCFE]"
+                    className={`flex items-center gap-3 py-3 px-5 hover:bg-[#FBFCFE] ${si < pdf.sections.length - 1 ? "border-b border-[#F2F4F8]" : ""}`}
                   >
-                    <span style={{ width: "20px", display: "flex", alignItems: "center" }}>
+                    <span className="w-5 flex items-center">
                       {section.status === "active" && pdf.status === "active" && (
                         <input
                           type="checkbox"
                           aria-label={`select section ${section.section_index} for scrape`}
                           checked={selected.has(section.id)}
                           onChange={() => onToggle(section.id)}
-                          style={{ width: "15px", height: "15px", accentColor: "#17356E", cursor: "pointer" }}
+                          className="h-3.75 w-3.75 accent-primary cursor-pointer"
                         />
                       )}
                     </span>
-                    <span
-                      style={{
-                        width: "26px",
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "11.5px",
-                        color: "#9AA3B2",
-                      }}
-                    >
+                    <span className="w-6.5 font-mono text-[11.5px] text-ink-subtle">
                       {section.section_index}
                     </span>
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        fontSize: "12.5px",
-                        color: "#101B33",
-                        textWrap: "pretty",
-                      }}
-                    >
-                      {section.heading ?? <em style={{ color: "#6B7688" }}>preamble</em>}
+                    <span className="flex-1 min-w-0 text-[12.5px] text-ink text-pretty">
+                      {section.heading ?? <em className="text-ink-muted">preamble</em>}
                     </span>
-                    <span style={{ width: "90px" }}>
+                    <span className="w-22.5">
                       {section.data_type ? (
                         <Tag>{section.data_type}</Tag>
                       ) : (
-                        <span style={{ fontSize: "11px", color: "#9AA3B2" }}>untagged</span>
+                        <span className="text-[11px] text-ink-subtle">untagged</span>
                       )}
                     </span>
-                    <span style={{ width: "72px" }}>
+                    <span className="w-18">
                       <StatusPill status={section.status} />
                     </span>
-                    <span style={{ width: "76px", display: "flex", justifyContent: "flex-end" }}>
+                    <span className="w-19 flex justify-end">
                       {section.status === "active" ? (
                         <SmallButton
                           label="Remove"
@@ -2693,11 +1657,7 @@ function PdfsCard({
                             run("Remove section", () => api.removeSection(id, pdf.pdf_id, section.id))
                           }
                           disabled={busy}
-                          style={{
-                            background: "#fff",
-                            color: "#E11D48",
-                            border: "1px solid #F3C7CE",
-                          }}
+                          className="bg-white text-status-red border border-status-red-line"
                         />
                       ) : (
                         <SmallButton
@@ -2706,11 +1666,7 @@ function PdfsCard({
                             run("Restore section", () => api.restoreSection(id, pdf.pdf_id, section.id))
                           }
                           disabled={busy}
-                          style={{
-                            background: "transparent",
-                            color: "#6B7688",
-                            border: "1px solid #E4E7EF",
-                          }}
+                          className="bg-transparent text-ink-muted border border-line"
                         />
                       )}
                     </span>
