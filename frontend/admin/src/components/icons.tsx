@@ -116,15 +116,6 @@ export function IconChevronRight({ className = base }: IconProps) {
   );
 }
 
-export function IconDownload({ className = base }: IconProps) {
-  return (
-    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className={className} aria-hidden="true">
-      <path d="M10 4v9M6.5 9.5 10 13l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 export function IconUpload({ className = base }: IconProps) {
   return (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className={className} aria-hidden="true">

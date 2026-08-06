@@ -35,23 +35,6 @@ function UploadIcon() {
   );
 }
 
-function RemoveIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="tw:h-3 tw:w-3" aria-hidden="true">
-      <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
-    </svg>
-  );
-}
-
-function Spinner() {
-  return (
-    <span
-      aria-hidden="true"
-      class="tw:h-9 tw:w-9 tw:animate-[spin_0.9s_linear_infinite] tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary"
-    />
-  );
-}
-
 // Mirrors the review-modal source-tag pattern from the admin panel
 // (frontend/admin/src/app/alumni/page.tsx's FieldSourceTag) but simplified
 // for a student: just the filename(s), a warning style when sources

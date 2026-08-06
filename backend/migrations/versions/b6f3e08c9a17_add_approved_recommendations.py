@@ -34,7 +34,6 @@ idempotent per candidate university, rather than accumulating duplicate rows.
 from collections.abc import Sequence
 
 from alembic import op
-import sqlalchemy as sa
 
 revision: str = "b6f3e08c9a17"
 down_revision: str | None = "e4f7a29c831d"
