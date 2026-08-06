@@ -83,90 +83,78 @@ export default function RecordsPage() {
   const currentPage = Math.min(page, totalPages);
   const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
+  // Literal per-status classes (not a template expression) for the same
+  // static-scanning reason as similar dynamic-status helpers on /alumni and
+  // /universities/[id]. #C51739 (flagged text), #94A0B4/#5E6A7D
+  // (unreviewed dot/text) have no matching design token.
   function statusInfo(r: RecordListItem) {
-    if (r.review_status === "approved") return { label: r.review_status_label, dot: "#10B981", color: "#0F7A5A" };
-    if (r.review_status === "flagged") return { label: r.review_status_label, dot: "#E11D48", color: "#C51739" };
-    return { label: "Unreviewed", dot: "#94A0B4", color: "#5E6A7D" };
+    if (r.review_status === "approved") return { label: r.review_status_label, dotClassName: "bg-status-green-dot", colorClassName: "text-status-green" };
+    if (r.review_status === "flagged") return { label: r.review_status_label, dotClassName: "bg-status-red", colorClassName: "text-[#C51739]" };
+    return { label: "Unreviewed", dotClassName: "bg-[#94A0B4]", colorClassName: "text-[#5E6A7D]" };
   }
 
   return (
-    <div
-      style={{
-        width: "100%",
-        maxWidth: "1120px",
-        margin: "0 auto",
-        padding: "clamp(22px, 3vw, 36px) clamp(16px, 3vw, 32px) 96px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "22px",
-      }}
-    >
+    <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
       {/* Header */}
-      <div style={{ minWidth: "260px" }}>
-        <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "clamp(23px, 3vw, 28px)", fontWeight: 700, letterSpacing: "-0.035em", color: "#0C1730", lineHeight: 1.15 }}>Student records</h1>
-        <p style={{ margin: "6px 0 0", fontSize: "13.5px", color: "#6B7688", maxWidth: "62ch", textWrap: "pretty" }}>
+      <div className="min-w-65">
+        <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Student records</h1>
+        <p className="mt-1.5 mb-0 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">
           Every recommendation the engine generated, kept here so it can be verified before it&apos;s trusted. Expand a record to read its reasoning, or open the profile it was based on.
         </p>
       </div>
 
       {/* Tabs + search */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "18px", borderBottom: "1px solid #E4E7EF" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "18px" }}>
+      <div className="flex flex-wrap items-center gap-4.5 border-b border-line">
+        <div className="flex flex-wrap gap-4.5">
           {tabs.map((t) => (
             <button
               key={t.key}
               type="button"
               onClick={() => { setTab(t.key); setPage(1); }}
-              style={{
-                border: 0, background: "transparent", padding: "0 0 11px",
-                fontFamily: "var(--font-sans)", fontSize: "13px",
-                fontWeight: tab === t.key ? 600 : 500,
-                color: tab === t.key ? "#0C1730" : "#7D8799",
-                cursor: "pointer",
-                boxShadow: tab === t.key ? "inset 0 -2px 0 #17356E" : "none",
-              }}
-              className="hover:text-[#101B33]"
+              className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
+                tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
+              }`}
             >
-              {t.label} <span style={{ color: "#A7AEBC", fontWeight: 500 }}>{t.count}</span>
+              {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
             </button>
           ))}
         </div>
-        <div style={{ marginLeft: "auto", paddingBottom: "7px", position: "relative", minWidth: "200px" }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" style={{ position: "absolute", left: 0, top: "8px" }}><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+        <div className="ml-auto pb-1.75 relative min-w-50">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
           <input
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="Search students"
-            style={{ width: "100%", height: "26px", border: 0, background: "transparent", padding: "0 0 0 22px", fontFamily: "var(--font-sans)", fontSize: "13px", color: "#101B33", outline: "none" }}
+            className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none"
           />
         </div>
       </div>
 
       {error && (
-        <div style={{ padding: "14px 16px", borderRadius: "12px", border: "1px solid rgba(225,29,72,.30)", background: "rgba(225,29,72,.10)", color: "#9F1239", fontSize: "13px" }}>{error}</div>
+        <div className="py-3.5 px-4 rounded-xl border border-status-red/30 bg-status-red/10 text-status-red-tint text-[13px]">{error}</div>
       )}
 
       {!records && !error && (
-        <div style={{ background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px", padding: "48px 20px", textAlign: "center" }}>
-          <span style={{ display: "inline-block", width: "32px", height: "32px", border: "3px solid #E4E7EF", borderTopColor: "#17356E", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
+        <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
+          <span className="inline-block h-8 w-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_0.8s_linear_infinite]" />
         </div>
       )}
 
       {records && (
-        <div style={{ background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px" }}>
+        <div className="bg-white border border-line rounded-xl">
           {/* Table header */}
-          <div style={{ display: "flex", alignItems: "center", gap: "16px", padding: "10px 20px", borderBottom: "1px solid #EEF0F5", background: "#FBFCFE", borderRadius: "12px 12px 0 0" }}>
-            <span style={{ flex: "1 1 0", minWidth: 0, fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Student</span>
-            <span style={{ width: "150px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Generated</span>
-            <span style={{ width: "116px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Options</span>
-            <span style={{ width: "112px", flex: "0 0 auto", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Status</span>
-            <span style={{ width: "132px", flex: "0 0 auto" }} />
+          <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
+            <span className="flex-1 min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
+            <span className="w-37.5 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Generated</span>
+            <span className="w-29 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Options</span>
+            <span className="w-28 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
+            <span className="w-33 flex-none" />
           </div>
 
           {filtered.length === 0 ? (
-            <div style={{ padding: "48px 20px", textAlign: "center" }}>
-              <div style={{ fontFamily: "var(--font-display)", fontSize: "15px", fontWeight: 600, color: "#0C1730" }}>No records match this filter</div>
-              <div style={{ marginTop: "5px", fontSize: "12.5px", color: "#7D8799" }}>Try another tab or clear the search.</div>
+            <div className="py-12 px-5 text-center">
+              <div className="font-display text-[15px] font-semibold text-ink-strong">No records match this filter</div>
+              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
             </div>
           ) : (
             paginated.map((record) => {
@@ -174,42 +162,36 @@ export default function RecordsPage() {
               const st = statusInfo(record);
 
               return (
-                <div key={record.ai_response_id} style={{ borderBottom: "1px solid #F2F4F8" }}>
+                <div key={record.ai_response_id} className="border-b border-[#F2F4F8]">
                   {/* Collapsed row */}
                   <div
                     onClick={() => setExpandedId(isOpen ? null : record.ai_response_id)}
-                    style={{ display: "flex", alignItems: "center", gap: "16px", padding: "14px 20px", cursor: "pointer" }}
-                    className="hover:bg-[#FBFCFE]"
+                    className="flex items-center gap-4 py-3.5 px-5 cursor-pointer hover:bg-surface-subtle"
                   >
-                    <div style={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", gap: "11px" }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "0 0 auto", transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .12s ease" }}><path d="m9 18 6-6-6-6"></path></svg>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: "14px", fontWeight: 600, color: "#0C1730", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{record.name}</div>
-                        <div style={{ marginTop: "3px", fontSize: "12.5px", color: "#7D8799", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{record.path_label}</div>
+                    <div className="flex-1 min-w-0 flex items-center gap-2.75">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`flex-none transition-transform duration-[.12s] ease-[ease] ${isOpen ? "rotate-90" : "rotate-0"}`}><path d="m9 18 6-6-6-6"></path></svg>
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-semibold text-ink-strong whitespace-nowrap overflow-hidden text-ellipsis">{record.name}</div>
+                        <div className="mt-0.75 text-[12.5px] text-ink-faint whitespace-nowrap overflow-hidden text-ellipsis">{record.path_label}</div>
                       </div>
                     </div>
-                    <div style={{ width: "150px", flex: "0 0 auto", fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "#7D8799" }}>
+                    <div className="w-37.5 flex-none font-mono text-[11.5px] text-ink-faint">
                       {new Date(record.created_at).toLocaleString()}
                     </div>
-                    <div style={{ width: "116px", flex: "0 0 auto", fontSize: "12.5px", color: "#4A5567" }}>
+                    <div className="w-29 flex-none text-[12.5px] text-ink-nav">
                       {record.ranked_candidates.length === 1 ? "1 option" : `${record.ranked_candidates.length} options`}
                     </div>
-                    <div style={{ width: "112px", flex: "0 0 auto" }}>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "12.5px", fontWeight: 600, color: st.color }}>
-                        <span style={{ width: "6px", height: "6px", borderRadius: "999px", flex: "0 0 auto", background: st.dot }} />
+                    <div className="w-28 flex-none">
+                      <span className={`inline-flex items-center gap-1.75 text-[12.5px] font-semibold ${st.colorClassName}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full flex-none ${st.dotClassName}`} />
                         {st.label}
                       </span>
                     </div>
-                    <div style={{ width: "132px", flex: "0 0 auto", display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                    <div className="w-33 flex-none flex justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setProfileRecord(record); }}
-                        style={{
-                          display: "inline-flex", alignItems: "center", gap: "6px", height: "30px", padding: "0 11px",
-                          borderRadius: "6px", border: "1px solid #D6E0F3", background: "#EEF3FC", color: "#17356E",
-                          fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, cursor: "pointer",
-                        }}
-                        className="hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+                        className="inline-flex items-center gap-1.5 h-7.5 px-2.75 rounded-md border border-[#D6E0F3] bg-[#EEF3FC] text-primary font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
                       >
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                         Profile
@@ -219,46 +201,46 @@ export default function RecordsPage() {
 
                   {/* Expanded panel */}
                   {isOpen && (
-                    <div style={{ padding: "2px 20px 20px", animation: "fin .16s ease-out" }}>
-                      <div style={{ border: "1px solid #E9EDF5", borderRadius: "10px", background: "#FBFCFE", padding: "16px 18px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                    <div className="pt-0.5 px-5 pb-5 animate-[fin_0.16s_ease-out]">
+                      <div className="border border-[#E9EDF5] rounded-badge bg-surface-subtle py-4 px-4.5 flex flex-col gap-3.5">
                         {record.opening_message && (
-                          <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.65, color: "#3F4A5C", textWrap: "pretty" }}>{record.opening_message}</p>
+                          <p className="m-0 text-[13px] leading-[1.65] text-[#3F4A5C] text-pretty">{record.opening_message}</p>
                         )}
 
                         {record.data_quality_note && (
-                          <div style={{ borderRadius: "10px", border: "1px solid rgba(245,158,11,.30)", background: "rgba(245,158,11,.10)", padding: "14px" }}>
-                            <div style={{ fontSize: "11px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "#96620A", marginBottom: "4px" }}>Data quality note</div>
-                            <p style={{ margin: 0, fontSize: "13px", color: "#101B33" }}>{record.data_quality_note}</p>
+                          <div className="rounded-badge border border-health-amber/30 bg-health-amber/10 p-3.5">
+                            <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-status-amber mb-1">Data quality note</div>
+                            <p className="m-0 text-[13px] text-ink">{record.data_quality_note}</p>
                           </div>
                         )}
 
                         {record.ranked_candidates.length > 0 && (
-                          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                          <div className="flex flex-col gap-2.5">
                             {record.ranked_candidates.map((c, i) => (
-                              <div key={i} style={{ background: "#fff", border: "1px solid #E9EDF5", borderRadius: "9px", padding: "13px 15px" }}>
-                                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "10px" }}>
-                                  <span style={{ fontFamily: "var(--font-display)", fontSize: "13.5px", fontWeight: 600, letterSpacing: "-0.02em", color: "#0C1730" }}>{c.rank}. {c.university_name}</span>
-                                  <span style={{ marginLeft: "auto", fontSize: "11px", fontWeight: 600, color: c.meets_threshold ? "#0F766E" : "#96620A" }}>{c.confidence_label}</span>
+                              <div key={i} className="bg-white border border-[#E9EDF5] rounded-[9px] py-3.25 px-3.75">
+                                <div className="flex flex-wrap items-baseline gap-2.5">
+                                  <span className="font-display text-[13.5px] font-semibold tracking-[-0.02em] text-ink-strong">{c.rank}. {c.university_name}</span>
+                                  <span className={`ml-auto text-[11px] font-semibold ${c.meets_threshold ? "text-brand-tint" : "text-status-amber"}`}>{c.confidence_label}</span>
                                 </div>
-                                <div style={{ marginTop: "3px", fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.08em", textTransform: "uppercase", color: "#A7AEBC" }}>{c.source_label}</div>
-                                {c.justification && <p style={{ margin: "9px 0 0", fontSize: "12.5px", lineHeight: 1.6, color: "#5A6577", textWrap: "pretty" }}>{c.justification}</p>}
+                                <div className="mt-0.75 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-[#A7AEBC]">{c.source_label}</div>
+                                {c.justification && <p className="mt-2.25 mb-0 text-[12.5px] leading-[1.6] text-[#5A6577] text-pretty">{c.justification}</p>}
                               </div>
                             ))}
                           </div>
                         )}
 
                         {record.closing_advice && (
-                          <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.65, color: "#3F4A5C", textWrap: "pretty" }}>{record.closing_advice}</p>
+                          <p className="m-0 text-[13px] leading-[1.65] text-[#3F4A5C] text-pretty">{record.closing_advice}</p>
                         )}
 
                         {record.improvement_advice && (
-                          <div style={{ borderRadius: "10px", border: "1px solid rgba(23,53,110,.30)", background: "rgba(23,53,110,.05)", padding: "14px" }}>
-                            <div style={{ fontSize: "11px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "#17356E", marginBottom: "4px" }}>Advisor note</div>
-                            <p style={{ margin: 0, fontSize: "13px", color: "#6B7688" }}>{record.improvement_advice}</p>
+                          <div className="rounded-badge border border-primary/30 bg-primary/5 p-3.5">
+                            <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-primary mb-1">Advisor note</div>
+                            <p className="m-0 text-[13px] text-ink-muted">{record.improvement_advice}</p>
                           </div>
                         )}
 
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", paddingTop: "2px" }}>
+                        <div className="flex flex-wrap gap-2 pt-0.5">
                           {(() => {
                             const isReviewed = record.review_status !== null;
                             const isPending = pendingId === record.ai_response_id;
@@ -280,8 +262,7 @@ export default function RecordsPage() {
                                       setPendingId(null);
                                     }
                                   }}
-                                  style={{ display: "inline-flex", alignItems: "center", gap: "7px", height: "34px", padding: "0 14px", borderRadius: "7px", border: 0, background: "#0F2450", color: "#fff", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.5 : 1 }}
-                                  className="hover:bg-[#17356E]"
+                                  className={`inline-flex items-center gap-1.75 h-8.5 px-3.5 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[12.5px] font-semibold hover:bg-[#17356E] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
                                 >
                                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
                                   Approve
@@ -301,8 +282,7 @@ export default function RecordsPage() {
                                       setPendingId(null);
                                     }
                                   }}
-                                  style={{ display: "inline-flex", alignItems: "center", gap: "7px", height: "34px", padding: "0 13px", borderRadius: "7px", border: "1px solid #F5D3DA", background: "#FEF3F5", color: "#D6224A", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.5 : 1 }}
-                                  className="hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
+                                  className={`inline-flex items-center gap-1.75 h-8.5 px-3.25 rounded-[7px] border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] font-sans text-[12.5px] font-semibold hover:bg-[#FBE3E8] hover:border-[#EFB9C4] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
                                 >
                                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z"></path><path d="M4 22v-7"></path></svg>
                                   Flag
@@ -322,34 +302,28 @@ export default function RecordsPage() {
           {/* Pagination */}
           {filtered.length > 0 && (
             <div
-              style={{
-                position: "fixed", left: narrow ? "70px" : "250px", right: 0, bottom: 0, zIndex: 15,
-                display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px",
-                padding: "12px clamp(16px, 3vw, 32px)", background: "rgba(255,255,255,0.92)",
-                backdropFilter: "blur(10px)", borderTop: "1px solid #E4E7EF",
-              }}
+              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
             >
-              <span style={{ fontSize: "12.5px", color: "#7D8799" }}>
+              <span className="text-[12.5px] text-ink-faint">
                 Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filtered.length)}–{Math.min(currentPage * PER_PAGE, filtered.length)} of {filtered.length} records
               </span>
-              <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "6px" }}>
+              <div className="ml-auto flex items-center gap-1.5">
                 <button type="button" title="Previous" disabled={currentPage <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: currentPage > 1 ? "#4A5567" : "#C7CDD9", cursor: currentPage > 1 ? "pointer" : "not-allowed" }}
-                  className="hover:bg-[#F1F3F8]"
+                  className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage > 1 ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
                 </button>
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
                   <button key={n} type="button" onClick={() => setPage(n)}
-                    style={{ minWidth: "30px", height: "30px", padding: "0 9px", borderRadius: "6px", border: `1px solid ${n === currentPage ? "#0F2450" : "#E4E7EF"}`, background: n === currentPage ? "#0F2450" : "#fff", color: n === currentPage ? "#fff" : "#4A5567", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
-                    className="hover:brightness-[.97]"
+                    className={`min-w-7.5 h-7.5 px-2.25 rounded-md border font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${
+                      n === currentPage ? "border-navy-deep bg-navy-deep text-white" : "border-line bg-white text-ink-nav"
+                    }`}
                   >{n}</button>
                 ))}
                 <button type="button" title="Next" disabled={currentPage >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: currentPage < totalPages ? "#4A5567" : "#C7CDD9", cursor: currentPage < totalPages ? "pointer" : "not-allowed" }}
-                  className="hover:bg-[#F1F3F8]"
+                  className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage < totalPages ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"></path></svg>
                 </button>
