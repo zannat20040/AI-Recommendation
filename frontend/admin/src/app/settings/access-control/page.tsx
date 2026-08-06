@@ -24,7 +24,10 @@ const PERMISSION_GROUPS = [
   },
   {
     key: "admin", label: "Administration",
-    perms: [["admin:manage_users", "Manage users and roles"]],
+    perms: [
+      ["admin:manage_users", "Manage users and roles"],
+      ["files:write", "Upload files"],
+    ],
   },
 ];
 

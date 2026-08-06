@@ -123,6 +123,30 @@ class Settings(BaseSettings):
     emailjs_public_key: str = ""
     emailjs_private_key: str = ""
 
+    # Cloudflare R2 (2026-08-06) -- app/services/file_storage.py, the real
+    # backend behind POST /files/upload. S3-compatible (boto3, endpoint_url
+    # = https://{r2_account_id}.r2.cloudflarestorage.com, region_name=
+    # "auto"), NOT a hand-rolled httpx call the way Resend/EmailJS are --
+    # SigV4 request signing without a real SDK is a genuine correctness/
+    # security risk to get subtly wrong, unlike those two providers' plain
+    # bearer-token JSON POSTs. Free tier: 10GB storage, 1M writes/10M
+    # reads/month, free egress -- but Cloudflare requires a card on file to
+    # activate R2 at all, even to stay within the free tier.
+    #
+    # r2_public_base_url is the bucket's "Public Development URL"
+    # (pub-<hex>.r2.dev, enabled once per-bucket in the R2 dashboard) --
+    # Cloudflare's own docs call this a rate-limited "debug hostname, not a
+    # production CDN," used here because a real custom domain needs
+    # shabujglobal.com on Cloudflare, blocked on the same DNS-access gap as
+    # Resend's domain verification above. Switching to a custom domain
+    # later is a config-only change to this one field, no code change --
+    # same reasoning as resend_from_email's own comment.
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket_name: str = ""
+    r2_public_base_url: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

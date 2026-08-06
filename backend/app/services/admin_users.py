@@ -32,6 +32,11 @@ ALL_PERMISSION_KEYS = [
     "leads:read",
     "leads:review",
     "admin:manage_users",
+    "files:write",  # POST /files/upload (app/services/file_storage.py) --
+    # generic file storage for the admin panel's own staff, not CRM (that
+    # stays on require_shared_secret elsewhere). New key, not reused from
+    # universities:write/alumni:write, since this isn't scoped to either
+    # resource -- migration 54b86bdbec58 grants it to 'admin'.
 ]
 
 

@@ -8,6 +8,7 @@ from app.api.routes import (
     admin_auth,
     admin_management,
     alumni,
+    files,
     health,
     matching,
     pdfs,
@@ -50,3 +51,4 @@ app.include_router(matching.router)
 app.include_router(student_submissions.crm_router)
 app.include_router(student_submissions.submissions_router)
 app.include_router(student_submissions.admin_submissions_router)
+app.include_router(files.router)
