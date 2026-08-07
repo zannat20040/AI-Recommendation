@@ -33,7 +33,8 @@ const PERMISSION_GROUPS = [
 
 const ALL_KEYS = PERMISSION_GROUPS.reduce((a: string[], g) => a.concat(g.perms.map((p) => p[0])), []);
 
-const ROLE_ACCENTS = ["#17356E", "#0D9488", "#7C3AED", "#DB2777", "#C2810B", "#0E7490"];
+const ROLE_ACCENT_CLASSES = ["bg-primary", "bg-brand", "bg-[#7C3AED]", "bg-[#DB2777]", "bg-[#C2810B]", "bg-[#0E7490]"];
+const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red/30 bg-status-red/10 text-status-red-tint" };
 
 export default function AccessControlPage() {
   const [roles, setRoles] = useState<AdminRole[] | null>(null);
@@ -172,26 +173,19 @@ export default function AccessControlPage() {
   }
 
   return (
-    <div
-      style={{
-        width: "100%", maxWidth: "1180px", margin: "0 auto",
-        padding: "clamp(22px, 3vw, 36px) clamp(16px, 3vw, 32px) 96px",
-        display: "flex", flexDirection: "column", gap: "22px",
-      }}
-    >
+    <div className="w-full max-w-[1180px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
       {/* Header */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: "16px" }}>
-        <div style={{ flex: "1 1 340px", minWidth: "260px" }}>
-          <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "clamp(23px, 3vw, 28px)", fontWeight: 700, letterSpacing: "-0.035em", color: "#0C1730", lineHeight: 1.15 }}>Access control</h1>
-          <p style={{ margin: "6px 0 0", fontSize: "13.5px", color: "#6B7688", maxWidth: "62ch", textWrap: "pretty" }}>
+      <div className="flex flex-wrap items-start gap-4">
+        <div className="flex-[1_1_340px] min-w-65">
+          <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Access control</h1>
+          <p className="mt-1.5 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">
             Roles decide what each teammate can see and change. Pick a role on the left, then grant only the permissions that role genuinely needs.
           </p>
         </div>
         <button
           type="button"
           onClick={() => { setNewOpen(true); setNewId(""); setNewName(""); }}
-          style={{ flex: "0 0 auto", display: "inline-flex", alignItems: "center", gap: "8px", height: "36px", padding: "0 14px", borderRadius: "7px", border: 0, background: "#0F2450", color: "#fff", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, whiteSpace: "nowrap", cursor: "pointer" }}
-          className="hover:bg-[#17356E]"
+          className="flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[12.5px] font-semibold whitespace-nowrap cursor-pointer hover:bg-primary"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
           New role
@@ -199,52 +193,37 @@ export default function AccessControlPage() {
       </div>
 
       {banner && (
-        <div
-          style={{
-            display: "flex", alignItems: "flex-start", gap: "10px", borderRadius: "12px",
-            border: `1px solid ${banner.type === "success" ? "rgba(13,148,136,.30)" : "rgba(225,29,72,.30)"}`,
-            padding: "14px 16px", background: banner.type === "success" ? "rgba(13,148,136,.10)" : "rgba(225,29,72,.10)",
-            color: banner.type === "success" ? "#0F766E" : "#9F1239", fontSize: "13px", fontWeight: 600,
-          }}
-        >
+        <div className={`flex items-start gap-2.5 rounded-xl border py-3.5 px-4 text-[13px] font-semibold ${BANNER_CLASSES[banner.type]}`}>
           {banner.message}
         </div>
       )}
 
       {roles ? (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: "20px" }}>
+        <div className="flex flex-wrap items-start gap-5">
           {/* Left: role list */}
-          <div style={{ flex: "1 1 260px", minWidth: "250px", display: "flex", flexDirection: "column", gap: "8px" }}>
-            <div style={{ fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2", padding: "0 2px 2px" }}>Roles</div>
+          <div className="flex-[1_1_260px] min-w-62.5 flex flex-col gap-2">
+            <div className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle px-0.5 pb-0.5">Roles</div>
             {roles.map((r, i) => {
               const isActive = r.role_id === activeRoleId;
-              const accent = ROLE_ACCENTS[i % ROLE_ACCENTS.length];
+              const accentClass = ROLE_ACCENT_CLASSES[i % ROLE_ACCENT_CLASSES.length];
               const perms = (isActive && draft ? draft : r.permission_keys).length;
               return (
                 <button
                   key={r.role_id}
                   type="button"
                   onClick={() => { setActiveRoleId(r.role_id); setDraft(null); }}
-                  style={{
-                    textAlign: "left", display: "flex", alignItems: "center", gap: "12px",
-                    width: "100%", padding: "12px 14px", borderRadius: "10px",
-                    border: `1px solid ${isActive ? "#C0D0EC" : "#E4E7EF"}`,
-                    background: isActive ? "#EEF2FB" : "#fff",
-                    boxShadow: isActive ? "0 1px 0 rgba(23,53,110,.04)" : "none",
-                    cursor: "pointer", fontFamily: "var(--font-sans)",
-                  }}
-                  className="hover:border-[#C9D5EC]"
+                  className={`text-left flex items-center gap-3 w-full py-3 px-3.5 rounded-[10px] font-sans cursor-pointer hover:border-[#C9D5EC] border ${isActive ? "border-[#C0D0EC] bg-[#EEF2FB] shadow-[0_1px_0_rgba(23,53,110,.04)]" : "border-line bg-surface shadow-none"}`}
                 >
-                  <div style={{ width: "32px", height: "32px", flex: "0 0 auto", borderRadius: "8px", background: isActive ? accent : "#F1F3F8", color: isActive ? "#fff" : "#7D8799", display: "grid", placeItems: "center" }}>
+                  <div className={`w-8 h-8 flex-none rounded-lg grid place-items-center ${isActive ? `${accentClass} text-white` : "bg-hover-subtle text-ink-faint"}`}>
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6Z"></path></svg>
                   </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: "13.5px", fontWeight: 600, color: "#0C1730", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.display_name}</div>
-                    <div style={{ marginTop: "2px", fontFamily: "var(--font-mono)", fontSize: "11px", color: "#8A93A3", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.role_id}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13.5px] font-semibold text-ink-strong whitespace-nowrap overflow-hidden text-ellipsis">{r.display_name}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[#8A93A3] whitespace-nowrap overflow-hidden text-ellipsis">{r.role_id}</div>
                   </div>
-                  <div style={{ flex: "0 0 auto", textAlign: "right" }}>
-                    <div style={{ fontSize: "12px", fontWeight: 600, color: "#4A5567" }}>{perms}/{ALL_KEYS.length}</div>
-                    <div style={{ marginTop: "2px", fontSize: "11px", color: "#9AA3B2" }}>grants</div>
+                  <div className="flex-none text-right">
+                    <div className="text-[12px] font-semibold text-ink-nav">{perms}/{ALL_KEYS.length}</div>
+                    <div className="mt-0.5 text-[11px] text-ink-subtle">grants</div>
                   </div>
                 </button>
               );
@@ -253,29 +232,22 @@ export default function AccessControlPage() {
 
           {/* Right: permissions panel */}
           {activeRole && (
-            <div style={{ flex: "2 1 520px", minWidth: "300px", background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px", display: "flex", flexDirection: "column" }}>
+            <div className="flex-[2_1_520px] min-w-75 bg-surface border border-line rounded-xl flex flex-col">
               {/* Panel header */}
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", padding: "16px 20px", borderBottom: "1px solid #EEF0F5" }}>
-                <div style={{ flex: "1 1 200px", minWidth: 0 }}>
-                  <div style={{ fontFamily: "var(--font-display)", fontSize: "16px", fontWeight: 700, letterSpacing: "-0.025em", color: "#0C1730" }}>{activeRole.display_name}</div>
-                  <div style={{ marginTop: "3px", fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "#8A93A3" }}>{activeRole.role_id}</div>
+              <div className="flex flex-wrap items-center gap-3 py-4 px-5 border-b border-[#EEF0F5]">
+                <div className="flex-[1_1_200px] min-w-0">
+                  <div className="font-display text-[16px] font-bold tracking-[-0.025em] text-ink-strong">{activeRole.display_name}</div>
+                  <div className="mt-0.75 font-mono text-[11.5px] text-[#8A93A3]">{activeRole.role_id}</div>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span style={{ fontSize: "12px", color: isAdmin ? "#9AA3B2" : dirty ? "#B4791A" : "#9AA3B2", whiteSpace: "nowrap" }}>
+                <div className="flex items-center gap-2">
+                  <span className={`text-[12px] whitespace-nowrap ${!isAdmin && dirty ? "text-[#B4791A]" : "text-ink-subtle"}`}>
                     {isAdmin ? "" : dirty ? "Unsaved changes" : "All changes saved"}
                   </span>
                   <button
                     type="button"
                     onClick={() => requestDeleteRole(activeRole)}
                     disabled={deletingRoleId === activeRole.role_id}
-                    style={{
-                      display: "inline-flex", alignItems: "center", gap: "7px", height: "32px", padding: "0 13px",
-                      borderRadius: "7px", border: "1px solid #F5D3DA", background: "#FEF3F5", color: "#D6224A",
-                      fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600,
-                      cursor: deletingRoleId === activeRole.role_id ? "not-allowed" : "pointer",
-                      opacity: deletingRoleId === activeRole.role_id ? 0.6 : 1,
-                    }}
-                    className="hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
+                    className={`inline-flex items-center gap-1.75 h-8 px-3.25 rounded-[7px] border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] font-sans text-[12.5px] font-semibold hover:bg-[#FBE3E8] hover:border-[#EFB9C4] ${deletingRoleId === activeRole.role_id ? "cursor-not-allowed opacity-60" : "cursor-pointer opacity-100"}`}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path></svg>
                     {deletingRoleId === activeRole.role_id ? "Deleting…" : "Delete role"}
@@ -284,14 +256,7 @@ export default function AccessControlPage() {
                     type="button"
                     onClick={save}
                     disabled={!dirty || isAdmin || saving}
-                    style={{
-                      display: "inline-flex", alignItems: "center", gap: "7px", height: "32px", padding: "0 13px",
-                      borderRadius: "7px", border: 0,
-                      background: dirty && !isAdmin ? "#0F2450" : "#B9C2D2", color: "#fff",
-                      fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600,
-                      cursor: dirty && !isAdmin ? "pointer" : "not-allowed",
-                    }}
-                    className={dirty && !isAdmin ? "hover:brightness-110" : ""}
+                    className={`inline-flex items-center gap-1.75 h-8 px-3.25 rounded-[7px] border-0 font-sans text-[12.5px] font-semibold text-white ${dirty && !isAdmin ? "bg-navy-deep cursor-pointer hover:brightness-110" : "bg-[#B9C2D2] cursor-not-allowed"}`}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
                     Save permissions
@@ -301,9 +266,9 @@ export default function AccessControlPage() {
 
               {/* Admin locked notice */}
               {isAdmin && (
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "11px 20px", background: "#FBFCFE", borderBottom: "1px solid #EEF0F5" }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B4791A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "0 0 auto" }}><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                  <span style={{ fontSize: "12.5px", color: "#7A6430" }}>Administrator always keeps every permission. It can&apos;t be edited.</span>
+                <div className="flex items-center gap-2.5 py-2.75 px-5 bg-surface-subtle border-b border-[#EEF0F5]">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B4791A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-none"><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                  <span className="text-[12.5px] text-[#7A6430]">Administrator always keeps every permission. It can&apos;t be edited.</span>
                 </div>
               )}
 
@@ -312,9 +277,9 @@ export default function AccessControlPage() {
                 const keys = g.perms.map((p) => p[0]);
                 const allOn = keys.every((k) => currentPerms.includes(k));
                 return (
-                  <div key={g.key} style={{ borderBottom: "1px solid #F2F4F8", padding: "14px 20px 16px" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                      <span style={{ fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>{g.label}</span>
+                  <div key={g.key} className="border-b border-[#F2F4F8] pt-3.5 px-5 pb-4">
+                    <div className="flex items-center gap-3">
+                      <span className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">{g.label}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -324,13 +289,12 @@ export default function AccessControlPage() {
                             : [...new Set([...currentPerms, ...keys])];
                           setDraft(next);
                         }}
-                        style={{ marginLeft: "auto", border: 0, background: "transparent", padding: 0, fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, color: isAdmin ? "#A7AEBC" : "#17356E", cursor: isAdmin ? "default" : "pointer" }}
-                        className={isAdmin ? "" : "hover:underline"}
+                        className={`ml-auto border-0 bg-transparent p-0 font-sans text-[12px] font-semibold ${isAdmin ? "text-[#A7AEBC] cursor-default" : "text-primary cursor-pointer hover:underline"}`}
                       >
                         {isAdmin ? "" : allOn ? "Clear all" : "Select all"}
                       </button>
                     </div>
-                    <div style={{ marginTop: "10px", display: "grid", gridTemplateColumns: twoCol ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)", gap: "8px" }}>
+                    <div className={`mt-2.5 grid gap-2 ${twoCol ? "grid-cols-2" : "grid-cols-1"}`}>
                       {g.perms.map(([key, label]) => {
                         const on = currentPerms.includes(key);
                         return (
@@ -341,22 +305,14 @@ export default function AccessControlPage() {
                               if (isAdmin) return;
                               setDraft(on ? currentPerms.filter((k) => k !== key) : [...currentPerms, key]);
                             }}
-                            style={{
-                              textAlign: "left", display: "flex", alignItems: "flex-start", gap: "10px",
-                              padding: "11px 12px", borderRadius: "9px",
-                              border: `1px solid ${on ? "#C9D9F2" : "#E9EDF5"}`,
-                              background: on ? "#F6F9FF" : "#fff",
-                              cursor: isAdmin ? "not-allowed" : "pointer",
-                              fontFamily: "var(--font-sans)", opacity: isAdmin ? 0.72 : 1,
-                            }}
-                            className={isAdmin ? "" : "hover:border-[#C9D5EC]"}
+                            className={`text-left flex items-start gap-2.5 py-2.75 px-3 rounded-[9px] font-sans border ${on ? "border-[#C9D9F2] bg-[#F6F9FF]" : "border-[#E9EDF5] bg-surface"} ${isAdmin ? "cursor-not-allowed opacity-[0.72]" : "cursor-pointer opacity-100 hover:border-[#C9D5EC]"}`}
                           >
-                            <span style={{ width: "17px", height: "17px", flex: "0 0 auto", marginTop: "1px", borderRadius: "5px", border: `1.5px solid ${on ? "#17356E" : "#CBD2DF"}`, background: on ? "#17356E" : "#fff", display: "grid", placeItems: "center" }}>
-                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: on ? 1 : 0 }}><path d="M20 6 9 17l-5-5"></path></svg>
+                            <span className={`w-4.25 h-4.25 flex-none mt-0.25 rounded-[5px] border-[1.5px] grid place-items-center ${on ? "border-primary bg-primary" : "border-[#CBD2DF] bg-surface"}`}>
+                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" className={on ? "opacity-100" : "opacity-0"}><path d="M20 6 9 17l-5-5"></path></svg>
                             </span>
-                            <span style={{ minWidth: 0 }}>
-                              <span style={{ display: "block", fontSize: "13px", fontWeight: 600, color: "#0C1730" }}>{label}</span>
-                              <span style={{ display: "block", marginTop: "2px", fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "#9AA3B2" }}>{key}</span>
+                            <span className="min-w-0">
+                              <span className="block text-[13px] font-semibold text-ink-strong">{label}</span>
+                              <span className="block mt-0.5 font-mono text-[10.5px] text-ink-subtle">{key}</span>
                             </span>
                           </button>
                         );
@@ -367,14 +323,13 @@ export default function AccessControlPage() {
               })}
 
               {/* Bottom bar */}
-              <div style={{ padding: "14px 20px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
-                <span style={{ fontSize: "12.5px", color: "#7D8799" }}>{currentPerms.length} of {ALL_KEYS.length} permissions granted to {activeRole.display_name}</span>
+              <div className="py-3.5 px-5 flex flex-wrap items-center gap-2.5">
+                <span className="text-[12.5px] text-ink-faint">{currentPerms.length} of {ALL_KEYS.length} permissions granted to {activeRole.display_name}</span>
                 {dirty && (
                   <button
                     type="button"
                     onClick={() => setDraft(null)}
-                    style={{ marginLeft: "auto", border: "1px solid #E4E7EF", background: "#fff", height: "30px", padding: "0 12px", borderRadius: "6px", fontFamily: "var(--font-sans)", fontSize: "12px", fontWeight: 600, color: "#4A5567", cursor: "pointer" }}
-                    className="hover:bg-[#F1F3F8] hover:text-[#101B33]"
+                    className="ml-auto border border-line bg-surface h-7.5 px-3 rounded-md font-sans text-[12px] font-semibold text-ink-nav cursor-pointer hover:bg-hover-subtle hover:text-ink"
                   >
                     Reset changes
                   </button>
@@ -384,37 +339,37 @@ export default function AccessControlPage() {
           )}
         </div>
       ) : (
-        <div style={{ background: "#fff", border: "1px solid #E4E7EF", borderRadius: "12px", padding: "48px 20px", textAlign: "center" }}>
-          <span style={{ display: "inline-block", width: "32px", height: "32px", border: "3px solid #E4E7EF", borderTopColor: "#17356E", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
+        <div className="bg-surface border border-line rounded-xl py-12 px-5 text-center">
+          <span className="inline-block w-8 h-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_.8s_linear_infinite]" />
         </div>
       )}
 
       {/* New role modal */}
       {newOpen && (
-        <div style={{ position: "fixed", inset: 0, zIndex: 40, display: "flex", alignItems: "center", justifyContent: "center", padding: "24px" }}>
-          <div onClick={() => setNewOpen(false)} style={{ position: "absolute", inset: 0, background: "rgba(10,22,48,.42)", backdropFilter: "blur(2px)", animation: "fin .18s ease-out" }} />
-          <div style={{ position: "relative", width: "min(460px, 100%)", background: "#fff", borderRadius: "14px", boxShadow: "0 26px 60px rgba(12,23,48,.24)", display: "flex", flexDirection: "column", overflow: "hidden", animation: "min .22s cubic-bezier(.16,1,.3,1)" }}>
-            <div style={{ padding: "20px 22px 14px", borderBottom: "1px solid #EEF0F5", display: "flex", alignItems: "flex-start", gap: "14px" }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontFamily: "var(--font-display)", fontSize: "17px", fontWeight: 700, letterSpacing: "-0.025em", color: "#0C1730", textWrap: "pretty" }}>New role</div>
-                <div style={{ marginTop: "4px", fontSize: "12px", color: "#8A93A3" }}>Starts with no permissions — grant them after creating.</div>
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-6">
+          <div onClick={() => setNewOpen(false)} className="absolute inset-0 bg-[rgba(10,22,48,.42)] backdrop-blur-[2px] animate-[fin_.18s_ease-out]" />
+          <div className="relative w-[min(460px,100%)] bg-surface rounded-[14px] shadow-[0_26px_60px_rgba(12,23,48,.24)] flex flex-col overflow-hidden animate-[min_.22s_cubic-bezier(.16,1,.3,1)]">
+            <div className="pt-5 px-5.5 pb-3.5 border-b border-[#EEF0F5] flex items-start gap-3.5">
+              <div className="flex-1 min-w-0">
+                <div className="font-display text-[17px] font-bold tracking-[-0.025em] text-ink-strong text-pretty">New role</div>
+                <div className="mt-1 text-[12px] text-[#8A93A3]">Starts with no permissions — grant them after creating.</div>
               </div>
-              <button type="button" onClick={() => setNewOpen(false)} style={{ display: "grid", placeItems: "center", width: "30px", height: "30px", flex: "0 0 auto", borderRadius: "6px", border: "1px solid #E4E7EF", background: "#fff", color: "#7D8799", cursor: "pointer" }} className="hover:bg-[#F1F3F8] hover:text-[#101B33]">
+              <button type="button" onClick={() => setNewOpen(false)} className="grid place-items-center w-7.5 h-7.5 flex-none rounded-md border border-line bg-surface text-ink-faint cursor-pointer hover:bg-hover-subtle hover:text-ink">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
               </button>
             </div>
-            <div style={{ padding: "18px 22px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <span style={{ fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Role id</span>
-                <input value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="counsellor" style={{ height: "38px", border: "1px solid #E4E7EF", borderRadius: "6px", padding: "0 12px", fontFamily: "var(--font-mono)", fontSize: "12.5px", color: "#101B33", background: "#FBFCFE", outline: "none" }} className="focus:border-[#17356E]" />
+            <div className="pt-4.5 px-5.5 pb-5 flex flex-col gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Role id</span>
+                <input value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="counsellor" className="h-9.5 border border-line rounded-md px-3 py-0 font-mono text-[12.5px] text-ink bg-surface-subtle outline-none focus:border-primary" />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <span style={{ fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>Display name</span>
-                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Counsellor" style={{ height: "38px", border: "1px solid #E4E7EF", borderRadius: "6px", padding: "0 12px", fontFamily: "var(--font-sans)", fontSize: "13px", color: "#101B33", background: "#FBFCFE", outline: "none" }} className="focus:border-[#17356E]" />
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Display name</span>
+                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Counsellor" className="h-9.5 border border-line rounded-md px-3 py-0 font-sans text-[13px] text-ink bg-surface-subtle outline-none focus:border-primary" />
               </label>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", paddingTop: "2px" }}>
-                <button type="button" onClick={() => setNewOpen(false)} style={{ height: "34px", padding: "0 13px", borderRadius: "7px", border: "1px solid #E4E7EF", background: "#fff", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, color: "#4A5567", cursor: "pointer" }} className="hover:bg-[#F1F3F8]">Cancel</button>
-                <button type="button" onClick={createRole} disabled={creating} style={{ height: "34px", padding: "0 15px", borderRadius: "7px", border: 0, background: "#0F2450", color: "#fff", fontFamily: "var(--font-sans)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: creating ? 0.5 : 1 }} className="hover:bg-[#17356E]">{creating ? "Creating…" : "Create role"}</button>
+              <div className="flex justify-end gap-2 pt-0.5">
+                <button type="button" onClick={() => setNewOpen(false)} className="h-8.5 px-3.25 rounded-[7px] border border-line bg-surface font-sans text-[12.5px] font-semibold text-ink-nav cursor-pointer hover:bg-hover-subtle">Cancel</button>
+                <button type="button" onClick={createRole} disabled={creating} className={`h-8.5 px-3.75 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-primary ${creating ? "opacity-50" : "opacity-100"}`}>{creating ? "Creating…" : "Create role"}</button>
               </div>
             </div>
           </div>
