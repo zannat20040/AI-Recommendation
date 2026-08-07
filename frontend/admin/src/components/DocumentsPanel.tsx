@@ -54,57 +54,48 @@ export function DocumentsPanel({ submissionId }: { submissionId: string }) {
   }, [submissionId]);
 
   return (
-    <div style={{ border: "1px solid #E4E7EF", borderRadius: "10px", background: "#FBFCFE", padding: "14px 16px" }}>
-      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "12px" }}>
-        <span style={{ fontSize: "10.5px", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "#9AA3B2" }}>
+    <div className="border border-line rounded-badge bg-surface-subtle py-3.5 px-4">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">
           Uploaded documents
         </span>
         {detail && (
-          <span style={{ fontSize: "12px", color: "#7D8799" }}>
+          <span className="text-[12px] text-ink-faint">
             {detail.documents.length} file{detail.documents.length === 1 ? "" : "s"} uploaded
           </span>
         )}
       </div>
 
-      {loading && <p style={{ margin: "10px 0 0", fontSize: "13px", color: "#7D8799" }}>Loading documents…</p>}
-      {error && <p style={{ margin: "10px 0 0", fontSize: "13px", color: "#C51739" }}>{error}</p>}
+      {loading && <p className="mt-2.5 text-[13px] text-ink-faint">Loading documents…</p>}
+      {error && <p className="mt-2.5 text-[13px] text-[#C51739]">{error}</p>}
       {detail && detail.documents.length === 0 && (
-        <p style={{ margin: "10px 0 0", fontSize: "13px", color: "#7D8799" }}>No documents uploaded for this submission.</p>
+        <p className="mt-2.5 text-[13px] text-ink-faint">No documents uploaded for this submission.</p>
       )}
 
       {detail && detail.documents.length > 0 && (
-        <ul style={{ listStyle: "none", margin: "10px 0 0", padding: 0 }}>
+        <ul className="list-none mt-2.5 p-0">
           {detail.documents.map((doc, i) => {
             const size = formatFileSize(doc.file_size_bytes);
             return (
               <li
                 key={doc.document_id}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px",
-                  padding: "10px 0", borderTop: i === 0 ? "none" : "1px solid #EEF0F5",
-                }}
+                className={`flex items-center justify-between gap-3 py-2.5 ${i === 0 ? "border-t-0" : "border-t border-t-[#EEF0F5]"}`}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                <div className="flex items-center gap-2.5 min-w-0">
                   <FileIcon color="#4A5567" />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: "13px", fontWeight: 500, color: "#0C1730", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-ink-strong whitespace-nowrap overflow-hidden text-ellipsis">
                       {doc.original_filename}
                     </div>
                     {doc.extraction_error && (
-                      <div style={{ marginTop: "2px", fontSize: "11.5px", color: "#C51739" }}>{doc.extraction_error}</div>
+                      <div className="mt-0.5 text-[11.5px] text-[#C51739]">{doc.extraction_error}</div>
                     )}
                   </div>
-                  {size && <span style={{ flex: "0 0 auto", fontSize: "12px", color: "#9AA3B2" }}>{size}</span>}
+                  {size && <span className="flex-none text-[12px] text-ink-subtle">{size}</span>}
                 </div>
                 <a
                   href={`/api/submissions/${submissionId}/documents/${doc.document_id}`}
-                  style={{
-                    display: "inline-flex", alignItems: "center", gap: "6px", flex: "0 0 auto",
-                    height: "28px", padding: "0 11px", borderRadius: "6px", border: "1px solid #E4E7EF",
-                    background: "#fff", color: "#4A5567", fontFamily: "var(--font-sans)", fontSize: "12px",
-                    fontWeight: 600, whiteSpace: "nowrap",
-                  }}
-                  className="hover:bg-[#F1F3F8] hover:text-[#101B33]"
+                  className="inline-flex items-center gap-1.5 flex-none h-7 px-2.75 rounded-md border border-line bg-surface text-ink-nav font-sans text-[12px] font-semibold whitespace-nowrap hover:bg-hover-subtle hover:text-ink"
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
                   Download

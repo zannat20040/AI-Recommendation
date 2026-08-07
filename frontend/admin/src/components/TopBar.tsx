@@ -60,105 +60,34 @@ export function TopBar() {
   const isAlumni = pathname?.startsWith("/alumni") || pathname?.startsWith("/records") || pathname?.startsWith("/leads") || pathname?.startsWith("/settings");
 
   return (
-    <header
-      style={{
-        position: "sticky",
-        top: 0,
-        zIndex: 6,
-        background: "rgba(255,255,255,0.86)",
-        backdropFilter: "blur(10px)",
-        borderBottom: "1px solid var(--color-line, #E4E7EF)",
-        padding: "0 clamp(16px, 3vw, 32px)",
-        height: "62px",
-        display: "flex",
-        alignItems: "center",
-        gap: "16px",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "9px",
-          minWidth: 0,
-        }}
-      >
+    <header className="sticky top-0 z-6 bg-[rgba(255,255,255,0.86)] backdrop-blur-[10px] border-b border-line px-[clamp(16px,3vw,32px)] py-0 h-15.5 flex items-center gap-4">
+      <div className="flex items-center gap-2.25 min-w-0">
         {isAlumni && (
           <a
             href="/"
             title="Back to universities"
-            style={{
-              display: "grid",
-              placeItems: "center",
-              width: "30px",
-              height: "30px",
-              flex: "0 0 auto",
-              borderRadius: "7px",
-              border: "1px solid #E4E7EF",
-              background: "#fff",
-              color: "#4A5567",
-              textDecoration: "none",
-            }}
-            className="hover:bg-[#F1F3F8] hover:text-[#101B33]"
+            className="grid place-items-center w-7.5 h-7.5 flex-none rounded-[7px] border border-line bg-surface text-ink-nav no-underline hover:bg-hover-subtle hover:text-ink"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
           </a>
         )}
-        <span
-          style={{
-            fontSize: "12.5px",
-            color: "var(--color-ink-subtle, #9AA3B2)",
-            whiteSpace: "nowrap",
-          }}
-        >
+        <span className="text-[12.5px] text-ink-subtle whitespace-nowrap">
           Workspace
         </span>
-        <span style={{ color: "#C7CDD9" }}>/</span>
-        <span
-          style={{
-            fontSize: "13px",
-            fontWeight: 600,
-            color: "var(--color-ink, #101B33)",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
+        <span className="text-[#C7CDD9]">/</span>
+        <span className="text-[13px] font-semibold text-ink whitespace-nowrap overflow-hidden text-ellipsis">
           {crumb}
         </span>
       </div>
-      <div style={{ flex: 1 }} />
-      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+      <div className="flex-1" />
+      <div className="flex items-center gap-2.5">
         <button
           type="button"
-          style={{
-            position: "relative",
-            background: "#fff",
-            border: "1px solid var(--color-line, #E4E7EF)",
-            borderRadius: "8px",
-            width: "34px",
-            height: "34px",
-            display: "grid",
-            placeItems: "center",
-            cursor: "pointer",
-            color: "var(--color-ink-nav, #4A5567)",
-          }}
-          className="hover:bg-[#F1F3F8]"
+          className="relative bg-surface border border-line rounded-lg w-8.5 h-8.5 grid place-items-center cursor-pointer text-ink-nav hover:bg-hover-subtle"
           aria-label="Notifications"
         >
           <IconBell className="h-[15px] w-[15px]" />
-          <span
-            style={{
-              position: "absolute",
-              top: "-3px",
-              right: "-3px",
-              width: "8px",
-              height: "8px",
-              borderRadius: "999px",
-              background: "#E11D48",
-              border: "2px solid #fff",
-            }}
-          />
+          <span className="absolute -top-0.75 -right-0.75 w-2 h-2 rounded-full bg-status-red border-2 border-surface" />
         </button>
       </div>
     </header>
