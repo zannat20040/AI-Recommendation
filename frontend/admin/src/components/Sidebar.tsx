@@ -179,9 +179,8 @@ export function Sidebar() {
                   key={item.href}
                   href={item.href}
                   title={item.label}
-                  style={active ? { boxShadow: "inset 2px 0 0 var(--color-primary)" } : undefined}
                   className={`flex items-center gap-[11px] px-2.5 py-[9px] text-[13.5px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary ${active
-                      ? "rounded-r-lg bg-[#eef2fb] font-semibold text-primary"
+                      ? "rounded-r-lg bg-[#eef2fb] font-semibold text-primary shadow-[inset_2px_0_0_var(--color-primary)]"
                       : "rounded-lg text-ink-nav hover:bg-hover-subtle hover:text-ink"
                     }`}
                 >
