@@ -6,27 +6,16 @@ import {
   type StudentProfilePayload,
   type WidgetSubmissionResponse,
 } from "./api";
-import { ClassificationResult } from "./ClassificationResult";
 import { isoFromCountryName, validateCountryList, validateSingleCountry } from "./countries";
-import { MatchResults } from "./MatchResults";
-import { PhoneCountrySelect } from "./PhoneCountrySelect";
 import { PHONE_COUNTRIES } from "./phoneCountries";
-import { PillRadioGroup, type PillOption } from "./PillRadioGroup";
-import { TagChipInput } from "./TagChipInput";
-import {
-  buildPayload,
-  FIRST_STEP,
-  getNumberStepAttr,
-  nextStepId,
-  resolveNumberBound,
-  STEPS,
-  type Answers,
-  type StepId,
-} from "./steps";
+import { buildPayload, FIRST_STEP, nextStepId, resolveNumberBound, STEPS, type Answers, type StepId } from "./steps";
+import { ChatInputFooter } from "./ChatInputFooter";
+import type { Message } from "./ChatMessageBubble";
+import { ChatProgressHeader } from "./ChatProgressHeader";
+import { ChatTranscript } from "./ChatTranscript";
 import { WidgetShell } from "./WidgetShell";
 
-type Message = { from: "bot" | "user"; text: string; skipped?: boolean; isError?: boolean };
-type Phase = "chatting" | "submitting" | "result" | "error";
+export type Phase = "chatting" | "submitting" | "result" | "error";
 
 // Pure display-only progress estimate -- derived from the step sequence
 // already declared in steps.ts (its property order IS the canonical
@@ -41,27 +30,6 @@ function progressFraction(stepId: StepId): number {
 }
 function progressLabel(stepId: StepId): string {
   return `Step ${STEP_ORDER.indexOf(stepId) + 1} of ${STEP_ORDER.length}`;
-}
-
-function BotAvatar() {
-  return (
-    <span class="tw:flex tw:h-[26px] tw:w-[26px] tw:shrink-0 tw:items-center tw:justify-center tw:rounded-full tw:bg-[#EEF2FB] tw:text-[11px] tw:font-bold tw:text-widget-primary">
-      S
-    </span>
-  );
-}
-
-function TypingIndicator() {
-  return (
-    <div class="tw:flex tw:items-end tw:gap-[9px]">
-      <BotAvatar />
-      <div class="tw:flex tw:gap-[5px] tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-[13px]">
-        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite]" />
-        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:150ms]" />
-        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-[#8A93A3] tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:300ms]" />
-      </div>
-    </div>
-  );
 }
 
 export function ChatFlow({ onBack }: { onBack: () => void }) {
@@ -346,188 +314,50 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   return (
     <WidgetShell onBack={onBack} title="Quick chat" subtitle="Answer in your own words — skip anything you're unsure of">
       {phase === "chatting" && (
-        <div class="tw:flex tw:shrink-0 tw:items-center tw:gap-3 tw:px-[18px] tw:py-[12px] tw:border-b tw:border-widget-border-subtle">
-          <div
-            class="tw:h-[6px] tw:flex-1 tw:overflow-hidden tw:rounded-full tw:bg-widget-border-subtle"
-            role="progressbar"
-            aria-label="Progress through the questions"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress * 100)}
-          >
-            <div
-              class="tw:h-full tw:rounded-full tw:bg-widget-primary tw:transition-[width] tw:duration-300"
-              style={{ width: `${Math.max(progress * 100, 4)}%` }}
-            />
-          </div>
-          <span class="tw:shrink-0 tw:text-[11.5px] tw:font-semibold tw:text-widget-ink-muted tw:whitespace-nowrap">
-            {progressLabel(stepId)}
-          </span>
-        </div>
+        <ChatProgressHeader progress={progress} label={progressLabel(stepId)} />
       )}
 
-      <div class="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:gap-3 tw:overflow-y-auto tw:px-[18px] tw:py-4">
-        {messages.map((m, i) => (
-          <div key={i} class={`tw:flex tw:flex-col tw:gap-1 ${m.from === "bot" ? "tw:items-start" : "tw:items-end"}`}>
-            <div class="tw:flex tw:max-w-[86%] tw:items-end tw:gap-2">
-              {m.from === "bot" && <BotAvatar />}
-              <div
-                class={
-                  m.from === "bot"
-                    ? m.isError
-                      ? "tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-widget-error-bg tw:border tw:border-widget-error/30 tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint"
-                      : "tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-[#2B3B57]"
-                    : m.skipped
-                      ? "tw:min-w-0 tw:rounded-[12px] tw:rounded-br-[4px] tw:border tw:border-widget-border tw:bg-widget-surface tw:px-[14px] tw:py-2 tw:text-[12.5px] tw:font-semibold tw:italic tw:text-widget-ink-subtle"
-                      : "tw:min-w-0 tw:rounded-[12px] tw:rounded-br-[4px] tw:bg-widget-primary tw:px-[14px] tw:py-2.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-white"
-                }
-              >
-                {m.text}
-              </div>
-            </div>
-          </div>
-        ))}
-        {phase === "submitting" && <TypingIndicator />}
-        {phase === "result" && result && (
-          <div class="tw:flex tw:max-w-[92%] tw:items-end tw:gap-2">
-            <BotAvatar />
-            <div class="tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-3 tw:text-[13.5px] tw:text-widget-ink tw:break-words">
-              <ClassificationResult result={result} />
-              {result.status === "classified" && (
-                <MatchResults
-                  loading={matchLoading}
-                  result={matchResult}
-                  error={matchError}
-                  onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
-                  submissionId={matchPayload?.submission_id}
-                  onUnlocked={setMatchResult}
-                />
-              )}
-            </div>
-          </div>
-        )}
-        {phase === "chatting" && step.kind === "yesno" && (
-          <div class="tw:ml-8.5">
-            <PillRadioGroup
-              ariaLabel={step.prompt}
-              options={[
-                { value: "yes", label: "Yes", dotColor: "#0D9488" },
-                { value: "no", label: "No", dotColor: "#E11D48" },
-              ]}
-              onSelect={(opt) => handleYesNo(opt.value === "yes")}
-            />
-          </div>
-        )}
-        {phase === "chatting" && step.kind === "select" && (
-          <div class="tw:ml-8.5">
-            <PillRadioGroup
-              ariaLabel={step.prompt}
-              options={step.options as PillOption[]}
-              onSelect={(opt) => handleSelect(opt.value, opt.label)}
-            />
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
+      <ChatTranscript
+        messages={messages}
+        phase={phase}
+        result={result}
+        matchResult={matchResult}
+        matchLoading={matchLoading}
+        matchError={matchError}
+        matchPayload={matchPayload}
+        onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+        onUnlocked={setMatchResult}
+        step={step}
+        onYesNo={handleYesNo}
+        onSelect={handleSelect}
+        bottomRef={bottomRef}
+      />
 
       {phase === "chatting" && (
-        <div class="tw:flex tw:shrink-0 tw:flex-col tw:gap-2 tw:border-t tw:border-widget-border-subtle tw:px-[18px] tw:py-[14px]">
-          {step.kind === "text" && (
-            <form onSubmit={handleTextSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
-              <input
-                autofocus
-                maxLength={step.maxLength}
-                value={inputValue}
-                onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
-                placeholder="Type your answer..."
-                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
-              />
-              {showSkip && <SkipButton onClick={handleSkip} />}
-              <SendButton />
-            </form>
-          )}
-
-          {step.kind === "number" && (
-            <form onSubmit={handleNumberSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
-              <input
-                autofocus
-                type="number"
-                step={getNumberStepAttr(stepId, answers)}
-                value={inputValue}
-                onInput={(e) => setInputValue((e.target as HTMLInputElement).value)}
-                placeholder="Type a number..."
-                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
-              />
-              {showSkip && <SkipButton onClick={handleSkip} />}
-              <SendButton />
-            </form>
-          )}
-
-          {step.kind === "tags" && (
-            <form onSubmit={handleTagsContinue} class="tw:flex tw:flex-wrap tw:items-start tw:gap-2">
-              <TagChipInput
-                chips={tagChips}
-                onAdd={handleTagAdd}
-                onRemove={handleTagRemove}
-                placeholder="Type a country and press Enter..."
-                ariaLabel={step.prompt}
-              />
-              {showSkip && <SkipButton onClick={handleSkip} />}
-              <SendButton />
-            </form>
-          )}
-
-          {step.kind === "contact" && (
-            <form onSubmit={handleContactSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
-              <input
-                autofocus
-                type="email"
-                value={emailValue}
-                onInput={(e) => setEmailValue((e.target as HTMLInputElement).value)}
-                placeholder="Email address"
-                class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
-              />
-              <div class="tw:flex tw:min-w-0 tw:flex-1 tw:gap-2">
-                <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
-                <input
-                  type="tel"
-                  value={phoneValue}
-                  onInput={(e) => setPhoneValue((e.target as HTMLInputElement).value)}
-                  placeholder="Phone number"
-                  class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
-                />
-              </div>
-              <SendButton />
-            </form>
-          )}
-
-          {inputError && <p class="tw:text-xs tw:font-semibold tw:text-widget-error">{inputError}</p>}
-        </div>
+        <ChatInputFooter
+          step={step}
+          stepId={stepId}
+          answers={answers}
+          inputValue={inputValue}
+          onInputChange={setInputValue}
+          showSkip={showSkip}
+          onSkip={handleSkip}
+          onTextSubmit={handleTextSubmit}
+          onNumberSubmit={handleNumberSubmit}
+          tagChips={tagChips}
+          onTagAdd={handleTagAdd}
+          onTagRemove={handleTagRemove}
+          onTagsContinue={handleTagsContinue}
+          emailValue={emailValue}
+          onEmailChange={setEmailValue}
+          phoneValue={phoneValue}
+          onPhoneChange={setPhoneValue}
+          phoneCountry={phoneCountry}
+          onPhoneCountryChange={setPhoneCountry}
+          onContactSubmit={handleContactSubmit}
+          inputError={inputError}
+        />
       )}
     </WidgetShell>
-  );
-}
-
-function SendButton({ label = "Send" }: { label?: string }) {
-  return (
-    <button
-      type="submit"
-      class="tw:flex tw:shrink-0 tw:items-center tw:gap-[7px] tw:whitespace-nowrap tw:rounded-lg tw:bg-widget-navy-deep tw:px-[17px] tw:h-10 tw:text-[13px] tw:font-semibold tw:text-white tw:outline-none tw:hover:bg-widget-primary tw:focus-visible:ring-2 tw:focus-visible:ring-widget-primary"
-    >
-      {label}
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="tw:h-[14px] tw:w-[14px]" aria-hidden="true"><path d="M5 12h14" stroke-linecap="round" stroke-linejoin="round" /><path d="m13 6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-    </button>
-  );
-}
-
-function SkipButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      class="tw:flex tw:shrink-0 tw:items-center tw:gap-1 tw:whitespace-nowrap tw:rounded-lg tw:border tw:border-dashed tw:border-[#D3D9E5] tw:bg-widget-surface tw:h-10 tw:px-[14px] tw:text-[12.5px] tw:font-semibold tw:text-widget-ink-faint tw:outline-none tw:hover:bg-[#F1F3F8] tw:hover:text-widget-ink tw:hover:border-[#B9C2D2]"
-    >
-      Skip
-    </button>
   );
 }
