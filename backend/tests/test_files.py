@@ -2,7 +2,7 @@
 (files:write, migration 54b86bdbec58), same conftest.py admin-login bypass
 every other admin-panel route test relies on (the fixture user's role_id=
 'admin' has every real permission, files:write included). The real R2
-network call is mocked at the boto3 client boundary (see test_file_storage
+network call is mocked at the minio client boundary (see test_file_storage
 .py's own comment on why not an httpx layer) -- this test file only proves
 the ROUTE's own wiring (permission gate, multipart handling, error
 mapping), not the storage backend itself."""

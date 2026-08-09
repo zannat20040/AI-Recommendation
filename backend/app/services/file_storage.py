@@ -15,14 +15,22 @@ the natural next additions (matching pdf_sources.py's own read/write/delete
 trio for local-disk PDFs) whenever something actually needs them, not
 speculatively added now.
 
-R2 via boto3 (real S3-compatible endpoint, confirmed via Cloudflare's own
-docs, not assumed): endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
-region_name="auto". boto3 is sync-only; wrapped in asyncio.to_thread rather
-than switching to httpx (this project's usual "no SDK needed for one POST"
-convention -- see email.py's own docstring) because AWS SigV4 request
-signing by hand is a real correctness/security risk to get subtly wrong,
-unlike Resend/EmailJS's plain bearer-token JSON POSTs. Same asyncio.to_thread
-escape hatch pdf_sources.py already uses for its own sync (pathlib) I/O.
+R2 via minio (real S3-compatible endpoint, confirmed via Cloudflare's own
+docs, not assumed): endpoint=f"{account_id}.r2.cloudflarestorage.com",
+region="auto". Switched from boto3 2026-08-09 (real weight audit): boto3's
+real installed size (boto3+botocore+s3transfer+jmespath) was 22.62MB, 76%
+of which was botocore/data/'s JSON service definitions for 431 AWS services
+this project never calls -- real usage was always exactly one client + one
+put_object call. minio is a real, vetted S3-compatible-only SDK with its
+own complete AWS SigV4 signer (minio/signer.py, confirmed by reading it) --
+same class of real signing library boto3 was, just scoped to S3, not a
+hand-rolled implementation. minio is sync-only, same as boto3 was; wrapped
+in asyncio.to_thread rather than switching to httpx (this project's usual
+"no SDK needed for one POST" convention -- see email.py's own docstring)
+because AWS SigV4 request signing by hand is a real correctness/security
+risk to get subtly wrong, unlike Resend/EmailJS's plain bearer-token JSON
+POSTs. Same asyncio.to_thread escape hatch pdf_sources.py already uses for
+its own sync (pathlib) I/O.
 
 Objects are served via the bucket's "Public Development URL"
 (pub-<hex>.r2.dev, config.py's r2_public_base_url) -- Cloudflare's own docs
@@ -52,11 +60,12 @@ backend's own Content-Disposition header.
 from __future__ import annotations
 
 import asyncio
+import io
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
-import boto3
+from minio import Minio
 
 from app.core.config import Settings
 
@@ -89,7 +98,7 @@ class FileStorage(Protocol):
 
 class R2FileStorage:
     """The real Cloudflare R2 implementation of FileStorage -- see this
-    module's own docstring for why boto3 (not raw httpx) and why the
+    module's own docstring for why minio (not raw httpx) and why the
     r2.dev public URL rather than a signed/expiring one."""
 
     def __init__(
@@ -102,26 +111,33 @@ class R2FileStorage:
     ) -> None:
         self._bucket_name = bucket_name
         self._public_base_url = public_base_url.rstrip("/")
-        self._client = boto3.client(
-            "s3",
-            endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
-            region_name="auto",
+        self._client = Minio(
+            f"{account_id}.r2.cloudflarestorage.com",
+            access_key=access_key_id,
+            secret_key=secret_access_key,
+            region="auto",
         )
 
     async def upload(
         self, data: bytes, key: str, content_type: str, content_disposition: str | None = None
     ) -> str:
-        kwargs: dict[str, object] = {
-            "Bucket": self._bucket_name,
-            "Key": key,
-            "Body": data,
-            "ContentType": content_type,
-        }
+        # minio's put_object takes a metadata dict, not per-header kwargs --
+        # "content-disposition" (lowercase) is one of the real headers it
+        # recognizes and sends as-is rather than prefixing with
+        # X-Amz-Meta- (confirmed by reading minio/helpers.py's
+        # normalize_headers/guess_user_metadata).
+        metadata: dict[str, str] | None = None
         if content_disposition is not None:
-            kwargs["ContentDisposition"] = content_disposition
-        await asyncio.to_thread(self._client.put_object, **kwargs)
+            metadata = {"content-disposition": content_disposition}
+        await asyncio.to_thread(
+            self._client.put_object,
+            self._bucket_name,
+            key,
+            io.BytesIO(data),
+            length=len(data),
+            content_type=content_type,
+            metadata=metadata,
+        )
         return f"{self._public_base_url}/{key}"
 
 

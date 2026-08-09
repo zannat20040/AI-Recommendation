@@ -60,7 +60,7 @@ async def _cleanup_r2_objects_for_submission(engine, settings, submission_id: st
     harmless, but leaving them in the real bucket forever is still
     clutter worth not accumulating. get_file_storage returns FileStorage
     (upload-only Protocol -- see its own docstring on why delete isn't
-    part of it yet); reaching into the real R2FileStorage's own boto3
+    part of it yet); reaching into the real R2FileStorage's own minio
     client is a test-only shortcut, not something production code does."""
     async with engine.connect() as conn:
         rows = (
@@ -77,9 +77,7 @@ async def _cleanup_r2_objects_for_submission(engine, settings, submission_id: st
     storage = get_file_storage(settings)
     for row in rows:
         key = row.storage_path.removeprefix("r2://")
-        await asyncio.to_thread(
-            storage._client.delete_object, Bucket=settings.r2_bucket_name, Key=key
-        )
+        await asyncio.to_thread(storage._client.remove_object, settings.r2_bucket_name, key)
 
 
 _DOC_A = DocumentExtraction(
@@ -205,9 +203,7 @@ async def _scenario() -> None:
         # one again.
         r2_key = location.redirect_url.removeprefix(f"{settings.r2_public_base_url.rstrip('/')}/")
         storage = get_file_storage(settings)
-        await asyncio.to_thread(
-            storage._client.delete_object, Bucket=settings.r2_bucket_name, Key=r2_key
-        )
+        await asyncio.to_thread(storage._client.remove_object, settings.r2_bucket_name, r2_key)
 
         # ── legacy dual-read: a pre-R2-switch local:// row (this codebase's
         # real, documented 2026-07-31 finding: most such rows' physical

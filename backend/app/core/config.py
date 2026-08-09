@@ -124,12 +124,13 @@ class Settings(BaseSettings):
     emailjs_private_key: str = ""
 
     # Cloudflare R2 (2026-08-06) -- app/services/file_storage.py, the real
-    # backend behind POST /files/upload. S3-compatible (boto3, endpoint_url
-    # = https://{r2_account_id}.r2.cloudflarestorage.com, region_name=
-    # "auto"), NOT a hand-rolled httpx call the way Resend/EmailJS are --
-    # SigV4 request signing without a real SDK is a genuine correctness/
-    # security risk to get subtly wrong, unlike those two providers' plain
-    # bearer-token JSON POSTs. Free tier: 10GB storage, 1M writes/10M
+    # backend behind POST /files/upload. S3-compatible (minio, since
+    # 2026-08-09's boto3->minio weight-audit swap; endpoint=
+    # {r2_account_id}.r2.cloudflarestorage.com, region="auto"), NOT a
+    # hand-rolled httpx call the way Resend/EmailJS are -- SigV4 request
+    # signing without a real SDK is a genuine correctness/security risk to
+    # get subtly wrong, unlike those two providers' plain bearer-token JSON
+    # POSTs. Free tier: 10GB storage, 1M writes/10M
     # reads/month, free egress -- but Cloudflare requires a card on file to
     # activate R2 at all, even to stay within the free tier.
     #

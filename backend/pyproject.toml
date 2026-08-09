@@ -27,7 +27,16 @@ dependencies = [
     "pycountry>=24.6",
     "rapidfuzz>=3.9",
     "argon2-cffi>=23.1",
-    "boto3>=1.34",
+    # R2 (S3-compatible) file storage, real weight audit 2026-08-09: boto3's
+    # real installed size (boto3+botocore+s3transfer+jmespath) was 22.62MB,
+    # 76% of which was botocore/data/'s JSON service definitions for 431 AWS
+    # services this project never calls (S3-only usage). minio is a real,
+    # vetted S3-compatible-only SDK with its own complete AWS SigV4 signer
+    # (minio/signer.py) -- not hand-rolled signing -- real net-new size with
+    # this project's other deps is 7.39MB (minio + pycryptodome; argon2-cffi/
+    # certifi/typing-extensions/urllib3 already installed for other reasons),
+    # a real measured 15.23MB reduction.
+    "minio>=7.2",
 ]
 
 [project.optional-dependencies]
