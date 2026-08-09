@@ -8,7 +8,9 @@ import {
 } from "./api";
 import { isoFromCountryName, validateCountryList, validateSingleCountry } from "./countries";
 import { PHONE_COUNTRIES } from "./phoneCountries";
-import { buildPayload, FIRST_STEP, nextStepId, resolveNumberBound, STEPS, type Answers, type StepId } from "./steps";
+import { FIRST_STEP, resolveNumberBound, STEPS, type Answers, type StepId } from "./steps";
+import { buildPayload } from "./buildPayload";
+import { nextStepId } from "./stepTransitions";
 import { ChatInputFooter } from "./ChatInputFooter";
 import type { Message } from "./ChatMessageBubble";
 import { ChatProgressHeader } from "./ChatProgressHeader";
