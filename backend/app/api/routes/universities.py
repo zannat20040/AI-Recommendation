@@ -14,6 +14,7 @@ from app.services import overview as overview_service
 from app.services import scrape_lock
 from app.services import scraping as scraping_service
 from app.services import universities as universities_service
+from app.services import university_detail as university_detail_service
 from app.services import whitelist as whitelist_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -36,7 +37,7 @@ from app.services.metadata_delta import (
     DeltaReviewValidationError,
     ResolvedField,
 )
-from app.services.overview import UniversityDetail, UniversitySummary
+from app.services.overview import UniversitySummary
 from app.services.universities import (
     InvalidCountryError,
     UniversityAlreadyExistsError,
@@ -45,6 +46,7 @@ from app.services.universities import (
     UniversityRead,
     UniversityRequirementsPatch,
 )
+from app.services.university_detail import UniversityDetail
 from app.services.whitelist import (
     RemoveCascadeError,
     WhitelistRemovedEntry,
@@ -142,7 +144,7 @@ async def list_universities(request: Request) -> list[UniversitySummary]:
 async def get_university(request: Request, university_id: str) -> UniversityDetail:
     """Full admin view: metadata, whitelist, PDFs + sections, chunk counts, newest delta."""
     try:
-        return await overview_service.get_university_detail(
+        return await university_detail_service.get_university_detail(
             request.app.state.clients.engine, university_id
         )
     except UniversityNotFoundError as exc:

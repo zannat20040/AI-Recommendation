@@ -13,7 +13,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from app.services import overview
+from app.services import overview, university_detail
 
 _METADATA_ROW = SimpleNamespace(
     _mapping={
@@ -105,12 +105,12 @@ def test_detail_surfaces_an_older_pending_field_alongside_a_newer_unrelated_one(
     ]
     engine = _DetailEngine(
         {
-            overview._SELECT_METADATA_ROW: _Result([_METADATA_ROW]),
-            overview._SELECT_PENDING_DELTA_FIELDS: _Result(pending_rows),
+            university_detail._SELECT_METADATA_ROW: _Result([_METADATA_ROW]),
+            university_detail._SELECT_PENDING_DELTA_FIELDS: _Result(pending_rows),
         }
     )
 
-    detail = asyncio.run(overview.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
+    detail = asyncio.run(university_detail.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
 
     field_names = {field.field_name for field in detail.pending_delta_fields}
     assert field_names == {"min_ielts_required", "average_tuition_fee_annual_gbp"}
@@ -146,19 +146,19 @@ def test_list_summary_pending_field_count_reflects_all_pending_fields_not_just_n
 def test_detail_surfaces_live_excel_chunk_count() -> None:
     engine = _DetailEngine(
         {
-            overview._SELECT_METADATA_ROW: _Result([_METADATA_ROW]),
-            overview._COUNT_LIVE_EXCEL_CHUNKS: _Result([3]),
+            university_detail._SELECT_METADATA_ROW: _Result([_METADATA_ROW]),
+            university_detail._COUNT_LIVE_EXCEL_CHUNKS: _Result([3]),
         }
     )
 
-    detail = asyncio.run(overview.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
+    detail = asyncio.run(university_detail.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
 
     assert detail.excel_chunks_live == 3
 
 
 def test_detail_excel_chunk_count_defaults_to_zero() -> None:
-    engine = _DetailEngine({overview._SELECT_METADATA_ROW: _Result([_METADATA_ROW])})
+    engine = _DetailEngine({university_detail._SELECT_METADATA_ROW: _Result([_METADATA_ROW])})
 
-    detail = asyncio.run(overview.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
+    detail = asyncio.run(university_detail.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
 
     assert detail.excel_chunks_live == 0

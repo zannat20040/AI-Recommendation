@@ -180,7 +180,7 @@ class UniversityRead(UniversityCreate):
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRead":
         # Overrides UniversityCreate._validate_ranges as a no-op. This model is also
-        # built directly from existing DB rows (see overview._metadata_read), including
+        # built directly from existing DB rows (see university_detail._metadata_read), including
         # values written by the scrape/delta pipeline (app.services.metadata_delta),
         # which never range-checks these fields. Re-running the create/patch-time bound
         # check here would break reads of any already-persisted out-of-range row.
