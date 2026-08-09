@@ -285,12 +285,12 @@ def _patch_pinecone(monkeypatch: pytest.MonkeyPatch, index: _FakePineconeIndex) 
         def Index(self, name: str) -> _FakePineconeIndex:  # noqa: N802 - SDK method name
             return index
 
-    monkeypatch.setattr("app.services.cutover.Pinecone", _FakePinecone)
+    monkeypatch.setattr("app.services.pinecone_status_sync.Pinecone", _FakePinecone)
 
 
 def _patch_confirm_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     waits: list[float] = []
-    monkeypatch.setattr("app.services.cutover.time.sleep", waits.append)
+    monkeypatch.setattr("app.services.pinecone_status_sync.time.sleep", waits.append)
     return waits
 
 
