@@ -6,16 +6,19 @@ DocumentExtraction: the flat profile fields matching alumni_profiles columns
 (None = not stated), plus a document_type classification pass 3
 (app/services/alumni_merge.py) uses to weigh sources by authority when
 resolving disagreements across a batch's documents.
+
+The generic bytes->text extraction this pass's input ultimately comes from
+(extract_document_text and friends) lives in app/services/document_text.py
+instead -- it has zero knowledge of alumni profiles or this module's schema,
+and is already reused as-is by the student document-upload pipeline
+(app/services/student_submissions.py).
 """
 
-import io
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.services.llm import StructuredLLM
-from app.services.ocr import PdfOcr, is_near_empty
-from app.services.pdf_sections import extract_pdf_text
 
 DocumentType = Literal["certificate", "transcript", "sop", "cv", "recommendation_letter", "other"]
 
@@ -58,28 +61,6 @@ class EnglishTestSchema(BaseModel):
             if not (0 < self.score < 1000):
                 raise ValueError("score must be a plausible positive number")
         return self
-
-
-class UnsupportedDocumentError(Exception):
-    def __init__(self, filename: str) -> None:
-        super().__init__(
-            f"{filename!r}: only .pdf, .txt, and .docx documents are supported "
-            "(export CRM documents to one of these first)"
-        )
-
-
-class DocxExtractionError(Exception):
-    def __init__(self, detail: str) -> None:
-        super().__init__(f"could not extract text from DOCX: {detail}")
-
-
-class OcrNotConfiguredError(Exception):
-    def __init__(self, filename: str) -> None:
-        super().__init__(
-            f"{filename!r} has no extractable text (likely a scanned image) and OCR is "
-            "disabled — install Tesseract-OCR and set OCR_ENABLED=true to enable OCR for "
-            "scanned documents"
-        )
 
 
 class ExtractedAlumniProfile(BaseModel):
@@ -333,43 +314,6 @@ Rules:
       a degree is mentioned.
 - document_type is classified from the document's actual content and
   structure, never guessed from the filename."""
-
-
-def extract_docx_text(data: bytes) -> str:
-    from docx import Document  # deferred: python-docx import is measurably slow
-
-    try:
-        document = Document(io.BytesIO(data))
-    except Exception as exc:
-        raise DocxExtractionError(str(exc)) from exc
-    parts = [p.text for p in document.paragraphs]
-    for table in document.tables:
-        for row in table.rows:
-            parts.extend(cell.text for cell in row.cells)
-    return "\n".join(part for part in parts if part.strip())
-
-
-def extract_document_text(filename: str, data: bytes, pdf_ocr: PdfOcr | None) -> str:
-    """Raw bytes -> text. Supports .pdf, .txt, and .docx; anything else is
-    rejected. A PDF that extracts to empty/near-empty text — the proven
-    signature of a scanned image with no embedded text layer, not a
-    filename-based guess — falls back to OCR on the same bytes via pdf_ocr.
-    pdf_ocr is None when OCR is disabled; that PDF then fails loudly
-    (OcrNotConfiguredError) rather than silently staying empty with no
-    explanation."""
-    lowered = filename.lower()
-    if lowered.endswith(".pdf"):
-        text = extract_pdf_text(data)
-        if is_near_empty(text):
-            if pdf_ocr is None:
-                raise OcrNotConfiguredError(filename)
-            return pdf_ocr.extract_text(data)
-        return text
-    if lowered.endswith(".txt"):
-        return data.decode("utf-8", errors="replace")
-    if lowered.endswith(".docx"):
-        return extract_docx_text(data)
-    raise UnsupportedDocumentError(filename)
 
 
 async def extract_profile(llm: StructuredLLM, redacted_text: str) -> DocumentExtraction:

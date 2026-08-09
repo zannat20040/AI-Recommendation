@@ -46,12 +46,9 @@ from app.services.alumni import (
     _parse_json,
     get_batch,
 )
-from app.services.alumni_extraction import (
-    DocumentExtraction,
-    extract_document_text,
-    extract_profile,
-)
+from app.services.alumni_extraction import DocumentExtraction, extract_profile
 from app.services.alumni_merge import DocumentProfile, merge_documents
+from app.services.document_text import extract_document_text
 from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
