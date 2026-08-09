@@ -4,10 +4,11 @@ Pure reads — no writes, no Pinecone calls. Shares its chunk-count columns
 with overview.py's list view (ChunkCounts/_chunk_counts/_CHUNK_COUNTS_SELECT,
 imported from there) since both count the same status vocabulary
 (staging | scraped | flagged), just scoped to one university instead of
-grouped by university.
+grouped by university. proposed_changes JSONB-or-string parsing
+(_parse_change) is shared with metadata_delta.py, the module that owns the
+university_metadata_staging semantics this reads.
 """
 
-import json
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.services import universities
+from app.services.metadata_delta import _parse_change
 from app.services.overview import _CHUNK_COUNTS_SELECT, ChunkCounts, _chunk_counts
 
 
@@ -127,10 +129,6 @@ _SELECT_LATEST_STAGING_ROW = text("""
     ORDER BY id DESC
     LIMIT 1
     """)
-
-
-def _parse_change(raw: Any) -> dict[str, Any]:
-    return json.loads(raw) if isinstance(raw, str) else dict(raw)
 
 
 def _metadata_read(row: Any) -> universities.UniversityRead:
