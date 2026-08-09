@@ -18,6 +18,7 @@ from app.core.admin_auth import (
     get_current_admin_user,
     revoke_all_sessions,
 )
+from app.services import admin_roles as roles_service
 from app.services import admin_users as service
 from app.services import password_reset as password_reset_service
 from app.services.rate_limit import rate_limiter
@@ -96,7 +97,7 @@ async def me(request: Request, user: AdminUser = Depends(get_current_admin_user)
     a permission check. Real enforcement is unchanged: still require_permission
     on every actual data route, this is a UX signal only (see RouteGuard.tsx)."""
     engine = request.app.state.clients.engine
-    permission_keys = await service.get_permissions_for_role(engine, user.role_id)
+    permission_keys = await roles_service.get_permissions_for_role(engine, user.role_id)
     return MeResponse(email=user.email, role_id=user.role_id, permission_keys=permission_keys)
 
 

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
 from app.core.admin_auth import require_permission
+from app.services import admin_roles as roles_service
 from app.services import admin_users as service
 from app.services import email as email_service
 from app.services import password_reset as password_reset_service
@@ -123,17 +124,17 @@ async def trigger_password_reset(request: Request, user_id: str) -> ResetPasswor
 
 @router.get("/roles", response_model=list[AdminRoleResponse])
 async def list_roles(request: Request) -> list[AdminRoleResponse]:
-    roles = await service.list_roles(request.app.state.clients.engine)
+    roles = await roles_service.list_roles(request.app.state.clients.engine)
     return [AdminRoleResponse(**r.__dict__) for r in roles]
 
 
 @router.post("/roles", response_model=AdminRoleResponse, status_code=status.HTTP_201_CREATED)
 async def create_role(request: Request, payload: CreateRoleRequest) -> AdminRoleResponse:
     try:
-        role = await service.create_role(
+        role = await roles_service.create_role(
             request.app.state.clients.engine, payload.role_id, payload.display_name
         )
-    except service.RoleAlreadyExistsError as exc:
+    except roles_service.RoleAlreadyExistsError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, f"role already exists: {exc}") from exc
     return AdminRoleResponse(**role.__dict__)
 
@@ -141,13 +142,13 @@ async def create_role(request: Request, payload: CreateRoleRequest) -> AdminRole
 @router.delete("/roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_role(request: Request, role_id: str) -> None:
     """Blocked with 409 while any real admin_users row still has this role
-    -- see admin_users.delete_role's own docstring for why that check has
+    -- see admin_roles.delete_role's own docstring for why that check has
     to happen before the DELETE, not after."""
     try:
-        await service.delete_role(request.app.state.clients.engine, role_id)
-    except service.RoleNotFoundError as exc:
+        await roles_service.delete_role(request.app.state.clients.engine, role_id)
+    except roles_service.RoleNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown role: {exc}") from exc
-    except service.RoleInUseError as exc:
+    except roles_service.RoleInUseError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
@@ -156,18 +157,18 @@ async def set_role_permissions(
     request: Request, role_id: str, payload: SetRolePermissionsRequest
 ) -> AdminRoleResponse:
     try:
-        role = await service.set_role_permissions(
+        role = await roles_service.set_role_permissions(
             request.app.state.clients.engine, role_id, payload.permission_keys
         )
-    except service.InvalidPermissionKeyError as exc:
+    except roles_service.InvalidPermissionKeyError as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown permission key(s): {exc}"
         ) from exc
-    except service.RoleNotFoundError as exc:
+    except roles_service.RoleNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown role: {exc}") from exc
     return AdminRoleResponse(**role.__dict__)
 
 
 @router.get("/permissions", response_model=list[str])
 async def list_all_permissions() -> list[str]:
-    return service.ALL_PERMISSION_KEYS
+    return roles_service.ALL_PERMISSION_KEYS
