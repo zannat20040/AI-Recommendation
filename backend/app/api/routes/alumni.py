@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import require_permission
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
+from app.services import alumni_intake as alumni_intake_service
 from app.services import upload_status as upload_status_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -16,7 +17,6 @@ from app.services.admin_actions import (
 from app.services.alumni import (
     AlreadyStoredError,
     BatchNotFoundError,
-    BulkUploadResult,
     ConfirmedProfile,
     DiscardedBatch,
     MissingRequiredFieldsError,
@@ -25,8 +25,9 @@ from app.services.alumni import (
     PiiInInputError,
     StagedBatch,
     StoredAlumni,
-    StoryGenerationError,
 )
+from app.services.alumni_intake import BulkUploadResult
+from app.services.alumni_story import StoryGenerationError
 from app.services.universities import UniversityNotFoundError
 
 router = APIRouter(prefix="/alumni", tags=["alumni"])
@@ -71,7 +72,7 @@ async def bulk_upload(
         await upload_status_service.set_processing(redis, attempt_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
-        result = await alumni_service.bulk_upload(
+        result = await alumni_intake_service.bulk_upload(
             request.app.state.clients.engine, request.app.state.settings, payload
         )
     except Exception as exc:
@@ -167,7 +168,7 @@ async def add_documents(request: Request, batch_id: str, files: list[UploadFile]
     await upload_status_service.set_processing(redis, batch_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
-        result = await alumni_service.add_documents(
+        result = await alumni_intake_service.add_documents(
             request.app.state.clients.engine, request.app.state.settings, batch_id, payload
         )
     except BatchNotFoundError as exc:
@@ -186,7 +187,7 @@ async def remerge_batch(request: Request, batch_id: str) -> StagedBatch:
     automatically; use this when merge_error is set and the automatic run
     failed) — re-runs and re-persists it over the batch's current documents."""
     try:
-        return await alumni_service.remerge_batch(
+        return await alumni_intake_service.remerge_batch(
             request.app.state.clients.engine, request.app.state.settings, batch_id
         )
     except BatchNotFoundError as exc:

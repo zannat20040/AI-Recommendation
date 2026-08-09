@@ -1,0 +1,390 @@
+"""Alumni pipeline, steps 1-2: bulk upload / late-append intake and PASS 3's
+automatic merge trigger. Split out of app/services/alumni.py, which still
+owns the batch read-model (_batch_status_row/get_batch, called back into
+here) and the review/outcome side of the pipeline.
+
+1. bulk_upload: one call mints ONE batch_id; per file — extract text, PASS 1
+   deterministic PII strip (in memory; the raw file/text is never
+   persisted), PASS 2 LLM structured extraction over the REDACTED text.
+   EVERY file gets a staging row, success or failure — nothing silently
+   disappears.
+2. PASS 3 (app/services/alumni_merge.py) runs ONCE, right after every
+   document in this call finishes Pass 2 — an AI call that merges every
+   successfully-extracted document's profile into ONE profile, weighing
+   certificates/transcripts as authoritative for the degree-fact bundle and
+   SOPs/CVs/recommendation letters as supplementary. The result (chosen
+   values + per-field source document(s) + a conflicting flag) is PERSISTED
+   (alumni_batches.ai_merged_profile) — reading a batch (list_pending/
+   list_stored/get_batch, app/services/alumni.py) reads that persisted
+   result, it does NOT re-run the merge. A merge failure (rate limit,
+   provider error) is persisted as ai_merge_error instead of losing the
+   whole bulk_upload/add_documents call; the batch still appears in review
+   with a visible error and can be retried via remerge_batch().
+3. add_documents: a batch accepts more files at ANY review_status, including
+   'stored' — appending to an already-reviewed/stored batch reopens it to
+   'pending_review' WITHOUT clearing confirmed_profile/alumni_id, so a
+   document discovered late amends the existing record instead of
+   duplicating it. The merge (step 2) reruns and re-persists over the FULL
+   document set, not just the newly added files.
+"""
+
+import asyncio
+import hashlib
+import logging
+from uuid import uuid4
+
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services.alumni import (
+    _SELECT_DOCS_FOR_BATCH,
+    BatchDocumentStatus,
+    StagedBatch,
+    _batch_status_row,
+    _parse_json,
+    get_batch,
+)
+from app.services.alumni_extraction import (
+    DocumentExtraction,
+    extract_document_text,
+    extract_profile,
+)
+from app.services.alumni_merge import DocumentProfile, merge_documents
+from app.services.llm import LLMRateLimitError, get_structured_llm
+from app.services.ocr import get_pdf_ocr
+from app.services.pii import (
+    MAX_NAME_DETECTION_CHARS,
+    dedupe_names,
+    detect_names,
+    detect_names_llm,
+    extract_email_key,
+    redact_filename,
+    redact_pii,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
+
+
+class BulkUploadResult(BaseModel):
+    batch_id: str
+    documents: list[BatchDocumentStatus]
+
+
+_INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
+
+_SAVE_MERGE = text("""
+    UPDATE alumni_batches
+    SET ai_merged_profile = CAST(:ai_merged_profile AS JSONB), ai_merge_error = NULL
+    WHERE batch_id = :batch_id
+    """)
+
+_SAVE_MERGE_ERROR = text("""
+    UPDATE alumni_batches SET ai_merge_error = :ai_merge_error WHERE batch_id = :batch_id
+    """)
+
+_SET_BATCH_FILENAME_KEY_HASH = text("""
+    UPDATE alumni_batches SET filename_key_hash = :filename_key_hash
+    WHERE batch_id = :batch_id
+    """)
+
+_REOPEN_BATCH_FOR_REVIEW = text("""
+    UPDATE alumni_batches SET review_status = 'pending_review'
+    WHERE batch_id = :batch_id AND review_status <> 'pending_review'
+    """)
+
+_MARK_BATCH_HAS_LATE_APPEND = text("""
+    UPDATE alumni_batches SET has_late_append = TRUE WHERE batch_id = :batch_id
+    """)
+
+_SELECT_NEXT_DOC_INDEX = text("""
+    SELECT COALESCE(MAX(doc_index), -1) + 1 AS next_index
+    FROM alumni_staging WHERE batch_id = :batch_id
+    """)
+
+_INSERT_STAGING = text("""
+    INSERT INTO alumni_staging
+        (upload_id, batch_id, doc_index, original_filename, filename_key_mismatch,
+         redacted_text, pii_redactions, extracted_profile, extraction_error)
+    VALUES
+        (:upload_id, :batch_id, :doc_index, :original_filename, :filename_key_mismatch,
+         :redacted_text, :pii_redactions, CAST(:extracted_profile AS JSONB), :extraction_error)
+    RETURNING created_at
+    """)
+
+
+async def _run_and_persist_merge(engine: AsyncEngine, settings: Settings, batch_id: str) -> None:
+    """Pass 3: run the AI merge over every successfully-extracted document in
+    this batch (the full set, not just newly-added files) and persist the
+    result. Never raises — a merge failure (rate limit, provider error, or a
+    missing LLM key) is persisted as ai_merge_error so the batch still
+    appears in review with a visible error and a retry action (see
+    remerge_batch), instead of losing the whole bulk_upload/add_documents
+    call over a transient LLM problem."""
+    async with engine.connect() as conn:
+        doc_rows = (await conn.execute(_SELECT_DOCS_FOR_BATCH, {"batch_id": batch_id})).all()
+    succeeded = [
+        DocumentProfile(
+            upload_id=r.upload_id,
+            original_filename=r.original_filename,
+            profile=DocumentExtraction(**(_parse_json(r.extracted_profile) or {})),
+        )
+        for r in doc_rows
+        if r.extraction_error is None and r.extracted_profile is not None
+    ]
+    try:
+        llm = get_structured_llm(settings)
+        merged = await merge_documents(llm, succeeded)
+    except Exception as exc:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _SAVE_MERGE_ERROR, {"batch_id": batch_id, "ai_merge_error": str(exc)}
+            )
+        return
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            _SAVE_MERGE, {"batch_id": batch_id, "ai_merged_profile": merged.model_dump_json()}
+        )
+
+
+async def _stage_documents(
+    engine: AsyncEngine,
+    settings: Settings,
+    batch_id: str,
+    files: list[tuple[str, bytes]],
+    start_index: int,
+    filename_key_hash: str | None,
+) -> tuple[list[BatchDocumentStatus], str | None]:
+    """Three stages for this call's files. EVERY outcome — oversized,
+    unsupported type, text-extraction failure, LLM failure, or success —
+    produces exactly one row; nothing is silently dropped. Returns the
+    staged documents and the batch's filename_key_hash after this call
+    (established by the first file with a detectable email in its
+    filename, if any).
+
+    Stage 1 extracts raw text for every file in this call (falling back to
+    local Tesseract OCR — app/services/ocr.py — for a PDF that extracts
+    to empty/near-empty text, the proven signature of a scanned image with
+    no embedded text layer), without redacting any of them yet. Stage 2
+    collects every name detect_names() (regex, free, instant) finds in each
+    file, PLUS an LLM supplement (detect_names_llm(), pii.py) per file for
+    phrasing regex's four anchored patterns don't cover — the confirmed
+    real-world gap: a reference letter phrased "this letter refers to X
+    employment..." states the name in a sentence shape none of
+    header/relation-pair/signature/certificate anchors on. Both detectors'
+    results go into one shared list across ALL files in this call — this is
+    what catches a name that's anchored (or LLM-detected) in one document
+    but only appears unanchored, mid-paragraph, in a sibling document (a
+    recommendation letter that opens "To Whom It May Concern," and never
+    states the applicant's name as its own header, while the CV in the same
+    call does). An LLM detection failure for one file (rate limit, timeout,
+    provider error) is logged and that file falls back to regex-only
+    detection — it never aborts staging for the rest of the call. Stage 3 —
+    PASS 1 of the pipeline proper — then redacts each document against its
+    own signals PLUS that shared list, before PASS 2's LLM call sees
+    anything. Raw text for every file is held in memory only until stage 3
+    finishes; nothing raw is ever persisted.
+
+    Scope note: sharing is limited to files processed together in this ONE
+    call. A name first established by a document added in a LATER
+    add_documents() call is not retroactively applied to documents already
+    redacted and stored in an earlier call — their raw text no longer
+    exists to re-redact, and persisting the shared name list itself across
+    calls would mean storing raw PII in a new column, which defeats the
+    point of this module."""
+    # ── stage 1: extract raw text for every file; nothing redacted yet ──
+    pdf_ocr = get_pdf_ocr(settings)  # None -> a scanned PDF fails loudly, not silently
+    raw_texts: list[str | None] = []
+    text_extraction_errors: list[str | None] = []
+    for filename, data in files:
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raw_texts.append(None)
+            text_extraction_errors.append(
+                f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}"
+            )
+            continue
+        try:
+            raw_texts.append(
+                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr)
+            )
+            text_extraction_errors.append(None)
+        except Exception as exc:
+            raw_texts.append(None)
+            text_extraction_errors.append(str(exc))
+
+    # ── stage 2: every name detectable ANYWHERE in this call's files,
+    # collected BEFORE redacting any single one of them. Regex first (free,
+    # instant), then an LLM supplement per file for phrasing regex's four
+    # anchored patterns don't cover -- see detect_names_llm()'s docstring ──
+    llm = get_structured_llm(settings)
+    detected_names: list[str] = []
+    for (filename, _data), raw_text in zip(files, raw_texts, strict=True):
+        if raw_text is None:
+            continue
+        detected_names.extend(detect_names(raw_text))
+        if len(raw_text) > MAX_NAME_DETECTION_CHARS:
+            logger.warning(
+                "raw text for %r in batch %r is %d chars, truncated to %d before LLM "
+                "name detection; a name stated only past the cutoff will not be caught "
+                "by this pass",
+                filename,
+                batch_id,
+                len(raw_text),
+                MAX_NAME_DETECTION_CHARS,
+            )
+        try:
+            detected_names.extend(await detect_names_llm(llm, raw_text))
+        except Exception as exc:
+            logger.warning(
+                "LLM name detection failed for %r in batch %r; falling back to "
+                "regex-only detection for this document: %s",
+                filename,
+                batch_id,
+                exc,
+            )
+    shared_names = dedupe_names(detected_names)
+
+    # ── stage 3: redact each document against its own signals + the shared
+    # list, then PASS 2 structured extraction, then insert its row ──
+    documents: list[BatchDocumentStatus] = []
+    for offset, ((filename, _data), raw_text, text_error) in enumerate(
+        zip(files, raw_texts, text_extraction_errors, strict=True)
+    ):
+        upload_id = f"upl-{uuid4().hex[:12]}"
+        redacted_text: str | None = None
+        pii_redactions = 0
+        extracted: DocumentExtraction | None = None
+        extraction_error = text_error
+
+        if raw_text is not None:
+            # PASS 1 — deterministic PII strip, before the LLM sees anything.
+            # Only the redacted text survives past this line.
+            redaction = redact_pii(raw_text, extra_names=shared_names)
+            redacted_text, pii_redactions = redaction.text, redaction.redactions
+            # PASS 2 — structured extraction over the redacted text. A
+            # failure is recorded on the row; review can proceed from a
+            # blank/partial merge.
+            try:
+                extracted = await extract_profile(llm, redacted_text)
+            except LLMRateLimitError as exc:
+                extraction_error = str(exc)
+
+        key = extract_email_key(filename)
+        mismatch = False
+        if key is not None:
+            key_hash = hashlib.sha256(key.encode()).hexdigest()
+            if filename_key_hash is None:
+                filename_key_hash = key_hash
+            elif key_hash != filename_key_hash:
+                mismatch = True
+
+        async with engine.begin() as conn:
+            row = (
+                await conn.execute(
+                    _INSERT_STAGING,
+                    {
+                        "upload_id": upload_id,
+                        "batch_id": batch_id,
+                        "doc_index": start_index + offset,
+                        "original_filename": redact_filename(filename),
+                        "filename_key_mismatch": mismatch,
+                        "redacted_text": redacted_text,
+                        "pii_redactions": pii_redactions,
+                        "extracted_profile": extracted.model_dump_json() if extracted else None,
+                        "extraction_error": extraction_error,
+                    },
+                )
+            ).one()
+        documents.append(
+            BatchDocumentStatus(
+                upload_id=upload_id,
+                original_filename=redact_filename(filename),
+                pii_redactions=pii_redactions,
+                extraction_error=extraction_error,
+                extracted_profile=extracted.model_dump() if extracted else None,
+                filename_key_mismatch=mismatch,
+                created_at=row.created_at,
+            )
+        )
+    del raw_texts  # raw text is never persisted -- drop it once every document is redacted
+    return documents, filename_key_hash
+
+
+async def bulk_upload(
+    engine: AsyncEngine, settings: Settings, files: list[tuple[str, bytes]]
+) -> BulkUploadResult:
+    """One call = one new batch (one review per real student)."""
+    batch_id = f"bat-{uuid4().hex[:12]}"
+    async with engine.begin() as conn:
+        await conn.execute(_INSERT_BATCH, {"batch_id": batch_id})
+    documents, filename_key_hash = await _stage_documents(
+        engine, settings, batch_id, files, start_index=0, filename_key_hash=None
+    )
+    if filename_key_hash is not None:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _SET_BATCH_FILENAME_KEY_HASH,
+                {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
+            )
+    await _run_and_persist_merge(engine, settings, batch_id)
+    return BulkUploadResult(batch_id=batch_id, documents=documents)
+
+
+async def add_documents(
+    engine: AsyncEngine, settings: Settings, batch_id: str, files: list[tuple[str, bytes]]
+) -> StagedBatch:
+    """Append late files to a batch at ANY review stage. Reopens a
+    reviewed/stored batch to 'pending_review' without touching
+    confirmed_profile/alumni_id, so a document discovered after storage
+    amends the existing record on the next outcome call instead of
+    duplicating it.
+
+    If the batch already had documents before this call, the new files
+    were NOT cross-checked against them for name redaction — detect_names()
+    sharing only runs across files processed together in one call, and raw
+    text from the earlier call no longer exists to re-scan. Flag this
+    permanently on the batch (has_late_append) so the Review Modal can warn
+    staff to double-check the newly added document(s) by hand."""
+    status_row = await _batch_status_row(engine, batch_id)
+    if status_row.review_status != "pending_review":
+        async with engine.begin() as conn:
+            await conn.execute(_REOPEN_BATCH_FOR_REVIEW, {"batch_id": batch_id})
+
+    async with engine.connect() as conn:
+        next_index = (
+            (await conn.execute(_SELECT_NEXT_DOC_INDEX, {"batch_id": batch_id})).one().next_index
+        )
+
+    if next_index > 0:
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_BATCH_HAS_LATE_APPEND, {"batch_id": batch_id})
+
+    _, filename_key_hash = await _stage_documents(
+        engine,
+        settings,
+        batch_id,
+        files,
+        start_index=next_index,
+        filename_key_hash=status_row.filename_key_hash,
+    )
+    if filename_key_hash != status_row.filename_key_hash:
+        async with engine.begin() as conn:
+            await conn.execute(
+                _SET_BATCH_FILENAME_KEY_HASH,
+                {"batch_id": batch_id, "filename_key_hash": filename_key_hash},
+            )
+    await _run_and_persist_merge(engine, settings, batch_id)
+    return await get_batch(engine, batch_id)
+
+
+async def remerge_batch(engine: AsyncEngine, settings: Settings, batch_id: str) -> StagedBatch:
+    """Explicit retry for a batch whose automatic merge (bulk_upload/
+    add_documents) failed and left merge_error set — re-runs and re-persists
+    pass 3 over the batch's current document set."""
+    await _batch_status_row(engine, batch_id)  # raises BatchNotFoundError if missing
+    await _run_and_persist_merge(engine, settings, batch_id)
+    return await get_batch(engine, batch_id)

@@ -14,31 +14,26 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import app
-from app.services import alumni, alumni_merge
+from app.services import alumni, alumni_intake, alumni_merge
 from app.services.alumni import (
-    STORY_SYSTEM_PROMPT,
     AlreadyStoredError,
     BatchDocumentStatus,
     BatchNotFoundError,
-    BulkUploadResult,
     ConfirmedProfile,
-    GeneratedStory,
     MissingRequiredFieldsError,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
     StagedBatch,
     StoredAlumni,
-    add_documents,
-    bulk_upload,
     get_batch,
     list_pending,
     list_stored,
     map_outcome,
-    remerge_batch,
     save_review,
 )
 from app.services.alumni_extraction import DocumentExtraction
+from app.services.alumni_intake import BulkUploadResult, add_documents, bulk_upload, remerge_batch
 from app.services.alumni_merge import (
     _AiMergeResult,
     _BundleResult,
@@ -47,6 +42,7 @@ from app.services.alumni_merge import (
     _SourcedInt,
     _SourcedString,
 )
+from app.services.alumni_story import STORY_SYSTEM_PROMPT, GeneratedStory
 from app.services.llm import LLMRateLimitError
 from app.services.pii import MAX_NAME_DETECTION_CHARS, DetectedNames
 from tests.conftest import ADMIN_AUTH_HEADERS
@@ -145,7 +141,7 @@ class _FakeEngine:
 # _stage_documents so individual tests don't have to repeat it.
 def _new_engine(extra: dict[Any, _FakeResult] | None = None) -> _FakeEngine:
     results: dict[Any, _FakeResult] = {
-        alumni._INSERT_STAGING: _FakeResult(
+        alumni_intake._INSERT_STAGING: _FakeResult(
             rows=[SimpleNamespace(created_at=datetime(2026, 7, 17))]
         ),
     }
@@ -224,8 +220,10 @@ class _FakeLLM:
         raise AssertionError(f"unexpected schema {schema}")
 
 
-def _patch_llm(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM) -> None:
-    monkeypatch.setattr("app.services.alumni.get_structured_llm", lambda settings: llm)
+def _patch_llm(
+    monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, module: str = "app.services.alumni_intake"
+) -> None:
+    monkeypatch.setattr(f"{module}.get_structured_llm", lambda settings: llm)
 
 
 CONFIRMED = ConfirmedProfile(
@@ -352,7 +350,7 @@ def test_bulk_upload_persists_only_redacted_text(monkeypatch: pytest.MonkeyPatch
 
     asyncio.run(bulk_upload(engine, _SETTINGS, [("resume.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    insert_params = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert_params = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     stored_text = insert_params["redacted_text"]
     assert "selina" not in stored_text.lower()
     assert "selina.akter@example.com" not in stored_text
@@ -374,7 +372,7 @@ def test_bulk_upload_records_extraction_failure_and_keeps_the_upload(
     assert doc.upload_id is not None  # review can proceed from a blank/partial merge
     assert doc.extraction_error is not None and "429" in doc.extraction_error
     assert doc.extracted_profile is None
-    insert_params = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert_params = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     assert insert_params["extraction_error"] == doc.extraction_error
     assert insert_params["extracted_profile"] is None
 
@@ -400,7 +398,7 @@ def test_bulk_upload_stages_unsupported_files_instead_of_rejecting(
     assert result.documents[1].upload_id is not None  # the good file still went through
     assert result.documents[1].extraction_error is None
 
-    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    inserts = [p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING]
     assert inserts[0]["redacted_text"] is None
     assert inserts[1]["redacted_text"] is not None
     assert inserts[0]["batch_id"] == inserts[1]["batch_id"] == result.batch_id
@@ -413,9 +411,9 @@ def test_bulk_upload_oversized_file_gets_a_row_too(monkeypatch: pytest.MonkeyPat
     def fail_if_called(*args: object, **kwargs: object) -> str:
         raise AssertionError("extract_document_text should not run for an oversized file")
 
-    monkeypatch.setattr("app.services.alumni.extract_document_text", fail_if_called)
+    monkeypatch.setattr("app.services.alumni_intake.extract_document_text", fail_if_called)
     engine = _new_engine()
-    big_file = b"x" * (alumni.MAX_DOCUMENT_BYTES + 1)
+    big_file = b"x" * (alumni_intake.MAX_DOCUMENT_BYTES + 1)
 
     result = asyncio.run(bulk_upload(engine, _SETTINGS, [("huge.pdf", big_file)]))  # type: ignore[arg-type]
 
@@ -423,7 +421,7 @@ def test_bulk_upload_oversized_file_gets_a_row_too(monkeypatch: pytest.MonkeyPat
     assert doc.upload_id is not None
     assert "bytes" in (doc.extraction_error or "")
     assert doc.extracted_profile is None
-    insert_params = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert_params = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     assert insert_params["redacted_text"] is None
 
 
@@ -464,10 +462,10 @@ def test_bulk_upload_mints_one_batch_id_for_the_whole_call(
         )
     )
 
-    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    inserts = [p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING]
     assert len({p["batch_id"] for p in inserts}) == 1
     assert [p["doc_index"] for p in inserts] == [0, 1, 2]
-    batch_inserts = [stmt for stmt, _ in engine.log if stmt is alumni._INSERT_BATCH]
+    batch_inserts = [stmt for stmt, _ in engine.log if stmt is alumni_intake._INSERT_BATCH]
     assert len(batch_inserts) == 1
     assert len(result.documents) == 3
 
@@ -498,7 +496,7 @@ def test_bulk_upload_shares_names_across_documents_in_the_same_batch(
         )
     )
 
-    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    inserts = [p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING]
     cv_text = inserts[0]["redacted_text"]
     letter_text = inserts[1]["redacted_text"]
 
@@ -537,7 +535,7 @@ def test_bulk_upload_llm_supplement_catches_an_unphrased_reference_letter_name(
         bulk_upload(engine, _SETTINGS, [("reference_letter.txt", letter)])  # type: ignore[arg-type]
     )
 
-    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     redacted = insert["redacted_text"]
     assert "Salvador Hafsat Abisoye" not in redacted
     assert "Salvador" not in redacted
@@ -563,7 +561,7 @@ def test_bulk_upload_unions_regex_and_llm_detected_names(
 
     asyncio.run(bulk_upload(engine, _SETTINGS, [("cv.txt", doc)]))  # type: ignore[arg-type]
 
-    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     redacted = insert["redacted_text"]
     assert "Shab Noor" not in redacted
     assert "Karim Chowdhury" not in redacted
@@ -584,11 +582,11 @@ def test_bulk_upload_falls_back_to_regex_when_llm_name_detection_fails(
 
     doc = b"Shab Noor\n\nComputer Science graduate, CGPA 3.60/4.00.\n"
 
-    with caplog.at_level(logging.WARNING, logger="app.services.alumni"):
+    with caplog.at_level(logging.WARNING, logger="app.services.alumni_intake"):
         result = asyncio.run(bulk_upload(engine, _SETTINGS, [("cv.txt", doc)]))  # type: ignore[arg-type]
 
     assert result.batch_id is not None
-    insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     redacted = insert["redacted_text"]
     assert "Shab Noor" not in redacted  # regex's own header-name detection still worked
     assert any("LLM name detection failed" in record.message for record in caplog.records)
@@ -610,7 +608,7 @@ def test_bulk_upload_logs_a_warning_when_raw_text_is_truncated_for_name_detectio
     filler = b"Shab Noor\n\n" + b"Lorem ipsum filler text. " * 2000
     assert len(filler) > MAX_NAME_DETECTION_CHARS
 
-    with caplog.at_level(logging.WARNING, logger="app.services.alumni"):
+    with caplog.at_level(logging.WARNING, logger="app.services.alumni_intake"):
         result = asyncio.run(
             bulk_upload(engine, _SETTINGS, [("long_doc.txt", filler)])  # type: ignore[arg-type]
         )
@@ -658,7 +656,7 @@ def test_bulk_upload_shares_an_llm_detected_name_to_an_unanchored_sibling(
         )
     )
 
-    inserts = [p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING]
+    inserts = [p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING]
     letter_text = inserts[0]["redacted_text"]
     note_text = inserts[1]["redacted_text"]
 
@@ -744,7 +742,7 @@ def test_run_and_persist_merge_excludes_failed_extractions_from_the_ai_input(
         }
     )
 
-    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+    asyncio.run(alumni_intake._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
 
     merge_call = next(c for c in llm.calls if c["schema"] == "_AiMergeResult")
     assert "upl-1" in merge_call["user"]
@@ -784,12 +782,12 @@ def test_run_and_persist_merge_saves_the_merged_profile_on_success(
         }
     )
 
-    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+    asyncio.run(alumni_intake._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
 
-    saved = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE)
+    saved = next(p for stmt, p in engine.log if stmt is alumni_intake._SAVE_MERGE)
     saved_profile = json.loads(saved["ai_merged_profile"])
     assert saved_profile["profile"]["alumni_cgpa"] == 3.6
-    assert not any(stmt is alumni._SAVE_MERGE_ERROR for stmt, _ in engine.log)
+    assert not any(stmt is alumni_intake._SAVE_MERGE_ERROR for stmt, _ in engine.log)
 
 
 def test_run_and_persist_merge_saves_an_error_when_the_llm_call_fails(
@@ -813,11 +811,11 @@ def test_run_and_persist_merge_saves_an_error_when_the_llm_call_fails(
         }
     )
 
-    asyncio.run(alumni._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
+    asyncio.run(alumni_intake._run_and_persist_merge(engine, _SETTINGS, "bat-abc123"))
 
-    error_call = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE_ERROR)
+    error_call = next(p for stmt, p in engine.log if stmt is alumni_intake._SAVE_MERGE_ERROR)
     assert "429" in error_call["ai_merge_error"]
-    assert not any(stmt is alumni._SAVE_MERGE for stmt, _ in engine.log)
+    assert not any(stmt is alumni_intake._SAVE_MERGE for stmt, _ in engine.log)
 
 
 def test_bulk_upload_persists_a_merge_error_without_failing_the_call(
@@ -852,7 +850,7 @@ def test_bulk_upload_persists_a_merge_error_without_failing_the_call(
 
     assert result.batch_id is not None
     assert result.documents[0].extraction_error is None  # extraction itself succeeded
-    error_call = next(p for stmt, p in engine.log if stmt is alumni._SAVE_MERGE_ERROR)
+    error_call = next(p for stmt, p in engine.log if stmt is alumni_intake._SAVE_MERGE_ERROR)
     assert "429" in error_call["ai_merge_error"]
 
 
@@ -870,7 +868,7 @@ def test_remerge_batch_reruns_and_persists(monkeypatch: pytest.MonkeyPatch) -> N
 
     result = asyncio.run(remerge_batch(engine, _SETTINGS, "bat-abc123"))  # type: ignore[arg-type]
 
-    assert any(stmt is alumni._SAVE_MERGE for stmt, _ in engine.log)
+    assert any(stmt is alumni_intake._SAVE_MERGE for stmt, _ in engine.log)
     assert result.batch_id == "bat-abc123"
 
 
@@ -891,17 +889,17 @@ def test_add_documents_appends_to_the_open_batch(monkeypatch: pytest.MonkeyPatch
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[_batch_row(review_status="pending_review")]
             ),
-            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=2)]),
+            alumni_intake._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=2)]),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
         }
     )
 
     asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    insert_params = next(p for stmt, p in engine.log if stmt is alumni._INSERT_STAGING)
+    insert_params = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     assert insert_params["batch_id"] == "bat-abc123"
     assert insert_params["doc_index"] == 2
-    assert not any(stmt is alumni._REOPEN_BATCH_FOR_REVIEW for stmt, _ in engine.log)
+    assert not any(stmt is alumni_intake._REOPEN_BATCH_FOR_REVIEW for stmt, _ in engine.log)
 
 
 def test_add_documents_marks_has_late_append_when_batch_already_had_documents(
@@ -916,14 +914,14 @@ def test_add_documents_marks_has_late_append_when_batch_already_had_documents(
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[_batch_row(review_status="pending_review")]
             ),
-            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=2)]),
+            alumni_intake._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=2)]),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
         }
     )
 
     asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    marked = next(p for stmt, p in engine.log if stmt is alumni._MARK_BATCH_HAS_LATE_APPEND)
+    marked = next(p for stmt, p in engine.log if stmt is alumni_intake._MARK_BATCH_HAS_LATE_APPEND)
     assert marked["batch_id"] == "bat-abc123"
 
 
@@ -939,14 +937,14 @@ def test_add_documents_does_not_mark_has_late_append_for_a_still_empty_batch(
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[_batch_row(review_status="pending_review")]
             ),
-            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=0)]),
+            alumni_intake._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=0)]),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
         }
     )
 
     asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    assert not any(stmt is alumni._MARK_BATCH_HAS_LATE_APPEND for stmt, _ in engine.log)
+    assert not any(stmt is alumni_intake._MARK_BATCH_HAS_LATE_APPEND for stmt, _ in engine.log)
 
 
 def test_get_batch_surfaces_has_late_append_from_the_batch_row() -> None:
@@ -973,14 +971,14 @@ def test_add_documents_reopens_a_reviewed_batch_without_clearing_confirmed_profi
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[_batch_row(review_status="reviewed", confirmed=CONFIRMED.model_dump())]
             ),
-            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=1)]),
+            alumni_intake._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=1)]),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
         }
     )
 
     asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    reopen = next(p for stmt, p in engine.log if stmt is alumni._REOPEN_BATCH_FOR_REVIEW)
+    reopen = next(p for stmt, p in engine.log if stmt is alumni_intake._REOPEN_BATCH_FOR_REVIEW)
     assert reopen["batch_id"] == "bat-abc123"
     # confirmed_profile/alumni_id are batch columns _REOPEN_BATCH_FOR_REVIEW never touches
     assert "confirmed_profile" not in reopen
@@ -993,14 +991,14 @@ def test_add_documents_reopens_a_stored_batch(monkeypatch: pytest.MonkeyPatch) -
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[_batch_row(review_status="stored", alumni_id="alm-existing")]
             ),
-            alumni._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=1)]),
+            alumni_intake._SELECT_NEXT_DOC_INDEX: _FakeResult(rows=[SimpleNamespace(next_index=1)]),
             alumni._SELECT_DOCS_FOR_BATCH: _FakeResult(rows=[]),
         }
     )
 
     asyncio.run(add_documents(engine, _SETTINGS, "bat-abc123", [("cert.txt", RESUME_TXT)]))  # type: ignore[arg-type]
 
-    reopen = next(p for stmt, p in engine.log if stmt is alumni._REOPEN_BATCH_FOR_REVIEW)
+    reopen = next(p for stmt, p in engine.log if stmt is alumni_intake._REOPEN_BATCH_FOR_REVIEW)
     assert reopen["batch_id"] == "bat-abc123"
 
 
@@ -1537,7 +1535,7 @@ def _outcome_engine(row: SimpleNamespace) -> _FakeEngine:
 
 
 def _patch_outcome(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, exists: bool = True) -> None:
-    _patch_llm(monkeypatch, llm)
+    _patch_llm(monkeypatch, llm, module="app.services.alumni")
 
     async def fake_exists(engine: object, university_id: str) -> bool:
         return exists
@@ -1545,7 +1543,7 @@ def _patch_outcome(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, exists: bool 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     _FakeAlumniPinecone.upserts = []
     _FakeAlumniPinecone.embed_inputs = []
-    monkeypatch.setattr("app.services.alumni.Pinecone", _FakeAlumniPinecone)
+    monkeypatch.setattr("app.services.alumni_story.Pinecone", _FakeAlumniPinecone)
 
 
 def test_story_system_prompt_states_nationality_is_neutral_not_a_challenge() -> None:
@@ -1780,7 +1778,7 @@ def test_bulk_upload_route(monkeypatch: pytest.MonkeyPatch) -> None:
             ],
         )
 
-    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.alumni_intake.bulk_upload", fake_bulk)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
@@ -1857,7 +1855,7 @@ def test_add_documents_route(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
         return _fake_staged_batch(batch_id=batch_id)
 
-    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
@@ -1873,7 +1871,7 @@ def test_add_documents_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
     async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
         raise BatchNotFoundError(batch_id)
 
-    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
@@ -1888,7 +1886,7 @@ def test_remerge_batch_route(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
         return _fake_staged_batch(batch_id=batch_id)
 
-    monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
+    monkeypatch.setattr("app.services.alumni_intake.remerge_batch", fake_remerge)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-abc123/remerge")
@@ -1901,7 +1899,7 @@ def test_remerge_batch_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
     async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
         raise BatchNotFoundError(batch_id)
 
-    monkeypatch.setattr("app.services.alumni.remerge_batch", fake_remerge)
+    monkeypatch.setattr("app.services.alumni_intake.remerge_batch", fake_remerge)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/alumni/bat-missing/remerge")
@@ -2091,7 +2089,7 @@ def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPa
     async def fake_set_done(redis: object, attempt_id: str, batch_id: str) -> None:
         calls.append(("done", (attempt_id, batch_id)))
 
-    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.alumni_intake.bulk_upload", fake_bulk)
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
 
@@ -2115,7 +2113,7 @@ def test_bulk_upload_route_without_attempt_id_skips_tracking(
     async def fail_if_called(*args: object, **kwargs: object) -> None:
         raise AssertionError("must not touch upload_status when attempt_id is omitted")
 
-    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.alumni_intake.bulk_upload", fake_bulk)
     monkeypatch.setattr("app.services.upload_status.set_processing", fail_if_called)
     monkeypatch.setattr("app.services.upload_status.set_done", fail_if_called)
 
@@ -2142,7 +2140,7 @@ def test_bulk_upload_route_records_failure_and_still_raises(
     async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:
         calls.append(("failed", (attempt_id, error)))
 
-    monkeypatch.setattr("app.services.alumni.bulk_upload", fake_bulk)
+    monkeypatch.setattr("app.services.alumni_intake.bulk_upload", fake_bulk)
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
 
@@ -2170,7 +2168,7 @@ def test_add_documents_route_tracks_status_by_batch_id(monkeypatch: pytest.Monke
     async def fake_set_done(redis: object, attempt_id: str, batch_id: str) -> None:
         calls.append(("done", (attempt_id, batch_id)))
 
-    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
     monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
     monkeypatch.setattr("app.services.upload_status.set_done", fake_set_done)
 
@@ -2195,7 +2193,7 @@ def test_add_documents_route_not_found_still_returns_404_and_records_failure(
     async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:
         calls.append(("failed", (attempt_id, error)))
 
-    monkeypatch.setattr("app.services.alumni.add_documents", fake_add)
+    monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
     monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:

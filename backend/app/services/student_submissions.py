@@ -31,13 +31,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services.alumni import MAX_DOCUMENT_BYTES
 from app.services.alumni_extraction import (
     EnglishTestSchema,
     ExtractedAlumniProfile,
     extract_document_text,
     extract_profile,
 )
+from app.services.alumni_intake import MAX_DOCUMENT_BYTES
 from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_documents
 from app.services.file_storage import get_file_storage, upload_file
 from app.services.llm import LLMRateLimitError, get_structured_llm
