@@ -25,25 +25,26 @@ from app.services.alumni_extraction import (
 from app.services.alumni_merge import DocumentRef, FieldSource, MergedProfile
 from app.services.file_storage import get_file_storage
 from app.services.llm import LLMOutputError
-from app.services.student_submissions import (
+from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
-    ReviewSubmissionRequest,
-    SubmissionNotFoundError,
-    SubmitDocumentsMetadata,
-    get_contact_email,
     get_submission,
     get_submission_document_location,
     list_leads,
     list_records,
     list_submissions,
     persist_ai_response,
-    persist_chat_submission,
-    review_submission,
     set_ai_response_review_status,
     set_counsellor_verified,
+)
+from app.services.student_submission_contact import get_contact_email, update_contact_email
+from app.services.student_submissions import (
+    ReviewSubmissionRequest,
+    SubmissionNotFoundError,
+    SubmitDocumentsMetadata,
+    persist_chat_submission,
+    review_submission,
     submit_documents,
-    update_contact_email,
 )
 from app.services.widget import StudentProfilePayload, WorkExperienceSchema
 

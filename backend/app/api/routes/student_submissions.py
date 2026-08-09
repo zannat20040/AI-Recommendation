@@ -33,12 +33,12 @@ from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
 from app.core.auth import require_shared_secret
-from app.services import student_submissions as service
+from app.services import student_submission_admin as service
 from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
 )
-from app.services.student_submissions import (
+from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
     LeadListItem,
@@ -46,9 +46,9 @@ from app.services.student_submissions import (
     ReviewAiResponseRequest,
     ReviewAiResponseResponse,
     SubmissionDetail,
-    SubmissionNotFoundError,
     SubmissionSummary,
 )
+from app.services.student_submissions import SubmissionNotFoundError
 
 crm_router = APIRouter(prefix="/crm", tags=["crm"], dependencies=[Depends(require_shared_secret)])
 submissions_router = APIRouter(

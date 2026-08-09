@@ -22,16 +22,18 @@ from app.services.rate_limit import (
     SUBMIT_DOCUMENTS_WINDOW_SECONDS,
     rate_limiter,
 )
-from app.services.student_submissions import (
+from app.services.student_submission_contact import (
     ChangeContactEmailRequest,
+    get_contact_email,
+    update_contact_email,
+)
+from app.services.student_submissions import (
     NoDocumentsError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
-    get_contact_email,
     persist_chat_submission,
-    update_contact_email,
 )
 from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service

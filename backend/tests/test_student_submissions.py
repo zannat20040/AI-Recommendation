@@ -5,21 +5,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.student_submissions import (
+from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
-    ExtractedFieldsResponse,
     LeadListItem,
-    NoDocumentsError,
     RecordListItem,
     ReviewAiResponseResponse,
-    ReviewSubmissionRequest,
     SubmissionDetail,
     SubmissionDocumentLocation,
+    _parse_ranked_candidates,
+)
+from app.services.student_submissions import (
+    ExtractedFieldsResponse,
+    NoDocumentsError,
+    ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
-    _parse_ranked_candidates,
     submit_documents,
 )
 from app.services.widget import WidgetSubmissionResponse
@@ -182,7 +184,9 @@ def test_crm_route_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.get_submission", fake_get_submission)
+        monkeypatch.setattr(
+            "app.services.student_submission_admin.get_submission", fake_get_submission
+        )
         response = client.get("/crm/submissions/sub-x", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 404  # not 401 -- proves the secret gate passed
 
@@ -250,7 +254,7 @@ def test_admin_get_document_streams_legacy_local_bytes(
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_location",
+            "app.services.student_submission_admin.get_submission_document_location",
             fake_get_document_location,
         )
         response = client.get(
@@ -278,7 +282,7 @@ def test_admin_get_document_redirects_a_real_r2_row(monkeypatch: pytest.MonkeyPa
     with TestClient(app, follow_redirects=False) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_location",
+            "app.services.student_submission_admin.get_submission_document_location",
             fake_get_document_location,
         )
         response = client.get(
@@ -298,7 +302,7 @@ def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatc
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_location",
+            "app.services.student_submission_admin.get_submission_document_location",
             fake_get_document_location,
         )
         response = client.get(
@@ -422,7 +426,7 @@ def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPa
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.list_records", fake_list_records)
+        monkeypatch.setattr("app.services.student_submission_admin.list_records", fake_list_records)
         response = client.get("/admin/records", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 200
     body = response.json()
@@ -481,7 +485,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.list_leads", fake_list_leads)
+        monkeypatch.setattr("app.services.student_submission_admin.list_leads", fake_list_leads)
         response = client.get("/admin/leads", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 200
     body = response.json()
@@ -523,7 +527,7 @@ def test_admin_review_ai_response_approves_with_correct_secret(
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_ai_response_review_status",
             fake_set_review_status,
         )
         response = client.patch(
@@ -562,7 +566,7 @@ def test_admin_review_ai_response_maps_not_found_to_404(monkeypatch: pytest.Monk
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_ai_response_review_status",
             fake_set_review_status,
         )
         response = client.patch(

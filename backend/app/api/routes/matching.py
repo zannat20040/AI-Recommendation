@@ -7,7 +7,7 @@ from app.services.rate_limit import (
     MATCHING_SEARCH_WINDOW_SECONDS,
     rate_limiter,
 )
-from app.services.student_submissions import persist_ai_response
+from app.services.student_submission_admin import persist_ai_response
 from app.services.widget import StudentProfilePayload
 
 router = APIRouter(prefix="/matching", tags=["matching"])
