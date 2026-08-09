@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import universities
+from app.services.countries import InvalidCountryError, validate_country_name
 from app.services.link_discovery import (
     DiscoveredLink,
     DiscoveryResult,
@@ -19,13 +20,11 @@ from app.services.link_discovery import (
     StaleWhitelistedLink,
 )
 from app.services.universities import (
-    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
     UniversityRequirementsPatch,
-    validate_country_name,
 )
 from app.services.whitelist import (
     WhitelistEntry,

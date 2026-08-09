@@ -23,6 +23,7 @@ from app.services.admin_actions import (
     PurgeReport,
     UniversityHasAlumniError,
 )
+from app.services.countries import InvalidCountryError
 from app.services.excel_removal import RemoveExcelCascadeError, RemoveExcelDataReport
 from app.services.link_discovery import (
     DiscoveredLink,
@@ -39,7 +40,6 @@ from app.services.metadata_delta import (
 )
 from app.services.overview import UniversitySummary
 from app.services.universities import (
-    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
