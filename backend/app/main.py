@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import (
     admin_auth,
     admin_management,
+    admin_roles,
     alumni,
     files,
     health,
@@ -42,6 +43,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(admin_auth.router)
 app.include_router(admin_management.router)
+app.include_router(admin_roles.router)
 app.include_router(tasks.router)
 app.include_router(universities.router)
 app.include_router(pdfs.router)
