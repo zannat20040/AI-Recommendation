@@ -44,7 +44,7 @@ from app.services.alumni_merge import (
 )
 from app.services.alumni_story import STORY_SYSTEM_PROMPT, GeneratedStory
 from app.services.llm import LLMRateLimitError
-from app.services.pii import MAX_NAME_DETECTION_CHARS, DetectedNames
+from app.services.pii_llm import MAX_NAME_DETECTION_CHARS, DetectedNames
 from tests.conftest import ADMIN_AUTH_HEADERS
 
 _SETTINGS = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test")

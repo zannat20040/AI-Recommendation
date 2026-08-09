@@ -52,14 +52,13 @@ from app.services.document_text import extract_document_text
 from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
-    MAX_NAME_DETECTION_CHARS,
     dedupe_names,
     detect_names,
-    detect_names_llm,
     extract_email_key,
     redact_filename,
     redact_pii,
 )
+from app.services.pii_llm import MAX_NAME_DETECTION_CHARS, detect_names_llm
 
 logger = logging.getLogger(__name__)
 
