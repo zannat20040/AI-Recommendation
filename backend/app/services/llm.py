@@ -21,9 +21,7 @@ import asyncio
 import re
 from typing import Protocol, TypeVar
 
-import anthropic
 import httpx
-from anthropic import AsyncAnthropic
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
@@ -143,37 +141,6 @@ class GeminiStructuredLLM:
         return parsed
 
 
-class AnthropicStructuredLLM:
-    def __init__(self, api_key: str, model: str) -> None:
-        self.model = model
-        self._client = AsyncAnthropic(api_key=api_key, timeout=LLM_CALL_TIMEOUT_SECONDS)
-
-    async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
-        try:
-            response = await self._client.messages.parse(
-                model=self.model,
-                max_tokens=16000,
-                thinking={"type": "adaptive"},
-                system=system,
-                messages=[{"role": "user", "content": user}],
-                output_format=schema,
-            )
-        except anthropic.APIStatusError as exc:
-            if exc.status_code in RATE_LIMIT_STATUS_CODES:
-                raise LLMRateLimitError(
-                    f"anthropic rate limited ({exc.status_code}): {exc.message}"
-                ) from exc
-            raise
-        except anthropic.APITimeoutError as exc:
-            # Same reasoning as GeminiStructuredLLM's httpx.TimeoutException
-            # catch: callers only isolate failures via LLMRateLimitError, so
-            # a bare timeout needs to surface the same way.
-            raise LLMRateLimitError(f"anthropic call timed out: {exc}") from exc
-        if response.stop_reason == "refusal" or response.parsed_output is None:
-            raise LLMOutputError(f"anthropic produced no parsed output ({response.stop_reason})")
-        return response.parsed_output
-
-
 class RetryingStructuredLLM:
     """Backoff-and-retry decorator for any StructuredLLM adapter.
 
@@ -206,11 +173,5 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
             raise LLMNotConfiguredError("GEMINI_API_KEY")
         return RetryingStructuredLLM(
             GeminiStructuredLLM(settings.gemini_api_key, settings.gemini_model)
-        )
-    if settings.llm_provider == "anthropic":
-        if not settings.anthropic_api_key:
-            raise LLMNotConfiguredError("ANTHROPIC_API_KEY")
-        return RetryingStructuredLLM(
-            AnthropicStructuredLLM(settings.anthropic_api_key, settings.anthropic_model)
         )
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")

@@ -3,7 +3,6 @@
 import asyncio
 from typing import Any
 
-import anthropic
 import httpx
 import pytest
 from google.genai import errors as genai_errors
@@ -15,7 +14,6 @@ from app.services.llm import (
     LLM_CALL_TIMEOUT_SECONDS,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_MAX_WAIT_SECONDS,
-    AnthropicStructuredLLM,
     AsyncSlidingWindowRateLimiter,
     GeminiStructuredLLM,
     LLMNotConfiguredError,
@@ -36,8 +34,6 @@ def _settings(**overrides: Any) -> Settings:
         "llm_provider": "gemini",
         "gemini_api_key": "",
         "gemini_model": "gemini-2.5-flash",
-        "anthropic_api_key": "",
-        "anthropic_model": "claude-opus-4-8",
     }
     values.update(overrides)
     return Settings(**values)
@@ -50,18 +46,9 @@ def test_factory_selects_gemini_with_retries() -> None:
     assert llm.model == "gemini-2.5-flash"
 
 
-def test_factory_selects_anthropic_with_retries() -> None:
-    llm = get_structured_llm(_settings(llm_provider="anthropic", anthropic_api_key="a-key"))
-    assert isinstance(llm, RetryingStructuredLLM)
-    assert isinstance(llm.inner, AnthropicStructuredLLM)
-    assert llm.model == "claude-opus-4-8"
-
-
 def test_factory_requires_the_selected_providers_key() -> None:
     with pytest.raises(LLMNotConfiguredError, match="GEMINI_API_KEY"):
-        get_structured_llm(_settings(anthropic_api_key="a-key"))  # wrong provider's key
-    with pytest.raises(LLMNotConfiguredError, match="ANTHROPIC_API_KEY"):
-        get_structured_llm(_settings(llm_provider="anthropic", gemini_api_key="g-key"))
+        get_structured_llm(_settings())
 
 
 def test_factory_rejects_unknown_provider() -> None:
@@ -272,84 +259,6 @@ def test_retry_wrapper_does_not_retry_output_errors(monkeypatch: pytest.MonkeyPa
         )
     assert inner.calls == 1
     assert waits == []
-
-
-class _FakeAnthropicResponse:
-    def __init__(self, parsed_output: Any, stop_reason: str = "end_turn") -> None:
-        self.parsed_output = parsed_output
-        self.stop_reason = stop_reason
-
-
-class _FakeAnthropicMessages:
-    def __init__(self, response: _FakeAnthropicResponse, captured: dict[str, Any]) -> None:
-        self._response = response
-        self._captured = captured
-
-    async def parse(self, **kwargs: Any) -> _FakeAnthropicResponse:
-        self._captured.update(kwargs)
-        if isinstance(self._response, Exception):
-            raise self._response
-        return self._response
-
-
-class _FakeAnthropic:
-    response: _FakeAnthropicResponse
-    captured: dict[str, Any] = {}
-
-    def __init__(self, api_key: str, timeout: Any = None) -> None:
-        type(self).captured["timeout"] = timeout
-        self.messages = _FakeAnthropicMessages(type(self).response, type(self).captured)
-
-
-def _patch_anthropic(monkeypatch: pytest.MonkeyPatch, response: Any) -> dict:
-    _FakeAnthropic.response = response
-    _FakeAnthropic.captured = {}
-    monkeypatch.setattr("app.services.llm.AsyncAnthropic", _FakeAnthropic)
-    return _FakeAnthropic.captured
-
-
-def test_anthropic_adapter_parses_structured_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _patch_anthropic(
-        monkeypatch, _FakeAnthropicResponse(_Extraction(min_ielts_required=6.5))
-    )
-    llm = AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
-
-    result = asyncio.run(
-        llm.generate_structured(system="extract things", user="IELTS 6.5", schema=_Extraction)
-    )
-
-    assert result.min_ielts_required == 6.5
-    assert captured["model"] == "claude-opus-4-8"
-    assert captured["thinking"] == {"type": "adaptive"}
-    assert captured["output_format"] is _Extraction
-    assert captured["system"] == "extract things"
-    assert captured["messages"][0]["content"] == "IELTS 6.5"
-
-
-def test_anthropic_adapter_raises_on_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_anthropic(monkeypatch, _FakeAnthropicResponse(None, stop_reason="refusal"))
-    llm = AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
-
-    with pytest.raises(LLMOutputError, match="refusal"):
-        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
-
-
-def test_anthropic_adapter_configures_a_bounded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _patch_anthropic(monkeypatch, _FakeAnthropicResponse(_Extraction()))
-    AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
-
-    assert captured["timeout"] == LLM_CALL_TIMEOUT_SECONDS
-
-
-def test_anthropic_adapter_normalizes_timeout_as_rate_limit_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    _patch_anthropic(monkeypatch, anthropic.APITimeoutError(request=request))
-    llm = AnthropicStructuredLLM(api_key="a-key", model="claude-opus-4-8")
-
-    with pytest.raises(LLMRateLimitError):
-        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
 
 
 # ── AsyncSlidingWindowRateLimiter: real fix for the 2026-08-05 Aarhus 429 ──

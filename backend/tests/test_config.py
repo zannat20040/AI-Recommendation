@@ -20,7 +20,6 @@ def _prod_settings(**overrides: object) -> Settings:
         emailjs_private_key="",
         llm_provider="gemini",
         gemini_api_key="real-gemini-key",
-        anthropic_api_key="",
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -28,14 +27,6 @@ def _prod_settings(**overrides: object) -> Settings:
 
 def test_passes_with_every_critical_key_set_gemini_provider() -> None:
     validate_production_config(_prod_settings())
-
-
-def test_passes_with_every_critical_key_set_anthropic_provider() -> None:
-    validate_production_config(
-        _prod_settings(
-            llm_provider="anthropic", gemini_api_key="", anthropic_api_key="real-anthropic-key"
-        )
-    )
 
 
 def test_raises_when_crm_shared_secret_is_blank() -> None:
@@ -94,18 +85,6 @@ def test_raises_when_neither_resend_nor_emailjs_is_configured() -> None:
 def test_raises_when_active_gemini_key_is_blank() -> None:
     with pytest.raises(ProductionConfigError, match="GEMINI_API_KEY"):
         validate_production_config(_prod_settings(gemini_api_key=""))
-
-
-def test_raises_when_active_anthropic_key_is_blank() -> None:
-    with pytest.raises(ProductionConfigError, match="ANTHROPIC_API_KEY"):
-        validate_production_config(
-            _prod_settings(llm_provider="anthropic", gemini_api_key="", anthropic_api_key="")
-        )
-
-
-def test_does_not_require_the_inactive_providers_key() -> None:
-    # llm_provider="gemini" -- a blank anthropic_api_key must never block startup
-    validate_production_config(_prod_settings(anthropic_api_key=""))
 
 
 def test_lists_every_missing_key_at_once_not_just_the_first() -> None:

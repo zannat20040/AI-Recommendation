@@ -31,8 +31,6 @@ class Settings(BaseSettings):
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
-    anthropic_api_key: str = ""
-    anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
     # Sprint 7 matching engine (docs/roadmap.md). Both indexes confirmed
     # metric=cosine, dimension=1024 (real-checked against the live Pinecone
@@ -191,8 +189,6 @@ def validate_production_config(settings: Settings) -> None:
         )
     if settings.llm_provider == "gemini" and not settings.gemini_api_key:
         missing.append("GEMINI_API_KEY")
-    elif settings.llm_provider == "anthropic" and not settings.anthropic_api_key:
-        missing.append("ANTHROPIC_API_KEY")
     if missing:
         raise ProductionConfigError(
             "Refusing to start in production with missing config: " + ", ".join(missing)
