@@ -61,6 +61,7 @@ from app.services.alumni_merge import (
     DocumentProfile,
     FieldSource,
     MergedProfile,
+    empty_field_sources,
     merge_documents,
 )
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
@@ -473,29 +474,6 @@ async def _existing_outcome(engine: AsyncEngine, alumni_id: str | None) -> Outco
     )
 
 
-_EMPTY_FIELD_SOURCES: dict[str, FieldSource] = {
-    field: FieldSource()
-    for field in (
-        "alumni_previous_major",
-        "alumni_previous_degree_level",
-        "alumni_cgpa",
-        "alumni_grade_descriptor",
-        "alumni_previous_degree_completion_year",
-        "alumni_english_test_type",
-        "alumni_english_test_score",
-        "alumni_moi_accepted",
-        "alumni_work_experience_years",
-        "alumni_publications_count",
-        "alumni_got_scholarship",
-        "alumni_scholarship_amount",
-        "alumni_original_pref_countries",
-        "alumni_visa_rejection_history",
-        "alumni_preferred_subjects",
-        "alumni_preferred_intakes",
-    )
-}
-
-
 async def _build_staged_batch(
     engine: AsyncEngine, batch_row: Any, doc_rows: list[Any]
 ) -> StagedBatch:
@@ -509,7 +487,7 @@ async def _build_staged_batch(
     merged = (
         MergedProfile(**merged_raw)
         if merged_raw is not None
-        else MergedProfile(profile=ExtractedAlumniProfile(), field_sources=_EMPTY_FIELD_SOURCES)
+        else MergedProfile(profile=ExtractedAlumniProfile(), field_sources=empty_field_sources())
     )
     existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
     return StagedBatch(

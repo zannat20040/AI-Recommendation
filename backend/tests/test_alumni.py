@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import app
-from app.services import alumni
+from app.services import alumni, alumni_merge
 from app.services.alumni import (
     STORY_SYSTEM_PROMPT,
     AlreadyStoredError,
@@ -1085,6 +1085,28 @@ def test_get_batch_with_no_merge_yet_returns_an_empty_profile_not_an_error() -> 
     assert result.merged_profile["alumni_cgpa"] is None
     assert result.field_sources["alumni_cgpa"].sources == []
     assert result.merge_error is None
+    # Regression: field_sources must have one entry per field alumni_merge.py
+    # actually merges (empty_field_sources()'s own field list), not a
+    # hand-copied subset that can silently drift out of sync -- this batch
+    # never had a successful merge, but StagedBatch.field_sources still
+    # promises "one entry per merged_profile field, always" (see its own
+    # docstring). alumni_english_requirement_waived/alumni_nationality/
+    # alumni_current_residence_country were previously missing here.
+    expected_fields = (
+        alumni_merge._BUNDLE_FIELDS
+        + alumni_merge._PAIRED_FIELDS
+        + alumni_merge._INDEPENDENT_SCALAR_FIELDS
+        + alumni_merge._LIST_UNION_FIELDS
+    )
+    assert set(result.field_sources.keys()) == set(expected_fields)
+    for field in (
+        "alumni_english_requirement_waived",
+        "alumni_nationality",
+        "alumni_current_residence_country",
+    ):
+        assert field in result.field_sources
+        assert result.field_sources[field].sources == []
+        assert result.field_sources[field].conflicting is False
 
 
 def test_get_batch_surfaces_a_persisted_merge_error() -> None:

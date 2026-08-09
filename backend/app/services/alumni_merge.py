@@ -380,18 +380,22 @@ def _paired_sources(documents: list[DocumentProfile]) -> list[DocumentRef]:
     ]
 
 
+def empty_field_sources() -> dict[str, FieldSource]:
+    """One empty FieldSource per field this module ever merges — the single
+    source of truth for "every field a MergedProfile must have an entry for",
+    so callers needing a placeholder (no successful merge yet) never have to
+    hand-derive the field list themselves and risk it drifting out of sync
+    with _BUNDLE_FIELDS/_PAIRED_FIELDS/_INDEPENDENT_SCALAR_FIELDS/_LIST_UNION_FIELDS
+    above."""
+    return {
+        field: FieldSource()
+        for field in _BUNDLE_FIELDS + _PAIRED_FIELDS + _INDEPENDENT_SCALAR_FIELDS + _LIST_UNION_FIELDS
+    }
+
+
 async def merge_documents(llm: StructuredLLM, documents: list[DocumentProfile]) -> MergedProfile:
     if not documents:
-        return MergedProfile(
-            profile=ExtractedAlumniProfile(),
-            field_sources={
-                field: FieldSource()
-                for field in _BUNDLE_FIELDS
-                + _PAIRED_FIELDS
-                + _INDEPENDENT_SCALAR_FIELDS
-                + _LIST_UNION_FIELDS
-            },
-        )
+        return MergedProfile(profile=ExtractedAlumniProfile(), field_sources=empty_field_sources())
 
     ai_result = await llm.generate_structured(
         system=MERGE_SYSTEM_PROMPT,
