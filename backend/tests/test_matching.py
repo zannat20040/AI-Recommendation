@@ -6,27 +6,29 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services import matching
-from app.services.matching import (
+from app.services import matching, matching_near_miss
+from app.services.matching import MatchResult, search
+from app.services.matching_closeness import (
+    _alumni_cgpa_is_close,
+    _alumni_english_is_close,
+    _alumni_meets_threshold,
+    _infer_cgpa_percentage,
+)
+from app.services.matching_constants import (
     NEAR_MISS_MAX_CANDIDATES,
     PER_CANDIDATE_CHUNK_TOP_K,
     PROGRAM_TAG_MISMATCH_PENALTY,
     PROGRAM_TAG_MISMATCH_THRESHOLD,
-    MatchResult,
-    _alumni_cgpa_is_close,
-    _alumni_english_is_close,
-    _alumni_meets_threshold,
+)
+from app.services.matching_filters import (
     _alumni_row_predicates,
+    _university_requirement_predicates,
+)
+from app.services.matching_near_miss import (
     _cgpa_gap,
-    _desired_program_text,
     _find_near_miss_universities,
     _ielts_gap,
-    _infer_cgpa_percentage,
     _pte_gap,
-    _query_text,
-    _rerank_grounding_chunks,
-    _university_requirement_predicates,
-    search,
 )
 from app.services.matching_reasoning import (
     CandidateInput,
@@ -36,6 +38,11 @@ from app.services.matching_reasoning import (
     NearMissUniversity,
     RankedCandidate,
     RankingResult,
+)
+from app.services.matching_retrieval import (
+    _desired_program_text,
+    _query_text,
+    _rerank_grounding_chunks,
 )
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
@@ -351,7 +358,7 @@ def test_find_near_miss_universities_ranks_by_smallest_real_gap_first(
     # uni-content-only: passes CGPA entirely, real score just under
     # threshold -- a real content_match_score-only near-miss, middle gap.
     monkeypatch.setattr(
-        matching,
+        matching_near_miss,
         "_fetch_near_miss_pool",
         lambda engine, student, exclude_university_ids: _async_return(
             {
@@ -371,7 +378,7 @@ def test_find_near_miss_universities_ranks_by_smallest_real_gap_first(
             ),  # 0.85 required -- real, small-ish content gap
         ]
 
-    monkeypatch.setattr(matching, "_query_universities_raw_sync", _fake_raw_query)
+    monkeypatch.setattr(matching_near_miss, "_query_universities_raw_sync", _fake_raw_query)
 
     student = _student(cgpa=1.6, cgpa_scale=4.0)  # 40%
     result = asyncio.run(
@@ -402,11 +409,11 @@ def test_find_near_miss_universities_caps_at_near_miss_max_candidates(
         for i in range(NEAR_MISS_MAX_CANDIDATES + 3)
     }
     monkeypatch.setattr(
-        matching,
+        matching_near_miss,
         "_fetch_near_miss_pool",
         lambda engine, student, exclude_university_ids: _async_return(pool),
     )
-    monkeypatch.setattr(matching, "_query_universities_raw_sync", lambda *a: [])
+    monkeypatch.setattr(matching_near_miss, "_query_universities_raw_sync", lambda *a: [])
 
     student = _student(cgpa=1.6, cgpa_scale=4.0)  # 40% -- fails every university's 50% requirement
     result = asyncio.run(
@@ -426,7 +433,7 @@ def test_find_near_miss_universities_empty_pool_returns_empty_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        matching,
+        matching_near_miss,
         "_fetch_near_miss_pool",
         lambda engine, student, exclude_university_ids: _async_return({}),
     )

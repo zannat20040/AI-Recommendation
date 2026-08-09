@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services.matching import _query_text
+from app.services.matching_retrieval import _query_text
 from app.services.widget import StudentProfilePayload
 
 logger = logging.getLogger(__name__)
