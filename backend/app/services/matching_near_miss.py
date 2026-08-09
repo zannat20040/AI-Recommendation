@@ -1,5 +1,5 @@
 """Near-miss advisor mode (no_match only) -- real, deterministic gap
-computation. The LLM (matching_reasoning.generate_improvement_advice) never
+computation. The LLM (matching_advisor.generate_improvement_advice) never
 calculates or infers a gap; it only ever phrases the real numbers computed
 here."""
 
@@ -10,9 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.services.matching_advisor import NearMissGap, NearMissUniversity
 from app.services.matching_constants import NEAR_MISS_MAX_CANDIDATES
 from app.services.matching_filters import _fixed_constraint_predicates
-from app.services.matching_reasoning import NearMissGap, NearMissUniversity
 from app.services.matching_retrieval import _query_universities_raw_sync
 from app.services.widget import StudentProfilePayload
 

@@ -23,7 +23,7 @@ from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
 )
-from app.services.matching_reasoning import RankingResult
+from app.services.matching_ranking import RankingResult
 from app.services.widget import StudentProfilePayload
 
 pytestmark = pytest.mark.smoke

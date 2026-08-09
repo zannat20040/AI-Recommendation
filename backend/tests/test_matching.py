@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services import matching, matching_near_miss
 from app.services.matching import MatchResult, search
+from app.services.matching_advisor import NearMissGap, NearMissUniversity
 from app.services.matching_closeness import (
     _alumni_cgpa_is_close,
     _alumni_english_is_close,
@@ -20,6 +21,7 @@ from app.services.matching_constants import (
     PROGRAM_TAG_MISMATCH_PENALTY,
     PROGRAM_TAG_MISMATCH_THRESHOLD,
 )
+from app.services.matching_content_fetch import ChunkContent
 from app.services.matching_filters import (
     _alumni_row_predicates,
     _university_requirement_predicates,
@@ -30,12 +32,9 @@ from app.services.matching_near_miss import (
     _ielts_gap,
     _pte_gap,
 )
-from app.services.matching_reasoning import (
+from app.services.matching_ranking import (
     CandidateInput,
-    ChunkContent,
     MatchReasoningError,
-    NearMissGap,
-    NearMissUniversity,
     RankedCandidate,
     RankingResult,
 )

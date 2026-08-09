@@ -36,16 +36,17 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 if TYPE_CHECKING:
-    # NOT a top-level runtime import: matching_reasoning -> widget ->
+    # NOT a top-level runtime import: matching_ranking -> widget ->
     # alumni_extraction -> pdf_sections -> pdf_sources -> universities ->
-    # search_cache -> matching_reasoning is a real circular import (found via
+    # search_cache -> matching_ranking is a real circular import (found via
     # a direct `import app.services.matching_reasoning` in a diagnostic
-    # script -- app.main happens to import things in an order that never
-    # triggers it today, which is exactly why this is dangerous: it depends
-    # on import order, not on anything guaranteed). get() below does the
-    # real import lazily, inside the function, where matching_reasoning is
-    # always already fully initialized by call time.
-    from app.services.matching_reasoning import CandidateInput
+    # script, back when CandidateInput lived in that since-split module --
+    # app.main happens to import things in an order that never triggers it
+    # today, which is exactly why this is dangerous: it depends on import
+    # order, not on anything guaranteed). get() below does the real import
+    # lazily, inside the function, where matching_ranking is always already
+    # fully initialized by call time.
+    from app.services.matching_ranking import CandidateInput
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ async def get(redis: Redis, key: str) -> tuple[str, list[CandidateInput]] | None
         return None
     if raw is None:
         return None
-    from app.services.matching_reasoning import CandidateInput  # see the TYPE_CHECKING note above
+    from app.services.matching_ranking import CandidateInput  # see the TYPE_CHECKING note above
 
     data = json.loads(raw)
     candidates = [CandidateInput(**c) for c in data["candidates"]]

@@ -28,7 +28,7 @@ from app.services.matching_constants import (
     PROGRAM_TAG_MISMATCH_THRESHOLD,
     UNIVERSITY_RAW_QUERY_TOP_K,
 )
-from app.services.matching_reasoning import ChunkContent, get_chunks_by_ids
+from app.services.matching_content_fetch import ChunkContent, get_chunks_by_ids
 from app.services.widget import StudentProfilePayload
 
 

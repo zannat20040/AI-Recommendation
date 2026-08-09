@@ -2,8 +2,9 @@
 matching pipeline. Stage 1 (widget.py's classify_profile) only classifies;
 this module does the actual search: a combined hard filter, alumni-
 precedent search (up to 3 matches), university-wide fallback (up to 5
-matches), and honest zero-match handling. See matching_reasoning.py for the
-final AI reasoning call this hands its results to.
+matches), and honest zero-match handling. See matching_ranking.py for the
+final AI reasoning call this hands its results to, and matching_advisor.py
+for the near-miss advisor call.
 
 This is the first .query()/vector-search code anywhere in this system
 (confirmed before writing this: every other Pinecone call in this codebase
@@ -36,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.services import search_cache
 from app.services.llm import get_structured_llm
+from app.services.matching_advisor import generate_improvement_advice
 from app.services.matching_closeness import (
     _alumni_meets_threshold,
     _prior_recommendation_meets_threshold,
@@ -47,18 +49,17 @@ from app.services.matching_constants import (
     THIN_RESULT_CANDIDATE_COUNT,
     UNIVERSITY_MAX_CANDIDATES,
 )
+from app.services.matching_content_fetch import get_alumni_story
 from app.services.matching_filters import (
     _hard_filter_alumni_candidates,
     _hard_filter_approved_recommendations,
     _hard_filter_universities,
 )
 from app.services.matching_near_miss import _find_near_miss_universities
-from app.services.matching_reasoning import (
+from app.services.matching_ranking import (
     CandidateInput,
     MatchReasoningError,
     RankedCandidate,
-    generate_improvement_advice,
-    get_alumni_story,
     rank_candidates,
 )
 from app.services.matching_retrieval import (
@@ -317,7 +318,7 @@ async def _search_approved_recommendations(
     offset produces COLLIDING index values once concatenated. Real,
     confirmed bug: caught via a live HTTP round-trip showing a duplicated
     candidate and a missing one -- rank_candidates' `by_index` dict
-    (matching_reasoning.py) silently drops/overwrites whichever candidate
+    (matching_ranking.py) silently drops/overwrites whichever candidate
     shares an index with another. Defaults to 0, correct for this
     function's OTHER call site (the 0-real-alumni led-path), where nothing
     else has been built yet.

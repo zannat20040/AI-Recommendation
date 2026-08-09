@@ -131,7 +131,7 @@ class StudentProfilePayload(BaseModel):
     # extracted from a document -- see student_submissions.py), so None is
     # a real, distinct "not stated" state, not just an unset default. Never
     # read by classify_profile()/check_minimum_threshold() -- context-only
-    # for the matching engine's reasoning call (matching_reasoning.py).
+    # for the matching engine's reasoning call (matching_ranking.py).
     scholarship_required: bool | None = None
     # Admin lead-visibility Phase 1 (2026-07-31): correlates a real
     # /matching/search call back to the same real student_submissions row
@@ -210,7 +210,7 @@ def _looks_like_gibberish(token: str) -> bool:
     an oversight; see §9.17 for why a stricter rule risks flagging real
     words (a real English word can have a 5-consonant run, e.g.
     "strengths"). §9.17 also covers the complementary LLM-based check
-    (matching_reasoning.py's data_quality_note) added specifically to
+    (matching_ranking.py's data_quality_note) added specifically to
     catch what this regex can't.
 
     Latin-script only, by design: the a/e/i/o/u vowel concept this check

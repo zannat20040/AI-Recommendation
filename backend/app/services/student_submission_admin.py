@@ -56,7 +56,7 @@ class SubmissionDocumentInfo(BaseModel):
 
 
 class RecordCandidateSummary(BaseModel):
-    """List-view slice of RankedCandidate (matching_reasoning.py) -- just
+    """List-view slice of RankedCandidate (matching_ranking.py) -- just
     what the admin records list needs to judge a recommendation at a
     glance, not the full candidate shape.
 
@@ -485,7 +485,7 @@ async def persist_ai_response(engine: AsyncEngine, submission_id: str, response_
     """response_json is an already-serialized JSON string (e.g.
     MatchResult.model_dump_json()) -- this function deliberately doesn't
     import or know about MatchResult's shape, keeping matching.py/
-    matching_reasoning.py completely decoupled from (and untouched by)
+    matching_ranking.py completely decoupled from (and untouched by)
     this persistence concern. Never raises -- see this section's own
     docstring above for why."""
     try:
