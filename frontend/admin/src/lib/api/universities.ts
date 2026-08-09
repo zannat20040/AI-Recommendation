@@ -1,0 +1,376 @@
+import { z } from "zod";
+import { request } from "./client";
+
+export const ChunkCountsSchema = z.object({
+  staging: z.number(),
+  scraped: z.number(),
+  flagged: z.number(),
+  superseded: z.number(),
+  orphaned: z.number(),
+  purge_failed: z.number(), // stamped purge_failed_at — purge retry pending
+});
+
+export const UniversitySummarySchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+  country: z.string().nullable(),
+  last_updated: z.string(),
+  active_urls: z.number(),
+  removed_urls: z.number(),
+  urls_with_errors: z.number(),
+  active_pdfs: z.number(),
+  chunks: ChunkCountsSchema,
+  pending_field_count: z.number(),
+  delta_check_failed: z.boolean(),
+});
+export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
+
+export const WhitelistUrlRowSchema = z.object({
+  id: z.number(),
+  url: z.string(),
+  status: z.string(),
+  last_scrape_error: z.string().nullable(),
+  added_at: z.string(),
+});
+export type WhitelistUrlRow = z.infer<typeof WhitelistUrlRowSchema>;
+
+export const PdfSectionRowSchema = z.object({
+  id: z.number(),
+  section_index: z.number(),
+  heading: z.string().nullable(),
+  data_type: z.string().nullable(),
+  status: z.string(),
+});
+export type PdfSectionRow = z.infer<typeof PdfSectionRowSchema>;
+
+export const PdfRowSchema = z.object({
+  pdf_id: z.string(),
+  original_filename: z.string(),
+  status: z.string(),
+  uploaded_at: z.string(),
+  sections: z.array(PdfSectionRowSchema),
+});
+export type PdfRow = z.infer<typeof PdfRowSchema>;
+
+// One pending field-row awaiting an explicit keep/accept/edit decision --
+// "new" (current === null) or "conflict" (a real live value being challenged).
+export const PendingDeltaFieldSchema = z.object({
+  id: z.number(),
+  field_name: z.string(),
+  current: z.unknown(),
+  proposed: z.unknown(),
+  model_used: z.string().nullable(),
+  created_at: z.string(),
+});
+export type PendingDeltaField = z.infer<typeof PendingDeltaFieldSchema>;
+
+export const ResolvedFieldSchema = z.object({
+  field_row_id: z.number(),
+  field_name: z.string(),
+  action: z.enum(["keep", "accept", "edit"]),
+  applied_value: z.unknown().nullable(),
+});
+export type ResolvedField = z.infer<typeof ResolvedFieldSchema>;
+
+export const UniversityMetadataSchema = z
+  .object({
+    master_university_id: z.string(),
+    university_name: z.string(),
+    country: z.string().nullable(),
+    // scraped | excel_import -- drives the "Remove Excel data" button's
+    // visibility on the detail page (alongside excel_chunks_live below).
+    data_source: z.string(),
+    min_ielts_required: z.number().nullable(),
+    min_pte_required: z.number().nullable(),
+    min_ielts_equivalent_required: z.number().nullable(),
+    min_cgpa_required: z.number().nullable(),
+    max_study_gap_years: z.number().nullable(),
+    moi_allowed: z.boolean().nullable(),
+    ielts_equivalent_allowed: z.boolean().nullable(),
+    scholarship_available: z.boolean().nullable(),
+    average_tuition_fee_annual_gbp: z.number().nullable(),
+    average_living_cost_annual_gbp: z.number().nullable(),
+    available_intakes: z.array(z.string()).nullable(),
+    available_degrees: z.array(z.string()).nullable(),
+    apply_url: z.string().nullable(),
+    last_updated: z.string(),
+  })
+  .passthrough();
+export type UniversityMetadata = z.infer<typeof UniversityMetadataSchema>;
+
+export const UniversityDetailSchema = z.object({
+  metadata: UniversityMetadataSchema,
+  whitelist: z.array(WhitelistUrlRowSchema),
+  pdfs: z.array(PdfRowSchema),
+  chunks: ChunkCountsSchema,
+  pending_delta_fields: z.array(PendingDeltaFieldSchema),
+  latest_delta_check_error: z.string().nullable(),
+  // real, currently-live source_type='excel' chunk count -- see
+  // UniversityMetadata.data_source's own comment
+  excel_chunks_live: z.number(),
+});
+export type UniversityDetail = z.infer<typeof UniversityDetailSchema>;
+
+export const DiscoveredLinkSchema = z.object({
+  url: z.string(),
+  normalized_url: z.string(),
+  suggested_data_type: z.string().nullable(),
+  already_whitelisted: z.boolean(),
+});
+export type DiscoveredLink = z.infer<typeof DiscoveredLinkSchema>;
+
+export const StaleWhitelistedLinkSchema = z.object({
+  id: z.number(),
+  url: z.string(),
+  normalized_url: z.string(),
+  reason: z.string(), // probe evidence: "HTTP 404" / "unreachable: ..."
+});
+export type StaleWhitelistedLink = z.infer<typeof StaleWhitelistedLinkSchema>;
+
+export const DiscoverResponseSchema = z.object({
+  links: z.array(DiscoveredLinkSchema),
+  // whitelisted URLs missing from the fresh scan (unfiltered scans only)
+  stale_whitelisted: z.array(StaleWhitelistedLinkSchema),
+});
+export type DiscoverResponse = z.infer<typeof DiscoverResponseSchema>;
+
+export type ScrapeSelection = {
+  url_ids?: number[];
+  section_ids?: number[];
+};
+
+// Scrape/Cutover are enqueued Celery tasks -- these are just the enqueue
+// acknowledgement (task_id to poll via getTaskStatus), never the real result.
+export const ScrapeEnqueueResponseSchema = z.object({
+  task_id: z.string(),
+  master_university_id: z.string(),
+  stale_lock_takeover: z.boolean(),
+});
+export type ScrapeEnqueueResponse = z.infer<typeof ScrapeEnqueueResponseSchema>;
+
+export const CutoverEnqueueResponseSchema = z.object({
+  task_id: z.string(),
+  master_university_id: z.string(),
+  stale_lock_takeover: z.boolean(),
+});
+export type CutoverEnqueueResponse = z.infer<typeof CutoverEnqueueResponseSchema>;
+
+// Mirrors backend app/services/admin_actions.py's PurgeReport exactly.
+// Purge is synchronous -- this IS the real, final result, not an enqueue ack.
+export const PurgeReportSchema = z.object({
+  master_university_id: z.string(),
+  vectors_deleted: z.number(),
+  chunks_deleted: z.number(),
+  urls_deleted: z.number(),
+  sections_deleted: z.number(),
+  pdfs_deleted: z.number(),
+  files_deleted: z.number(),
+  orphaned_marked: z.number(),
+  purge_failed_marked: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type PurgeReport = z.infer<typeof PurgeReportSchema>;
+
+// Mirrors backend app/services/cutover.py's CutoverReport exactly -- the
+// real payload a cutover_university Celery task returns on success.
+export const CutoverReportSchema = z.object({
+  master_university_id: z.string(),
+  completeness_passed: z.boolean(),
+  issues: z.array(z.object({ kind: z.string(), detail: z.string() })),
+  promoted_chunks: z.number(),
+  flagged_chunks: z.number(),
+  metadata_fields_applied: z.array(z.string()),
+  metadata_fields_held_back: z.array(z.string()),
+  attempts: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type CutoverReport = z.infer<typeof CutoverReportSchema>;
+
+// Mirrors backend app/services/scraping.py's ScrapeReport exactly -- the
+// real payload a scrape_university Celery task returns on success. Note:
+// no `success` field -- a scrape that partially failed (pages_failed > 0,
+// delta_check_error set) still completes normally at the Celery level.
+export const ScrapeReportSchema = z.object({
+  master_university_id: z.string(),
+  pages_scraped: z.number(),
+  pages_failed: z.number(),
+  failed_urls: z.array(z.string()),
+  pdf_sections_chunked: z.number(),
+  chunks_superseded: z.number(),
+  chunks_created: z.number(),
+  chunk_ids: z.array(z.number()),
+  pinecone_upserted: z.boolean(),
+  delta_fields: z.array(z.string()),
+  staged_delta_ids: z.array(z.number()),
+  delta_check_error: z.string().nullable(),
+});
+export type ScrapeReport = z.infer<typeof ScrapeReportSchema>;
+
+// Generic Celery task-status lookup (GET /tasks/{id}) -- `result`/`error`
+// shape depends entirely on which task this task_id belongs to; callers
+// parse `result` with the specific report schema they're expecting
+// (ScrapeReportSchema / CutoverReportSchema) once status === "success".
+export const TaskStatusSchema = z.object({
+  task_id: z.string(),
+  status: z.enum(["pending", "running", "success", "failure"]),
+  celery_state: z.string(),
+  result: z.unknown().nullable(),
+  error: z.string().nullable(),
+});
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const SectionCandidateSchema = z.object({
+  section_index: z.number(),
+  heading: z.string().nullable(),
+  content: z.string(),
+  char_count: z.number(),
+  suggested_data_type: z.string().nullable(),
+  already_selected: z.boolean(),
+});
+export type SectionCandidate = z.infer<typeof SectionCandidateSchema>;
+
+export const UniversityCreatedSchema = z
+  .object({
+    master_university_id: z.string(),
+    university_name: z.string(),
+  })
+  .passthrough();
+export type UniversityCreated = z.infer<typeof UniversityCreatedSchema>;
+
+const AnyReport = z.object({}).passthrough();
+
+export const universitiesApi = {
+  listUniversities: () =>
+    request(z.array(UniversitySummarySchema), "/universities"),
+  createUniversity: (universityName: string, masterUniversityId?: string, country?: string) =>
+    request(UniversityCreatedSchema, "/universities", {
+      method: "POST",
+      body: JSON.stringify({
+        university_name: universityName,
+        // omit -> the backend generates a uni-<hex> id
+        master_university_id: masterUniversityId || null,
+        country: country || null,
+      }),
+    }),
+  getUniversity: (id: string) =>
+    request(UniversityDetailSchema, `/universities/${id}`),
+  // Manual admin correction of the 13 requirement/cost/array/link fields (10 of
+  // which the scrape/delta pipeline can also confirm; available_intakes/
+  // available_degrees/apply_url are manual-only) -- distinct from that path
+  // (see backend update_requirements).
+  updateRequirements: (
+    id: string,
+    patch: Record<string, number | boolean | string[] | string | null>,
+  ) =>
+    request(UniversityMetadataSchema, `/universities/${id}/requirements`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  // Scrape / Re-scrape trigger — with a selection, only those sources run.
+  // Returns only the enqueue ack; poll getTaskStatus(task_id) for the real
+  // ScrapeReport once the task finishes.
+  scrape: (id: string, selection?: ScrapeSelection) =>
+    request(ScrapeEnqueueResponseSchema, `/universities/${id}/scrape`, {
+      method: "POST",
+      ...(selection ? { body: JSON.stringify(selection) } : {}),
+    }),
+  // Cutover (promotes staged chunks + auto-applies non-conflicting metadata
+  // fields). Returns only the enqueue ack; poll getTaskStatus(task_id) for
+  // the real CutoverReport once the task finishes.
+  cutover: (id: string) =>
+    request(CutoverEnqueueResponseSchema, `/universities/${id}/cutover`, { method: "POST" }),
+  // Generic Celery task-status lookup, reused by Scrape and Cutover polling.
+  getTaskStatus: (taskId: string) => request(TaskStatusSchema, `/tasks/${taskId}`),
+  // Resolve one pending field-row -- live immediately, not deferred to a
+  // future cutover. `value` is required (and only used) for "edit".
+  resolveDeltaField: (
+    id: string,
+    fieldId: number,
+    action: "keep" | "accept" | "edit",
+    value?: unknown,
+  ) =>
+    request(ResolvedFieldSchema, `/universities/${id}/delta/${fieldId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ action, value: value ?? null }),
+    }),
+  // Delete Entity — Pinecone-first cascade
+  deleteUniversity: (id: string) =>
+    request(AnyReport, `/universities/${id}`, { method: "DELETE" }),
+  // Clean Up / Purge — hard delete of retired content. Synchronous: this IS
+  // the real, final report, not an enqueue ack.
+  purge: (id: string) =>
+    request(PurgeReportSchema, `/universities/${id}/purge`, { method: "POST" }),
+
+  // Discover / Sync Links (both directions: new candidates + stale whitelisted)
+  discoverLinks: (id: string, url: string, search: string | null) =>
+    request(DiscoverResponseSchema, `/universities/${id}/discover-links`, {
+      method: "POST",
+      body: JSON.stringify({ url, search }),
+    }),
+  addWhitelistUrls: (id: string, urls: string[]) =>
+    request(AnyReport, `/universities/${id}/whitelist`, {
+      method: "POST",
+      body: JSON.stringify({ urls }),
+    }),
+
+  // PDF upload (multipart; the review/select-sections flow follows it)
+  uploadPdf: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request(AnyReport, `/universities/${id}/pdfs`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  // PDF section review (mirrors discover-links: candidates, then selection)
+  listSections: (id: string, pdfId: string) =>
+    request(
+      z.object({ sections: z.array(SectionCandidateSchema) }),
+      `/universities/${id}/pdfs/${pdfId}/sections`,
+    ),
+  selectSections: (id: string, pdfId: string, sectionIndexes: number[]) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/sections`, {
+      method: "POST",
+      body: JSON.stringify({ section_indexes: sectionIndexes }),
+    }),
+
+  // Remove (flag cascade) / Restore (un-flag)
+  removeUrl: (id: string, urlId: number) =>
+    request(AnyReport, `/universities/${id}/whitelist/${urlId}/remove`, {
+      method: "POST",
+    }),
+  restoreUrl: (id: string, urlId: number) =>
+    request(AnyReport, `/universities/${id}/whitelist/${urlId}/restore`, {
+      method: "POST",
+    }),
+  removePdf: (id: string, pdfId: string) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/remove`, {
+      method: "POST",
+    }),
+  // Manual, admin-triggered flag cascade over source_type='excel' chunks +
+  // data_source flip -- separate from cutover entirely (excel_removal.py)
+  removeExcelData: (id: string) =>
+    request(AnyReport, `/universities/${id}/remove-excel-data`, {
+      method: "POST",
+    }),
+  restorePdf: (id: string, pdfId: string) =>
+    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/restore`, {
+      method: "POST",
+    }),
+  removeSection: (id: string, pdfId: string, sectionId: number) =>
+    request(
+      AnyReport,
+      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/remove`,
+      { method: "POST" },
+    ),
+  restoreSection: (id: string, pdfId: string, sectionId: number) =>
+    request(
+      AnyReport,
+      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/restore`,
+      { method: "POST" },
+    ),
+};
