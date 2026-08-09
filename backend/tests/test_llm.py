@@ -380,7 +380,7 @@ def test_rate_limiter_allows_up_to_max_calls_with_no_waiting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = _FakeClock()
-    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("app.services.llm_rate_limiter.time.monotonic", clock.monotonic)
     waits = _patch_sleep(monkeypatch)
     limiter = AsyncSlidingWindowRateLimiter(max_calls=3, period_seconds=60.0)
 
@@ -393,7 +393,7 @@ def test_rate_limiter_waits_once_budget_exhausted_within_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = _FakeClock()
-    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("app.services.llm_rate_limiter.time.monotonic", clock.monotonic)
 
     async def fake_sleep(seconds: float) -> None:
         clock.advance(seconds)  # simulate real time passing while asleep
@@ -419,7 +419,7 @@ def test_rate_limiter_is_sliding_not_fixed_window(monkeypatch: pytest.MonkeyPatc
     clock past the period with no calls in between, not by re-testing the
     exhaustion mechanics already covered above."""
     clock = _FakeClock()
-    monkeypatch.setattr("app.services.llm.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("app.services.llm_rate_limiter.time.monotonic", clock.monotonic)
     waits = _patch_sleep(monkeypatch)
     limiter = AsyncSlidingWindowRateLimiter(max_calls=2, period_seconds=60.0)
     asyncio.run(_acquire_n(limiter, 2))
