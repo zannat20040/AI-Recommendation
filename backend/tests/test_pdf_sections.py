@@ -1,7 +1,7 @@
 """Section splitting, heading detection, and PDF text extraction."""
 
 from app.services.data_tagging import suggest_data_type_for_text
-from app.services.pdf_sections import _is_heading, extract_pdf_text, split_sections
+from app.services.pdf_section_splitting import _is_heading, extract_pdf_text, split_sections
 
 
 def _minimal_pdf(lines: list[str]) -> bytes:

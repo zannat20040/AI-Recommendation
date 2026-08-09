@@ -8,7 +8,7 @@ document-ingestion infrastructure, used by both the alumni pipeline
 import io
 
 from app.services.ocr import PdfOcr, is_near_empty
-from app.services.pdf_sections import extract_pdf_text
+from app.services.pdf_section_splitting import extract_pdf_text
 
 
 class UnsupportedDocumentError(Exception):

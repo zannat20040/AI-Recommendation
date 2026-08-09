@@ -10,8 +10,8 @@ from app.services.link_discovery import (
     discover_links,
     merge_round_robin,
     parse_search_keywords,
-    probe_url_liveness,
 )
+from app.services.link_staleness import probe_url_liveness
 from app.services.whitelist import WhitelistEntry
 
 
@@ -268,7 +268,7 @@ def test_discover_flags_only_probe_confirmed_stale_links(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
-    monkeypatch.setattr("app.services.link_discovery.probe_url_liveness", fake_probe)
+    monkeypatch.setattr("app.services.link_staleness.probe_url_liveness", fake_probe)
     _patch_active_entries(
         monkeypatch,
         [
@@ -309,7 +309,7 @@ def test_keyword_scans_also_probe_for_stale_links(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.link_discovery.fetch_site_links", fake_fetch)
     monkeypatch.setattr("app.services.whitelist.get_normalized_whitelist", fake_whitelisted)
-    monkeypatch.setattr("app.services.link_discovery.probe_url_liveness", fake_probe)
+    monkeypatch.setattr("app.services.link_staleness.probe_url_liveness", fake_probe)
     _patch_active_entries(
         monkeypatch,
         [WhitelistEntry(id=4, url="https://x.ac.uk/dead-page", normalized_url="x.ac.uk/dead-page")],

@@ -1,6 +1,6 @@
 """Local Tesseract OCR fallback for scanned/image-only PDFs.
 
-extract_pdf_text() (app/services/pdf_sections.py) returns an empty string
+extract_pdf_text() (app/services/pdf_section_splitting.py) returns an empty string
 for a PDF page with no embedded text layer — pypdf's extract_text() only
 reads text-drawing operators in the content stream; it never inspects a
 page's raster image, so a scanned/photographed document produces zero

@@ -4,9 +4,9 @@ from pydantic import BaseModel, Field
 from app.core.admin_auth import require_permission
 from app.services import pdf_sections as pdf_sections_service
 from app.services import pdf_sources as pdf_sources_service
+from app.services.pdf_section_splitting import PdfExtractionError
 from app.services.pdf_sections import (
     InvalidSectionIndexError,
-    PdfExtractionError,
     SectionCandidate,
     SectionNotFoundError,
     SectionRemovedEntry,

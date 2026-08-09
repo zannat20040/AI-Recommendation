@@ -17,8 +17,8 @@ from app.services.link_discovery import (
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
-    StaleWhitelistedLink,
 )
+from app.services.link_staleness import StaleWhitelistedLink
 from app.services.universities import (
     UniversityAlreadyExistsError,
     UniversityCreate,
