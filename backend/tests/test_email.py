@@ -54,10 +54,10 @@ _NEITHER_SETTINGS = Settings(
 
 
 def _patch_httpx(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
-    """Routes every httpx.AsyncClient call app.services.email makes (both
-    EmailJS and Resend use the same imported `httpx` module) through a real
-    AsyncClient wired to a MockTransport -- `handler` decides the response
-    per request, `requests` records every one actually made."""
+    """Routes every httpx.AsyncClient call app.services.email_dispatch makes
+    (both EmailJS and Resend use the same imported `httpx` module) through a
+    real AsyncClient wired to a MockTransport -- `handler` decides the
+    response per request, `requests` records every one actually made."""
     requests: list[httpx.Request] = []
 
     def recording_handler(request: httpx.Request) -> httpx.Response:
@@ -69,7 +69,7 @@ def _patch_httpx(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Re
     def client_factory(**kwargs: Any) -> httpx.AsyncClient:
         return real_client(transport=httpx.MockTransport(recording_handler), **kwargs)
 
-    monkeypatch.setattr("app.services.email.httpx.AsyncClient", client_factory)
+    monkeypatch.setattr("app.services.email_dispatch.httpx.AsyncClient", client_factory)
     return requests
 
 

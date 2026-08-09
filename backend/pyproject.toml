@@ -62,7 +62,7 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fa
 "migrations/versions/*" = ["E501"]
 # embeds an inline-styled HTML email template -- hard-wrapping mid-attribute
 # would only hurt readability, same reasoning as the migrations exemption above
-"app/services/email.py" = ["E501"]
+"app/services/email_render.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
