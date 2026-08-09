@@ -21,7 +21,7 @@ dependencies = [
     "pypdf>=5.0",
     "python-docx>=1.1",
     "python-multipart>=0.0.9",
-    "pymupdf>=1.24",
+    "pypdfium2>=5.0",
     "pytesseract>=0.3.10",
     "pillow>=10.0",
     "pycountry>=24.6",
@@ -35,6 +35,13 @@ dev = [
     "pytest>=8.0",
     "black>=24.0",
     "ruff>=0.5",
+    # test-fixture construction only (tests/test_ocr.py, tests/
+    # test_alumni_extraction.py build minimal PDFs with fitz.open()/
+    # new_page()/insert_text() -- pypdfium2 is read/render-only, no PDF
+    # authoring API) -- never imported by app/ code. Real weight audit,
+    # 2026-08-09: production no longer needs PyMuPDF's 52.71MB real
+    # installed size for what was one page-to-bitmap render call.
+    "pymupdf>=1.24",
 ]
 
 [tool.setuptools.packages.find]
