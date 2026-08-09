@@ -14,7 +14,7 @@
   "dependencies": {
     "i18n-iso-countries": "^7.14.0",
     "preact": "^10.24.0",
-    "zod": "^3.24.0"
+    "valibot": "^1.4.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",
