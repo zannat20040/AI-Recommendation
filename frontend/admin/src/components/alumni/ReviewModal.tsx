@@ -52,6 +52,12 @@ const EMPTY_PROFILE: AlumniProfile = {
   alumni_preferred_intakes: [],
 };
 
+// Field-by-field merge: EARLIER sources win. A later source only fills a
+// field the earlier one(s) left at its default (null/false/0/[]) --
+// opposite of the usual "last one wins" object-merge convention, so this
+// is called as coalesceProfile(merged, confirmed): the fresh AI merge wins
+// per-field, the previously-confirmed profile only backfills fields the
+// new merge doesn't have (e.g. after a late-append remerge).
 function coalesceProfile(...sources: (Partial<AlumniProfile> | null | undefined)[]): AlumniProfile {
   const result = { ...EMPTY_PROFILE };
   for (const src of sources) {

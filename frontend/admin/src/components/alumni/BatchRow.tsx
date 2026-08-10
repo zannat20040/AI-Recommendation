@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import { type StagedBatch, type UniversitySummary } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { IconRefresh } from "@/components/icons";
@@ -91,6 +92,48 @@ export function BatchRow({
       ? { label: "Deleted", dotClassName: "bg-status-red", colorClassName: "text-[#C51739]" }
       : { label: "Stored", dotClassName: "bg-status-green-dot", colorClassName: "text-status-green" };
 
+  function handleAddFilesClick(e: MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = ".pdf,.txt,.docx";
+    input.onchange = () => {
+      if (!input.files) return;
+      if (batch.review_status === "stored") {
+        confirmAction({
+          description: "Adding documents reopens this batch for review and amends the existing record instead of creating a duplicate.",
+          confirmLabel: "Add files",
+          onConfirm: () => onAddDocuments(input.files),
+        });
+      } else {
+        onAddDocuments(input.files);
+      }
+    };
+    input.click();
+  }
+
+  // Matches the old BatchTable exactly: a not-yet-stored batch can always be
+  // discarded (confirmed first); a stored batch can only be deleted while it
+  // still has a linked profile. A stored batch whose profile was already
+  // deleted gets no action here -- that state is terminal, same as before.
+  function handleDiscardOrDeleteClick(e: MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    if (notStored) {
+      confirmAction({
+        description: `Discard batch ${batch.batch_id}? This permanently deletes ${batch.documents.length} document(s) and cannot be undone.`,
+        confirmLabel: "Discard",
+        onConfirm: onDiscard,
+      });
+    } else {
+      confirmAction({
+        description: `Permanently delete alumni profile ${batch.alumni_id}? This hard-deletes the Pinecone vector and the Postgres row and cannot be undone.`,
+        confirmLabel: "Delete",
+        onConfirm: onDeleteProfile,
+      });
+    }
+  }
+
   return (
     <div key={batch.batch_id} className="border-b border-[#F2F4F8]">
       <div
@@ -136,19 +179,7 @@ export function BatchRow({
             </button>
           )}
           <button type="button" title={isAdding ? "Adding…" : "Add files"} disabled={isAdding}
-            onClick={(e) => {
-              e.stopPropagation();
-              const input = document.createElement("input");
-              input.type = "file"; input.multiple = true; input.accept = ".pdf,.txt,.docx";
-              input.onchange = () => {
-                if (input.files) {
-                  if (batch.review_status === "stored") {
-                    confirmAction({ description: "Adding documents reopens this batch for review and amends the existing record instead of creating a duplicate.", confirmLabel: "Add files", onConfirm: () => onAddDocuments(input.files) });
-                  } else { onAddDocuments(input.files); }
-                }
-              };
-              input.click();
-            }}
+            onClick={handleAddFilesClick}
             className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-[#D6E0F3] bg-[#EEF3FC] text-primary hover:bg-[#E2EAFA] hover:border-[#BFD0EC] ${isAdding ? "cursor-not-allowed opacity-60" : "cursor-pointer opacity-100"}`}
           >
             {isAdding ? (
@@ -157,29 +188,9 @@ export function BatchRow({
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
             )}
           </button>
-          {/* Matches the old BatchTable exactly: a not-yet-stored batch can
-              always be discarded (confirmed first); a stored batch can only
-              be deleted while it still has a linked profile. A stored batch
-              whose profile was already deleted gets no action here -- that
-              state is terminal, same as before. */}
           {(notStored || batch.alumni_id) && (
             <button type="button" title={notStored ? "Discard batch" : "Delete profile"}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (notStored) {
-                  confirmAction({
-                    description: `Discard batch ${batch.batch_id}? This permanently deletes ${batch.documents.length} document(s) and cannot be undone.`,
-                    confirmLabel: "Discard",
-                    onConfirm: onDiscard,
-                  });
-                } else {
-                  confirmAction({
-                    description: `Permanently delete alumni profile ${batch.alumni_id}? This hard-deletes the Pinecone vector and the Postgres row and cannot be undone.`,
-                    confirmLabel: "Delete",
-                    onConfirm: onDeleteProfile,
-                  });
-                }
-              }}
+              onClick={handleDiscardOrDeleteClick}
               className="grid place-items-center h-7.5 w-7.5 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] cursor-pointer hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>

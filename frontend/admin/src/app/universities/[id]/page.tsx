@@ -10,6 +10,7 @@ import {
   SCRAPE_MAX_POLL_ATTEMPTS,
   formatElapsed,
   pollTaskUntilTerminal,
+  type PollOutcome,
 } from "@/lib/pollTask";
 import { formatCutoverResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
 import {
@@ -53,6 +54,35 @@ function initialsOf(name: string): string {
   if (words.length === 0) return "··";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function reportPollOutcome(
+  outcome: Exclude<PollOutcome, { kind: "aborted" }>,
+  label: string,
+  format: (result: unknown) => { tier: ResultTier; message: string },
+  pendingDetail: string,
+  setBanner: (b: { type: ResultTier; title: string; detail?: string }) => void,
+) {
+  if (outcome.kind === "success") {
+    const { tier, message } = format(outcome.result);
+    setBanner({ type: tier, title: label, detail: message });
+  } else if (outcome.kind === "failure") {
+    setBanner({ type: "error", title: `${label} failed`, detail: outcome.error });
+  } else {
+    setBanner({ type: "pending", title: label, detail: pendingDetail });
+  }
+}
+
+// Literal per-type accent lookup for the banner below -- mirrors hashAccent/
+// initialsOf above: plain functions, not inline logic embedded in JSX.
+function bannerAccent(type: ResultTier) {
+  if (type === "success") {
+    return { border: "border-brand/30", bg: "bg-brand/10", iconBg: "bg-brand/25", iconColor: "text-brand-tint", textColor: "text-brand-tint" };
+  }
+  if (type === "pending") {
+    return { border: "border-health-amber/30", bg: "bg-health-amber/10", iconBg: "bg-health-amber/25", iconColor: "text-health-amber", textColor: "text-status-amber" };
+  }
+  return { border: "border-status-red/30", bg: "bg-status-red/10", iconBg: "bg-status-red/25", iconColor: "text-status-red-tint", textColor: "text-status-red-tint" };
 }
 
 function LoadingState() {
@@ -159,18 +189,13 @@ export default function UniversityDetailPage() {
       const { task_id } = await enqueue();
       const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current.signal);
       if (outcome.kind === "aborted") return;
-      if (outcome.kind === "success") {
-        const { tier, message } = format(outcome.result);
-        setBanner({ type: tier, title: label, detail: message });
-      } else if (outcome.kind === "failure") {
-        setBanner({ type: "error", title: `${label} failed`, detail: outcome.error });
-      } else {
-        setBanner({
-          type: "pending",
-          title: label,
-          detail: "This is taking longer than expected — it may still finish in the background.",
-        });
-      }
+      reportPollOutcome(
+        outcome,
+        label,
+        format,
+        "This is taking longer than expected — it may still finish in the background.",
+        setBanner,
+      );
       await refresh();
     } catch (exc) {
       if (exc instanceof ApiError && exc.taskId) {
@@ -184,18 +209,13 @@ export default function UniversityDetailPage() {
         try {
           const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current.signal);
           if (outcome.kind === "aborted") return;
-          if (outcome.kind === "success") {
-            const { tier, message } = format(outcome.result);
-            setBanner({ type: tier, title: label, detail: message });
-          } else if (outcome.kind === "failure") {
-            setBanner({ type: "error", title: `${label} failed`, detail: outcome.error });
-          } else {
-            setBanner({
-              type: "pending",
-              title: label,
-              detail: `The in-flight ${actionKind} is taking longer than expected — it may still finish in the background.`,
-            });
-          }
+          reportPollOutcome(
+            outcome,
+            label,
+            format,
+            `The in-flight ${actionKind} is taking longer than expected — it may still finish in the background.`,
+            setBanner,
+          );
           await refresh();
         } catch (pollExc) {
           console.error(`watching in-flight ${actionKind} failed:`, pollExc);
@@ -215,6 +235,7 @@ export default function UniversityDetailPage() {
   }
 
   const accent = hashAccent(id);
+  const bannerStyle = banner ? bannerAccent(banner.type) : null;
 
   if (gone) {
     return (
@@ -408,23 +429,16 @@ export default function UniversityDetailPage() {
           from the text color in the "pending" case (health-amber icon,
           status-amber text) -- an existing distinction in this banner,
           preserved as-is, not unified with the Banner component on /alumni. */}
-      {banner && (() => {
-        const c =
-          banner.type === "success"
-            ? { border: "border-brand/30", bg: "bg-brand/10", iconBg: "bg-brand/25", iconColor: "text-brand-tint", textColor: "text-brand-tint" }
-            : banner.type === "pending"
-              ? { border: "border-health-amber/30", bg: "bg-health-amber/10", iconBg: "bg-health-amber/25", iconColor: "text-health-amber", textColor: "text-status-amber" }
-              : { border: "border-status-red/30", bg: "bg-status-red/10", iconBg: "bg-status-red/25", iconColor: "text-status-red-tint", textColor: "text-status-red-tint" };
-        return (
-          <div className={`flex items-start gap-2.5 rounded-xl border py-3.5 px-4 ${c.border} ${c.bg}`}>
-            <span className={`h-7 w-7 shrink-0 rounded-full flex items-center justify-center ${c.iconBg} ${c.iconColor}`}>
+      {banner && bannerStyle && (
+          <div className={`flex items-start gap-2.5 rounded-xl border py-3.5 px-4 ${bannerStyle.border} ${bannerStyle.bg}`}>
+            <span className={`h-7 w-7 shrink-0 rounded-full flex items-center justify-center ${bannerStyle.iconBg} ${bannerStyle.iconColor}`}>
               {banner.type === "success" ? (
                 <IconCheck className="h-3.5 w-3.5" />
               ) : (
                 <IconX className="h-3.5 w-3.5" />
               )}
             </span>
-            <div className={`flex-1 ${c.textColor}`}>
+            <div className={`flex-1 ${bannerStyle.textColor}`}>
               <p className="text-[13px] font-bold m-0">{banner.title}</p>
               {banner.detail && (
                 <p className="mt-0.75 text-[12px] font-medium opacity-85">
@@ -441,8 +455,7 @@ export default function UniversityDetailPage() {
               <IconX className="h-3.5 w-3.5" />
             </button>
           </div>
-        );
-      })()}
+        )}
 
       {loading ? (
         <LoadingState />

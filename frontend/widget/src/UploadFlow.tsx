@@ -21,6 +21,29 @@ import { WidgetShell } from "./WidgetShell";
 
 type Phase = "files" | "contact" | "uploading" | "review" | "submitting" | "result" | "error";
 
+// Mechanical translation of the old nested-ternary title/subtitle logic into
+// a lookup table -- every phase keeps exactly the fallback text it always
+// had (files/submitting/error weren't distinct cases in the old ternaries,
+// so they share "Upload documents" / "PDF, DOCX or JPG" here too).
+const PHASE_TITLES: Record<Phase, string> = {
+  files: "Upload documents",
+  contact: "Upload documents",
+  uploading: "Analysing",
+  review: "Review your details",
+  submitting: "Upload documents",
+  result: "All done",
+  error: "Upload documents",
+};
+const PHASE_SUBTITLES: Record<Phase, string> = {
+  files: "PDF, DOCX or JPG",
+  contact: "Last step before we analyse",
+  uploading: "This usually takes a few seconds",
+  review: "Everything here is editable before you submit",
+  submitting: "PDF, DOCX or JPG",
+  result: "We'll be in touch shortly",
+  error: "PDF, DOCX or JPG",
+};
+
 // True on-screen (JSX) order of every error-bearing review field -- NOT the
 // order handleReviewSubmit validates them in, which differs (e.g.
 // desired_degree_level/desired_course are validated before cgpa/
@@ -379,8 +402,8 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   return (
     <WidgetShell
       onBack={onBack}
-      title={phase === "review" ? "Review your details" : phase === "uploading" ? "Analysing" : phase === "result" ? "All done" : phase === "files" ? "Upload documents" : "Upload documents"}
-      subtitle={phase === "review" ? "Everything here is editable before you submit" : phase === "uploading" ? "This usually takes a few seconds" : phase === "result" ? "We'll be in touch shortly" : phase === "contact" ? "Last step before we analyse" : "PDF, DOCX or JPG"}
+      title={PHASE_TITLES[phase]}
+      subtitle={PHASE_SUBTITLES[phase]}
     >
       <div
         class={
