@@ -17,6 +17,7 @@ import { CreateUniversityCard } from "@/components/universities/CreateUniversity
 import { StatusBanner } from "@/components/universities/StatusBanner";
 import { SearchFilterBar } from "@/components/universities/SearchFilterBar";
 import { PaginationBar } from "@/components/universities/PaginationBar";
+import { SkeletonUniversityRow } from "@/components/skeletons/Skeleton";
 
 const PAGE_SIZE = 8;
 
@@ -349,7 +350,11 @@ export default function UniversitiesPage() {
       />
 
       {universities === null ? (
-        <p className="text-sm text-ink-muted">Loading…</p>
+        <ul className="flex flex-col gap-3.5 mb-5">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <SkeletonUniversityRow key={i} />
+          ))}
+        </ul>
       ) : universities.length === 0 ? (
         <EmptyState
           icon={<IconPlus className="h-7 w-7" />}

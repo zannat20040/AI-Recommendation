@@ -32,6 +32,14 @@ export default function AlumniPage() {
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
   const [stored, setStored] = useState<StoredAlumni | null>(null);
   const [universities, setUniversities] = useState<UniversitySummary[]>([]);
+  // Real fix (loading/error UI pass): a failed fetch used to just leave
+  // `universities` empty with zero explanation -- only affects the
+  // university NAME text shown for a stored batch's outcome (uniInfo()
+  // below degrades to "Not set"), so this is a real but lower-severity gap
+  // than the same pattern in ReviewModal.tsx (there it breaks an actual
+  // control, the outcome-mapping <select>). Still worth a visible signal
+  // rather than a silent wrong-looking "Not set".
+  const [universitiesError, setUniversitiesError] = useState(false);
 
   // Tab + search + pagination state for the unified UI
   const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted">("all");
@@ -48,9 +56,20 @@ export default function AlumniPage() {
     return () => window.removeEventListener("resize", sync);
   }, []);
 
-  useEffect(() => {
-    api.listUniversities().then(setUniversities).catch(() => setUniversities([]));
+  const loadUniversities = useCallback(() => {
+    setUniversitiesError(false);
+    api
+      .listUniversities()
+      .then(setUniversities)
+      .catch(() => {
+        setUniversities([]);
+        setUniversitiesError(true);
+      });
   }, []);
+
+  useEffect(() => {
+    loadUniversities();
+  }, [loadUniversities]);
 
   const refresh = useCallback(async () => {
     try {
@@ -290,6 +309,14 @@ export default function AlumniPage() {
       )}
       {error && (
         <Banner type="error" title={error.title} detail={error.detail} onDismiss={() => setError(null)} />
+      )}
+      {universitiesError && (
+        <Banner
+          type="error"
+          title="Couldn't load the university list"
+          detail={'Stored batches will show "Not set" for their university until this loads. Refresh the page to retry.'}
+          onDismiss={() => setUniversitiesError(false)}
+        />
       )}
 
       {stored && (

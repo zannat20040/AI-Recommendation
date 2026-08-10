@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { StagedBatch } from "@/lib/api";
+import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 
 export function PendingBatchesCard({
   loading,
@@ -17,9 +18,11 @@ export function PendingBatchesCard({
         <div className="mt-1 text-[12.5px] text-ink-faint max-w-[76ch] text-pretty">Confirm an outcome for these batches, or discard them.</div>
       </div>
       {loading ? (
-        <div className="py-12 px-5 text-center">
-          <span className="inline-block h-8 w-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_0.8s_linear_infinite]" />
-        </div>
+        <ul>
+          {Array.from({ length: 2 }).map((_, i) => (
+            <SkeletonListRow key={i} actionCount={3} />
+          ))}
+        </ul>
       ) : batches.length === 0 ? (
         <div className="py-12 px-5 text-center">
           <div className="font-display text-[15px] font-semibold text-ink-strong">Nothing pending — every batch has been reviewed</div>

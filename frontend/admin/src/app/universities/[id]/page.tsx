@@ -28,6 +28,7 @@ import { ChunksCard } from "@/components/universities/ChunksCard";
 import { DeltaCard } from "@/components/universities/DeltaCard";
 import { LinksCard } from "@/components/universities/LinksCard";
 import { PdfsCard } from "@/components/universities/PdfsCard";
+import { UniversityDetailSkeleton } from "@/components/skeletons/Skeleton";
 
 // text/bg are literal Tailwind classes (not built from a template
 // expression) precomputed here -- the SAME hexToRgba(hex, 0.1) math this
@@ -86,12 +87,7 @@ function bannerAccent(type: ResultTier) {
 }
 
 function LoadingState() {
-  return (
-    <div className="flex flex-col items-center justify-center gap-4 rounded-xl bg-white border border-[#E4E7EF] px-6 py-24 text-center">
-      <span className="h-9 w-9 animate-spin rounded-full border-[3px] border-[#E4E7EF] border-t-[#17356E]" />
-      <p className="text-sm font-medium text-[#6B7688]">Loading university details…</p>
-    </div>
-  );
+  return <UniversityDetailSkeleton />;
 }
 
 export default function UniversityDetailPage() {

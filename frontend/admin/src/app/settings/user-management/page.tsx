@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AdminRole, type AdminUser } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
+import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 
 const AV_PAIRS = [
   { bg: "bg-[#DDE5F4]", fg: "text-primary" },
@@ -62,7 +63,7 @@ export default function SettingsUsersPage(){
         <span className="w-26 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
         <span className="w-19 flex-none"/>
       </div>
-      {!users?<div className="py-12 px-5 text-center"><span className="inline-block w-8 h-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_.8s_linear_infinite]"/></div>
+      {!users?<ul>{Array.from({length:6}).map((_,i)=>(<SkeletonListRow key={i} actionCount={2} />))}</ul>
       :filtered.length===0?<div className="py-12 px-5 text-center"><div className="font-display text-[15px] font-semibold text-ink-strong">No accounts match this filter</div><div className="mt-1.25 text-[12.5px] text-ink-faint">Try another role or clear the search.</div></div>
       :<ul>{filtered.map((u,i)=>{const pair=AV_PAIRS[i%AV_PAIRS.length];return(<li key={u.user_id} className="flex items-center gap-4 py-3 px-5 border-b border-[#F2F4F8] hover:bg-surface-subtle">
         <div className="flex-[1_1_240px] min-w-45 flex items-center gap-2.75"><div className={`w-8 h-8 flex-none rounded-full grid place-items-center text-[11.5px] font-bold ${u.is_active?`${pair.bg} ${pair.fg}`:"bg-hover-subtle text-ink-subtle"}`}>{u.email.slice(0,2).toUpperCase()}</div><div className="min-w-0"><div className={`text-[13.5px] font-semibold whitespace-nowrap overflow-hidden text-ellipsis ${u.is_active?"text-ink-strong":"text-[#8A93A3]"}`}>{u.email}</div><div className="mt-0.5 font-mono text-[11px] text-ink-subtle whitespace-nowrap overflow-hidden text-ellipsis">{u.user_id}</div></div></div>

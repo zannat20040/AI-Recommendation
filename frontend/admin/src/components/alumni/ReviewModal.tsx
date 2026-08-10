@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   api,
   ApiError,
@@ -96,6 +96,12 @@ export function ReviewModal({
     batch.review_status === "reviewed" ? "outcome" : "review",
   );
   const [universities, setUniversities] = useState<UniversitySummary[]>([]);
+  // Real fix (loading/error UI pass): a failed fetch used to just leave
+  // `universities` empty with zero explanation -- the outcome step's
+  // University <select> would silently show no options and a reviewer had
+  // no way to tell "there are genuinely no universities" apart from "this
+  // request failed." Now surfaces a real, visible message + a real retry.
+  const [universitiesError, setUniversitiesError] = useState(false);
   const [outcome, setOutcome] = useState({
     master_university_id: batch.existing_outcome?.master_university_id ?? "",
     enrolled_course: batch.existing_outcome?.enrolled_course ?? "",
@@ -105,9 +111,20 @@ export function ReviewModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.listUniversities().then(setUniversities).catch(() => setUniversities([]));
+  const loadUniversities = useCallback(() => {
+    setUniversitiesError(false);
+    api
+      .listUniversities()
+      .then(setUniversities)
+      .catch(() => {
+        setUniversities([]);
+        setUniversitiesError(true);
+      });
   }, []);
+
+  useEffect(() => {
+    loadUniversities();
+  }, [loadUniversities]);
 
   async function confirmReview() {
     setBusy(true);
@@ -244,6 +261,15 @@ export function ReviewModal({
                 onChange={(v) => setOutcome((o) => ({ ...o, master_university_id: v }))}
                 options={universities.map((u) => ({ value: u.master_university_id, label: `${u.university_name} (${u.country ?? ""})` }))}
               />
+              {universitiesError && (
+                <div className="flex items-center gap-2 text-[12px] font-semibold text-status-red-tint">
+                  <IconAlert className="h-3.5 w-3.5 shrink-0" />
+                  We couldn&apos;t load the university list.
+                  <button type="button" onClick={loadUniversities} className="underline underline-offset-2 cursor-pointer">
+                    Retry
+                  </button>
+                </div>
+              )}
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] font-semibold text-ink-muted">Country</span>
                 <div className="w-full h-9 px-2.5 rounded-[7px] border border-line bg-surface-subtle font-sans text-[13px] text-ink-muted box-border flex items-center">

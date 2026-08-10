@@ -5,6 +5,7 @@ import { ApiError, api, type RecordListItem } from "@/lib/api";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { RecordRow } from "@/components/records/RecordRow";
 import { PaginationBar } from "@/components/records/PaginationBar";
+import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -126,8 +127,19 @@ export default function RecordsPage() {
       )}
 
       {!records && !error && (
-        <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
-          <span className="inline-block h-8 w-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_0.8s_linear_infinite]" />
+        <div className="bg-white border border-line rounded-xl">
+          <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
+            <span className="flex-1 min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
+            <span className="w-37.5 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Generated</span>
+            <span className="w-29 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Options</span>
+            <span className="w-28 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
+            <span className="w-33 flex-none" />
+          </div>
+          <ul>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonListRow key={i} showAvatar={false} actionCount={1} />
+            ))}
+          </ul>
         </div>
       )}
 

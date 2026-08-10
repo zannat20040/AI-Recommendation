@@ -6,6 +6,7 @@ import { confirmAction } from "@/lib/confirmAction";
 import { RoleList } from "@/components/access-control/RoleList";
 import { PermissionsPanel } from "@/components/access-control/PermissionsPanel";
 import { NewRoleModal } from "@/components/access-control/NewRoleModal";
+import { SkeletonBlock } from "@/components/skeletons/Skeleton";
 
 const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red/30 bg-status-red/10 text-status-red-tint" };
 
@@ -196,8 +197,18 @@ export default function AccessControlPage() {
           )}
         </div>
       ) : (
-        <div className="bg-surface border border-line rounded-xl py-12 px-5 text-center">
-          <span className="inline-block w-8 h-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_.8s_linear_infinite]" />
+        <div className="flex flex-wrap items-start gap-5">
+          <div className="min-w-60 w-full sm:w-70 flex flex-col gap-2">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <SkeletonBlock key={i} className="h-11 w-full rounded-xl" />
+            ))}
+          </div>
+          <div className="flex-1 min-w-70 bg-white border border-line rounded-xl p-5 flex flex-col gap-3">
+            <SkeletonBlock className="h-4 w-32" />
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonBlock key={i} className="h-8 w-full rounded-md" />
+            ))}
+          </div>
         </div>
       )}
 

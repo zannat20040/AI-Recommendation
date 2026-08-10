@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { StagedBatch } from "@/lib/api";
+import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 
 export function StoredBatchesCard({
   loading,
@@ -28,9 +29,11 @@ export function StoredBatchesCard({
         <div className="mt-1 text-[12.5px] text-ink-faint max-w-[76ch] text-pretty">A document found after storage can be added to its batch — that reopens it for review and amends the existing record instead of creating a duplicate. If the profile was deleted, confirming an outcome creates a new record.</div>
       </div>
       {loading ? (
-        <div className="py-12 px-5 text-center">
-          <span className="inline-block h-8 w-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_0.8s_linear_infinite]" />
-        </div>
+        <ul>
+          {Array.from({ length: 3 }).map((_, i) => (
+            <SkeletonListRow key={i} actionCount={2} />
+          ))}
+        </ul>
       ) : totalCount === 0 ? (
         <div className="py-12 px-5 text-center">
           <div className="font-display text-[15px] font-semibold text-ink-strong">No batches match this filter</div>

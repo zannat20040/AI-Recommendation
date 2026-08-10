@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, type LeadListItem } from "@/lib/api";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
+import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/components/skeletons/Skeleton";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -139,9 +140,24 @@ export default function LeadsPage() {
       )}
 
       {!leads && !error && (
-        <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
-          <span className="inline-block h-8 w-8 border-[3px] border-line border-t-primary rounded-full animate-[spin_0.8s_linear_infinite]" />
-        </div>
+        <>
+          <SkeletonStatCards count={4} />
+          <SkeletonToolbar />
+          <div className="bg-white border border-line rounded-xl overflow-hidden">
+            <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
+              <span className="flex-[1_1_260px] min-w-30 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
+              <span className="flex-[0_1_230px] min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Latest suggestion</span>
+              <span className="flex-[0_1_auto] min-w-20 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
+              <span className="flex-[0_1_auto] min-w-15 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Priority</span>
+              <span className="flex-none ml-auto" />
+            </div>
+            <ul>
+              {Array.from({ length: 6 }).map((_, i) => (
+                <SkeletonListRow key={i} actionCount={2} />
+              ))}
+            </ul>
+          </div>
+        </>
       )}
 
       {leads && leads.length === 0 && (

@@ -4,6 +4,31 @@ import { usePathname } from "next/navigation";
 import { AccessDenied } from "@/components/AccessDenied";
 import { getRequiredPermission } from "@/lib/route-permissions";
 import { usePermissions } from "@/lib/permissions-context";
+import {
+  AccessControlSkeleton,
+  AlumniPageSkeleton,
+  LeadsPageSkeleton,
+  RecordsPageSkeleton,
+  UniversitiesListSkeleton,
+  UniversityDetailSkeleton,
+  UserManagementSkeleton,
+} from "@/components/skeletons/Skeleton";
+
+// Route-shaped skeleton for the SAME pathname, reusing the exact matching
+// rules below (order matters -- /universities/[id] must be checked before a
+// bare "/settings"/"/universities" prefix could ever apply). Falls back to
+// the Universities list shape for anything unmatched (e.g. a route added
+// later without updating this list) rather than a blank screen.
+function skeletonFor(pathname: string) {
+  if (pathname.match(/^\/universities\/[^/]+$/)) return <UniversityDetailSkeleton />;
+  if (pathname === "/") return <UniversitiesListSkeleton />;
+  if (pathname.startsWith("/alumni")) return <AlumniPageSkeleton />;
+  if (pathname.startsWith("/records")) return <RecordsPageSkeleton />;
+  if (pathname.startsWith("/leads")) return <LeadsPageSkeleton />;
+  if (pathname.startsWith("/settings/access-control")) return <AccessControlSkeleton />;
+  if (pathname.startsWith("/settings")) return <UserManagementSkeleton />;
+  return <UniversitiesListSkeleton />;
+}
 
 // Blocks a page's real content from ever rendering (and therefore from
 // ever firing its own data fetches) when the logged-in user's role lacks
@@ -31,10 +56,17 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
   if (loading) {
-    // Deliberately blank rather than a spinner -- this resolves in one
-    // cheap request, same as any other page's own initial data fetch, and
-    // avoids a flash of "denied" before permissionKeys is known.
-    return null;
+    // Real fix (loading/error UI pass): this used to be a deliberate blank
+    // (`return null`) -- resolves in one cheap request, same as any other
+    // page's own initial data fetch, and avoids a flash of "denied" before
+    // permissionKeys is known. Still true, but "avoid a flash of denied"
+    // doesn't require a BLANK screen -- a route-shaped skeleton avoids the
+    // same flash while also giving the user something real to look at
+    // during this window (which reproduces on every fresh page load/
+    // refresh, unlike each page's own post-mount fetch, which only
+    // reproduces on first load of THIS session -- see this component's
+    // own pathname-matching rules below, reused by skeletonFor()).
+    return skeletonFor(pathname ?? "/");
   }
   if (!permissionKeys?.includes(required)) {
     return <AccessDenied requiredPermission={required} />;
