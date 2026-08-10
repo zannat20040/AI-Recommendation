@@ -1,10 +1,11 @@
 import type { AdminRole } from "@/lib/api";
-import { ALL_KEYS, PERMISSION_GROUPS } from "./permissionGroups";
+import { groupPermissions } from "./permissionLabels";
 
 export function PermissionsPanel({
   activeRole,
   isAdmin,
   currentPerms,
+  allPermissions,
   dirty,
   saving,
   deletingRoleId,
@@ -16,6 +17,7 @@ export function PermissionsPanel({
   activeRole: AdminRole;
   isAdmin: boolean;
   currentPerms: string[];
+  allPermissions: string[];
   dirty: boolean;
   saving: boolean;
   deletingRoleId: string | null;
@@ -24,6 +26,7 @@ export function PermissionsPanel({
   onRequestDelete: () => void;
   onDraftChange: (next: string[] | null) => void;
 }) {
+  const permissionGroups = groupPermissions(allPermissions);
   return (
     <div className="flex-[2_1_520px] min-w-75 bg-surface border border-line rounded-xl flex flex-col">
       {/* Panel header */}
@@ -66,7 +69,7 @@ export function PermissionsPanel({
       )}
 
       {/* Permission groups */}
-      {PERMISSION_GROUPS.map((g) => {
+      {permissionGroups.map((g) => {
         const keys = g.perms.map((p) => p[0]);
         const allOn = keys.every((k) => currentPerms.includes(k));
         return (
@@ -117,7 +120,7 @@ export function PermissionsPanel({
 
       {/* Bottom bar */}
       <div className="py-3.5 px-5 flex flex-wrap items-center gap-2.5">
-        <span className="text-[12.5px] text-ink-faint">{currentPerms.length} of {ALL_KEYS.length} permissions granted to {activeRole.display_name}</span>
+        <span className="text-[12.5px] text-ink-faint">{currentPerms.length} of {allPermissions.length} permissions granted to {activeRole.display_name}</span>
         {dirty && (
           <button
             type="button"

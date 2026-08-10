@@ -7,6 +7,12 @@ venv/
 .ruff_cache/
 *.egg-info/
 
+# setuptools/pip build artifacts (backend/build/bdist.win-amd64,
+# backend/build/lib/ -- a stale duplicate of app/) -- was untracked but NOT
+# covered by any prior pattern, a real risk of an accidental `git add -A`
+# commit (final cleanup pass, confirmed and fixed)
+backend/build/
+
 # Env / secrets -- broadened 2026-08-02 (Docker deploy work) to catch any
 # real env file by pattern (.env.prod, etc), not just these two exact names,
 # which is how a new file like that would otherwise slip past this list.

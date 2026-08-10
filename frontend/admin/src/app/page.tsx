@@ -326,7 +326,7 @@ export default function UniversitiesPage() {
 
       {addOpen && (
         <CreateUniversityCard
-          onCreated={async (name, id) => {
+          onCreated={async (name) => {
             setBanner({ type: "success", message: `${name} was added.` });
             setAddOpen(false);
             await refresh();

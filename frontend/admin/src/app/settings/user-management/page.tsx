@@ -19,8 +19,7 @@ export default function SettingsUsersPage(){
   const[banner,setBanner]=useState<{type:"success"|"error",message:string}|null>(null);
   const[tab,setTab]=useState("all");const[search,setSearch]=useState("");const[inviteOpen,setInviteOpen]=useState(false);
   const[email,setEmail]=useState("");const[password,setPassword]=useState("");const[newRoleId,setNewRoleId]=useState("admin");
-  const[creating,setCreating]=useState(false);const[narrow,setNarrow]=useState(false);const[resettingUserId,setResettingUserId]=useState<string|null>(null);
-  useEffect(()=>{function s(){setNarrow(window.innerWidth<1040)};s();window.addEventListener("resize",s);return ()=>window.removeEventListener("resize",s)},[]);
+  const[creating,setCreating]=useState(false);const[resettingUserId,setResettingUserId]=useState<string|null>(null);
   const refresh=useCallback(async()=>{try{const[u,r]=await Promise.all([api.listAdminUsers(),api.listAdminRoles()]);setUsers(u);setRoles(r)}catch{setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."})}},[]);
   useEffect(()=>{void refresh()},[refresh]);
   const roleOpts=useMemo(()=>roles??[],[roles]);

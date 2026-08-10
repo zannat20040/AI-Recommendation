@@ -24,10 +24,9 @@ export default function AccessControlPage() {
   const [creating, setCreating] = useState(false);
   const [deletingRoleId, setDeletingRoleId] = useState<string | null>(null);
   const [twoCol, setTwoCol] = useState(true);
-  const [narrow, setNarrow] = useState(false);
 
   useEffect(() => {
-    function sync() { setNarrow(window.innerWidth < 1040); setTwoCol(window.innerWidth >= 760); }
+    function sync() { setTwoCol(window.innerWidth >= 760); }
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
@@ -172,12 +171,13 @@ export default function AccessControlPage() {
         </div>
       )}
 
-      {roles ? (
+      {roles && allPermissions ? (
         <div className="flex flex-wrap items-start gap-5">
           <RoleList
             roles={roles}
             activeRoleId={activeRoleId}
             draft={draft}
+            allPermissions={allPermissions}
             onSelectRole={(roleId) => { setActiveRoleId(roleId); setDraft(null); }}
           />
 
@@ -186,6 +186,7 @@ export default function AccessControlPage() {
               activeRole={activeRole}
               isAdmin={isAdmin}
               currentPerms={currentPerms}
+              allPermissions={allPermissions}
               dirty={dirty}
               saving={saving}
               deletingRoleId={deletingRoleId}

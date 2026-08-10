@@ -1,5 +1,4 @@
 import type { AdminRole } from "@/lib/api";
-import { ALL_KEYS } from "./permissionGroups";
 
 const ROLE_ACCENT_CLASSES = ["bg-primary", "bg-brand", "bg-[#7C3AED]", "bg-[#DB2777]", "bg-[#C2810B]", "bg-[#0E7490]"];
 
@@ -7,11 +6,13 @@ export function RoleList({
   roles,
   activeRoleId,
   draft,
+  allPermissions,
   onSelectRole,
 }: {
   roles: AdminRole[];
   activeRoleId: string | null;
   draft: string[] | null;
+  allPermissions: string[];
   onSelectRole: (roleId: string) => void;
 }) {
   return (
@@ -36,7 +37,7 @@ export function RoleList({
               <div className="mt-0.5 font-mono text-[11px] text-[#8A93A3] whitespace-nowrap overflow-hidden text-ellipsis">{r.role_id}</div>
             </div>
             <div className="flex-none text-right">
-              <div className="text-[12px] font-semibold text-ink-nav">{perms}/{ALL_KEYS.length}</div>
+              <div className="text-[12px] font-semibold text-ink-nav">{perms}/{allPermissions.length}</div>
               <div className="mt-0.5 text-[11px] text-ink-subtle">grants</div>
             </div>
           </button>
