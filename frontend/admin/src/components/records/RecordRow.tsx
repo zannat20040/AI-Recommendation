@@ -31,11 +31,22 @@ export function RecordRow({
   const st = statusInfo(record);
 
   return (
-    <div className="border-b border-[#F2F4F8]">
-      {/* Collapsed row */}
+    <li className="border-b border-[#F2F4F8]">
+      {/* Collapsed row -- role="button"/tabIndex/onKeyDown, not a real <button>
+          wrapper: the row already contains a real nested <button> (Profile,
+          below), and a <button> can't legally contain another <button>. */}
       <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={isOpen}
         onClick={onToggle}
-        className="flex items-center gap-4 py-3.5 px-5 cursor-pointer hover:bg-surface-subtle"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="flex items-center gap-4 py-3.5 px-5 cursor-pointer hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
       >
         <div className="flex-1 min-w-0 flex items-center gap-2.75">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`flex-none transition-transform duration-[.12s] ease-[ease] ${isOpen ? "rotate-90" : "rotate-0"}`}><path d="m9 18 6-6-6-6"></path></svg>
@@ -85,8 +96,8 @@ export function RecordRow({
 
             {record.ranked_candidates.length > 0 && (
               <div className="flex flex-col gap-2.5">
-                {record.ranked_candidates.map((c, i) => (
-                  <div key={i} className="bg-white border border-[#E9EDF5] rounded-[9px] py-3.25 px-3.75">
+                {record.ranked_candidates.map((c) => (
+                  <div key={c.rank} className="bg-white border border-[#E9EDF5] rounded-[9px] py-3.25 px-3.75">
                     <div className="flex flex-wrap items-baseline gap-2.5">
                       <span className="font-display text-[13.5px] font-semibold tracking-[-0.02em] text-ink-strong">{c.rank}. {c.university_name}</span>
                       <span className={`ml-auto text-[11px] font-semibold ${c.meets_threshold ? "text-brand-tint" : "text-status-amber"}`}>{c.confidence_label}</span>
@@ -163,6 +174,6 @@ export function RecordRow({
           </div>
         </div>
       )}
-    </div>
+    </li>
   );
 }

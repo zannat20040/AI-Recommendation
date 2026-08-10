@@ -24,7 +24,7 @@ export function NewRoleModal({
             <div className="font-display text-[17px] font-bold tracking-[-0.025em] text-ink-strong text-pretty">New role</div>
             <div className="mt-1 text-[12px] text-[#8A93A3]">Starts with no permissions — grant them after creating.</div>
           </div>
-          <button type="button" onClick={onCancel} className="grid place-items-center w-7.5 h-7.5 flex-none rounded-md border border-line bg-surface text-ink-faint cursor-pointer hover:bg-hover-subtle hover:text-ink">
+          <button type="button" onClick={onCancel} aria-label="Close" className="grid place-items-center w-7.5 h-7.5 flex-none rounded-md border border-line bg-surface text-ink-faint cursor-pointer hover:bg-hover-subtle hover:text-ink">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
           </button>
         </div>

@@ -46,7 +46,7 @@ export function StoredBatchesCard({
                 <span className="w-26 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
                 <span className="w-55 flex-none" />
               </div>
-              {batches.map((batch) => renderRow(batch))}
+              <ul>{batches.map((batch) => renderRow(batch))}</ul>
             </div>
           </div>
           {totalCount > 0 && (
@@ -58,7 +58,7 @@ export function StoredBatchesCard({
               </span>
               <div className="ml-auto flex items-center gap-1.5">
                 <button
-                  type="button" title="Previous" disabled={currentPage <= 1}
+                  type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}
                   onClick={() => onPageChange((p) => Math.max(1, p - 1))}
                   className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage > 1 ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >
@@ -72,7 +72,7 @@ export function StoredBatchesCard({
                   >{n}</button>
                 ))}
                 <button
-                  type="button" title="Next" disabled={currentPage >= totalPages}
+                  type="button" title="Next" aria-label="Next page" disabled={currentPage >= totalPages}
                   onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
                   className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage < totalPages ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >

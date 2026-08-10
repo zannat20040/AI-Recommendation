@@ -189,7 +189,8 @@ export default function LeadsPage() {
               <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
             </div>
           ) : (
-            paginated.map((lead, i) => {
+            <ul>
+            {paginated.map((lead, i) => {
               const isOpen = expandedDocumentsFor === lead.submission_id;
               const st = statusInfo(lead);
               const prio = priorityInfo(lead.priority);
@@ -198,7 +199,7 @@ export default function LeadsPage() {
               const suggestionText = lead.suggested_universities.length > 0 ? lead.suggested_universities.join(", ") : "No suggestion yet";
 
               return (
-                <div key={lead.submission_id} className="border-b border-[#F2F4F8]">
+                <li key={lead.submission_id} className="border-b border-[#F2F4F8]">
                   <div className="flex flex-wrap items-center gap-3 py-3.5 px-5 hover:bg-surface-subtle">
                     <div className="flex-[1_1_260px] min-w-30 flex items-center gap-2.75">
                       <div className={`h-8 w-8 flex-none rounded-full grid place-items-center text-[11.5px] font-bold ${pair.bg} ${pair.fg}`}>{initials}</div>
@@ -231,6 +232,7 @@ export default function LeadsPage() {
                       </button>
                       <button type="button"
                         title={isOpen ? "Hide documents" : "See documents"}
+                        aria-label={isOpen ? "Hide documents" : `See ${lead.document_count} documents`}
                         onClick={() => setExpandedDocumentsFor(isOpen ? null : lead.submission_id)}
                         className="inline-flex items-center gap-1.25 h-7.5 px-2.5 rounded-md border border-line bg-white text-ink-nav font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#F1F3F8] hover:text-[#101B33]"
                       >
@@ -245,9 +247,10 @@ export default function LeadsPage() {
                       <DocumentsPanel submissionId={lead.submission_id} />
                     </div>
                   )}
-                </div>
+                </li>
               );
-            })
+            })}
+            </ul>
           )}
 
           {/* Pagination */}
@@ -259,7 +262,7 @@ export default function LeadsPage() {
                 Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filtered.length)}–{Math.min(currentPage * PER_PAGE, filtered.length)} of {filtered.length} leads
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-                <button type="button" title="Previous" disabled={currentPage <= 1}
+                <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage > 1 ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >
@@ -272,7 +275,7 @@ export default function LeadsPage() {
                     }`}
                   >{n}</button>
                 ))}
-                <button type="button" title="Next" disabled={currentPage >= totalPages}
+                <button type="button" title="Next" aria-label="Next page" disabled={currentPage >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                   className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage < totalPages ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
                 >

@@ -89,13 +89,13 @@ function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => voi
         />
       </div>
 
-      <div class="tw:flex tw:flex-wrap tw:justify-center tw:gap-2">
+      <ul class="tw:flex tw:flex-wrap tw:justify-center tw:gap-2">
         {["No account needed", "242 partner universities", "Real counsellors, not bots"].map((label) => (
-          <span key={label} class="tw:inline-flex tw:items-center tw:gap-[7px] tw:h-7 tw:px-3 tw:rounded-full tw:bg-widget-surface tw:border tw:border-widget-border tw:text-xs tw:text-[#5A6577]">
+          <li key={label} class="tw:inline-flex tw:items-center tw:gap-[7px] tw:h-7 tw:px-3 tw:rounded-full tw:bg-widget-surface tw:border tw:border-widget-border tw:text-xs tw:text-[#5A6577]">
             <CheckIcon />{label}
-          </span>
+          </li>
         ))}
-      </div>
+      </ul>
     </div>
   );
 }
@@ -124,7 +124,7 @@ export function App() {
     >
       {/* Brand header */}
       {mode === "choose" && (
-        <div class="tw:mb-[clamp(20px,3vw,30px)] tw:flex tw:w-full tw:max-w-[680px] tw:items-center tw:gap-[11px]">
+        <header class="tw:mb-[clamp(20px,3vw,30px)] tw:flex tw:w-full tw:max-w-[680px] tw:items-center tw:gap-[11px]">
           <span class="tw:flex tw:h-8 tw:w-8 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-[9px] tw:bg-widget-primary tw:text-[15px] tw:font-bold tw:tracking-[-0.02em] tw:text-white">S</span>
           <div class="tw:min-w-0">
             <div class="tw:text-[14.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">ShabujGlobal</div>
@@ -133,7 +133,7 @@ export function App() {
           <div class="tw:ml-auto tw:flex tw:items-center tw:gap-[7px] tw:text-xs tw:text-widget-ink-muted">
             <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-success-dot" />Counsellors online
           </div>
-        </div>
+        </header>
       )}
 
       {/* Content area */}
@@ -141,7 +141,7 @@ export function App() {
         {mode === "choose" && <Landing onChat={() => setMode("chat")} onUpload={() => setMode("upload")} />}
         {mode === "chat" && <ChatFlow onBack={goLanding} />}
         {mode === "upload" && <UploadFlow onBack={goLanding} />}
-        <div class="tw:text-center tw:text-[11.5px] tw:text-widget-ink-subtle">Your details stay private and are only shared with ShabujGlobal counsellors.</div>
+        <footer class="tw:text-center tw:text-[11.5px] tw:text-widget-ink-subtle">Your details stay private and are only shared with ShabujGlobal counsellors.</footer>
       </div>
     </div>
   );

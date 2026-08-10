@@ -34,7 +34,7 @@ export function PendingBatchesCard({
               <span className="w-26 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
               <span className="w-55 flex-none" />
             </div>
-            {batches.map((batch) => renderRow(batch))}
+            <ul>{batches.map((batch) => renderRow(batch))}</ul>
           </div>
         </div>
       )}

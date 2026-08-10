@@ -21,7 +21,7 @@ export function PaginationBar({
         Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filteredLength)}–{Math.min(currentPage * PER_PAGE, filteredLength)} of {filteredLength} records
       </span>
       <div className="ml-auto flex items-center gap-1.5">
-        <button type="button" title="Previous" disabled={currentPage <= 1}
+        <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}
           onClick={() => onPageChange((p) => Math.max(1, p - 1))}
           className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage > 1 ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
         >
@@ -34,7 +34,7 @@ export function PaginationBar({
             }`}
           >{n}</button>
         ))}
-        <button type="button" title="Next" disabled={currentPage >= totalPages}
+        <button type="button" title="Next" aria-label="Next page" disabled={currentPage >= totalPages}
           onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
           className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage < totalPages ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
         >

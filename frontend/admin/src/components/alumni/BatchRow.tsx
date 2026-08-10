@@ -135,10 +135,23 @@ export function BatchRow({
   }
 
   return (
-    <div key={batch.batch_id} className="border-b border-[#F2F4F8]">
+    <li key={batch.batch_id} className="border-b border-[#F2F4F8]">
+      {/* role="button"/tabIndex/onKeyDown, not a real <button> wrapper: this
+          row already contains real nested <button>s (Review, Add files,
+          Discard/Delete, below), and a <button> can't legally contain
+          another <button>. */}
       <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={isOpen}
         onClick={onToggleOpen}
-        className="flex items-center gap-4 py-3.5 px-5 cursor-pointer hover:bg-surface-subtle"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggleOpen();
+          }
+        }}
+        className="flex items-center gap-4 py-3.5 px-5 cursor-pointer hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
       >
         <div className="flex-1 min-w-0">
           <div className={`text-[14px] font-semibold whitespace-nowrap overflow-hidden text-ellipsis ${profileDeleted ? "text-[#8A93A3]" : "text-ink-strong"}`}>{info.name}</div>
@@ -171,14 +184,14 @@ export function BatchRow({
             >{isReviewed ? "Map outcome" : "Review"}</button>
           )}
           {hasMergeError && (
-            <button type="button" title="Retry merge"
+            <button type="button" title="Retry merge" aria-label="Retry merge"
               onClick={(e) => { e.stopPropagation(); onRemerge(); }}
               className="grid place-items-center h-7.5 w-7.5 rounded-md border border-health-amber/40 bg-health-amber/12 text-status-amber cursor-pointer hover:bg-health-amber/20"
             >
               <IconRefresh className="h-3.5 w-3.5" />
             </button>
           )}
-          <button type="button" title={isAdding ? "Adding…" : "Add files"} disabled={isAdding}
+          <button type="button" title={isAdding ? "Adding…" : "Add files"} aria-label={isAdding ? "Adding…" : "Add files"} disabled={isAdding}
             onClick={handleAddFilesClick}
             className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-[#D6E0F3] bg-[#EEF3FC] text-primary hover:bg-[#E2EAFA] hover:border-[#BFD0EC] ${isAdding ? "cursor-not-allowed opacity-60" : "cursor-pointer opacity-100"}`}
           >
@@ -189,7 +202,7 @@ export function BatchRow({
             )}
           </button>
           {(notStored || batch.alumni_id) && (
-            <button type="button" title={notStored ? "Discard batch" : "Delete profile"}
+            <button type="button" title={notStored ? "Discard batch" : "Delete profile"} aria-label={notStored ? "Discard batch" : "Delete profile"}
               onClick={handleDiscardOrDeleteClick}
               className="grid place-items-center h-7.5 w-7.5 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] cursor-pointer hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
             >
@@ -221,6 +234,6 @@ export function BatchRow({
           </div>
         </div>
       )}
-    </div>
+    </li>
   );
 }

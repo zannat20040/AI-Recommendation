@@ -39,9 +39,9 @@ export function UploadFilesStep({
       </label>
 
       {files.length > 0 && (
-        <div class="tw:flex tw:flex-col tw:gap-2">
+        <ul class="tw:flex tw:flex-col tw:gap-2">
           {files.map((f, i) => (
-            <div key={i} class="tw:flex tw:items-center tw:gap-[11px] tw:rounded-[9px] tw:border tw:border-[#E9EDF5] tw:bg-[#FBFCFE] tw:px-3 tw:py-[9px]">
+            <li key={`${f.name}-${f.size}-${f.lastModified}`} class="tw:flex tw:items-center tw:gap-[11px] tw:rounded-[9px] tw:border tw:border-[#E9EDF5] tw:bg-[#FBFCFE] tw:px-3 tw:py-[9px]">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94A0B4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tw:shrink-0"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>
               <span class="tw:min-w-0 tw:flex-1 tw:truncate tw:text-[12.5px] tw:text-[#2B3B57]">{f.name}</span>
               <span class="tw:shrink-0 tw:inline-flex tw:items-center tw:gap-[6px] tw:text-[11.5px] tw:font-semibold tw:text-widget-success">
@@ -50,9 +50,9 @@ export function UploadFilesStep({
               <button type="button" onClick={() => onRemoveFile(i)} aria-label={`Remove ${f.name}`} class="tw:flex tw:h-[26px] tw:w-[26px] tw:shrink-0 tw:items-center tw:justify-center tw:rounded-md tw:border tw:border-widget-border tw:bg-widget-surface tw:text-[#8A93A3] tw:hover:bg-[#FEF3F5] tw:hover:border-[#F5D3DA] tw:hover:text-[#D6224A]">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
               </button>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
       <button

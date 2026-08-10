@@ -227,6 +227,7 @@ export function Sidebar() {
           type="button"
           onClick={logOut}
           title="Log out"
+          aria-label="Log out"
           className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md border border-line text-ink-faint outline-none hover:bg-hover-subtle hover:text-ink focus-visible:ring-2 focus-visible:ring-primary"
         >
           <IconLogout className="h-3.5 w-3.5" />

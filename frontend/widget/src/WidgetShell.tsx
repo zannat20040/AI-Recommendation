@@ -14,7 +14,7 @@ export function WidgetShell({
   onBack: () => void; title?: string; subtitle?: string; children: ComponentChildren;
 }) {
   return (
-    <div class="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:overflow-hidden tw:rounded-[14px] tw:border tw:border-widget-border tw:bg-widget-surface tw:animate-[rise_0.22s_cubic-bezier(0.16,1,0.3,1)]">
+    <section aria-label={title || "ShabujGlobal AI counsellor"} class="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:overflow-hidden tw:rounded-[14px] tw:border tw:border-widget-border tw:bg-widget-surface tw:animate-[rise_0.22s_cubic-bezier(0.16,1,0.3,1)]">
       <div class="tw:flex tw:shrink-0 tw:items-center tw:gap-3 tw:border-b tw:border-widget-border-subtle tw:bg-[#FBFCFE] tw:px-[18px] tw:py-[13px]">
         <button type="button" onClick={onBack}
           class="tw:inline-flex tw:items-center tw:gap-[6px] tw:h-7 tw:rounded-[7px] tw:border tw:border-widget-border tw:bg-widget-surface tw:px-[10px] tw:text-xs tw:font-semibold tw:text-widget-ink-nav tw:hover:bg-[#F1F3F8] tw:hover:text-widget-ink"
@@ -29,6 +29,6 @@ export function WidgetShell({
         )}
       </div>
       {children}
-    </div>
+    </section>
   );
 }

@@ -58,6 +58,7 @@ export function ChatInputFooter({
             value={inputValue}
             onInput={(e) => onInputChange((e.target as HTMLInputElement).value)}
             placeholder="Type your answer..."
+            aria-label={step.prompt}
             class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
           />
           {showSkip && <SkipButton onClick={onSkip} />}
@@ -74,6 +75,7 @@ export function ChatInputFooter({
             value={inputValue}
             onInput={(e) => onInputChange((e.target as HTMLInputElement).value)}
             placeholder="Type a number..."
+            aria-label={step.prompt}
             class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
           />
           {showSkip && <SkipButton onClick={onSkip} />}
@@ -103,6 +105,7 @@ export function ChatInputFooter({
             value={emailValue}
             onInput={(e) => onEmailChange((e.target as HTMLInputElement).value)}
             placeholder="Email address"
+            aria-label="Email address"
             class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
           />
           <div class="tw:flex tw:min-w-0 tw:flex-1 tw:gap-2">
@@ -112,6 +115,7 @@ export function ChatInputFooter({
               value={phoneValue}
               onInput={(e) => onPhoneChange((e.target as HTMLInputElement).value)}
               placeholder="Phone number"
+              aria-label="Phone number"
               class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
             />
           </div>

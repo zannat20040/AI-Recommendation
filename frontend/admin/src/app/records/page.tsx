@@ -148,18 +148,20 @@ export default function RecordsPage() {
               <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
             </div>
           ) : (
-            paginated.map((record) => (
-              <RecordRow
-                key={record.ai_response_id}
-                record={record}
-                isOpen={expandedId === record.ai_response_id}
-                onToggle={() => setExpandedId(expandedId === record.ai_response_id ? null : record.ai_response_id)}
-                onOpenProfile={() => setProfileRecord(record)}
-                pendingId={pendingId}
-                setPendingId={setPendingId}
-                onReviewed={handleReviewed}
-              />
-            ))
+            <ul>
+              {paginated.map((record) => (
+                <RecordRow
+                  key={record.ai_response_id}
+                  record={record}
+                  isOpen={expandedId === record.ai_response_id}
+                  onToggle={() => setExpandedId(expandedId === record.ai_response_id ? null : record.ai_response_id)}
+                  onOpenProfile={() => setProfileRecord(record)}
+                  pendingId={pendingId}
+                  setPendingId={setPendingId}
+                  onReviewed={handleReviewed}
+                />
+              ))}
+            </ul>
           )}
 
           {/* Pagination */}

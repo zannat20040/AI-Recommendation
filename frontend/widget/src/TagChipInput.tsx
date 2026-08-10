@@ -74,7 +74,7 @@ export function TagChipInput({
     <div class="tw:min-w-0 tw:flex-1 tw:flex tw:flex-wrap tw:items-center tw:gap-1.5 tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:p-2 tw:focus-within:ring-2 tw:focus-within:ring-widget-primary">
       {chips.map((chip, i) => (
         <span
-          key={chip}
+          key={`${chip}-${i}`}
           class="tw:inline-flex tw:items-center tw:gap-1 tw:rounded-full tw:bg-widget-primary/10 tw:py-1 tw:pl-2.5 tw:pr-1.5 tw:text-sm tw:text-widget-ink"
         >
           {chip}

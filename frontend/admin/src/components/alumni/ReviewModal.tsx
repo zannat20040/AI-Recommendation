@@ -153,7 +153,7 @@ export function ReviewModal({
       >
         <div className="flex justify-between items-center mb-5">
           <h2 className="m-0 font-display text-[18px] font-bold text-ink-strong">{step === "review" ? "Review extracted profile" : "Confirm outcome"}</h2>
-          <button type="button" onClick={onClose} className="bg-transparent border-0 cursor-pointer text-ink-muted p-1"><IconX className="h-5 w-5" /></button>
+          <button type="button" onClick={onClose} aria-label="Close" className="bg-transparent border-0 cursor-pointer text-ink-muted p-1"><IconX className="h-5 w-5" /></button>
         </div>
 
         {failedDocs.length > 0 && (

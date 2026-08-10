@@ -141,8 +141,9 @@ export function PdfsCard({
                     Actions
                   </span>
                 </div>
+                <ul>
                 {pdf.sections.map((section, si) => (
-                  <div
+                  <li
                     key={section.id}
                     className={`flex items-center gap-3 py-3 px-5 hover:bg-[#FBFCFE] ${si < pdf.sections.length - 1 ? "border-b border-[#F2F4F8]" : ""}`}
                   >
@@ -194,8 +195,9 @@ export function PdfsCard({
                         />
                       )}
                     </span>
-                  </div>
+                  </li>
                 ))}
+                </ul>
               </div>
             )}
           </div>
