@@ -506,6 +506,7 @@
   window.addEventListener('load',drawAll);
   document.addEventListener('DOMContentLoaded',drawAll);
   let t; window.addEventListener('resize',()=>{clearTimeout(t); t=setTimeout(drawAll,120);});
+  window.__redrawER = drawAll; // exposed for export tooling to force a re-layout redraw
 })();
 </script>
 
