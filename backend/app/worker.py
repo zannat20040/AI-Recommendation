@@ -6,6 +6,7 @@ available in the worker process.
 """
 
 import asyncio
+import contextlib
 from typing import Any
 
 from celery import Celery
@@ -25,6 +26,26 @@ celery_app.conf.task_track_started = True
 
 _TERMINAL_STATES = {"SUCCESS", "FAILURE", "REVOKED"}
 _INSPECT_TIMEOUT_SECONDS = 2.0
+
+# 4x under SCRAPE_LOCK_TTL_SECONDS (scrape_lock.py) -- keeps a genuinely-alive
+# task's lock(s) from ever lapsing, however long the real work takes.
+_LOCK_RENEW_INTERVAL_SECONDS = 30.0
+
+
+async def _renew_locks_periodically(
+    redis: Redis, master_university_id: str, task_id: str, kinds: tuple[str, ...]
+) -> None:
+    """Background heartbeat for the lock(s) this task holds.
+
+    Runs concurrently with the real pipeline call below; cancelled in the
+    caller's finally block once that call returns or raises. A crashed
+    process simply stops renewing -- the lock then expires on its own short
+    TTL rather than needing this loop to notice anything.
+    """
+    while True:
+        await asyncio.sleep(_LOCK_RENEW_INTERVAL_SECONDS)
+        for kind in kinds:
+            await scrape_lock.renew(redis, master_university_id, task_id, kind=kind)
 
 
 def task_is_alive(task_id: str) -> bool:
@@ -64,12 +85,18 @@ async def _run_scrape_with_fresh_engine(
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
+    renew_task = asyncio.create_task(
+        _renew_locks_periodically(redis, master_university_id, task_id, ("scrape",))
+    )
     try:
         report = await scraping.run_scrape(
             engine, settings, master_university_id, url_ids=url_ids, section_ids=section_ids
         )
         return report.model_dump()
     finally:
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
         # success or failure, the scrape lock must not outlive the task
         try:
             await scrape_lock.release(redis, master_university_id, task_id)
@@ -101,12 +128,18 @@ async def _run_cutover_with_fresh_engine(
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
+    renew_task = asyncio.create_task(
+        _renew_locks_periodically(redis, master_university_id, task_id, ("cutover", "scrape"))
+    )
     try:
         report = await cutover.run_cutover(
             engine, settings, redis, master_university_id, verify_consistency=verify_consistency
         )
         return report.model_dump()
     finally:
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
         # success or failure, neither lock may outlive the task; the endpoint
         # took both (cutover + scrape) under this task id before enqueueing
         try:
