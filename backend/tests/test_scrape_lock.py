@@ -1,13 +1,14 @@
 """Unit tests for the per-university Redis scrape lock (fake redis)."""
 
 import asyncio
+import time
 from typing import Any
 
 from app.services import scrape_lock
 
 
 class FakeRedis:
-    """Just enough of redis.asyncio for the lock: set-nx-ex, get, eval, ttl."""
+    """Just enough of redis.asyncio for the lock: set-nx-ex, get, delete, eval, ttl."""
 
     def __init__(self) -> None:
         self.store: dict[str, Any] = {}
@@ -26,12 +27,20 @@ class FakeRedis:
     async def get(self, key: str) -> Any:
         return self.store.get(key)
 
-    async def eval(self, script: str, numkeys: int, key: str, arg: str) -> int:
-        if self.store.get(key) == arg:
+    async def delete(self, key: str) -> None:
+        self.store.pop(key, None)
+        self.ttl_store.pop(key, None)
+
+    async def eval(self, script: str, numkeys: int, key: str, *args: Any) -> int:
+        owner_arg = args[0]
+        if self.store.get(key) != owner_arg:
+            return 0
+        if "del" in script:  # _RELEASE_IF_OWNER
             del self.store[key]
             self.ttl_store.pop(key, None)
-            return 1
-        return 0
+        else:  # _RENEW_IF_OWNER
+            self.ttl_store[key] = int(args[1])
+        return 1
 
     async def ttl(self, key: str) -> int:
         # -2 = key absent, matching real Redis semantics
@@ -43,6 +52,12 @@ class FakeRedis:
         """Test-only helper: simulate time having passed since acquire()."""
         self.ttl_store[key] = remaining
 
+    def set_started_seconds_ago(
+        self, master_university_id: str, seconds: int, kind: str = "scrape"
+    ) -> None:
+        """Test-only helper: backdate the started-at marker elapsed_seconds reads."""
+        self.store[f"{kind}_lock_started:{master_university_id}"] = str(int(time.time()) - seconds)
+
 
 def test_acquire_blocks_second_acquire_until_released() -> None:
     redis = FakeRedis()
@@ -50,7 +65,7 @@ def test_acquire_blocks_second_acquire_until_released() -> None:
     assert asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1")) is True
     assert asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-2")) is False
     assert asyncio.run(scrape_lock.holder(redis, "uni-x")) == "task-1"
-    assert redis.last_ttl == scrape_lock.SCRAPE_LOCK_TTL_SECONDS
+    assert redis.ttl_store["scrape_lock:uni-x"] == scrape_lock.SCRAPE_LOCK_TTL_SECONDS
 
     asyncio.run(scrape_lock.release(redis, "uni-x", "task-1"))
 
@@ -73,6 +88,36 @@ def test_release_by_non_owner_keeps_the_lock() -> None:
     asyncio.run(scrape_lock.release(redis, "uni-x", "task-stale"))
 
     assert asyncio.run(scrape_lock.holder(redis, "uni-x")) == "task-1"
+
+
+def test_renew_extends_ttl_for_the_owner() -> None:
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1"))
+    redis.set_remaining_ttl("scrape_lock:uni-x", 5)  # simulate time having passed
+
+    assert asyncio.run(scrape_lock.renew(redis, "uni-x", "task-1")) is True
+    assert redis.ttl_store["scrape_lock:uni-x"] == scrape_lock.SCRAPE_LOCK_TTL_SECONDS
+
+
+def test_renew_by_non_owner_does_nothing() -> None:
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1"))
+    redis.set_remaining_ttl("scrape_lock:uni-x", 5)
+
+    assert asyncio.run(scrape_lock.renew(redis, "uni-x", "task-stale")) is False
+    assert redis.ttl_store["scrape_lock:uni-x"] == 5  # untouched
+
+
+def test_renew_does_not_reset_elapsed_seconds() -> None:
+    # the whole point of tracking started-at separately: a long-running but
+    # still-alive task renews its TTL repeatedly without ever looking "fresh"
+    redis = FakeRedis()
+    asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1"))
+    redis.set_started_seconds_ago("uni-x", 300)
+
+    asyncio.run(scrape_lock.renew(redis, "uni-x", "task-1"))
+
+    assert asyncio.run(scrape_lock.elapsed_seconds(redis, "uni-x")) == 300
 
 
 def test_lock_kinds_are_independent_namespaces() -> None:
@@ -174,10 +219,13 @@ def test_elapsed_seconds_is_near_zero_right_after_acquiring() -> None:
 
 def test_elapsed_seconds_reflects_real_time_passed() -> None:
     # real incident (2026-08-05): a bare 409 gave no indication of whether
-    # the in-flight run started 10 seconds or 25 minutes ago.
+    # the in-flight run started 10 seconds or 25 minutes ago. Tracked via a
+    # separate started-at marker (not the lock's own TTL) since renew()
+    # keeps re-arming that TTL for a still-running task -- see 2026-08-13
+    # note in scrape_lock.py's elapsed_seconds docstring.
     redis = FakeRedis()
     asyncio.run(scrape_lock.acquire(redis, "uni-x", "task-1"))
-    redis.set_remaining_ttl("scrape_lock:uni-x", scrape_lock.SCRAPE_LOCK_TTL_SECONDS - 137)
+    redis.set_started_seconds_ago("uni-x", 137)
 
     assert asyncio.run(scrape_lock.elapsed_seconds(redis, "uni-x")) == 137
 
