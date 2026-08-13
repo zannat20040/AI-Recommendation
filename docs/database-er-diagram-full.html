@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ShabujGlobal AI Recom — সম্পূর্ণ ডেটাবেস ER ডায়াগ্রাম</title>
+<style>
+  :root{
+    --ink:#101b33; --ink-strong:#0c1730; --ink-muted:#5b6577; --ink-subtle:#8a93a3;
+    --paper:#f4f6fb; --surface:#ffffff; --line:#e2e6ef;
+    --primary:#17356e; --primary-deep:#0f2450; --primary-tint:#eef2fb; --primary-border:#c9d5ec;
+    --brand:#0d9488; --brand-bg:#e6f6f4;
+    --amber:#96620a; --amber-bg:#fdf5e6;
+    --pk:#0f7a5a; --pk-bg:#e9f8f1;
+    --fk:#b4541a; --fk-bg:#fdf1e6;
+    --mono:'JetBrains Mono','Consolas',ui-monospace,monospace;
+    --font:'Hind Siliguri','Noto Sans Bengali','Segoe UI',-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--font);font-size:14.5px;line-height:1.6;}
+  header{background:linear-gradient(160deg,var(--primary-deep),var(--primary));color:#fff;padding:36px 28px;}
+  header h1{margin:0 0 8px;font-size:clamp(20px,2.6vw,28px);}
+  header p{margin:0;color:rgba(255,255,255,.82);max-width:900px;font-size:14px;}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:16px;font-size:12px;}
+  .legend span{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:4px 10px;border-radius:99px;}
+  .swatch{width:12px;height:12px;border-radius:3px;display:inline-block;}
+  main{padding:32px 28px 80px;}
+  .scroll-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:30px;box-shadow:0 1px 2px rgba(16,27,51,.04),0 8px 24px -12px rgba(16,27,51,.10);}
+  .diagram{position:relative;min-width:2000px;}
+  svg.wire{position:absolute;inset:0;width:100%;height:100%;z-index:0;overflow:visible;}
+  .zone{position:relative;z-index:1;border:1.5px dashed var(--line);border-radius:16px;padding:34px 18px 18px;background:rgba(246,247,251,.55);margin-bottom:46px;}
+  .zone-title{position:absolute;top:-13px;right:20px;background:var(--surface);border:1px solid var(--line);padding:3px 14px;border-radius:99px;font-size:12px;font-weight:800;color:var(--primary-deep);}
+  .row{display:flex;gap:22px;align-items:flex-start;flex-wrap:nowrap;}
+  .row.wrap{flex-wrap:wrap;}
+  .tbl{position:relative;z-index:1;background:var(--surface);border:1.6px solid var(--primary-border);border-radius:11px;width:270px;flex:none;box-shadow:0 1px 3px rgba(16,27,51,.07);}
+  .tbl.hub{border-color:var(--primary);box-shadow:0 2px 10px -4px rgba(23,53,110,.35);}
+  .tbl-name{font-family:var(--mono);font-weight:800;font-size:13px;color:#fff;background:var(--primary-deep);padding:8px 12px;border-radius:9px 9px 0 0;}
+  .tbl.hub .tbl-name{background:var(--primary);}
+  .col-list{padding:6px 0;}
+  .col{display:grid;grid-template-columns:34px 1fr auto;gap:6px;padding:3px 10px;font-family:var(--mono);font-size:10.7px;align-items:baseline;border-bottom:1px solid #f2f4f8;}
+  .col:last-child{border-bottom:none;}
+  .col .tag{font-size:8.5px;font-weight:800;border-radius:4px;padding:1px 4px;text-align:center;white-space:nowrap;}
+  .col .tag.pk{background:var(--pk-bg);color:var(--pk);}
+  .col .tag.fk{background:var(--fk-bg);color:var(--fk);}
+  .col .cname{color:var(--ink-strong);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .col .ctype{color:var(--ink-subtle);font-size:9.5px;white-space:nowrap;}
+  .col.nullable .cname{color:var(--ink-muted);font-weight:400;}
+  .meta{font-family:var(--mono);font-size:9px;color:var(--brand);padding:5px 10px 8px;border-top:1px dashed var(--line);}
+  .fk-note{font-size:9px;color:var(--fk);font-family:var(--mono);}
+  footer{text-align:center;color:var(--ink-subtle);font-size:12px;padding:24px;}
+  ::-webkit-scrollbar{height:10px;}
+  ::-webkit-scrollbar-thumb{background:#c7cede;border-radius:99px;}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ShabujGlobal AI Recom — সম্পূর্ণ ডেটাবেস ER ডায়াগ্রাম</h1>
+  <p>docs/schema.sql থেকে সরাসরি নেওয়া — ১৮টা real টেবিল, প্রতিটার প্রতিটা column, প্রতিটা real foreign key। কিছুই সংক্ষিপ্ত/বাদ দেওয়া হয়নি।</p>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--pk-bg);border:1px solid var(--pk);"></span> PK = Primary Key</span>
+    <span><span class="swatch" style="background:var(--fk-bg);border:1px solid var(--fk);"></span> FK = Foreign Key</span>
+    <span><span class="swatch" style="background:var(--ink-muted);"></span> ধূসর নাম = nullable column</span>
+    <span><span class="swatch" style="background:var(--brand);"></span> সবুজ নোট = UNIQUE / INDEX constraint</span>
+  </div>
+</header>
+
+<main>
+<div class="scroll-wrap">
+<div class="diagram" id="dg">
+<svg class="wire" id="wire"></svg>
+
+<!-- ================= UNIVERSITY CLUSTER ================= -->
+<div class="zone" id="z-uni">
+  <div class="zone-title">🏫 University ক্লাস্টার (৬ টেবিল)</div>
+  <div class="row wrap">
+
+    <div class="tbl hub" id="t-umeta">
+      <div class="tbl-name">university_metadata</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">master_university_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span></span><span class="cname">university_name</span><span class="ctype">VARCHAR(255) NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">min_ielts_required</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">min_pte_required</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">min_ielts_equivalent_required</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">min_cgpa_required</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">moi_allowed</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">ielts_equivalent_allowed</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">average_tuition_fee_annual_gbp</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">average_living_cost_annual_gbp</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">scholarship_available</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">max_study_gap_years</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">available_intakes</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">available_degrees</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">country</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">city</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">data_source</span><span class="ctype">VARCHAR(20) ='scraped'</span></div>
+        <div class="col nullable"><span></span><span class="cname">apply_url</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">last_updated</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-whitelist">
+      <div class="tbl-name">university_whitelist_urls</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">url</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">normalized_url</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
+        <div class="col nullable"><span></span><span class="cname">last_scrape_error</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">added_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-pdfsrc">
+      <div class="tbl-name">university_pdf_sources</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">pdf_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">original_filename</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">storage_path</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
+        <div class="col"><span></span><span class="cname">uploaded_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-pdfsec">
+      <div class="tbl-name">university_pdf_sections</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">pdf_id</span><span class="ctype">→ pdf_sources, CASCADE</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">section_index</span><span class="ctype">INT NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">heading</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">content</span><span class="ctype">TEXT NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">data_type</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
+        <div class="col"><span></span><span class="cname">added_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">UNIQUE(pdf_id, section_index)</div>
+    </div>
+
+    <div class="tbl" id="t-chunks">
+      <div class="tbl-name">university_chunks</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">chunk_id</span><span class="ctype">SERIAL (=vector id)</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">source_type</span><span class="ctype">='url'|pdf|excel</span></div>
+        <div class="col nullable"><span></span><span class="cname">source_url</span><span class="ctype">TEXT</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">pdf_id</span><span class="ctype">→ pdf_sources</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">pdf_section_id</span><span class="ctype">→ pdf_sections</span></div>
+        <div class="col nullable"><span></span><span class="cname">data_type</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">raw_chunked_data</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">staging|scraped|flagged</span></div>
+        <div class="col"><span></span><span class="cname">pinecone_status</span><span class="ctype">synced|orphaned</span></div>
+        <div class="col nullable"><span></span><span class="cname">purge_failed_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">superseded_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">detected_program_tags</span><span class="ctype">TEXT[]</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-staging">
+      <div class="tbl-name">university_metadata_staging</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col nullable"><span></span><span class="cname">field_name</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">proposed_changes</span><span class="ctype">JSONB NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">model_used</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">error</span><span class="ctype">TEXT</span></div>
+        <div class="col nullable"><span></span><span class="cname">applied_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">superseded_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= ALUMNI CLUSTER ================= -->
+<div class="zone" id="z-alumni">
+  <div class="zone-title">🎓 Alumni ক্লাস্টার (৩ টেবিল)</div>
+  <div class="row wrap">
+
+    <div class="tbl hub" id="t-abatch">
+      <div class="tbl-name">alumni_batches</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">batch_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span></span><span class="cname">review_status</span><span class="ctype">='pending_review'</span></div>
+        <div class="col nullable"><span></span><span class="cname">confirmed_profile</span><span class="ctype">JSONB</span></div>
+        <div class="col nullable"><span></span><span class="cname">filename_key_hash</span><span class="ctype">VARCHAR(64)</span></div>
+        <div class="col"><span></span><span class="cname">has_late_append</span><span class="ctype">BOOL NN =FALSE</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">alumni_id</span><span class="ctype">→ alumni_profiles (no cascade)</span></div>
+        <div class="col nullable"><span></span><span class="cname">ai_merged_profile</span><span class="ctype">JSONB</span></div>
+        <div class="col nullable"><span></span><span class="cname">ai_merge_error</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">reviewed_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">stored_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-astage">
+      <div class="tbl-name">alumni_staging</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">upload_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">batch_id</span><span class="ctype">→ alumni_batches, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">doc_index</span><span class="ctype">INT NN =0</span></div>
+        <div class="col"><span></span><span class="cname">original_filename</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">filename_key_mismatch</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col nullable"><span></span><span class="cname">redacted_text</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">pii_redactions</span><span class="ctype">INT =0</span></div>
+        <div class="col nullable"><span></span><span class="cname">extracted_profile</span><span class="ctype">JSONB</span></div>
+        <div class="col nullable"><span></span><span class="cname">extraction_error</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl hub" id="t-aprofile">
+      <div class="tbl-name">alumni_profiles</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">alumni_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta</span></div>
+        <div class="col"><span></span><span class="cname">enrolled_course</span><span class="ctype">VARCHAR(255) NN</span></div>
+        <div class="col"><span></span><span class="cname">intake</span><span class="ctype">VARCHAR(50) NN</span></div>
+        <div class="col"><span></span><span class="cname">degree_level</span><span class="ctype">VARCHAR(50) NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_previous_major</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_previous_degree_level</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_cgpa</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_grade_descriptor</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_previous_degree_completion_year</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_english_test_type</span><span class="ctype">VARCHAR(20)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_english_test_score</span><span class="ctype">FLOAT</span></div>
+        <div class="col"><span></span><span class="cname">alumni_moi_accepted</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">alumni_english_requirement_waived</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">alumni_work_experience_years</span><span class="ctype">INT =0</span></div>
+        <div class="col"><span></span><span class="cname">alumni_publications_count</span><span class="ctype">INT =0</span></div>
+        <div class="col"><span></span><span class="cname">alumni_got_scholarship</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">alumni_scholarship_amount</span><span class="ctype">INT =0</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_nationality</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_current_residence_country</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_original_pref_countries</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_visa_rejection_history</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_preferred_subjects</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">alumni_preferred_intakes</span><span class="ctype">TEXT[]</span></div>
+        <div class="col"><span></span><span class="cname">raw_success_story_text</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">active|flagged</span></div>
+        <div class="col"><span></span><span class="cname">pinecone_status</span><span class="ctype">synced|orphaned</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= STUDENT SUBMISSION CLUSTER ================= -->
+<div class="zone" id="z-sub">
+  <div class="zone-title">📋 Student Submission ক্লাস্টার (৫ টেবিল)</div>
+  <div class="row wrap">
+
+    <div class="tbl hub" id="t-ssub" style="width:300px;">
+      <div class="tbl-name">student_submissions</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">submission_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col nullable"><span></span><span class="cname">previous_major</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">previous_degree_level</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">cgpa</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">grade_descriptor</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">english_test_type</span><span class="ctype">VARCHAR(20)</span></div>
+        <div class="col nullable"><span></span><span class="cname">english_test_score</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">work_experience_years</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">publications_count</span><span class="ctype">INT</span></div>
+        <div class="col nullable"><span></span><span class="cname">visa_rejection_history</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">previous_education_fully_english</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">moi_accepted</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">nationality</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">current_residence_country</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">cgpa_scale</span><span class="ctype">FLOAT =4.0</span></div>
+        <div class="col nullable"><span></span><span class="cname">desired_degree_level</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">desired_course</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">budget_annual_gbp</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">preferred_countries</span><span class="ctype">TEXT[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">intake_preference</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col nullable"><span></span><span class="cname">scholarship_required</span><span class="ctype">BOOLEAN</span></div>
+        <div class="col nullable"><span></span><span class="cname">priority</span><span class="ctype">VARCHAR(10)</span></div>
+        <div class="col nullable"><span></span><span class="cname">ai_reasoning</span><span class="ctype">TEXT (unused, Phase 2)</span></div>
+        <div class="col nullable"><span></span><span class="cname">ai_model_used</span><span class="ctype">VARCHAR(100) (unused)</span></div>
+        <div class="col"><span></span><span class="cname">counsellor_verified</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-srec">
+      <div class="tbl-name">submission_recommendations</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">rank</span><span class="ctype">INT NN</span></div>
+      </div>
+      <div class="meta">UNIQUE(submission_id, master_university_id)<br>বর্তমানে সবসময় খালি — Phase 2, তৈরি হয়নি</div>
+    </div>
+
+    <div class="tbl" id="t-sai">
+      <div class="tbl-name">submission_ai_responses</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">response_json</span><span class="ctype">JSONB NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">review_status</span><span class="ctype">NULL|approved|flagged</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">INDEX(submission_id)</div>
+    </div>
+
+    <div class="tbl" id="t-scontact">
+      <div class="tbl-name">submission_contacts</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE (1:1)</span></div>
+        <div class="col"><span></span><span class="cname">name</span><span class="ctype">VARCHAR(255) NN</span></div>
+        <div class="col"><span></span><span class="cname">email</span><span class="ctype">VARCHAR(255) NN</span></div>
+        <div class="col"><span></span><span class="cname">phone</span><span class="ctype">VARCHAR(30) NN</span></div>
+        <div class="col"><span></span><span class="cname">consent_to_contact</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+    </div>
+
+    <div class="tbl" id="t-sdoc">
+      <div class="tbl-name">submission_documents</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">document_id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">original_filename</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">storage_path</span><span class="ctype">TEXT NN</span></div>
+        <div class="col nullable"><span></span><span class="cname">document_type</span><span class="ctype">VARCHAR(30)</span></div>
+        <div class="col nullable"><span></span><span class="cname">extraction_error</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">uploaded_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">file_size_bytes</span><span class="ctype">INTEGER</span></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= APPROVED RECS (BRIDGE) + ADMIN RBAC ================= -->
+<div class="row" style="align-items:flex-start;gap:22px;">
+
+  <div class="zone" style="flex:none;width:340px;" id="z-approved">
+    <div class="zone-title">🔗 ৩য়-টিয়ার ব্রিজ</div>
+    <div class="tbl" id="t-approved" style="width:100%;">
+      <div class="tbl-name">approved_recommendations</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">VARCHAR(50)</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">source_ai_response_id</span><span class="ctype">→ ai_responses, CASCADE</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta</span></div>
+        <div class="col nullable"><span></span><span class="cname">previous_major</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">previous_degree_level</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">cgpa_percentage</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">grade_descriptor</span><span class="ctype">VARCHAR(255)</span></div>
+        <div class="col nullable"><span></span><span class="cname">english_test_type</span><span class="ctype">VARCHAR(20)</span></div>
+        <div class="col nullable"><span></span><span class="cname">english_test_score</span><span class="ctype">FLOAT</span></div>
+        <div class="col nullable"><span></span><span class="cname">nationality</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col nullable"><span></span><span class="cname">current_residence_country</span><span class="ctype">VARCHAR(100)</span></div>
+        <div class="col"><span></span><span class="cname">pinecone_status</span><span class="ctype">synced|orphaned</span></div>
+        <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">UNIQUE(source_ai_response_id, master_university_id)<br>INDEX(pinecone_status), INDEX(master_university_id)</div>
+    </div>
+  </div>
+
+  <div class="zone" style="flex:1;" id="z-rbac">
+    <div class="zone-title">🔐 Admin RBAC ক্লাস্টার (৩ টেবিল)</div>
+    <div class="row wrap">
+
+      <div class="tbl hub" id="t-roles">
+        <div class="tbl-name">admin_roles</div>
+        <div class="col-list">
+          <div class="col"><span class="tag pk">PK</span><span class="cname">role_id</span><span class="ctype">VARCHAR(50)</span></div>
+          <div class="col"><span></span><span class="cname">display_name</span><span class="ctype">VARCHAR(100) NN</span></div>
+          <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+        </div>
+      </div>
+
+      <div class="tbl" id="t-perms">
+        <div class="tbl-name">admin_role_permissions</div>
+        <div class="col-list">
+          <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">role_id</span><span class="ctype">→ admin_roles, CASCADE</span></div>
+          <div class="col"><span class="tag pk">PK</span><span class="cname">permission_key</span><span class="ctype">VARCHAR(100) NN</span></div>
+        </div>
+        <div class="meta">Composite PK(role_id, permission_key)</div>
+      </div>
+
+      <div class="tbl" id="t-users">
+        <div class="tbl-name">admin_users</div>
+        <div class="col-list">
+          <div class="col"><span class="tag pk">PK</span><span class="cname">user_id</span><span class="ctype">VARCHAR(50)</span></div>
+          <div class="col"><span></span><span class="cname">email</span><span class="ctype">VARCHAR(255) UNIQUE NN</span></div>
+          <div class="col"><span></span><span class="cname">password_hash</span><span class="ctype">VARCHAR(255) NN</span></div>
+          <div class="col"><span class="tag fk">FK</span><span class="cname">role_id</span><span class="ctype">→ admin_roles</span></div>
+          <div class="col"><span></span><span class="cname">is_active</span><span class="ctype">BOOL =TRUE</span></div>
+          <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+          <div class="col nullable"><span></span><span class="cname">last_login_at</span><span class="ctype">TIMESTAMP</span></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+
+</div>
+</div>
+</main>
+
+<footer>প্রতিটা টেবিল, প্রতিটা কলাম, প্রতিটা FK — <code>docs/schema.sql</code> থেকে সরাসরি, ২০২৬-০৮-১৩ তারিখে verify করা। মোট ১৮টা টেবিল, ২১টা real foreign key সম্পর্ক।</footer>
+
+<script>
+(function(){
+  const NS='http://www.w3.org/2000/svg';
+  const svg=document.getElementById('wire');
+  const dg=document.getElementById('dg');
+  const $=id=>document.getElementById(id);
+
+  function rectOf(el){
+    const r=el.getBoundingClientRect(), c=dg.getBoundingClientRect();
+    return {left:r.left-c.left, top:r.top-c.top, right:r.right-c.left, bottom:r.bottom-c.top,
+            cx:(r.left+r.right)/2-c.left, cy:(r.top+r.bottom)/2-c.top};
+  }
+  function ensureDefs(color){
+    if(svg.querySelector('defs')) return;
+    const defs=document.createElementNS(NS,'defs');
+    const m=document.createElementNS(NS,'marker');
+    m.setAttribute('id','arrow'); m.setAttribute('viewBox','0 0 10 10');
+    m.setAttribute('refX','8'); m.setAttribute('refY','5');
+    m.setAttribute('markerWidth','6.5'); m.setAttribute('markerHeight','6.5');
+    m.setAttribute('orient','auto-start-reverse');
+    const p=document.createElementNS(NS,'path'); p.setAttribute('d','M0,0 L10,5 L0,10 z'); p.setAttribute('fill',color);
+    m.appendChild(p); defs.appendChild(m); svg.appendChild(defs);
+  }
+  function draw(pts,opts){
+    opts=opts||{};
+    const d=pts.map((p,i)=>(i===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const path=document.createElementNS(NS,'path');
+    path.setAttribute('d',d); path.setAttribute('fill','none');
+    path.setAttribute('stroke',opts.color||'#9aa3b2'); path.setAttribute('stroke-width',opts.w||1.5);
+    if(opts.dashed) path.setAttribute('stroke-dasharray','5,4');
+    path.setAttribute('marker-end','url(#arrow)');
+    svg.appendChild(path);
+  }
+  function elbowV(fromEl,toEl,opts){
+    opts=opts||{};
+    const a=rectOf(fromEl), b=rectOf(toEl);
+    const aBelow = b.cy > a.cy;
+    const p1 = aBelow? {x:a.cx,y:a.bottom} : {x:a.cx,y:a.top};
+    const p2 = aBelow? {x:b.cx,y:b.top} : {x:b.cx,y:b.bottom};
+    const midY = opts.midY!==undefined? opts.midY : (p1.y+p2.y)/2;
+    draw([p1,{x:p1.x,y:midY},{x:p2.x,y:midY},p2],opts);
+  }
+  function elbowH(fromEl,toEl,opts){
+    opts=opts||{};
+    const a=rectOf(fromEl), b=rectOf(toEl);
+    const aLeft = b.cx > a.cx;
+    const p1 = aLeft? {x:a.right,y:a.cy} : {x:a.left,y:a.cy};
+    const p2 = aLeft? {x:b.left,y:b.cy} : {x:b.right,y:b.cy};
+    draw([p1,p2],opts);
+  }
+
+  function drawAll(){
+    svg.innerHTML=''; ensureDefs('#7c8aa8');
+    const SOLID='#9aa3b2', CROSS='#0d9488';
+
+    // ---- University cluster internal FKs ----
+    elbowV($('t-umeta'),$('t-whitelist'),{color:SOLID});
+    elbowV($('t-umeta'),$('t-pdfsrc'),{color:SOLID});
+    elbowH($('t-pdfsrc'),$('t-pdfsec'),{color:SOLID});
+    elbowV($('t-umeta'),$('t-pdfsec'),{color:SOLID,midY:rectOf($('t-umeta')).bottom+18});
+    elbowV($('t-umeta'),$('t-chunks'),{color:SOLID});
+    elbowH($('t-pdfsrc'),$('t-chunks'),{color:SOLID,dashed:true});
+    elbowH($('t-pdfsec'),$('t-chunks'),{color:SOLID,dashed:true});
+    elbowV($('t-umeta'),$('t-staging'),{color:SOLID});
+
+    // ---- Alumni cluster internal FKs ----
+    elbowH($('t-abatch'),$('t-astage'),{color:SOLID});
+    elbowH($('t-abatch'),$('t-aprofile'),{color:SOLID});
+
+    // ---- Student submission cluster internal FKs ----
+    elbowH($('t-ssub'),$('t-srec'),{color:SOLID});
+    elbowH($('t-ssub'),$('t-sai'),{color:SOLID});
+    elbowH($('t-ssub'),$('t-scontact'),{color:SOLID});
+    elbowH($('t-ssub'),$('t-sdoc'),{color:SOLID});
+
+    // ---- Admin RBAC cluster internal FKs ----
+    elbowH($('t-roles'),$('t-perms'),{color:SOLID});
+    elbowH($('t-roles'),$('t-users'),{color:SOLID});
+
+    // ---- cross-cluster real FKs (teal dashed) ----
+    elbowV($('t-aprofile'),$('t-umeta'),{color:CROSS,dashed:true});
+    elbowV($('t-srec'),$('t-umeta'),{color:CROSS,dashed:true});
+    elbowV($('t-approved'),$('t-umeta'),{color:CROSS,dashed:true});
+    elbowV($('t-approved'),$('t-ssub'),{color:CROSS,dashed:true});
+    elbowV($('t-approved'),$('t-sai'),{color:CROSS,dashed:true});
+  }
+
+  window.addEventListener('load',drawAll);
+  document.addEventListener('DOMContentLoaded',drawAll);
+  let t; window.addEventListener('resize',()=>{clearTimeout(t); t=setTimeout(drawAll,120);});
+})();
+</script>
+
+</body>
+</html>
