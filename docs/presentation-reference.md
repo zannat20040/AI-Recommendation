@@ -49,6 +49,25 @@ Preact ^10.24 (React-এর হালকা বিকল্প — widget-এর
 
 > **লক্ষণীয়:** Admin panel-এ Zod, Widget-এ valibot — দুটো ভিন্ন ভ্যালিডেশন লাইব্রেরি, ইচ্ছাকৃতভাবে। Widget-টা ছাত্রদের ব্রাউজারে সরাসরি লোড হয় (কোনো host ওয়েবসাইটে embed হয়ে), তাই ওর bundle size সবচেয়ে গুরুত্বপূর্ণ — সেই কারণে valibot (Zod-এর চেয়ে ছোট) বেছে নেওয়া হয়েছে।
 
+### AI (Gemini) — ঠিক কোথায়, কখন ব্যবহার হয় (সম্পূর্ণ তালিকা)
+
+সিস্টেমে **একটাই** AI মডেল সংযুক্ত: Google-এর **`gemini-3.1-flash-lite`** (`google-genai` SDK দিয়ে, `GeminiStructuredLLM`-এর মাধ্যমে ডাকা হয়)। নিচে প্রতিটা real জায়গা যেখানে এটা call হয়, আর ঠিক কখন সেটা চলে:
+
+| AI কী করে | মডেল | ঠিক কখন চলে | ফাইল |
+|---|---|---|---|
+| Scrape/PDF কনটেন্ট থেকে ইউনিভার্সিটির ফিল্ড (fee, IELTS/CGPA requirement) বের করা | gemini-3.1-flash-lite | শুধু staff যখন কোনো ইউনিভার্সিটির "delta-check" (update-check) চালায় | `metadata_delta.py` |
+| একটা chunk পড়ে সেটা কোন specific program/course নিয়ে সেটা tag করা | gemini-3.1-flash-lite | প্রতিটা নতুন chunk তৈরির সময়, স্বয়ংক্রিয়ভাবে (scrape বা PDF cutover-এর অংশ) | `chunk_tagging.py` |
+| একটা আপলোড করা document (certificate, transcript ইত্যাদি) পড়ে গ্রেড/মেজর/স্কোর বের করা | gemini-3.1-flash-lite | প্রতিটা আপলোড করা ফাইলের জন্য একবার — alumni bulk-upload এবং widget document-upload দুটোতেই | `alumni_extraction.py` |
+| একাধিক document-এর তথ্য মিলিয়ে একটাই ফাইনাল প্রোফাইল বানানো | gemini-3.1-flash-lite | প্রতি batch/submission-এ একবার, সব ফাইল extract হওয়ার পরপরই | `alumni_merge.py` |
+| Regex-এ ধরা না-পড়া নাম খুঁজে বের করা (redaction-এর জন্য) | gemini-3.1-flash-lite | প্রতিটা আপলোড করা ফাইলের জন্য, extraction-এর ঠিক আগে | `pii_llm.py` |
+| Alumni-র anonymized success story লেখা | gemini-3.1-flash-lite | শুধু staff যখন একটা alumni profile চূড়ান্তভাবে "store" করে | `alumni_story.py` |
+| প্রতিটা suggested university কেন ফিট করে (বা করে না) তার real ব্যাখ্যা লেখা | gemini-3.1-flash-lite | প্রতিটা student search-এই | `matching_ranking.py` |
+| Strong match না পেলে honest উপদেশ লেখা | gemini-3.1-flash-lite | শুধু যখন কোনো match পাওয়া যায় না, বা মাত্র ১টা দুর্বল result পাওয়া যায় | `matching_advisor.py` |
+
+**একটা সম্পূর্ণ ভিন্ন ধরনের AI ব্যবহার — টেক্সটকে সংখ্যায় রূপান্তর:** Gemini থেকে আলাদা, সিস্টেম টেক্সটকে তুলনার জন্য সংখ্যার তালিকায় (embedding) রূপান্তর করতে **`multilingual-e5-large`** মডেল ব্যবহার করে — এটা Gemini না, এটা সরাসরি Pinecone (search database) থেকে আসে। এটা চলে: student search করলে (প্রোফাইল সংখ্যায় রূপান্তর হয়), নতুন alumni story সেভ হলে, নতুন approved recommendation সেভ হলে, আর নতুন university content যোগ হলে।
+
+**Email পাঠানোর জন্য:** AI না হলেও, এটা একটা গুরুত্বপূর্ণ real integration — OTP কোড আর admin password-reset ইমেইল পাঠানো হয় **EmailJS** দিয়ে প্রথমে (staff-এর নিজস্ব Gmail/Outlook account থেকে, কোনো domain verification ছাড়াই কাজ করে), fail করলে **Resend**-এ fallback হয় (`app/services/email_dispatch.py`)।
+
 ---
 
 ## ২. সম্পূর্ণ ফ্লো: Widget থেকে ফলাফল পর্যন্ত
