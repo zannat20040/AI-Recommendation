@@ -98,8 +98,8 @@ export function PhoneCountrySelect({
         aria-expanded={open}
         aria-label="Select country calling code"
         onClick={toggleOpen}
-        class={`tw:flex tw:h-full tw:items-center tw:gap-1.5 tw:rounded-xl tw:border tw:bg-widget-paper tw:px-3 tw:py-[13px] tw:text-[13.5px] tw:font-semibold tw:text-white tw:outline-none ${
-          hasError ? "tw:border-widget-error/50" : "tw:border-white/10"
+        class={`tw:flex tw:h-full tw:items-center tw:gap-1.5 tw:rounded-lg tw:border tw:bg-[#FBFCFE] tw:px-3 tw:h-10 tw:text-[13.5px] tw:font-semibold tw:text-widget-ink tw:outline-none ${
+          hasError ? "tw:border-widget-error/50" : "tw:border-widget-border"
         }`}
       >
         {selected ? `+${selected.dialCode}` : "Code"}
@@ -110,7 +110,7 @@ export function PhoneCountrySelect({
 
       {open && (
         <div
-          class={`tw:absolute tw:left-0 tw:z-20 tw:flex tw:max-h-[260px] tw:w-[260px] tw:flex-col tw:overflow-hidden tw:rounded-xl tw:border tw:border-white/10 tw:bg-widget-paper tw:shadow-[0_12px_28px_-8px_rgba(0,0,0,0.5)] ${
+          class={`tw:absolute tw:left-0 tw:z-20 tw:flex tw:max-h-[260px] tw:w-[260px] tw:flex-col tw:overflow-hidden tw:rounded-xl tw:border tw:border-widget-border tw:bg-widget-surface tw:shadow-[0_12px_28px_-8px_rgba(12,23,48,0.18)] ${
             openUpward ? "tw:bottom-[calc(100%+6px)]" : "tw:top-[calc(100%+6px)]"
           }`}
         >
@@ -121,22 +121,27 @@ export function PhoneCountrySelect({
             onKeyDown={handleKeyDown}
             placeholder="Search country or code..."
             aria-label="Search country or calling code"
-            class="tw:m-2 tw:rounded-lg tw:border tw:border-white/10 tw:bg-widget-surface tw:px-3 tw:py-2 tw:text-[13px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="phone-country-listbox"
+            aria-activedescendant={filtered[highlighted] ? `phone-option-${filtered[highlighted].iso2}` : undefined}
+            class="tw:m-2 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-3 tw:py-2 tw:text-[13px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary"
           />
-          <ul role="listbox" class="tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-1 tw:pb-1.5">
+          <ul id="phone-country-listbox" role="listbox" class="tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-1 tw:pb-1.5">
             {filtered.length === 0 && (
-              <li class="tw:px-3 tw:py-2 tw:text-[12.5px] tw:text-white/40">No matches</li>
+              <li class="tw:px-3 tw:py-2 tw:text-[12.5px] tw:text-widget-ink-muted">No matches</li>
             )}
             {filtered.map((c, i) => (
               <li key={c.iso2}>
                 <button
                   type="button"
+                  id={`phone-option-${c.iso2}`}
                   role="option"
                   aria-selected={c.iso2 === value}
                   onMouseEnter={() => setHighlighted(i)}
                   onClick={() => commit(c)}
                   class={`tw:flex tw:w-full tw:items-center tw:gap-2 tw:rounded-lg tw:px-2.5 tw:py-2 tw:text-left tw:text-[13px] tw:outline-none ${
-                    i === highlighted ? "tw:bg-widget-primary/18 tw:text-white" : "tw:text-white/75"
+                    i === highlighted ? "tw:bg-widget-primary tw:text-white" : "tw:text-widget-ink"
                   }`}
                 >
                   <span class="tw:w-11 tw:shrink-0 tw:font-mono tw:text-widget-brand-tint">

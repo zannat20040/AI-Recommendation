@@ -1,17 +1,17 @@
-import { z } from "zod";
+import * as v from "valibot";
 
-export const EnglishTestSchema = z.object({
-  test_type: z.enum(["ielts", "pte", "toefl", "other"]),
-  score: z.number().positive(),
+export const EnglishTestSchema = v.object({
+  test_type: v.picklist(["ielts", "pte", "toefl", "other"]),
+  score: v.pipe(v.number(), v.gtValue(0)),
 });
-export type EnglishTest = z.infer<typeof EnglishTestSchema>;
+export type EnglishTest = v.InferOutput<typeof EnglishTestSchema>;
 
-export const WorkExperienceSchema = z.object({
-  years: z.number().min(0),
-  field: z.string().nullable().optional(),
-  publications_count: z.number().min(0),
+export const WorkExperienceSchema = v.object({
+  years: v.pipe(v.number(), v.minValue(0)),
+  field: v.optional(v.nullable(v.string())),
+  publications_count: v.pipe(v.number(), v.minValue(0)),
 });
-export type WorkExperience = z.infer<typeof WorkExperienceSchema>;
+export type WorkExperience = v.InferOutput<typeof WorkExperienceSchema>;
 
 export const CGPA_SCALES = [4, 5, 10, 100] as const;
 export type CgpaScale = (typeof CGPA_SCALES)[number];
@@ -65,72 +65,74 @@ export type StudentProfilePayload = {
   priority: "high" | "low";
 };
 
-const CategoryLetterSchema = z.enum(["A", "B", "C", "D"]);
+const CategoryLetterSchema = v.picklist(["A", "B", "C", "D"]);
 
-const CategoryAResultSchema = z.object({ applies: z.boolean() });
+const CategoryAResultSchema = v.object({ applies: v.boolean() });
 
-const CategoryBResultSchema = z.object({
-  applies: z.boolean(),
-  resolution: z.enum(["waived", "moi_accepted", "conditional_admission_pathway"]).nullable(),
+const CategoryBResultSchema = v.object({
+  applies: v.boolean(),
+  resolution: v.nullable(
+    v.picklist(["waived", "moi_accepted", "conditional_admission_pathway"]),
+  ),
 });
 
-const CategoryCResultSchema = z.object({
-  applies: z.boolean(),
-  missing_budget: z.boolean(),
-  missing_country: z.boolean(),
-  provided_budget_annual_gbp: z.number().nullable(),
-  provided_countries: z.array(z.string()),
-  budget_brackets: z.array(z.enum(["high", "moderate", "low_no_tuition"])),
+const CategoryCResultSchema = v.object({
+  applies: v.boolean(),
+  missing_budget: v.boolean(),
+  missing_country: v.boolean(),
+  provided_budget_annual_gbp: v.nullable(v.number()),
+  provided_countries: v.array(v.string()),
+  budget_brackets: v.array(v.picklist(["high", "moderate", "low_no_tuition"])),
 });
 
-const CategoryDResultSchema = z.object({
-  applies: z.boolean(),
-  negative_filter_countries: z.array(z.string()),
+const CategoryDResultSchema = v.object({
+  applies: v.boolean(),
+  negative_filter_countries: v.array(v.string()),
 });
 
-export const WidgetSubmissionResponseSchema = z.object({
-  status: z.enum(["incomplete", "classified"]),
-  problems: z.array(z.string()),
-  assigned_categories: z.array(CategoryLetterSchema),
-  category_a: CategoryAResultSchema.nullable(),
-  category_b: CategoryBResultSchema.nullable(),
-  category_c: CategoryCResultSchema.nullable(),
-  category_d: CategoryDResultSchema.nullable(),
+export const WidgetSubmissionResponseSchema = v.object({
+  status: v.picklist(["incomplete", "classified"]),
+  problems: v.array(v.string()),
+  assigned_categories: v.array(CategoryLetterSchema),
+  category_a: v.nullable(CategoryAResultSchema),
+  category_b: v.nullable(CategoryBResultSchema),
+  category_c: v.nullable(CategoryCResultSchema),
+  category_d: v.nullable(CategoryDResultSchema),
   // Admin lead-visibility Phase 1 (2026-07-31): the real submission_id
   // the backend generated and fired a fire-and-forget persistence write
   // for -- thread this onto the matching-search payload's own
   // submission_id (see StudentProfilePayload) so that call's real AI
   // response can be linked to the same real row.
-  submission_id: z.string().nullable(),
+  submission_id: v.nullable(v.string()),
 });
-export type WidgetSubmissionResponse = z.infer<typeof WidgetSubmissionResponseSchema>;
+export type WidgetSubmissionResponse = v.InferOutput<typeof WidgetSubmissionResponseSchema>;
 
 // ── matching engine (Sprint 7 backend, widget-wired here) ──────────────
 
-export const RankedCandidateSchema = z.object({
-  alumni_id: z.string().nullable(),
-  master_university_id: z.string(),
-  university_name: z.string(),
-  apply_url: z.string().nullable(),
-  scholarship_available: z.boolean().nullable(),
+export const RankedCandidateSchema = v.object({
+  alumni_id: v.nullable(v.string()),
+  master_university_id: v.string(),
+  university_name: v.string(),
+  apply_url: v.nullable(v.string()),
+  scholarship_available: v.nullable(v.boolean()),
   // Part A (2026-07-31): whether this candidate genuinely cleared the real
   // match threshold, vs. being a best-available fill so the response
   // always reaches its target count (3 alumni-path / 5 fallback-path).
   // Real investigation: for every realistic profile tested against the
   // live 242-university dataset, ZERO universities cleared the real
   // threshold -- false is the PRIMARY real-world case, not a rare one.
-  meets_threshold: z.boolean(),
+  meets_threshold: v.boolean(),
   // 3rd matching tier (2026-08-02, real bug fix): which tier produced THIS
   // specific candidate -- alumni_id alone can no longer distinguish a real
   // approved-corpus candidate from a real plain-fallback one (both have
   // alumni_id=null) now that a single response can mix all three tiers.
-  source: z.enum(["alumni", "approved_corpus", "fallback"]),
-  rank: z.number(),
-  justification: z.string(),
+  source: v.picklist(["alumni", "approved_corpus", "fallback"]),
+  rank: v.number(),
+  justification: v.string(),
 });
-export type RankedCandidate = z.infer<typeof RankedCandidateSchema>;
+export type RankedCandidate = v.InferOutput<typeof RankedCandidateSchema>;
 
-export const MatchResultSchema = z.object({
+export const MatchResultSchema = v.object({
   // approved_prior_suggestion (2026-08-02, 3rd matching tier, docs/roadmap.md
   // §9.15): a real, counsellor-approved precedent, one tier down from a
   // real alumni outcome. Renders identically to the other real-match paths
@@ -138,26 +140,26 @@ export const MatchResultSchema = z.object({
   // alumni_precedent/university_fallback already don't distinguish
   // themselves visually beyond ClassificationResult's plain per-candidate
   // display.
-  path: z.enum([
+  path: v.picklist([
     "alumni_precedent",
     "approved_prior_suggestion",
     "university_fallback",
     "no_match",
   ]),
-  ranked_candidates: z.array(RankedCandidateSchema),
-  reasoning_error: z.string().nullable(),
-  message: z.string().nullable(),
+  ranked_candidates: v.array(RankedCandidateSchema),
+  reasoning_error: v.nullable(v.string()),
+  message: v.nullable(v.string()),
   // Response-structure split (2026-07-31): whole-response opening/closing,
   // written once by the same reasoning call that produced
   // ranked_candidates -- never per-candidate content. null when the
   // reasoning call itself failed (reasoning_error is set) or there's
   // nothing to say (empty no_match).
-  opening_message: z.string().nullable(),
-  closing_advice: z.string().nullable(),
+  opening_message: v.nullable(v.string()),
+  closing_advice: v.nullable(v.string()),
   // Additive, no_match-only (2026-07-31): real, honest advice on the
   // closest real near-miss universities -- null whenever nothing genuinely
   // close exists, or the advice call itself failed. Never force-generated.
-  improvement_advice: z.string().nullable(),
+  improvement_advice: v.nullable(v.string()),
   // Complementary to Stage 1's own regex-based gibberish check (widget.py's
   // _looks_like_gibberish, roadmap.md §9.17): this is the reasoning call's
   // own judgment on subtler cases the regex can't reliably catch. null in
@@ -165,17 +167,18 @@ export const MatchResultSchema = z.object({
   // major/course, never the university content) looks like nonsensical
   // keyboard-mash rather than real information. Never set for a weak-but-
   // real answer ("Third Class," MOI-only, a blank field).
-  data_quality_note: z.string().nullable(),
+  data_quality_note: v.nullable(v.string()),
   // Email-OTP unlock (Sprint 8/9.x): true means the fields above/below have
   // already been redacted SERVER-SIDE (real gate, not a cosmetic blur --
   // see otp.redact_for_lock on the backend) -- ranked_candidates is
   // truncated to just the #1 entry with justification/apply_url stripped,
-  // closing_advice/improvement_advice/data_quality_note are null. `.default`
-  // so an older cached/stored response_json without this field still parses.
-  locked: z.boolean().default(false),
-  locked_candidate_count: z.number().nullable().optional(),
+  // closing_advice/improvement_advice/data_quality_note are null. default
+  // value so an older cached/stored response_json without this field still
+  // parses.
+  locked: v.optional(v.boolean(), false),
+  locked_candidate_count: v.optional(v.nullable(v.number())),
 });
-export type MatchResult = z.infer<typeof MatchResultSchema>;
+export type MatchResult = v.InferOutput<typeof MatchResultSchema>;
 
 // ── document-upload flow (Phase 1 backend: submit-documents + the
 // review-screen finalize step) ──────────────────────────────
@@ -205,41 +208,41 @@ export type SubmitDocumentsMetadata = {
   scholarship_required?: boolean | null;
 };
 
-const FieldSourceInfoSchema = z.object({
-  filenames: z.array(z.string()),
-  conflicting: z.boolean(),
+const FieldSourceInfoSchema = v.object({
+  filenames: v.array(v.string()),
+  conflicting: v.boolean(),
 });
-export type FieldSourceInfo = z.infer<typeof FieldSourceInfoSchema>;
+export type FieldSourceInfo = v.InferOutput<typeof FieldSourceInfoSchema>;
 
-const ExtractedFieldsResponseSchema = z.object({
-  previous_major: z.string().nullable(),
-  previous_degree_level: z.string().nullable(),
-  cgpa: z.number().nullable(),
+const ExtractedFieldsResponseSchema = v.object({
+  previous_major: v.nullable(v.string()),
+  previous_degree_level: v.nullable(v.string()),
+  cgpa: v.nullable(v.number()),
   // a QUALITATIVE grade for the SAME degree cgpa describes -- independent
   // of it, not a fallback only used when cgpa is absent.
-  grade_descriptor: z.string().nullable(),
-  english_test: EnglishTestSchema.nullable(),
-  work_experience_years: z.number().nullable(),
-  publications_count: z.number().nullable(),
-  visa_rejection_history: z.array(z.string()),
+  grade_descriptor: v.nullable(v.string()),
+  english_test: v.nullable(EnglishTestSchema),
+  work_experience_years: v.nullable(v.number()),
+  publications_count: v.nullable(v.number()),
+  visa_rejection_history: v.array(v.string()),
   // approximate mapping from the extraction's "requirement waived" fact
   // onto this self-declaration concept -- see the backend's
   // ExtractedFieldsResponse docstring. null means no document stated it.
-  previous_education_fully_english: z.boolean().nullable(),
-  moi_accepted: z.boolean().nullable(),
-  nationality: z.string().nullable(),
-  current_residence_country: z.string().nullable(),
+  previous_education_fully_english: v.nullable(v.boolean()),
+  moi_accepted: v.nullable(v.boolean()),
+  nationality: v.nullable(v.string()),
+  current_residence_country: v.nullable(v.string()),
 });
-export type ExtractedFieldsResponse = z.infer<typeof ExtractedFieldsResponseSchema>;
+export type ExtractedFieldsResponse = v.InferOutput<typeof ExtractedFieldsResponseSchema>;
 
-export const SubmitDocumentsResponseSchema = z.object({
-  submission_id: z.string(),
+export const SubmitDocumentsResponseSchema = v.object({
+  submission_id: v.string(),
   classification: WidgetSubmissionResponseSchema,
   extracted_fields: ExtractedFieldsResponseSchema,
-  field_sources: z.record(z.string(), FieldSourceInfoSchema),
-  document_errors: z.record(z.string(), z.string()),
+  field_sources: v.record(v.string(), FieldSourceInfoSchema),
+  document_errors: v.record(v.string(), v.string()),
 });
-export type SubmitDocumentsResponse = z.infer<typeof SubmitDocumentsResponseSchema>;
+export type SubmitDocumentsResponse = v.InferOutput<typeof SubmitDocumentsResponseSchema>;
 
 // The review screen's finalized values -- document-derived fields the
 // student may have corrected, plus every preference/manual field. No
@@ -289,7 +292,7 @@ export async function submitProfile(
   if (!response.ok) {
     throw new Error(`submit-profile failed (${response.status}): ${body}`);
   }
-  return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
+  return v.parse(WidgetSubmissionResponseSchema, JSON.parse(body));
 }
 
 // Stage 2: called right after submitProfile/reviewSubmission returns
@@ -307,7 +310,7 @@ export async function searchMatches(payload: StudentProfilePayload): Promise<Mat
   if (!response.ok) {
     throw new Error(`matching search failed (${response.status}): ${body}`);
   }
-  return MatchResultSchema.parse(JSON.parse(body));
+  return v.parse(MatchResultSchema, JSON.parse(body));
 }
 
 const SEARCH_MATCHES_RETRY_DELAY_MS = 1500;
@@ -373,7 +376,7 @@ export async function submitDocuments(
     }
     throw new Error(`submit-documents failed (${response.status}): ${body}`);
   }
-  return SubmitDocumentsResponseSchema.parse(JSON.parse(body));
+  return v.parse(SubmitDocumentsResponseSchema, JSON.parse(body));
 }
 
 export async function reviewSubmission(
@@ -389,7 +392,7 @@ export async function reviewSubmission(
   if (!response.ok) {
     throw new Error(`review failed (${response.status}): ${body}`);
   }
-  return WidgetSubmissionResponseSchema.parse(JSON.parse(body));
+  return v.parse(WidgetSubmissionResponseSchema, JSON.parse(body));
 }
 
 // ── email-OTP unlock (Sprint 8/9.x) ────────────────────────────────────
@@ -429,11 +432,11 @@ export async function verifyOtp(submissionId: string, code: string): Promise<Mat
     }
     throw new Error(`verify-otp failed (${response.status}): ${body}`);
   }
-  return MatchResultSchema.parse(JSON.parse(body));
+  return v.parse(MatchResultSchema, JSON.parse(body));
 }
 
-const ResendOtpResponseSchema = z.object({ sent: z.boolean(), detail: z.string() });
-export type ResendOtpResponse = z.infer<typeof ResendOtpResponseSchema>;
+const ResendOtpResponseSchema = v.object({ sent: v.boolean(), detail: v.string() });
+export type ResendOtpResponse = v.InferOutput<typeof ResendOtpResponseSchema>;
 
 export async function resendOtp(submissionId: string): Promise<ResendOtpResponse> {
   const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/resend-otp`, {
@@ -443,7 +446,7 @@ export async function resendOtp(submissionId: string): Promise<ResendOtpResponse
   if (!response.ok) {
     throw new Error(`resend-otp failed (${response.status}): ${body}`);
   }
-  return ResendOtpResponseSchema.parse(JSON.parse(body));
+  return v.parse(ResendOtpResponseSchema, JSON.parse(body));
 }
 
 export async function changeContactEmail(
@@ -459,5 +462,5 @@ export async function changeContactEmail(
   if (!response.ok) {
     throw new Error(`contact-email change failed (${response.status}): ${body}`);
   }
-  return ResendOtpResponseSchema.parse(JSON.parse(body));
+  return v.parse(ResendOtpResponseSchema, JSON.parse(body));
 }

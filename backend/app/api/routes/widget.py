@@ -14,6 +14,7 @@ from fastapi import (
 from pydantic import ValidationError
 
 from app.services import otp
+from app.services.file_storage import FileStorageNotConfiguredError
 from app.services.matching import MatchResult
 from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
 from app.services.rate_limit import (
@@ -21,16 +22,18 @@ from app.services.rate_limit import (
     SUBMIT_DOCUMENTS_WINDOW_SECONDS,
     rate_limiter,
 )
-from app.services.student_submissions import (
+from app.services.student_submission_contact import (
     ChangeContactEmailRequest,
+    get_contact_email,
+    update_contact_email,
+)
+from app.services.student_submissions import (
     NoDocumentsError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
-    get_contact_email,
     persist_chat_submission,
-    update_contact_email,
 )
 from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service
@@ -112,6 +115,13 @@ async def submit_documents(
         )
     except NoDocumentsError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except FileStorageNotConfiguredError as exc:
+        # R2 (not local disk) is the only storage backend for real documents
+        # as of 2026-08-06 -- see student_submissions.py's own
+        # _upload_document docstring for why this fails loudly rather than
+        # silently accepting a submission with nothing for storage_path to
+        # point at.
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
 
 @router.patch("/submissions/{submission_id}/review", response_model=WidgetSubmissionResponse)

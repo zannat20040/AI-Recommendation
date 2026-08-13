@@ -14,10 +14,10 @@ from app.services.excel_import import (
     convert_to_gbp,
     extract_row,
     import_one_row,
-    parse_excel_rows,
     validate_identity,
 )
 from app.services.universities import UniversityRead
+from app.services.xlsx_reader import parse_excel_rows
 
 _NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 

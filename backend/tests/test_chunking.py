@@ -113,6 +113,38 @@ def test_minimum_length_is_configurable() -> None:
     assert chunk_markdown("Apply", min_chars=3) == ["Apply"]
 
 
+def test_hard_split_extends_to_the_nearest_sentence_end() -> None:
+    # the real bug (chunk_id 1759, ai_recom_dev): a 2000-char hard cut landed
+    # mid-sentence ("...as a direct entrant\") with the rest of the thought
+    # lost at the boundary. A real period 10 chars past max_chars should now
+    # be extended to, not cut before.
+    text = "a" * 2000 + "bcdefghij. " + "z" * 500
+    chunks = chunk_markdown(text, max_chars=2000)
+
+    assert chunks[0].endswith("bcdefghij.")
+    assert chunks[1].startswith("z")
+
+
+def test_sentence_extension_is_capped() -> None:
+    # the nearest period is 300 chars past max_chars -- beyond the default
+    # 250-char budget, so this must fall back to the plain hard cut rather
+    # than growing the chunk unboundedly looking for one.
+    text = "a" * 2000 + "b" * 300 + ". " + "z" * 500
+
+    chunks = chunk_markdown(text, max_chars=2000)
+
+    assert len(chunks[0]) == 2000
+    assert chunks[0] == "a" * 2000
+
+
+def test_max_extension_is_configurable() -> None:
+    text = "a" * 2000 + "bcdefghij. " + "z" * 500
+
+    chunks = chunk_markdown(text, max_chars=2000, max_extension=0)
+
+    assert len(chunks[0]) == 2000  # extension disabled -- same as the old hard cut
+
+
 def test_no_content_is_lost() -> None:
     paragraphs = [f"p{i} " + "a" * 300 for i in range(10)]
     chunks = chunk_markdown("\n\n".join(paragraphs), max_chars=1000)

@@ -1,174 +1,73 @@
-import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import {
-  CGPA_SCALES,
   reviewSubmission,
   searchMatchesWithRetry,
   submitDocuments,
-  type CgpaScale,
-  type ExtractedFieldsResponse,
   type FieldSourceInfo,
   type MatchResult,
   type ReviewSubmissionRequest,
   type StudentProfilePayload,
   type WidgetSubmissionResponse,
 } from "./api";
-import { ClassificationResult } from "./ClassificationResult";
 import { validateCountryList, validateSingleCountry } from "./countries";
-import { MatchResults } from "./MatchResults";
-import { PhoneCountrySelect } from "./PhoneCountrySelect";
 import { PHONE_COUNTRIES } from "./phoneCountries";
-import { CGPA_STEP, ENGLISH_TEST_SCORE_RANGES, IELTS_SCORE_STEP } from "./steps";
-import { TagChipInput } from "./TagChipInput";
+import { initialReviewForm, type ReviewForm } from "./reviewForm";
+import { ENGLISH_TEST_SCORE_RANGES } from "./steps";
+import { UploadFilesStep } from "./UploadFilesStep";
+import { UploadContactStep } from "./UploadContactStep";
+import { UploadReviewStep } from "./UploadReviewStep";
+import { UploadResultStep } from "./UploadResultStep";
 import { WidgetShell } from "./WidgetShell";
 
 type Phase = "files" | "contact" | "uploading" | "review" | "submitting" | "result" | "error";
 
-const ACCEPTED_EXTENSIONS = ".pdf,.docx,.txt";
-
-function UploadIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="tw:h-4.5 tw:w-4.5" aria-hidden="true">
-      <path d="M12 15V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
-function RemoveIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="tw:h-3 tw:w-3" aria-hidden="true">
-      <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
-    </svg>
-  );
-}
-
-function Spinner() {
-  return (
-    <span
-      aria-hidden="true"
-      class="tw:h-10 tw:w-10 tw:animate-[spin_0.9s_linear_infinite] tw:rounded-full tw:border-[3px] tw:border-widget-primary/20 tw:border-t-widget-primary"
-    />
-  );
-}
-
-// Mirrors the review-modal source-tag pattern from the admin panel
-// (frontend/admin/src/app/alumni/page.tsx's FieldSourceTag) but simplified
-// for a student: just the filename(s), a warning style when sources
-// disagreed. No per-source upload_id, no click-through -- a student has no
-// use for that level of detail. Note: the field_sources API only tells us
-// WHICH documents disagreed, never each one's individual value, so (same
-// as the admin panel) there's no real per-source value to offer a picker
-// over -- this is a passive indicator, not an interactive control.
-function SourceTag({ source }: { source?: FieldSourceInfo }) {
-  if (!source || source.filenames.length === 0) return null;
-  const filenames = source.filenames.join(", ");
-  // Conflict = amber ("needs a look"), not red -- red stays reserved for
-  // genuine errors/destructive actions (matches the admin panel's status-
-  // color split and its --color-health-amber token, same #ffb43c value).
-  const cls = source.conflicting
-    ? "tw:border-widget-conflict/35 tw:bg-widget-conflict/14 tw:text-widget-conflict"
-    : "tw:border-widget-brand/32 tw:bg-widget-brand/14 tw:font-mono tw:text-widget-brand-tint";
-  return (
-    <span
-      title={source.conflicting ? `Sources disagree: ${filenames}` : filenames}
-      class={`tw:max-w-[220px] tw:truncate tw:rounded-full tw:border tw:px-2.5 tw:py-[3px] tw:text-[10.5px] tw:font-bold ${cls}`}
-    >
-      {source.conflicting ? "⚠ " : ""}
-      {filenames}
-    </span>
-  );
-}
-
-function FieldLabel({ children, source }: { children: ComponentChildren; source?: FieldSourceInfo }) {
-  return (
-    <div class="tw:mb-2 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-      <span class="tw:text-[12.5px] tw:font-bold tw:text-white">{children}</span>
-      <SourceTag source={source} />
-    </div>
-  );
-}
-
-const FIELD_INPUT_CLASSES =
-  "tw:w-full tw:box-border tw:rounded-[10px] tw:border tw:bg-widget-paper tw:px-3.5 tw:py-3 tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
-
-function borderClass(hasError: boolean): string {
-  return hasError ? "tw:border-widget-error/50" : "tw:border-white/10";
-}
-
-// Contact phase (name/email/phone) uses a slightly larger radius/padding
-// than the review screen's fields per the reference design -- its own
-// constant rather than reusing FIELD_INPUT_CLASSES, since that one matches
-// the review screen's inputs exactly (10px radius, 14px/12px padding) and
-// isn't meant to double as the contact screen's (11px radius, 16px/13px).
-const CONTACT_INPUT_CLASSES =
-  "tw:w-full tw:box-border tw:rounded-[11px] tw:border tw:border-white/10 tw:bg-widget-paper tw:px-4 tw:py-[13px] tw:text-[13.5px] tw:text-white tw:outline-none tw:focus-visible:border-widget-primary";
-
-type ReviewForm = {
-  previous_major: string;
-  previous_degree_level: string;
-  cgpa_scale: CgpaScale;
-  cgpa: string;
-  grade_descriptor: string;
-  desired_degree_level: string;
-  desired_course: string;
-  has_english_test: boolean;
-  english_test_type: "ielts" | "pte" | "toefl" | "other";
-  english_test_score: string;
-  previous_education_fully_english: boolean;
-  moi_accepted: boolean;
-  work_experience_years: string;
-  publications_count: string;
-  visa_rejection_history: string[];
-  budget_annual_gbp: string;
-  preferred_countries: string[];
-  intake_preference: string;
-  scholarship_required: boolean;
-  nationality: string;
-  current_residence_country: string;
-  // Mandatory (unlike every other boolean field on this form): a plain
-  // checkbox can't distinguish "unanswered" from "answered No", so this is
-  // tri-state and starts null -- handleReviewSubmit blocks submission until
-  // it's explicitly set. The ONE real "should a counsellor reach out"
-  // signal for this flow (2026-08-01 consolidation) -- the contact
-  // screen's old standalone opt-in checkbox asked the same real question
-  // and has been removed.
-  priority: "high" | "low" | null;
+// Mechanical translation of the old nested-ternary title/subtitle logic into
+// a lookup table -- every phase keeps exactly the fallback text it always
+// had (files/submitting/error weren't distinct cases in the old ternaries,
+// so they share "Upload documents" / "PDF, DOCX or JPG" here too).
+const PHASE_TITLES: Record<Phase, string> = {
+  files: "Upload documents",
+  contact: "Upload documents",
+  uploading: "Analysing",
+  review: "Review your details",
+  submitting: "Upload documents",
+  result: "All done",
+  error: "Upload documents",
+};
+const PHASE_SUBTITLES: Record<Phase, string> = {
+  files: "PDF, DOCX or JPG",
+  contact: "Last step before we analyse",
+  uploading: "This usually takes a few seconds",
+  review: "Everything here is editable before you submit",
+  submitting: "PDF, DOCX or JPG",
+  result: "We'll be in touch shortly",
+  error: "PDF, DOCX or JPG",
 };
 
-function initialReviewForm(extracted: ExtractedFieldsResponse): ReviewForm {
-  return {
-    previous_major: extracted.previous_major ?? "",
-    previous_degree_level: extracted.previous_degree_level ?? "",
-    cgpa_scale: 4,
-    cgpa: extracted.cgpa != null ? String(extracted.cgpa) : "",
-    grade_descriptor: extracted.grade_descriptor ?? "",
-    desired_degree_level: "",
-    desired_course: "",
-    has_english_test: extracted.english_test != null,
-    english_test_type: extracted.english_test?.test_type ?? "ielts",
-    english_test_score: extracted.english_test != null ? String(extracted.english_test.score) : "",
-    // extracted values default the checkbox; null (nothing stated) starts
-    // unchecked, same as the chat flow's own yes/no default
-    previous_education_fully_english: extracted.previous_education_fully_english ?? false,
-    moi_accepted: extracted.moi_accepted ?? false,
-    work_experience_years:
-      extracted.work_experience_years != null ? String(extracted.work_experience_years) : "",
-    publications_count:
-      extracted.publications_count != null ? String(extracted.publications_count) : "",
-    visa_rejection_history: extracted.visa_rejection_history,
-    budget_annual_gbp: "",
-    preferred_countries: [],
-    intake_preference: "",
-    // never document-extracted (see ExtractedFieldsResponse), so this
-    // always starts unchecked, same as budget/preferred_countries/intake
-    // above -- manual-only, filled in fresh at review time.
-    scholarship_required: false,
-    nationality: extracted.nationality ?? "",
-    current_residence_country: extracted.current_residence_country ?? "",
-    priority: null,
-  };
-}
+// True on-screen (JSX) order of every error-bearing review field -- NOT the
+// order handleReviewSubmit validates them in, which differs (e.g.
+// desired_degree_level/desired_course are validated before cgpa/
+// grade_descriptor there, but rendered after them here). Object.keys(errors)
+// would follow validation order, so picking "the first error" from it can
+// point at a field that isn't actually the topmost one on screen -- this
+// array is what scroll-to-first-error uses instead.
+const FIELD_ORDER = [
+  "previous_major",
+  "previous_degree_level",
+  "cgpa",
+  "grade_descriptor",
+  "desired_degree_level",
+  "desired_course",
+  "english_test_score",
+  "work_experience_years",
+  "publications_count",
+  "nationality",
+  "current_residence_country",
+  "visa_rejection_history",
+  "budget_annual_gbp",
+  "preferred_countries",
+  "priority",
+] as const;
 
 export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [phase, setPhase] = useState<Phase>("files");
@@ -199,6 +98,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   // provided it once.
   const [matchPayload, setMatchPayload] = useState<StudentProfilePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const fieldRefs = useRef<Record<string, HTMLElement | null>>({});
 
   async function runMatchSearch(payload: StudentProfilePayload) {
     setMatchPayload(payload);
@@ -444,6 +344,10 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
+      const firstErrorKey = FIELD_ORDER.find((key) => key in errors);
+      if (firstErrorKey) {
+        fieldRefs.current[firstErrorKey]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
       return;
     }
     setFormErrors({});
@@ -496,535 +400,91 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <WidgetShell onBack={onBack}>
+    <WidgetShell
+      onBack={onBack}
+      title={PHASE_TITLES[phase]}
+      subtitle={PHASE_SUBTITLES[phase]}
+    >
       <div
         class={
-          // Fills whatever height WidgetShell has available (matching
-          // ChatFlow's message area) instead of a fixed vh cap, so the card
-          // always occupies the full viewport rather than shrink-wrapping
-          // to whichever phase's content is shortest. Review keeps its own
-          // tighter padding (22px/24px vs the other phases' 26px/24px) --
-          // it's the one screen dense enough to want less breathing room.
           phase === "review"
-            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-5.5"
-            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-6 tw:py-6.5"
+            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
+            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
         }
       >
         {phase === "files" && (
-          <>
-            <p class="tw:mb-4.5 tw:text-[14.5px] tw:font-semibold tw:leading-[1.6] tw:text-white">
-              Upload your transcript, certificate, CV, IELTS score report, or similar documents —
-              we&apos;ll pull your details out automatically so you don&apos;t have to type them in.
-            </p>
-            <label class="tw:mb-4 tw:flex tw:cursor-pointer tw:flex-col tw:items-center tw:gap-2.5 tw:rounded-2xl tw:border-[1.5px] tw:border-dashed tw:border-widget-brand/35 tw:bg-widget-brand/5 tw:px-5 tw:py-8 tw:text-center tw:hover:border-widget-brand/55 tw:hover:bg-widget-brand/9">
-              <input type="file" multiple accept={ACCEPTED_EXTENSIONS} onChange={handleFilesChosen} class="tw:hidden" />
-              <span class="tw:flex tw:h-11 tw:w-11 tw:items-center tw:justify-center tw:rounded-[13px] tw:bg-widget-brand/16 tw:text-widget-brand-tint">
-                <UploadIcon />
-              </span>
-              <span class="tw:font-outfit tw:text-sm tw:font-bold tw:text-white">
-                Drop files here, or <span class="tw:text-widget-brand-tint">browse</span>
-              </span>
-              <span class="tw:text-[11.5px] tw:font-medium tw:text-white/35">
-                PDF, DOCX, JPG — up to 25MB each
-              </span>
-            </label>
-            {files.length > 0 && (
-              <div class="tw:mb-5 tw:flex tw:flex-col tw:gap-2">
-                {files.map((f, i) => (
-                  <div
-                    key={i}
-                    class="tw:flex tw:items-center tw:justify-between tw:gap-2.5 tw:rounded-[10px] tw:border tw:border-white/[0.06] tw:bg-widget-paper tw:px-3.5 tw:py-2.5"
-                  >
-                    <span class="tw:truncate tw:text-[12.5px] tw:font-medium tw:text-white/70">{f.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeFile(i)}
-                      aria-label={`Remove ${f.name}`}
-                      class="tw:flex tw:h-5 tw:w-5 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-full tw:text-widget-error tw:outline-none tw:hover:bg-widget-error-bg"
-                    >
-                      <RemoveIcon />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              disabled={files.length === 0}
-              onClick={() => setPhase("contact")}
-              class="tw:w-full tw:rounded-xl tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:disabled:cursor-not-allowed"
-              style={{ background: files.length === 0 ? "rgba(105,108,255,0.4)" : "#696CFF" }}
-            >
-              Continue
-            </button>
-          </>
+          <UploadFilesStep
+            files={files}
+            onFilesChosen={handleFilesChosen}
+            onRemoveFile={removeFile}
+            onContinue={() => setPhase("contact")}
+          />
         )}
 
         {phase === "contact" && (
-          <form onSubmit={handleContactSubmit}>
-            <p class="tw:mb-4.5 tw:font-outfit tw:text-[17px] tw:font-bold tw:text-white">
-              Almost there — who should we send your results to?
-            </p>
-            <div class="tw:mb-4 tw:flex tw:flex-col tw:gap-3">
-              <input
-                autofocus
-                value={name}
-                onInput={(e) => setName((e.target as HTMLInputElement).value)}
-                placeholder="Your name"
-                maxLength={255}
-                class={CONTACT_INPUT_CLASSES}
-              />
-              <input
-                type="email"
-                value={email}
-                onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
-                placeholder="Email address"
-                class={CONTACT_INPUT_CLASSES}
-              />
-              <div class="tw:flex tw:gap-2">
-                <PhoneCountrySelect value={phoneCountry} onChange={(c) => setPhoneCountry(c.iso2)} />
-                <input
-                  type="tel"
-                  value={phone}
-                  onInput={(e) => setPhone((e.target as HTMLInputElement).value)}
-                  placeholder="Phone number"
-                  class={`${CONTACT_INPUT_CLASSES} tw:min-w-0 tw:flex-1`}
-                />
-              </div>
-            </div>
-            {contactError && (
-              <p class="tw:mb-3 tw:text-xs tw:font-semibold tw:text-widget-error-tint">{contactError}</p>
-            )}
-            <button
-              type="submit"
-              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
-            >
-              Upload documents
-            </button>
-          </form>
+          <UploadContactStep
+            name={name}
+            onNameChange={setName}
+            email={email}
+            onEmailChange={setEmail}
+            phone={phone}
+            onPhoneChange={setPhone}
+            phoneCountry={phoneCountry}
+            onPhoneCountryChange={setPhoneCountry}
+            onSubmit={handleContactSubmit}
+          />
         )}
 
         {phase === "uploading" && (
-          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
-            <Spinner />
-            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">
-              Analyzing your documents...
-            </p>
-            <p class="tw:text-[13px] tw:font-medium tw:text-white/50">
-              This can take a few minutes for larger files -- please don&apos;t close this window.
-            </p>
+          <div class="tw:flex tw:flex-1 tw:flex-col tw:items-center tw:justify-center tw:gap-[14px] tw:text-center tw:py-[52px]">
+            <span class="tw:inline-block tw:h-9 tw:w-9 tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary tw:animate-[spin_0.9s_linear_infinite]" />
+            <div>
+              <div class="tw:text-[15.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">Reading your documents…</div>
+              <div class="tw:mt-[5px] tw:text-[12.5px] tw:text-widget-ink-faint">Pulling out your major, grades and test scores.</div>
+            </div>
           </div>
         )}
 
         {phase === "review" && form && (
-          <form onSubmit={handleReviewSubmit} class="tw:flex tw:flex-col tw:gap-5">
-            <p class="tw:font-outfit tw:text-base tw:font-bold tw:leading-[1.5] tw:text-white">
-              Here&apos;s what we found — please check it over and fill in anything missing.
-            </p>
-
-            {Object.keys(documentErrors).length > 0 && (
-              <div class="tw:rounded-xl tw:border tw:border-widget-error/30 tw:bg-widget-error-bg tw:px-4 tw:py-3 tw:text-xs tw:font-semibold tw:leading-relaxed tw:text-widget-error-tint">
-                Some documents couldn&apos;t be processed:{" "}
-                {Object.entries(documentErrors)
-                  .map(([filename, msg]) => `${filename} (${msg})`)
-                  .join("; ")}
-              </div>
-            )}
-
-            <label>
-              <FieldLabel source={fieldSources.previous_major}>Previous major / field of study</FieldLabel>
-              <input
-                maxLength={255}
-                value={form.previous_major}
-                onInput={(e) => set("previous_major", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.previous_major)}`}
-              />
-              {formErrors.previous_major && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.previous_major}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel source={fieldSources.previous_degree_level}>Previous degree level</FieldLabel>
-              <input
-                maxLength={100}
-                value={form.previous_degree_level}
-                onInput={(e) => set("previous_degree_level", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.previous_degree_level)}`}
-              />
-              {formErrors.previous_degree_level && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.previous_degree_level}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel>CGPA/GPA scale</FieldLabel>
-              <select
-                value={form.cgpa_scale}
-                onChange={(e) => set("cgpa_scale", Number((e.target as HTMLSelectElement).value) as CgpaScale)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
-              >
-                {CGPA_SCALES.map((scale) => (
-                  <option key={scale} value={scale}>
-                    Out of {scale}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              <FieldLabel source={fieldSources.cgpa}>
-                CGPA/GPA (optional if you have a grade descriptor instead)
-              </FieldLabel>
-              <input
-                type="number"
-                step={CGPA_STEP}
-                value={form.cgpa}
-                onInput={(e) => set("cgpa", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.cgpa)}`}
-              />
-              {formErrors.cgpa && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">{formErrors.cgpa}</p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel source={fieldSources.grade_descriptor}>
-                Grade descriptor (optional if you have a CGPA/GPA instead)
-              </FieldLabel>
-              <input
-                maxLength={255}
-                value={form.grade_descriptor}
-                onInput={(e) => set("grade_descriptor", (e.target as HTMLInputElement).value)}
-                placeholder="e.g. First Class Honours, Distinction"
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.grade_descriptor)}`}
-              />
-              {formErrors.grade_descriptor && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.grade_descriptor}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel>Degree level you&apos;re applying for next</FieldLabel>
-              <input
-                maxLength={100}
-                value={form.desired_degree_level}
-                onInput={(e) => set("desired_degree_level", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.desired_degree_level)}`}
-              />
-              {formErrors.desired_degree_level && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.desired_degree_level}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel>Specific course or program (optional)</FieldLabel>
-              <input
-                maxLength={255}
-                value={form.desired_course}
-                onInput={(e) => set("desired_course", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.desired_course)}`}
-              />
-              {formErrors.desired_course && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.desired_course}
-                </p>
-              )}
-            </label>
-
-            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
-              <input
-                type="checkbox"
-                checked={form.has_english_test}
-                onChange={(e) => set("has_english_test", (e.target as HTMLInputElement).checked)}
-                class="tw:h-4 tw:w-4 tw:accent-widget-primary"
-              />
-              I have an English test score <SourceTag source={fieldSources.english_test} />
-            </label>
-
-            {form.has_english_test && (
-              <>
-                <label>
-                  <FieldLabel>Test type</FieldLabel>
-                  <select
-                    value={form.english_test_type}
-                    onChange={(e) =>
-                      set("english_test_type", (e.target as HTMLSelectElement).value as ReviewForm["english_test_type"])
-                    }
-                    class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
-                  >
-                    <option value="ielts">IELTS</option>
-                    <option value="pte">PTE</option>
-                    <option value="toefl">TOEFL</option>
-                    <option value="other">Other</option>
-                  </select>
-                </label>
-                <label>
-                  <FieldLabel>Score</FieldLabel>
-                  <input
-                    type="number"
-                    step={form.english_test_type === "ielts" ? IELTS_SCORE_STEP : "any"}
-                    min={(ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ?? ENGLISH_TEST_SCORE_RANGES.ielts).min}
-                    max={(ENGLISH_TEST_SCORE_RANGES[form.english_test_type] ?? ENGLISH_TEST_SCORE_RANGES.ielts).max}
-                    value={form.english_test_score}
-                    onInput={(e) => set("english_test_score", (e.target as HTMLInputElement).value)}
-                    class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.english_test_score)}`}
-                  />
-                  {formErrors.english_test_score && (
-                    <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                      {formErrors.english_test_score}
-                    </p>
-                  )}
-                </label>
-              </>
-            )}
-            {!form.has_english_test && (
-              <>
-                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
-                  <input
-                    type="checkbox"
-                    checked={form.previous_education_fully_english}
-                    onChange={(e) => set("previous_education_fully_english", (e.target as HTMLInputElement).checked)}
-                    class="tw:h-4 tw:w-4 tw:accent-widget-primary"
-                  />
-                  Was your previous degree taught entirely in English?{" "}
-                  <SourceTag source={fieldSources.previous_education_fully_english} />
-                </label>
-                <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
-                  <input
-                    type="checkbox"
-                    checked={form.moi_accepted}
-                    onChange={(e) => set("moi_accepted", (e.target as HTMLInputElement).checked)}
-                    class="tw:h-4 tw:w-4 tw:accent-widget-primary"
-                  />
-                  Do you have an accepted Medium of Instruction (MOI) letter?{" "}
-                  <SourceTag source={fieldSources.moi_accepted} />
-                </label>
-              </>
-            )}
-
-            <label>
-              <FieldLabel source={fieldSources.work_experience_years}>Years of work experience (optional)</FieldLabel>
-              <input
-                type="number"
-                min={0}
-                value={form.work_experience_years}
-                onInput={(e) => set("work_experience_years", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.work_experience_years)}`}
-              />
-              {formErrors.work_experience_years && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.work_experience_years}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel source={fieldSources.publications_count}>Publications (optional)</FieldLabel>
-              <input
-                type="number"
-                min={0}
-                value={form.publications_count}
-                onInput={(e) => set("publications_count", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.publications_count)}`}
-              />
-              {formErrors.publications_count && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.publications_count}
-                </p>
-              )}
-            </label>
-
-            <label>
-              {/* "Country of nationality" not "Nationality" -- validation
-                  checks real ISO country names, which don't recognize a
-                  demonym adjective ("Bangladeshi"); see steps.ts's
-                  nationality step comment for the verified detail. */}
-              <FieldLabel source={fieldSources.nationality}>Country of nationality (optional)</FieldLabel>
-              <input
-                maxLength={100}
-                value={form.nationality}
-                onInput={(e) => set("nationality", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.nationality)}`}
-              />
-              {formErrors.nationality && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.nationality}
-                </p>
-              )}
-            </label>
-
-            <label>
-              <FieldLabel source={fieldSources.current_residence_country}>
-                Country you currently live in (optional)
-              </FieldLabel>
-              <input
-                maxLength={100}
-                value={form.current_residence_country}
-                onInput={(e) => set("current_residence_country", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.current_residence_country)}`}
-              />
-              {formErrors.current_residence_country && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.current_residence_country}
-                </p>
-              )}
-            </label>
-
-            <div>
-              <FieldLabel source={fieldSources.visa_rejection_history}>
-                Visa rejection history, if any (optional)
-              </FieldLabel>
-              <TagChipInput
-                chips={form.visa_rejection_history}
-                onAdd={(token) => addCountryTag("visa_rejection_history", token)}
-                onRemove={(i) => removeCountryTag("visa_rejection_history", i)}
-                placeholder="Type a country and press Enter..."
-                ariaLabel="Visa rejection history"
-              />
-              {formErrors.visa_rejection_history && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.visa_rejection_history}
-                </p>
-              )}
-            </div>
-
-            <div class="tw:mt-0.5 tw:-mb-0.5 tw:border-t tw:border-white/[0.07]" />
-            <p class="tw:text-[11.5px] tw:font-medium tw:leading-[1.6] tw:text-white/35">
-              These last four can&apos;t come from your documents — fill them in if you have a
-              preference, or leave them blank.
-            </p>
-
-            <label>
-              <FieldLabel>Annual budget in GBP (optional)</FieldLabel>
-              <input
-                type="number"
-                min={0}
-                value={form.budget_annual_gbp}
-                onInput={(e) => set("budget_annual_gbp", (e.target as HTMLInputElement).value)}
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(!!formErrors.budget_annual_gbp)}`}
-              />
-              {formErrors.budget_annual_gbp && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.budget_annual_gbp}
-                </p>
-              )}
-            </label>
-
-            <div>
-              <FieldLabel>Preferred countries (optional)</FieldLabel>
-              <TagChipInput
-                chips={form.preferred_countries}
-                onAdd={(token) => addCountryTag("preferred_countries", token)}
-                onRemove={(i) => removeCountryTag("preferred_countries", i)}
-                placeholder="Type a country and press Enter..."
-                ariaLabel="Preferred countries"
-              />
-              {formErrors.preferred_countries && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.preferred_countries}
-                </p>
-              )}
-            </div>
-
-            <label>
-              <FieldLabel>Preferred intake (optional)</FieldLabel>
-              <input
-                maxLength={50}
-                value={form.intake_preference}
-                onInput={(e) => set("intake_preference", (e.target as HTMLInputElement).value)}
-                placeholder="e.g. September 2026"
-                class={`${FIELD_INPUT_CLASSES} ${borderClass(false)}`}
-              />
-            </label>
-
-            <label class="tw:flex tw:items-center tw:gap-2.5 tw:text-[13px] tw:font-semibold tw:text-white/70">
-              <input
-                type="checkbox"
-                checked={form.scholarship_required}
-                onChange={(e) => set("scholarship_required", (e.target as HTMLInputElement).checked)}
-                class="tw:h-4 tw:w-4 tw:accent-widget-primary"
-              />
-              Would you need a scholarship to help fund your studies?
-            </label>
-
-            <div>
-              <FieldLabel>Would you like a counsellor to reach out to you directly?</FieldLabel>
-              <div class="tw:flex tw:gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => set("priority", "high")}
-                  class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
-                    form.priority === "high"
-                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
-                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
-                  }`}
-                >
-                  Yes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => set("priority", "low")}
-                  class={`tw:flex-1 tw:rounded-[10px] tw:border tw:px-4 tw:py-2.5 tw:text-[13px] tw:font-bold tw:outline-none ${
-                    form.priority === "low"
-                      ? "tw:border-widget-primary tw:bg-widget-primary/18 tw:text-white"
-                      : "tw:border-white/10 tw:bg-widget-paper tw:text-white/60"
-                  }`}
-                >
-                  No
-                </button>
-              </div>
-              {formErrors.priority && (
-                <p class="tw:mt-1.5 tw:text-[11.5px] tw:font-semibold tw:text-widget-error-tint">
-                  {formErrors.priority}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              class="tw:w-full tw:rounded-xl tw:bg-widget-primary tw:py-[13px] tw:text-sm tw:font-bold tw:text-white tw:outline-none tw:hover:bg-widget-primary-hover"
-            >
-              Submit
-            </button>
-          </form>
+          <UploadReviewStep
+            form={form}
+            formErrors={formErrors}
+            fieldSources={fieldSources}
+            documentErrors={documentErrors}
+            fieldRefs={fieldRefs}
+            set={set}
+            addCountryTag={addCountryTag}
+            removeCountryTag={removeCountryTag}
+            onSubmit={handleReviewSubmit}
+          />
         )}
 
         {phase === "submitting" && (
-          <div class="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-5 tw:text-center">
-            <Spinner />
-            <p class="tw:text-[14.5px] tw:font-semibold tw:text-white">One moment...</p>
+          <div class="tw:flex tw:flex-1 tw:flex-col tw:items-center tw:justify-center tw:gap-[14px] tw:text-center tw:py-[52px]">
+            <span class="tw:inline-block tw:h-9 tw:w-9 tw:rounded-full tw:border-[3px] tw:border-widget-border tw:border-t-widget-primary tw:animate-[spin_0.9s_linear_infinite]" />
+            <div>
+              <div class="tw:text-[15.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">Submitting your details…</div>
+            </div>
           </div>
         )}
 
         {phase === "error" && (
-          <div class="tw:rounded-2xl tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint">
+          <div class="tw:rounded-[10px] tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-[14px] tw:py-3.5 tw:text-[13px] tw:font-medium tw:leading-[1.55] tw:text-widget-error-tint">
             Something went wrong: {error}
           </div>
         )}
 
         {phase === "result" && result && (
-          <div class="tw:rounded-2xl tw:bg-widget-paper tw:px-4 tw:py-3.5 tw:text-[13.5px] tw:text-widget-ink/85">
-            <ClassificationResult result={result} />
-            {result.status === "classified" && (
-              <MatchResults
-                loading={matchLoading}
-                result={matchResult}
-                error={matchError}
-                onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
-                submissionId={matchPayload?.submission_id}
-                onUnlocked={setMatchResult}
-              />
-            )}
-          </div>
+          <UploadResultStep
+            result={result}
+            matchResult={matchResult}
+            matchLoading={matchLoading}
+            matchError={matchError}
+            matchPayload={matchPayload}
+            onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
+            onUnlocked={setMatchResult}
+            onBack={onBack}
+          />
         )}
       </div>
     </WidgetShell>

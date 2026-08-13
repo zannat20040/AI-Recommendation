@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings
 from app.services import search_cache, universities
-from app.services.matching_reasoning import CandidateInput, RankingResult
+from app.services.matching_ranking import CandidateInput, RankingResult
 from app.services.universities import UniversityRequirementsPatch
 from app.services.widget import StudentProfilePayload
 

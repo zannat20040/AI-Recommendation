@@ -1,26 +1,44 @@
 """CRM-facing, shared-verification, and admin read routes for the student
-document-upload pipeline (Phase 1). All three routers here share the SAME
-static-secret gate (app.core.auth.require_shared_secret) -- deliberately
-NOT a real multi-tenant auth system, see that module's docstring.
-POST /widget/submit-documents (the public upload endpoint) lives in
-widget.py instead, since it must NOT be behind this gate.
+document-upload pipeline (Phase 1).
 
-CRITICAL: the shared secret these routes require must only ever be sent
-server-to-server. Any future embedding widget that wants to call these
-routes MUST proxy the request through its own backend -- never call them
-directly from browser-side JS.
+2026-08-03 admin-RBAC migration: crm_router and submissions_router are
+UNCHANGED -- genuinely CRM-facing (crm_router, external CRM developers) or
+explicitly shared between CRM and the admin panel by design
+(submissions_router's /verify) -- both stay on the static secret gate
+(app.core.auth.require_shared_secret) exclusively, deliberately NOT a real
+multi-tenant auth system, see that module's docstring. admin_submissions_router
+is DIFFERENT: real-confirmed to be the admin panel's own internal routes only
+(no CRM caller), so it now uses the real per-user RBAC system instead
+(app.core.admin_auth.require_permission) -- records:read/leads:read/
+leads:review, per-route.
+
+POST /widget/submit-documents (the public upload endpoint) lives in
+widget.py instead, since it must NOT be behind either gate.
+
+2026-08-06: real documents now go to Cloudflare R2
+(app.services.file_storage) instead of local disk -- crm_get_document/
+admin_get_document below redirect to the real R2 URL for those rows
+rather than proxying bytes, see student_submissions.py's own
+get_submission_document_location docstring.
+
+CRITICAL: the shared secret crm_router/submissions_router require must only
+ever be sent server-to-server. Any future embedding widget that wants to
+call these routes MUST proxy the request through its own backend -- never
+call them directly from browser-side JS.
 """
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from app.core.admin_auth import require_permission
 from app.core.auth import require_shared_secret
-from app.services import student_submissions as service
+from app.services import student_submission_admin as service
 from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
 )
-from app.services.student_submissions import (
+from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
     LeadListItem,
@@ -28,17 +46,22 @@ from app.services.student_submissions import (
     ReviewAiResponseRequest,
     ReviewAiResponseResponse,
     SubmissionDetail,
-    SubmissionNotFoundError,
     SubmissionSummary,
 )
+from app.services.student_submissions import SubmissionNotFoundError
 
 crm_router = APIRouter(prefix="/crm", tags=["crm"], dependencies=[Depends(require_shared_secret)])
 submissions_router = APIRouter(
     prefix="/submissions", tags=["submissions"], dependencies=[Depends(require_shared_secret)]
 )
-admin_submissions_router = APIRouter(
-    prefix="/admin", tags=["admin-submissions"], dependencies=[Depends(require_shared_secret)]
-)
+# Real admin-panel-only routes (confirmed: no CRM caller) -- per-route
+# require_permission, not router-level, since this mixes records:read/
+# leads:read/leads:review.
+admin_submissions_router = APIRouter(prefix="/admin", tags=["admin-submissions"])
+
+_records_read = Depends(require_permission("records:read"))
+_leads_read = Depends(require_permission("leads:read"))
+_leads_review = Depends(require_permission("leads:review"))
 
 
 @crm_router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
@@ -54,10 +77,14 @@ async def crm_get_submission(request: Request, submission_id: str) -> Submission
 
 @crm_router.get("/submissions/{submission_id}/documents/{document_id}")
 async def crm_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Streams the actual file bytes -- kept separate from the metadata
-    call above so a submission listing never has to inline binary data."""
+    """Real documents (2026-08-06 on) live in R2 -- this redirects to the
+    object's own URL rather than proxying bytes through this backend.
+    Legacy local://-stored rows (uploaded before that switch) still stream
+    bytes directly, same as always. Kept as a separate route from the
+    metadata call above so a submission listing never has to inline binary
+    data."""
     try:
-        data, filename, media_type = await service.get_submission_document_bytes(
+        location = await service.get_submission_document_location(
             request.app.state.clients.engine,
             request.app.state.settings,
             submission_id,
@@ -65,10 +92,14 @@ async def crm_get_document(request: Request, submission_id: str, document_id: st
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if location.redirect_url is not None:
+        return RedirectResponse(
+            location.redirect_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        )
     return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content=location.data,
+        media_type=location.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{location.filename}"'},
     )
 
 
@@ -98,14 +129,20 @@ async def verify_submission(
     )
 
 
-@admin_submissions_router.get("/submissions", response_model=list[SubmissionSummary])
+@admin_submissions_router.get(
+    "/submissions", response_model=list[SubmissionSummary], dependencies=[_records_read]
+)
 async def admin_list_submissions(request: Request) -> list[SubmissionSummary]:
     """Includes a query-time `stale` flag (unverified AND older than 60
     days) -- no auto-delete, this just surfaces it for review."""
     return await service.list_submissions(request.app.state.clients.engine)
 
 
-@admin_submissions_router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
+@admin_submissions_router.get(
+    "/submissions/{submission_id}",
+    response_model=SubmissionDetail,
+    dependencies=[_records_read],
+)
 async def admin_get_submission(request: Request, submission_id: str) -> SubmissionDetail:
     try:
         return await service.get_submission(request.app.state.clients.engine, submission_id)
@@ -113,15 +150,17 @@ async def admin_get_submission(request: Request, submission_id: str) -> Submissi
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@admin_submissions_router.get("/submissions/{submission_id}/documents/{document_id}")
+@admin_submissions_router.get(
+    "/submissions/{submission_id}/documents/{document_id}", dependencies=[_records_read]
+)
 async def admin_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Streams the real original uploaded file back -- same service call
-    and same Response shape as crm_get_document above (separate route,
-    same underlying data, mirroring the existing admin_get_submission/
-    crm_get_submission split elsewhere in this file: one namespace per
-    consumer, same shared secret, no duplicated logic below the route)."""
+    """Same service call and same real-R2-redirect-or-legacy-stream shape
+    as crm_get_document above (separate route, same underlying data,
+    mirroring the existing admin_get_submission/crm_get_submission split
+    elsewhere in this file: one namespace per consumer, same shared
+    secret, no duplicated logic below the route)."""
     try:
-        data, filename, media_type = await service.get_submission_document_bytes(
+        location = await service.get_submission_document_location(
             request.app.state.clients.engine,
             request.app.state.settings,
             submission_id,
@@ -129,14 +168,20 @@ async def admin_get_document(request: Request, submission_id: str, document_id: 
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if location.redirect_url is not None:
+        return RedirectResponse(
+            location.redirect_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        )
     return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content=location.data,
+        media_type=location.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{location.filename}"'},
     )
 
 
-@admin_submissions_router.get("/records", response_model=list[RecordListItem])
+@admin_submissions_router.get(
+    "/records", response_model=list[RecordListItem], dependencies=[_records_read]
+)
 async def admin_list_records(request: Request) -> list[RecordListItem]:
     """Admin record-visibility Phase 2 (renamed from /leads, 2026-08-01):
     one row per stored AI recommendation (not per record) -- see
@@ -144,7 +189,9 @@ async def admin_list_records(request: Request) -> list[RecordListItem]:
     return await service.list_records(request.app.state.clients.engine)
 
 
-@admin_submissions_router.get("/leads", response_model=list[LeadListItem])
+@admin_submissions_router.get(
+    "/leads", response_model=list[LeadListItem], dependencies=[_leads_read]
+)
 async def admin_list_leads(request: Request) -> list[LeadListItem]:
     """Feature 2 (2026-08-01) lead-management list -- one row per student,
     distinct from /records's one-row-per-AI-response shape. See
@@ -153,7 +200,9 @@ async def admin_list_leads(request: Request) -> list[LeadListItem]:
 
 
 @admin_submissions_router.patch(
-    "/ai-responses/{ai_response_id}/review", response_model=ReviewAiResponseResponse
+    "/ai-responses/{ai_response_id}/review",
+    response_model=ReviewAiResponseResponse,
+    dependencies=[_leads_review],
 )
 async def admin_review_ai_response(
     request: Request,

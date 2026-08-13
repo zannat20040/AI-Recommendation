@@ -35,7 +35,22 @@
 - If a commit touches /docs/schema.sql or docs/roadmap.md's §9 ("Design Gotchas Worth Remembering"), mention that explicitly in the commit message body.
 - Skip auto-commit only for exploratory/throwaway scratch work explicitly marked as such by the user.
 
+## Docs index
+Read the relevant one before re-deriving something from code that's already documented.
+
+- `docs/architecture.md` — current, living reference: the 4 real components and how they connect, the 3-tier matching flow, the staging→cutover lifecycle, and the 3 real data pipelines (university ingestion, alumni, student matching).
+- `docs/local-dev.md` — how to run every service locally (backend, Celery worker, admin, widget) plus real gotchas hit doing it.
+- `docs/roadmap.md` — chronological log of how features were actually built, including deferred/reverted decisions and root-caused bugs; §9 ("Design Gotchas Worth Remembering") is worth reading for *why*, not just *what*. Historical record — where it conflicts with `docs/architecture.md` or `docs/schema.sql`, those two win.
+- `docs/schema.sql` — authoritative DB schema. Don't regenerate it, extend it.
+- `docs/folder-structure.md` — repo layout reference. Don't restructure without discussion.
+- `docs/alumni-ui.md` — alumni admin page structure, the real `review_status` values, the field-source/conflict-tag pattern, and the responsive-table gotcha (flex-item `min-width: auto`).
+- `docs/design-tokens.md` — design system tokens (current dark "Indigo Nightshift" palette). Use these, don't invent new colors/fonts ad hoc.
+- `DEPLOY.md` — production deployment (Dokploy, `docker-compose.prod.yml`, nginx). Dev-mode setup lives in `docs/local-dev.md` instead.
+- `docs/widget-embed-guide.md` — how to embed the student widget on a host page, including its full-viewport takeover behavior.
+- `docs/crm-integration.md` — CRM/admin API integration surface, including which endpoints use the shared secret vs. real per-user admin sessions.
+- `.env.prod.example` — production environment variable reference.
+
 ## Commands
-- `make dev` — run all services locally
+- `make dev` — Postgres/Redis/Mongo containers + backend only. Does **not** start the Celery worker or either frontend — see `docs/local-dev.md` for the full local stack.
 - `make test` — full test suite
 - `make migrate` — run Alembic migrations

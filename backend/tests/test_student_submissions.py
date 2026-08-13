@@ -5,20 +5,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.student_submissions import (
+from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
-    ExtractedFieldsResponse,
     LeadListItem,
-    NoDocumentsError,
     RecordListItem,
     ReviewAiResponseResponse,
-    ReviewSubmissionRequest,
     SubmissionDetail,
+    SubmissionDocumentLocation,
+    _parse_ranked_candidates,
+)
+from app.services.student_submissions import (
+    ExtractedFieldsResponse,
+    NoDocumentsError,
+    ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
-    _parse_ranked_candidates,
     submit_documents,
 )
 from app.services.widget import WidgetSubmissionResponse
@@ -181,7 +184,9 @@ def test_crm_route_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.get_submission", fake_get_submission)
+        monkeypatch.setattr(
+            "app.services.student_submission_admin.get_submission", fake_get_submission
+        )
         response = client.get("/crm/submissions/sub-x", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 404  # not 401 -- proves the secret gate passed
 
@@ -197,11 +202,22 @@ def test_verify_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatc
     assert response.status_code == 401
 
 
-def test_admin_submissions_route_shares_the_same_secret_gate(
+@pytest.mark.enforce_admin_auth
+def test_admin_submissions_route_no_longer_uses_the_shared_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 2026-08-03: admin_submissions_router moved off the shared secret
+    # entirely, onto the real per-user RBAC system -- confirms the OLD
+    # gate genuinely no longer applies, not just "no header -> 401".
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        response = client.get("/admin/submissions", headers={"X-Shared-Secret": "top-secret"})
+    assert response.status_code == 401
+
+
+@pytest.mark.enforce_admin_auth
+def test_admin_submissions_route_returns_401_without_login() -> None:
+    with TestClient(app) as client:
         response = client.get("/admin/submissions")
     assert response.status_code == 401
 
@@ -210,30 +226,36 @@ def test_admin_submissions_route_shares_the_same_secret_gate(
 # service call and Response shape as crm_get_document above ──
 
 
-def test_admin_document_route_shares_the_same_secret_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_document_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/submissions/sub-x/documents/doc-x")
     assert response.status_code == 401
 
 
-def test_admin_get_document_streams_real_bytes_with_correct_secret(
+def test_admin_get_document_streams_legacy_local_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_document_bytes(
+    """A legacy local://-stored row (uploaded before the 2026-08-06 R2
+    switch) must still stream real bytes exactly as before -- dual-read,
+    see get_submission_document_location's own docstring."""
+
+    async def fake_get_document_location(
         engine: object, settings: object, submission_id: str, document_id: str
-    ) -> tuple[bytes, str, str]:
+    ) -> SubmissionDocumentLocation:
         assert submission_id == "sub-x"
         assert document_id == "doc-x"
-        return b"%PDF-1.4 real bytes", "transcript.pdf", "application/pdf"
+        return SubmissionDocumentLocation(
+            filename="transcript.pdf", data=b"%PDF-1.4 real bytes", media_type="application/pdf"
+        )
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_bytes",
-            fake_get_document_bytes,
+            "app.services.student_submission_admin.get_submission_document_location",
+            fake_get_document_location,
         )
         response = client.get(
             "/admin/submissions/sub-x/documents/doc-x",
@@ -245,17 +267,43 @@ def test_admin_get_document_streams_real_bytes_with_correct_secret(
     assert 'filename="transcript.pdf"' in response.headers["content-disposition"]
 
 
-def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_document_bytes(
+def test_admin_get_document_redirects_a_real_r2_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real r2://-stored row (2026-08-06 on) redirects to the object's
+    own URL rather than proxying bytes through this backend."""
+
+    async def fake_get_document_location(
         engine: object, settings: object, submission_id: str, document_id: str
-    ) -> tuple[bytes, str, str]:
+    ) -> SubmissionDocumentLocation:
+        return SubmissionDocumentLocation(
+            filename="transcript.pdf",
+            redirect_url="https://pub-abc123.r2.dev/uploads/xyz.pdf",
+        )
+
+    with TestClient(app, follow_redirects=False) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submission_admin.get_submission_document_location",
+            fake_get_document_location,
+        )
+        response = client.get(
+            "/admin/submissions/sub-x/documents/doc-x",
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://pub-abc123.r2.dev/uploads/xyz.pdf"
+
+
+def test_admin_get_document_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_document_location(
+        engine: object, settings: object, submission_id: str, document_id: str
+    ) -> SubmissionDocumentLocation:
         raise DocumentNotFoundError(document_id)
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.get_submission_document_bytes",
-            fake_get_document_bytes,
+            "app.services.student_submission_admin.get_submission_document_location",
+            fake_get_document_location,
         )
         response = client.get(
             "/admin/submissions/sub-x/documents/doc-missing",
@@ -296,8 +344,7 @@ def test_parse_ranked_candidates_reads_explicit_source() -> None:
     result = _parse_ranked_candidates(response)
     assert result[0].source == "approved_corpus"
     assert (
-        result[0].source_label
-        == "Based on a similar student's counsellor-approved recommendation"
+        result[0].source_label == "Based on a similar student's counsellor-approved recommendation"
     )
 
 
@@ -336,8 +383,7 @@ def test_parse_ranked_candidates_defaults_missing_source_to_fallback_when_no_alu
     result = _parse_ranked_candidates(response)
     assert result[0].source == "fallback"
     assert (
-        result[0].source_label
-        == "Based on matching the student's profile against university data"
+        result[0].source_label == "Based on matching the student's profile against university data"
     )
 
 
@@ -345,9 +391,11 @@ def test_parse_ranked_candidates_defaults_missing_source_to_fallback_when_no_alu
 # admin record-visibility plan, renamed from /leads 2026-08-01) ──────
 
 
-def test_admin_records_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_records_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/records")
     assert response.status_code == 401
 
@@ -378,7 +426,7 @@ def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPa
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.list_records", fake_list_records)
+        monkeypatch.setattr("app.services.student_submission_admin.list_records", fake_list_records)
         response = client.get("/admin/records", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 200
     body = response.json()
@@ -395,9 +443,11 @@ def test_admin_list_records_returns_real_data_shape(monkeypatch: pytest.MonkeyPa
 # ── admin leads list (Feature 2, 2026-08-01) -- one row per student ──
 
 
-def test_admin_leads_route_shares_the_same_secret_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_leads_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.get("/admin/leads")
     assert response.status_code == 401
 
@@ -414,6 +464,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
         priority_label="High",
         created_at="2026-08-01T12:00:00",  # type: ignore[arg-type]
         suggested_universities=["Greenwich", "Brunel"],
+        document_count=3,
     )
     lead_with_no_suggestion = LeadListItem(
         submission_id="sub-y",
@@ -426,6 +477,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
         priority_label="Low",
         created_at="2026-08-01T12:05:00",  # type: ignore[arg-type]
         suggested_universities=[],
+        document_count=0,
     )
 
     async def fake_list_leads(engine: object) -> list[LeadListItem]:
@@ -433,7 +485,7 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
-        monkeypatch.setattr("app.services.student_submissions.list_leads", fake_list_leads)
+        monkeypatch.setattr("app.services.student_submission_admin.list_leads", fake_list_leads)
         response = client.get("/admin/leads", headers={"X-Shared-Secret": "top-secret"})
     assert response.status_code == 200
     body = response.json()
@@ -441,16 +493,18 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
     assert body[0]["priority"] == "high"
     assert body[0]["priority_label"] == "High"
     assert body[0]["suggested_universities"] == ["Greenwich", "Brunel"]
+    assert body[0]["document_count"] == 3
     assert body[1]["priority"] is None
     assert body[1]["priority_label"] == "Low"
     assert body[1]["suggested_universities"] == []
+    assert body[1]["document_count"] == 0
 
 
-def test_admin_review_ai_response_route_shares_the_same_secret_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.enforce_admin_auth
+def test_admin_review_ai_response_route_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system.
     with TestClient(app) as client:
-        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.patch("/admin/ai-responses/1/review", json={"review_status": "approved"})
     assert response.status_code == 401
 
@@ -473,7 +527,7 @@ def test_admin_review_ai_response_approves_with_correct_secret(
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_ai_response_review_status",
             fake_set_review_status,
         )
         response = client.patch(
@@ -512,7 +566,7 @@ def test_admin_review_ai_response_maps_not_found_to_404(monkeypatch: pytest.Monk
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submissions.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_ai_response_review_status",
             fake_set_review_status,
         )
         response = client.patch(

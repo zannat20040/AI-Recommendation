@@ -23,11 +23,26 @@ WORKDIR /app
 # rebuilds. No lock file exists in this project (pip install . resolves
 # against pyproject.toml's version floors, same as local dev's .venv).
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir .
+# pycountry/locales/ is ~18.6MB (92.5%) of pycountry's real installed size --
+# 163 languages' translated country names, confirmed unused: app/services/
+# countries.py's validate_country_name() only ever reads the canonical
+# English .name via .lookup()/.search_fuzzy(), never .translations() or any
+# locale-aware API. pycountry/databases/ (the real ISO 3166 data those calls
+# actually use, ~1.4MB) is untouched. Real weight audit, 2026-08-09.
+RUN pip install --no-cache-dir . \
+    && find /usr/local/lib -type d -path "*/pycountry/locales" -exec rm -rf {} +
 
 COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./alembic.ini
+# scripts/create_admin_user.py (RBAC bootstrap, see DEPLOY.md) needs to run
+# INSIDE this container -- postgres has no port exposed to the host at all
+# (docker-compose.prod.yml), so it's the only place this script can reach
+# the real production DATABASE_URL. Other one-off scripts in this
+# directory (pull_prod_data.py, migrate_pinecone_to_dev_account.py) were
+# never baked in since both are designed to run from a local dev machine
+# instead -- this one is genuinely different.
+COPY scripts ./scripts
 
 # Matches app/core/config.py's own default (storage/pdfs, relative to CWD).
 # docker-compose.prod.yml mounts a named volume here so uploaded PDFs

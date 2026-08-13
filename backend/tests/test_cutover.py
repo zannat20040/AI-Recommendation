@@ -285,12 +285,12 @@ def _patch_pinecone(monkeypatch: pytest.MonkeyPatch, index: _FakePineconeIndex) 
         def Index(self, name: str) -> _FakePineconeIndex:  # noqa: N802 - SDK method name
             return index
 
-    monkeypatch.setattr("app.services.cutover.Pinecone", _FakePinecone)
+    monkeypatch.setattr("app.services.pinecone_status_sync.Pinecone", _FakePinecone)
 
 
 def _patch_confirm_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     waits: list[float] = []
-    monkeypatch.setattr("app.services.cutover.time.sleep", waits.append)
+    monkeypatch.setattr("app.services.pinecone_status_sync.time.sleep", waits.append)
     return waits
 
 
@@ -838,6 +838,11 @@ def _patch_cutover_locks(
     async def fake_holder(redis: object, university_id: str, kind: str = "scrape") -> str | None:
         return held[kind]
 
+    async def fake_elapsed_seconds(
+        redis: object, university_id: str, kind: str = "scrape"
+    ) -> int | None:
+        return 137 if held[kind] else None  # arbitrary real-looking non-zero value
+
     async def fake_release(
         redis: object, university_id: str, task_id: str, kind: str = "scrape"
     ) -> None:
@@ -848,6 +853,7 @@ def _patch_cutover_locks(
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
     monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
+    monkeypatch.setattr("app.services.scrape_lock.elapsed_seconds", fake_elapsed_seconds)
     monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
     # never let route tests hit the real Celery inspect (it needs a live broker)
     monkeypatch.setattr("app.api.routes.universities.task_is_alive", lambda task_id: holder_alive)
@@ -901,7 +907,9 @@ def test_enqueue_cutover_409_when_cutover_already_running(
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 409
-    assert "task-inflight-cutover" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert detail["task_id"] == "task-inflight-cutover"
+    assert detail["elapsed_seconds"] == 137
 
 
 def test_enqueue_cutover_takes_over_stale_locks_of_a_dead_task(
@@ -959,7 +967,9 @@ def test_enqueue_cutover_409_when_scrape_running_releases_cutover_lock(
         response = client.post("/universities/uni-x/cutover")
 
     assert response.status_code == 409
-    assert "task-inflight-scrape" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert detail["task_id"] == "task-inflight-scrape"
+    assert detail["elapsed_seconds"] == 137
     # the half-taken lock pair must not deadlock future cutovers
     assert [kind for _, _, kind in calls["released"]] == ["cutover"]
     assert calls["held"]["cutover"] is None

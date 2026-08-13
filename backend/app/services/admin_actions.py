@@ -38,24 +38,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.services import search_cache, universities
 from app.services.pdf_sources import _local_path
-
-PINECONE_DELETE_BATCH_SIZE = 1000  # Pinecone's per-request id limit
-PINECONE_FETCH_BATCH_SIZE = 100  # fetch-back confirmation batch (same as cutover)
-# serverless deletes are eventually consistent: poll the fetch-back with
-# these waits before declaring a vector undeleted (~15s total patience)
-PINECONE_DELETE_CONFIRM_WAITS_SECONDS = (1.0, 2.0, 4.0, 8.0)
+from app.services.pinecone_delete import (
+    PINECONE_CONFIRM_WAITS_SECONDS as PINECONE_DELETE_CONFIRM_WAITS_SECONDS,
+)
+from app.services.pinecone_delete import (
+    PINECONE_DELETE_BATCH_SIZE,
+    PineconeDeleteError,
+    _still_present,
+)
 
 
 class AdminActionNotConfiguredError(Exception):
     def __init__(self, missing: str) -> None:
         super().__init__(f"{missing} is not configured")
-
-
-class PineconeDeleteError(Exception):
-    """The Pinecone delete could not be confirmed — vectors may still exist.
-
-    Raised BEFORE any Postgres row is touched, so aborting is always safe.
-    """
 
 
 class UniversityHasAlumniError(Exception):
@@ -215,15 +210,6 @@ _DELETE_ALUMNI_PROFILE = text("""
 _MARK_ALUMNI_PROFILE_ORPHANED = text("""
     UPDATE alumni_profiles SET pinecone_status = 'orphaned' WHERE alumni_id = :alumni_id
     """)
-
-
-def _still_present(index: Any, vector_ids: list[str]) -> list[str]:
-    survivors: list[str] = []
-    for start in range(0, len(vector_ids), PINECONE_FETCH_BATCH_SIZE):
-        batch = vector_ids[start : start + PINECONE_FETCH_BATCH_SIZE]
-        fetched = index.fetch(ids=batch).vectors
-        survivors.extend(vector_id for vector_id in batch if vector_id in fetched)
-    return survivors
 
 
 def _delete_vectors_sync(settings: Settings, chunk_ids: list[int]) -> None:

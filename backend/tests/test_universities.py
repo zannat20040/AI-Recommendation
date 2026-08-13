@@ -10,22 +10,21 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import universities
+from app.services.countries import InvalidCountryError, validate_country_name
 from app.services.link_discovery import (
     DiscoveredLink,
     DiscoveryResult,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
-    StaleWhitelistedLink,
 )
+from app.services.link_staleness import StaleWhitelistedLink
 from app.services.universities import (
-    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
     UniversityRequirementsPatch,
-    validate_country_name,
 )
 from app.services.whitelist import (
     WhitelistEntry,
@@ -524,23 +523,53 @@ def test_remove_whitelist_url_unknown_id_returns_404(monkeypatch: pytest.MonkeyP
 
 
 def _patch_scrape_lock(
-    monkeypatch: pytest.MonkeyPatch, *, acquired: bool, in_flight: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    acquired: bool,
+    in_flight: str | None = None,
+    holder_alive: bool = True,
 ) -> dict[str, object]:
-    lock_calls: dict[str, object] = {"released": None}
+    """Redis-faithful lock fake (same pattern as test_cutover.py's
+    _patch_cutover_locks): acquire fails while held, release frees for the
+    owner -- needed for enqueue_scrape's own stale-takeover path (2026-08-05),
+    not just a fixed True/False acquire result."""
+    held = in_flight if not acquired else None
+    lock_calls: dict[str, object] = {"released": None, "acquired": []}
 
-    async def fake_acquire(redis: object, university_id: str, task_id: str) -> bool:
+    async def fake_acquire(
+        redis: object, university_id: str, task_id: str, kind: str = "scrape"
+    ) -> bool:
+        nonlocal held
         lock_calls["acquired_with"] = (university_id, task_id)
-        return acquired
+        lock_calls["acquired"].append((university_id, task_id, kind))  # type: ignore[union-attr]
+        if held is None:
+            held = task_id
+            return True
+        return False
 
-    async def fake_holder(redis: object, university_id: str) -> str | None:
-        return in_flight
+    async def fake_holder(redis: object, university_id: str, kind: str = "scrape") -> str | None:
+        return held
 
-    async def fake_release(redis: object, university_id: str, task_id: str) -> None:
+    async def fake_elapsed_seconds(
+        redis: object, university_id: str, kind: str = "scrape"
+    ) -> int | None:
+        return 137 if held else None  # arbitrary real-looking non-zero value
+
+    async def fake_release(
+        redis: object, university_id: str, task_id: str, kind: str = "scrape"
+    ) -> None:
+        nonlocal held
         lock_calls["released"] = (university_id, task_id)
+        if held == task_id:
+            held = None
 
     monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
     monkeypatch.setattr("app.services.scrape_lock.holder", fake_holder)
+    monkeypatch.setattr("app.services.scrape_lock.elapsed_seconds", fake_elapsed_seconds)
     monkeypatch.setattr("app.services.scrape_lock.release", fake_release)
+    # never let route tests hit the real Celery inspect (it needs a live broker) --
+    # same reasoning as test_cutover.py's _patch_cutover_locks
+    monkeypatch.setattr("app.api.routes.universities.task_is_alive", lambda task_id: holder_alive)
     return lock_calls
 
 
@@ -571,11 +600,48 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
     body = response.json()
     assert body["master_university_id"] == "uni-x"
     assert body["task_id"] == enqueued["task_id"]  # the lock's task id is the enqueued one
+    assert body["stale_lock_takeover"] is False
     assert enqueued["args"] == ["uni-x"]
     # no body -> full scrape, no source filter
     assert enqueued["kwargs"] == {"url_ids": None, "section_ids": None}
     assert lock_calls["acquired_with"] == ("uni-x", body["task_id"])
     assert lock_calls["released"] is None  # the worker releases, not the endpoint
+
+
+def test_scrape_takes_over_a_stale_lock_of_a_dead_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real fix (2026-08-05): before this, enqueue_scrape used a plain
+    acquire() with no stale-takeover -- a scrape lock orphaned by a killed
+    worker had no way to clear before its full 30-minute TTL. Mirrors
+    test_cutover.py's test_enqueue_cutover_takes_over_stale_locks_of_a_dead_task."""
+
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    enqueued: dict[str, object] = {}
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        enqueued["task_id"] = task_id
+        return SimpleNamespace(id=task_id)
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    lock_calls = _patch_scrape_lock(
+        monkeypatch, acquired=False, in_flight="task-dead", holder_alive=False
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/scrape")
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["stale_lock_takeover"] is True
+    assert body["task_id"] == enqueued["task_id"]
+    # the dead task's lock was released via compare-and-delete, then re-acquired
+    assert lock_calls["released"] == ("uni-x", "task-dead")
 
 
 def test_selective_scrape_passes_source_ids_to_the_task(
@@ -674,8 +740,10 @@ def test_scrape_while_in_flight_returns_409_without_enqueuing(
         response = client.post("/universities/uni-x/scrape")
 
     assert response.status_code == 409
-    assert "already running" in response.json()["detail"]
-    assert "task-already-running" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "already running" in detail["message"]
+    assert detail["task_id"] == "task-already-running"
+    assert detail["elapsed_seconds"] == 137
 
 
 def test_scrape_releases_lock_when_enqueue_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -954,14 +1022,19 @@ def test_remove_excel_data_pinecone_failure_returns_502(monkeypatch: pytest.Monk
 # test_student_submissions.py's own gate tests for the same dependency. ──
 
 
-def test_delete_university_returns_401_without_secret() -> None:
-    with TestClient(app) as client:  # no header at all
+@pytest.mark.enforce_admin_auth
+def test_delete_university_returns_401_without_login() -> None:
+    # 2026-08-03: these routes moved off the shared secret entirely, onto
+    # the real per-user RBAC system (app.core.admin_auth) -- no session
+    # header at all now means "not logged in", not "wrong secret".
+    with TestClient(app) as client:
         response = client.delete("/universities/uni-x")
     assert response.status_code == 401
 
 
-def test_purge_returns_401_with_wrong_secret() -> None:
-    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+@pytest.mark.enforce_admin_auth
+def test_purge_returns_401_with_invalid_session() -> None:
+    with TestClient(app, headers={"X-Admin-Session": "not-a-real-token"}) as client:
         response = client.post("/universities/uni-x/purge")
     assert response.status_code == 401
 

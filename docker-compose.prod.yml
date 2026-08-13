@@ -8,6 +8,21 @@
 #   cp .env.prod.example .env.prod   # fill in real values, never commit it
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 #
+# LOCAL TESTING ONLY -- being a separate FILE from docker-compose.yml does
+# NOT make them separate Compose PROJECTS: both define services named
+# postgres/redis/mongo, neither sets container_name, and neither sets an
+# explicit project name, so both default to the same project name (the
+# directory name, "ai-recom") and therefore the exact same container names.
+# Running this file locally on a machine that also has `make dev`'s
+# docker-compose.yml running silently replaces those dev containers under
+# the same names -- real incident, 2026-08-03 (dev data survived in the
+# named volumes, but the dev backend's live Postgres/Redis connections did
+# not). Always pass an explicit, distinct project name for any LOCAL run of
+# this file: `docker compose -f docker-compose.prod.yml -p ai-recom-prodsim
+# ...` -- see DEPLOY.md's "Local deploy-simulation testing" section. The
+# real VPS deploy command above never needs this (no dev compose file
+# running alongside it there).
+#
 # Widget: NOT a service here on purpose (it's a static file, not a running
 # process) -- see DEPLOY.md for the separate `npm run build` step; nginx
 # serves the result via a bind-mounted volume below.

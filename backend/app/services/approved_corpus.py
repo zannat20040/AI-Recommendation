@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services.matching import _query_text
+from app.services.matching_retrieval import _query_text
 from app.services.widget import StudentProfilePayload
 
 logger = logging.getLogger(__name__)
@@ -203,9 +203,7 @@ async def sync_approved_recommendation(
                 continue
             async with engine.connect() as conn:
                 uni_row = (
-                    await conn.execute(
-                        _SELECT_UNIVERSITY_NAME, {"id": master_university_id}
-                    )
+                    await conn.execute(_SELECT_UNIVERSITY_NAME, {"id": master_university_id})
                 ).first()
             if uni_row is None:
                 # a university referenced by this old response was deleted
@@ -285,9 +283,7 @@ async def orphan_approved_recommendations_for_ai_response(
             ).all()
             if not existing:
                 return
-            await conn.execute(
-                _MARK_ORPHANED_BY_AI_RESPONSE, {"ai_response_id": ai_response_id}
-            )
+            await conn.execute(_MARK_ORPHANED_BY_AI_RESPONSE, {"ai_response_id": ai_response_id})
         logger.info(
             "approved-corpus: %d row(s) orphaned for ai_response_id=%r (flagged after approval)",
             len(existing),

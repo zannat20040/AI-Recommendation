@@ -1,0 +1,205 @@
+"""Read model for the admin UI's per-university detail page.
+
+Pure reads — no writes, no Pinecone calls. Shares its chunk-count columns
+with overview.py's list view (ChunkCounts/_chunk_counts/_CHUNK_COUNTS_SELECT,
+imported from there) since both count the same status vocabulary
+(staging | scraped | flagged), just scoped to one university instead of
+grouped by university. proposed_changes JSONB-or-string parsing
+(_parse_change) is shared with metadata_delta.py, the module that owns the
+university_metadata_staging semantics this reads.
+"""
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.services import universities
+from app.services.metadata_delta import _parse_change
+from app.services.overview import _CHUNK_COUNTS_SELECT, ChunkCounts, _chunk_counts
+
+
+class PendingDeltaField(BaseModel):
+    """One field-row still awaiting an explicit keep/accept/edit decision --
+    either a real conflict (a live value the proposal disagrees with) or,
+    rarely, a first-time proposal that a race left unapplied. See
+    cutover._apply_staged_delta for what auto-applies at cutover vs. what
+    lands here."""
+
+    id: int
+    field_name: str
+    current: Any
+    proposed: Any
+    model_used: str | None
+    created_at: datetime
+
+
+class WhitelistUrlRow(BaseModel):
+    id: int
+    url: str
+    status: str
+    last_scrape_error: str | None
+    added_at: datetime
+
+
+class PdfSectionRow(BaseModel):
+    id: int
+    section_index: int
+    heading: str | None
+    data_type: str | None
+    status: str
+
+
+class PdfRow(BaseModel):
+    pdf_id: str
+    original_filename: str
+    status: str
+    uploaded_at: datetime
+    sections: list[PdfSectionRow] = []
+
+
+class UniversityDetail(BaseModel):
+    metadata: universities.UniversityRead
+    whitelist: list[WhitelistUrlRow]
+    pdfs: list[PdfRow]
+    chunks: ChunkCounts
+    pending_delta_fields: list[PendingDeltaField] = []
+    # non-None = the MOST RECENT delta-check attempt for this university failed
+    # before extracting anything; clears itself once a later attempt succeeds
+    # (that attempt's field rows become the newest thing, not this marker)
+    latest_delta_check_error: str | None = None
+    # Detail-page only (not on UniversitySummary/the list view) -- drives the
+    # admin "Remove Excel data" button's visibility (app/services/
+    # excel_removal.py): shown only when metadata.data_source == 'excel_import'
+    # AND this is > 0. Zero once that action has run (or if none ever existed).
+    excel_chunks_live: int = 0
+
+
+_CHUNK_COUNTS_FOR_ONE = text(f"""
+    SELECT {_CHUNK_COUNTS_SELECT}
+    FROM university_chunks
+    WHERE master_university_id = :master_university_id
+    """)
+
+_COUNT_LIVE_EXCEL_CHUNKS = text("""
+    SELECT COUNT(*) FROM university_chunks
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'excel' AND status = 'scraped'
+    """)
+
+_SELECT_METADATA_ROW = text("""
+    SELECT * FROM university_metadata WHERE master_university_id = :master_university_id
+    """)
+
+_SELECT_WHITELIST_ROWS = text("""
+    SELECT id, url, status, last_scrape_error, added_at
+    FROM university_whitelist_urls
+    WHERE master_university_id = :master_university_id
+    ORDER BY id
+    """)
+
+_SELECT_PDF_ROWS = text("""
+    SELECT pdf_id, original_filename, status, uploaded_at
+    FROM university_pdf_sources
+    WHERE master_university_id = :master_university_id
+    ORDER BY uploaded_at, pdf_id
+    """)
+
+_SELECT_SECTION_ROWS = text("""
+    SELECT id, pdf_id, section_index, heading, data_type, status
+    FROM university_pdf_sections
+    WHERE master_university_id = :master_university_id
+    ORDER BY pdf_id, section_index
+    """)
+
+_SELECT_PENDING_DELTA_FIELDS = text("""
+    SELECT id, field_name, proposed_changes, model_used, created_at
+    FROM university_metadata_staging
+    WHERE master_university_id = :master_university_id
+      AND field_name IS NOT NULL AND applied_at IS NULL AND superseded_at IS NULL
+    ORDER BY id
+    """)
+
+_SELECT_LATEST_STAGING_ROW = text("""
+    SELECT error
+    FROM university_metadata_staging
+    WHERE master_university_id = :master_university_id
+    ORDER BY id DESC
+    LIMIT 1
+    """)
+
+
+def _metadata_read(row: Any) -> universities.UniversityRead:
+    return universities.UniversityRead(**dict(row._mapping))
+
+
+async def get_university_detail(engine: AsyncEngine, master_university_id: str) -> UniversityDetail:
+    params = {"master_university_id": master_university_id}
+    async with engine.connect() as conn:
+        metadata_row = (await conn.execute(_SELECT_METADATA_ROW, params)).first()
+        if metadata_row is None:
+            raise universities.UniversityNotFoundError(master_university_id)
+        whitelist_rows = (await conn.execute(_SELECT_WHITELIST_ROWS, params)).all()
+        pdf_rows = (await conn.execute(_SELECT_PDF_ROWS, params)).all()
+        section_rows = (await conn.execute(_SELECT_SECTION_ROWS, params)).all()
+        chunk_row = (await conn.execute(_CHUNK_COUNTS_FOR_ONE, params)).first()
+        excel_chunks_live = (await conn.execute(_COUNT_LIVE_EXCEL_CHUNKS, params)).scalar_one()
+        pending_rows = (await conn.execute(_SELECT_PENDING_DELTA_FIELDS, params)).mappings().all()
+        latest_row = (await conn.execute(_SELECT_LATEST_STAGING_ROW, params)).mappings().first()
+
+    sections_by_pdf: dict[str, list[PdfSectionRow]] = {}
+    for row in section_rows:
+        sections_by_pdf.setdefault(row.pdf_id, []).append(
+            PdfSectionRow(
+                id=row.id,
+                section_index=row.section_index,
+                heading=row.heading,
+                data_type=row.data_type,
+                status=row.status,
+            )
+        )
+
+    pending_delta_fields = []
+    for row in pending_rows:
+        change = _parse_change(row["proposed_changes"])
+        pending_delta_fields.append(
+            PendingDeltaField(
+                id=row["id"],
+                field_name=row["field_name"],
+                current=change.get("current"),
+                proposed=change.get("proposed"),
+                model_used=row["model_used"],
+                created_at=row["created_at"],
+            )
+        )
+    latest_delta_check_error = latest_row["error"] if latest_row is not None else None
+
+    return UniversityDetail(
+        metadata=_metadata_read(metadata_row),
+        whitelist=[
+            WhitelistUrlRow(
+                id=row.id,
+                url=row.url,
+                status=row.status,
+                last_scrape_error=row.last_scrape_error,
+                added_at=row.added_at,
+            )
+            for row in whitelist_rows
+        ],
+        pdfs=[
+            PdfRow(
+                pdf_id=row.pdf_id,
+                original_filename=row.original_filename,
+                status=row.status,
+                uploaded_at=row.uploaded_at,
+                sections=sections_by_pdf.get(row.pdf_id, []),
+            )
+            for row in pdf_rows
+        ],
+        chunks=_chunk_counts(chunk_row) if chunk_row else ChunkCounts(),
+        pending_delta_fields=pending_delta_fields,
+        latest_delta_check_error=latest_delta_check_error,
+        excel_chunks_live=excel_chunks_live,
+    )

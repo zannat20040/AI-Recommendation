@@ -35,7 +35,13 @@ EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
+# 127.0.0.1, NOT localhost -- real-confirmed bug (2026-08-03 deploy-sim):
+# this image's /etc/hosts resolves "localhost" to ::1 (IPv6) first, but
+# Next.js's standalone server only binds HOSTNAME=0.0.0.0 (IPv4) above --
+# `wget http://localhost:3000` gets a real "connection refused" against a
+# genuinely healthy, correctly-listening server. 127.0.0.1 sidesteps the
+# resolution order entirely.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-    CMD wget -qO- http://localhost:3000/ >/dev/null 2>&1 || exit 1
+    CMD wget -qO- http://127.0.0.1:3000/ >/dev/null 2>&1 || exit 1
 
 CMD ["node", "server.js"]

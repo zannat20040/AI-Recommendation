@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import get_settings
-from app.services import matching
+from app.services import matching_near_miss
 from app.services.widget import StudentProfilePayload
 
 pytestmark = pytest.mark.smoke
@@ -85,7 +85,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
                 ),
             ]
 
-        monkeypatch.setattr(matching, "_query_universities_raw_sync", _fake_raw_query)
+        monkeypatch.setattr(matching_near_miss, "_query_universities_raw_sync", _fake_raw_query)
 
         student = StudentProfilePayload(
             name="Smoke Test Student",
@@ -99,7 +99,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             priority="low",
         )
 
-        result = await matching._find_near_miss_universities(
+        result = await matching_near_miss._find_near_miss_universities(
             engine, settings, student, query_embedding=[0.0], exclude_university_ids=set()
         )
 

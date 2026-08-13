@@ -50,13 +50,9 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services.excel_import import (
-    SETTLED_OUTCOMES,
-    ImportRowResult,
-    import_one_row,
-    parse_excel_rows,
-)
+from app.services.excel_import import SETTLED_OUTCOMES, ImportRowResult, import_one_row
 from app.services.llm import get_structured_llm
+from app.services.xlsx_reader import parse_excel_rows
 
 # Bounded for the same free-tier-Gemini-key reasoning as
 # scraping.py::CHUNK_TAGGING_CONCURRENCY / backfill_chunk_program_tags.py --

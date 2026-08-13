@@ -14,13 +14,13 @@ from typing import Any
 import pytest
 
 from app.services import matching
-from app.services.matching import (
-    APPROVED_RECOMMENDATION_TOP_K,
-    _approved_recommendation_row_predicates,
+from app.services.matching import _search_approved_recommendations
+from app.services.matching_closeness import (
     _prior_recommendation_cgpa_is_close,
     _prior_recommendation_meets_threshold,
-    _search_approved_recommendations,
 )
+from app.services.matching_constants import APPROVED_RECOMMENDATION_TOP_K
+from app.services.matching_filters import _approved_recommendation_row_predicates
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
 _CORE_FIELDS = {

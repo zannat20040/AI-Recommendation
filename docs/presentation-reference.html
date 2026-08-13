@@ -1,0 +1,956 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ShabujGlobal AI University Recommendation System — সিস্টেম ডকুমেন্টেশন</title>
+<style>
+  :root{
+    --ink:#101b33; --ink-strong:#0c1730; --ink-muted:#5b6577; --ink-subtle:#8a93a3; --ink-faint:#7d8799;
+    --paper:#f4f6fb; --surface:#ffffff; --surface-subtle:#fbfcfe; --line:#e2e6ef; --line-soft:#edf0f6;
+    --primary:#17356e; --primary-deep:#0f2450; --primary-hover:#0e2450; --primary-tint:#eef2fb; --primary-border:#d6deef;
+    --brand:#0d9488; --brand-tint:#0f766e; --brand-bg:#e6f6f4;
+    --red:#e11d48; --red-bg:#fef1f4; --red-line:#f5d3da;
+    --amber:#96620a; --amber-bg:#fdf5e6; --amber-line:#f1ddb0;
+    --green:#0f7a5a; --green-bg:#e9f8f1;
+    --radius:14px; --radius-sm:9px;
+    --shadow:0 1px 2px rgba(16,27,51,.04), 0 8px 24px -12px rgba(16,27,51,.10);
+    --font: 'Hind Siliguri','Noto Sans Bengali','Nirmala UI','Segoe UI',-apple-system,BlinkMacSystemFont,'Vrinda',sans-serif;
+    --mono: 'JetBrains Mono','Consolas',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:var(--font); font-size:15.5px; line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--primary);}
+  h1,h2,h3,h4{font-family:var(--font); color:var(--ink-strong); font-weight:800; letter-spacing:-0.01em; margin:0 0 .5em;}
+  p{margin:0 0 .9em;}
+  small{color:var(--ink-subtle); font-size:.82em;}
+  .container{max-width:1400px; margin:0 auto; padding:0 28px;}
+
+  /* ---------- Top nav ---------- */
+  .topnav{
+    position:sticky; top:0; z-index:50; background:rgba(255,255,255,.92); backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line); padding:12px 0;
+  }
+  .topnav-inner{display:flex; align-items:center; gap:22px; max-width:1400px; margin:0 auto; padding:0 28px; overflow-x:auto;}
+  .brand{font-weight:800; color:var(--primary-deep); white-space:nowrap; font-size:14.5px; display:flex; align-items:center; gap:8px;}
+  .brand-dot{width:9px;height:9px;border-radius:50%;background:var(--brand);flex:none;}
+  .topnav-links{display:flex; gap:4px; white-space:nowrap;}
+  .topnav-links a{
+    color:var(--ink-nav,#4a5567); text-decoration:none; font-size:12.6px; font-weight:600;
+    padding:7px 11px; border-radius:8px; transition:.15s;
+  }
+  .topnav-links a:hover{background:var(--primary-tint); color:var(--primary);}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    background:linear-gradient(160deg,var(--primary-deep) 0%, var(--primary) 62%, #1c4a8f 100%);
+    color:#fff; padding:64px 0 56px; position:relative; overflow:hidden;
+  }
+  .hero::after{
+    content:""; position:absolute; inset:0;
+    background:radial-gradient(600px 300px at 85% 0%, rgba(13,148,136,.35), transparent 60%);
+    pointer-events:none;
+  }
+  .hero-inner{position:relative; max-width:1400px; margin:0 auto; padding:0 28px;}
+  .hero-eyebrow{
+    display:inline-flex; align-items:center; gap:8px; background:rgba(255,255,255,.12);
+    border:1px solid rgba(255,255,255,.22); padding:6px 14px; border-radius:99px; font-size:12.5px;
+    font-weight:700; letter-spacing:.03em; margin-bottom:22px;
+  }
+  .hero h1{color:#fff; font-size:clamp(28px,4vw,42px); max-width:820px; margin-bottom:14px;}
+  .hero p.lead{color:rgba(255,255,255,.82); font-size:16.5px; max-width:720px; margin-bottom:0;}
+  .hero-meta{display:flex; flex-wrap:wrap; gap:28px; margin-top:34px;}
+  .hero-meta div{font-size:12.5px; color:rgba(255,255,255,.65);}
+  .hero-meta strong{display:block; color:#fff; font-size:15px; font-weight:700; margin-bottom:2px;}
+
+  /* ---------- Sections ---------- */
+  section{padding:58px 0; border-bottom:1px solid var(--line-soft);}
+  section:last-of-type{border-bottom:none;}
+  .section-tag{
+    display:inline-flex; align-items:center; gap:7px; font-size:11.5px; font-weight:800;
+    letter-spacing:.09em; text-transform:uppercase; color:var(--brand-tint); margin-bottom:10px;
+  }
+  .section-tag .n{
+    width:22px;height:22px;border-radius:7px;background:var(--brand-bg);color:var(--brand-tint);
+    display:inline-flex;align-items:center;justify-content:center;font-size:11px;
+  }
+  h2.section-title{font-size:clamp(22px,2.6vw,30px); margin-bottom:8px;}
+  .section-intro{color:var(--ink-muted); max-width:840px; font-size:15px; margin-bottom:30px;}
+
+  /* ---------- Cards / Grids ---------- */
+  .card{
+    background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
+    padding:22px 24px; box-shadow:var(--shadow);
+  }
+  .grid{display:grid; gap:16px;}
+  .grid-2{grid-template-columns:repeat(2,1fr);}
+  .grid-3{grid-template-columns:repeat(3,1fr);}
+  .grid-4{grid-template-columns:repeat(4,1fr);}
+  @media(max-width:900px){.grid-2,.grid-3,.grid-4{grid-template-columns:1fr 1fr;}}
+  @media(max-width:620px){.grid-2,.grid-3,.grid-4{grid-template-columns:1fr;}}
+
+  .badge{
+    display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:700;
+    padding:3px 10px; border-radius:99px; border:1px solid transparent;
+  }
+  .badge.blue{background:var(--primary-tint); color:var(--primary); border-color:var(--primary-border);}
+  .badge.teal{background:var(--brand-bg); color:var(--brand-tint); border-color:#bfe6e1;}
+  .badge.red{background:var(--red-bg); color:var(--red); border-color:var(--red-line);}
+  .badge.amber{background:var(--amber-bg); color:var(--amber); border-color:var(--amber-line);}
+  .badge.green{background:var(--green-bg); color:var(--green); border-color:#bfe6d5;}
+  .badge.gray{background:#f1f3f8; color:var(--ink-faint); border-color:var(--line);}
+
+  .code-ref{
+    font-family:var(--mono); font-size:11.2px; background:var(--surface-subtle); color:var(--primary-deep);
+    border:1px solid var(--line); padding:2px 7px; border-radius:6px; white-space:nowrap;
+  }
+
+  .callout{
+    border-radius:var(--radius-sm); padding:14px 16px; border:1px solid; font-size:14px; margin:14px 0;
+  }
+  .callout.info{background:var(--primary-tint); border-color:var(--primary-border); color:var(--primary-deep);}
+  .callout.warn{background:var(--amber-bg); border-color:var(--amber-line); color:#6b4c0a;}
+  .callout.risk{background:var(--red-bg); border-color:var(--red-line); color:#8a1236;}
+  .callout.good{background:var(--green-bg); border-color:#bfe6d5; color:#0a5c43;}
+  .callout b{display:block; margin-bottom:3px;}
+
+  table.data{width:100%; border-collapse:collapse; font-size:13.6px; background:var(--surface);}
+  table.data th{
+    text-align:left; background:var(--surface-subtle); color:var(--ink-subtle); font-weight:700;
+    font-size:11px; text-transform:uppercase; letter-spacing:.05em; padding:10px 12px; border-bottom:1px solid var(--line);
+  }
+  table.data td{padding:10px 12px; border-bottom:1px solid var(--line-soft); vertical-align:top;}
+  table.data tr:last-child td{border-bottom:none;}
+  .table-wrap{border:1px solid var(--line); border-radius:var(--radius-sm); overflow:hidden; overflow-x:auto; box-shadow:var(--shadow);}
+
+  .kicker{font-weight:700; color:var(--ink-strong); font-size:14.5px; margin-bottom:4px;}
+
+  /* stage flow */
+  .stage-list{display:flex; flex-direction:column; gap:0;}
+  .stage{
+    display:grid; grid-template-columns:52px 1fr; gap:18px; position:relative; padding-bottom:26px;
+  }
+  .stage:last-child{padding-bottom:0;}
+  .stage-num{
+    width:52px; height:52px; border-radius:14px; background:var(--primary); color:#fff; font-weight:800;
+    font-size:18px; display:flex; align-items:center; justify-content:center; flex:none; position:relative; z-index:1;
+  }
+  .stage:not(:last-child)::before{
+    content:""; position:absolute; left:26px; top:52px; bottom:0; width:2px; background:var(--line);
+  }
+  .stage-body{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:18px 22px; box-shadow:var(--shadow);}
+  .stage-body h4{font-size:16px; margin-bottom:6px;}
+  .stage-body p{font-size:14px; color:var(--ink-muted);}
+  .const-row{display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;}
+  .const-chip{
+    background:var(--surface-subtle); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12.4px;
+  }
+  .const-chip b{color:var(--primary-deep); font-family:var(--mono); font-size:12.6px;}
+
+  /* KPI numbers */
+  .kpi{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:20px; box-shadow:var(--shadow);}
+  .kpi .val{font-size:26px; font-weight:800; color:var(--primary-deep); font-family:var(--mono);}
+  .kpi .lbl{font-size:12.6px; color:var(--ink-muted); margin-top:4px;}
+  .kpi .tag{margin-top:10px;}
+
+  /* diagrams */
+  .diagram-wrap{
+    border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); box-shadow:var(--shadow);
+    padding:26px; overflow-x:auto;
+  }
+  .diagram{position:relative; min-width:1180px;}
+  .diagram svg.connector-layer, .er-diagram svg.connector-layer{position:absolute; inset:0; width:100%; height:100%; z-index:0; overflow:visible;}
+  .dg-row{display:flex; justify-content:space-between; gap:20px; position:relative; z-index:1; margin-bottom:56px;}
+  .dg-row.center{justify-content:center;}
+  .dg-row.grid8{display:grid; grid-template-columns:repeat(7,1fr) 1.7fr; gap:14px;}
+  .dg-box{
+    position:relative; z-index:1; background:var(--surface); border:1.5px solid var(--primary-border); border-radius:11px;
+    padding:12px 14px; text-align:center; font-size:12.6px; font-weight:700; color:var(--ink-strong);
+    box-shadow:0 1px 3px rgba(16,27,51,.06); overflow-wrap:anywhere; word-break:break-word;
+  }
+  .dg-box small{display:block; font-weight:500; color:var(--ink-subtle); margin-top:3px; font-size:10.8px; line-height:1.4;}
+  .dg-box.dg-user{background:var(--surface-subtle); border-style:dashed; color:var(--ink-muted); font-weight:600;}
+  .dg-box.dg-app{border-color:var(--brand); background:var(--brand-bg); color:var(--brand-tint);}
+  .dg-box.dg-core{border-color:var(--primary); background:var(--primary-deep); color:#fff; font-size:13.6px; padding:16px;}
+  .dg-box.dg-core small{color:rgba(255,255,255,.72);}
+  .dg-box.dg-data{border-color:var(--line); background:var(--surface-subtle); font-weight:600;}
+  .dg-box.dg-dim{opacity:.55; border-style:dashed;}
+  .dg-legend{display:flex; flex-wrap:wrap; gap:16px; margin-top:18px; font-size:12px; color:var(--ink-muted); position:relative; z-index:1;}
+  .dg-legend span{display:inline-flex; align-items:center; gap:6px;}
+  .dg-legend i{width:22px; height:2px; display:inline-block; background:var(--primary);}
+  .dg-legend i.dashed{background:none; border-top:2px dashed var(--ink-subtle);}
+
+  /* ER diagram */
+  .er-diagram{position:relative; min-width:1240px; padding-top:18px;}
+  .er-zone{
+    position:relative; z-index:1; border:1.5px dashed var(--line); border-radius:16px; padding:34px 16px 16px;
+    background:rgba(246,247,251,.5); margin-bottom:0;
+  }
+  .er-zone-title{
+    position:absolute; top:-13px; right:18px; background:var(--surface); border:1px solid var(--line);
+    padding:3px 12px; border-radius:99px; font-size:11.5px; font-weight:800; color:var(--primary-deep);
+  }
+  .er-grid{display:grid; gap:12px;}
+  .er-box{
+    position:relative; z-index:1; background:var(--surface); border:1.5px solid var(--primary-border); border-radius:10px;
+    padding:10px 12px; box-shadow:0 1px 3px rgba(16,27,51,.06);
+  }
+  .er-box .name{font-family:var(--mono); font-weight:700; font-size:12px; color:var(--primary-deep); margin-bottom:3px; overflow-wrap:anywhere; word-break:break-word;}
+  .er-box .pk{font-size:10.6px; color:var(--brand-tint); font-family:var(--mono);}
+  .er-box.hub{border-color:var(--primary); background:var(--primary-tint);}
+  .er-box.bridge{border-color:var(--brand); background:var(--brand-bg);}
+  .er-outer-grid{display:grid; grid-template-columns:0.85fr 1.55fr; gap:20px; margin-bottom:20px;}
+  .er-outer-grid2{display:grid; grid-template-columns:1.4fr 0.9fr; gap:20px; margin-top:20px;}
+
+  footer{padding:44px 0 60px; color:var(--ink-subtle); font-size:12.5px; text-align:center;}
+  footer .files{max-width:900px; margin:14px auto 0; line-height:2; word-break:break-word;}
+  footer .files span{font-family:var(--mono); background:var(--surface-subtle); border:1px solid var(--line); padding:2px 7px; border-radius:6px; margin:2px; display:inline-block;}
+
+  details.col-detail{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-sm); margin-bottom:10px; box-shadow:var(--shadow);}
+  details.col-detail summary{padding:13px 18px; font-weight:700; cursor:pointer; color:var(--primary-deep); font-size:14px; list-style:none;}
+  details.col-detail summary::-webkit-details-marker{display:none;}
+  details.col-detail summary::before{content:"▸ "; color:var(--brand-tint);}
+  details.col-detail[open] summary::before{content:"▾ ";}
+  details.col-detail .table-wrap{border:none; border-top:1px solid var(--line); border-radius:0; box-shadow:none;}
+
+  ::-webkit-scrollbar{height:9px; width:9px;}
+  ::-webkit-scrollbar-thumb{background:#c7cede; border-radius:99px;}
+
+  @media print{
+    .topnav{position:static;}
+    section{break-inside:avoid; padding:24px 0;}
+    .hero{background:var(--primary-deep) !important; -webkit-print-color-adjust:exact; print-color-adjust:exact;}
+  }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <div class="brand"><span class="brand-dot"></span>ShabujGlobal AI Recom</div>
+    <div class="topnav-links">
+      <a href="#stack">টেক স্ট্যাক</a>
+      <a href="#flow">সিস্টেম ফ্লো</a>
+      <a href="#matching">ম্যাচিং ইঞ্জিন</a>
+      <a href="#alumni">অ্যালামনাই</a>
+      <a href="#admin">অ্যাডমিন ও RBAC</a>
+      <a href="#storage">ফাইল স্টোরেজ</a>
+      <a href="#decisions">সিদ্ধান্ত ও কারণ</a>
+      <a href="#limitations">সীমাবদ্ধতা</a>
+      <a href="#database">ডেটাবেস</a>
+      <a href="#numbers">প্রকৃত সংখ্যা</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="hero-eyebrow">🎓 সিস্টেম ডকুমেন্টেশন · প্রেজেন্টেশন সংস্করণ</div>
+    <h1>ShabujGlobal AI University Recommendation System — সম্পূর্ণ কারিগরি ও ব্যবসায়িক ওভারভিউ</h1>
+    <p class="lead">
+      একজন ছাত্র widget-এ প্রোফাইল দেওয়া থেকে শুরু করে AI-জেনারেটেড, ব্যাখ্যাসহ ইউনিভার্সিটি সাজেশন পাওয়া পর্যন্ত — পুরো
+      সিস্টেমের প্রতিটা স্তর, প্রতিটা থ্রেশহোল্ড, প্রতিটা সিদ্ধান্তের পেছনের কারণ, এবং সৎভাবে স্বীকৃত সীমাবদ্ধতা — সবকিছু
+      সরাসরি বর্তমান কোড ও ডকুমেন্টেশন থেকে যাচাই করা।
+    </p>
+    <div class="hero-meta">
+      <div><strong>৪</strong>প্রকৃত কম্পোনেন্ট</div>
+      <div><strong>৩</strong>Pinecone ইনডেক্স</div>
+      <div><strong>৩-স্তর</strong>ম্যাচিং ইঞ্জিন</div>
+      <div><strong>১৬</strong>ডেটাবেস টেবিল</div>
+      <div><strong>৯</strong>RBAC পারমিশন কী</div>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+<!-- ============ 1. TECH STACK ============ -->
+<section id="stack">
+  <div class="section-tag"><span class="n">১</span>টেক স্ট্যাক</div>
+  <h2 class="section-title">প্রকৃত ব্যবহৃত প্রযুক্তি</h2>
+  <p class="section-intro">নিচের প্রতিটা লাইব্রেরি সরাসরি <span class="code-ref">backend/pyproject.toml</span>, <span class="code-ref">frontend/admin/package.json</span> এবং <span class="code-ref">frontend/widget/package.json</span> থেকে নেওয়া — কোনো অনুমান নেই।</p>
+
+  <div class="grid grid-3">
+    <div class="card">
+      <div class="kicker">🐍 Backend</div>
+      <p style="font-size:13px;color:var(--ink-muted);margin-bottom:12px;">FastAPI (Python ≥3.12)</p>
+      <table class="data" style="font-size:12.6px;">
+        <tr><td>Web framework</td><td>FastAPI, Uvicorn</td></tr>
+        <tr><td>ডেটাবেস</td><td>PostgreSQL + SQLAlchemy (async) + asyncpg + Alembic</td></tr>
+        <tr><td>Cache / Queue</td><td>Redis, Celery[redis]</td></tr>
+        <tr><td>Vector DB</td><td>Pinecone client</td></tr>
+        <tr><td>Logs (অব্যবহৃত)</td><td>pymongo</td></tr>
+        <tr><td>Validation</td><td>Pydantic v2, pydantic-settings</td></tr>
+        <tr><td>AI / LLM</td><td>google-genai (Gemini)</td></tr>
+        <tr><td>PDF/DOCX পড়া</td><td>pypdf, python-docx, pypdfium2</td></tr>
+        <tr><td>OCR</td><td>pytesseract + Pillow (লোকাল Tesseract)</td></tr>
+        <tr><td>Fuzzy match</td><td>rapidfuzz</td></tr>
+        <tr><td>পাসওয়ার্ড হ্যাশ</td><td>argon2-cffi</td></tr>
+        <tr><td>ফাইল স্টোরেজ</td><td>minio (S3-compatible, R2)</td></tr>
+      </table>
+      <div style="margin-top:10px;"><span class="badge gray">dev-only: pytest · black · ruff · pymupdf</span></div>
+    </div>
+
+    <div class="card">
+      <div class="kicker">🖥️ Admin Panel</div>
+      <p style="font-size:13px;color:var(--ink-muted);margin-bottom:12px;">"Genesis Navy" — হালকা, পেশাদার console</p>
+      <table class="data" style="font-size:12.6px;">
+        <tr><td>Framework</td><td>Next.js ^15.3, React ^19</td></tr>
+        <tr><td>ভাষা</td><td>TypeScript (strict)</td></tr>
+        <tr><td>স্টাইল</td><td>Tailwind CSS v4</td></tr>
+        <tr><td>Form validation</td><td>Zod</td></tr>
+        <tr><td>Notification</td><td>sonner</td></tr>
+        <tr><td>দেশের নাম/কোড</td><td>i18n-iso-countries</td></tr>
+        <tr><td>ফন্ট</td><td>DM Sans + JetBrains Mono (নতুন পেজ) · Outfit (পুরনো পেজ)</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="kicker">💬 Student Widget</div>
+      <p style="font-size:13px;color:var(--ink-muted);margin-bottom:12px;">"Indigo Nightshift" — ডার্ক, embeddable chat</p>
+      <table class="data" style="font-size:12.6px;">
+        <tr><td>Framework</td><td>Preact ^10.24 (React নয় — সাইজ ছোট রাখতে)</td></tr>
+        <tr><td>Build tool</td><td>Vite ^6</td></tr>
+        <tr><td>ভাষা</td><td>TypeScript</td></tr>
+        <tr><td>স্টাইল</td><td>Tailwind CSS v4 (CSS ইনজেক্টেড JS-এ)</td></tr>
+        <tr><td>Form validation</td><td>valibot (Zod নয় — আরও হালকা)</td></tr>
+        <tr><td>ফোন validation</td><td>libphonenumber-js</td></tr>
+        <tr><td>ফন্ট</td><td>Outfit + Plus Jakarta Sans</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="callout info" style="margin-top:18px;">
+    <b>লক্ষণীয় সিদ্ধান্ত — দুই ভিন্ন validation লাইব্রেরি</b>
+    Admin panel-এ Zod, Widget-এ valibot — ইচ্ছাকৃত। Widget সরাসরি ছাত্রের ব্রাউজারে, তৃতীয়-পক্ষের ওয়েবসাইটে embed হয়ে লোড হয়, তাই bundle size সবচেয়ে গুরুত্বপূর্ণ মেট্রিক — সে কারণেই Preact ও valibot বেছে নেওয়া।
+  </div>
+</section>
+
+<!-- ============ 2. SYSTEM FLOW ============ -->
+<section id="flow">
+  <div class="section-tag"><span class="n">২</span>সম্পূর্ণ সিস্টেম ফ্লো</div>
+  <h2 class="section-title">Widget থেকে ফলাফল পর্যন্ত — পুরো যাত্রা</h2>
+  <p class="section-intro">৪টা প্রকৃত কম্পোনেন্ট কীভাবে একসাথে কাজ করে, নিচের আর্কিটেকচার ডায়াগ্রামে (<span class="code-ref">docs/architecture.md</span> থেকে verified)।</p>
+
+  <div class="diagram-wrap">
+    <div class="diagram" id="arch-diagram">
+      <svg class="connector-layer" id="arch-svg"></svg>
+
+      <div class="dg-row">
+        <div class="dg-box dg-user" id="a-student">ছাত্র / শিক্ষার্থী<small>(ব্রাউজার)</small></div>
+        <div class="dg-box dg-user" id="a-staff">অ্যাডমিন স্টাফ<small>(ব্রাউজার)</small></div>
+      </div>
+
+      <div class="dg-row">
+        <div class="dg-box dg-app" id="a-widget" style="max-width:340px;">Student Widget<small>Preact + Vite · embeddable script</small></div>
+        <div class="dg-box dg-app" id="a-admin" style="max-width:340px;">Admin Panel<small>Next.js 15 + React 19 · server-side proxy</small></div>
+      </div>
+
+      <div class="dg-row center" style="gap:130px;">
+        <div class="dg-box dg-core" id="a-backend" style="max-width:260px;">FastAPI Backend<small>backend/app/main.py</small></div>
+        <div class="dg-box dg-core" id="a-celery" style="max-width:260px;">Celery Worker<small>একই Docker image, ভিন্ন entrypoint</small></div>
+      </div>
+
+      <div class="dg-row grid8" style="margin-bottom:6px;">
+        <div class="dg-box dg-data" id="a-postgres">PostgreSQL</div>
+        <div class="dg-box dg-data" id="a-redis">Redis</div>
+        <div class="dg-box dg-data dg-dim" id="a-mongo">MongoDB<small>সংযুক্ত, অব্যবহৃত</small></div>
+        <div class="dg-box dg-data" id="a-r2">Cloudflare R2<small>ফাইল স্টোরেজ</small></div>
+        <div class="dg-box dg-data" id="a-gemini">Gemini LLM<small>gemini-3.1-flash-lite</small></div>
+        <div class="dg-box dg-data" id="a-firecrawl">Firecrawl<small>ওয়েব scrape</small></div>
+        <div class="dg-box dg-data" id="a-email">EmailJS / Resend<small>OTP ইমেইল</small></div>
+        <div class="dg-box dg-data" id="a-pinecone">Pinecone Vector DB<small>university · alumni · approved-recommendations</small></div>
+      </div>
+
+      <div class="dg-legend">
+        <span><i></i> সরাসরি সংযোগ</span>
+        <span><i class="dashed"></i> সংযুক্ত কিন্তু অব্যবহৃত</span>
+      </div>
+    </div>
+  </div>
+  <p style="font-size:12.5px;color:var(--ink-subtle);margin-top:12px;">
+    Celery Worker নিজস্ব async Postgres/Redis client খুলে চলে (FastAPI-র সাথে শেয়ার করে না) — মূলত <span class="code-ref">scrape_university</span> ও <span class="code-ref">cutover_university</span> টাস্ক চালায়, তাই সরাসরি Postgres, Redis, Pinecone ও Firecrawl-এর সাথে কথা বলে। R2, Gemini reasoning-কল ও ইমেইল মূলত Backend থেকে সরাসরি কল হয়।
+  </p>
+
+  <h3 style="margin-top:40px;">ধাপে ধাপে পুরো যাত্রা</h3>
+  <div class="stage-list" style="margin-top:20px;">
+
+    <div class="stage">
+      <div class="stage-num">১</div>
+      <div class="stage-body">
+        <h4>Widget — Stage 1 classification (কোনো AI কল ছাড়াই, pure logic)</h4>
+        <p><span class="code-ref">widget.py::classify_profile()</span> দুই ধাপে চলে: প্রথমে <b>Minimum Threshold Check</b> — নাম/major/course টেক্সট আসল কিনা (gibberish detection), আর CGPA বা grade_descriptor অন্তত একটা দেওয়া আছে কিনা (XOR)। পাস করলে <b>4-category matrix</b> — A(সম্পূর্ণ প্রোফাইল)/B(English স্কোর নেই)/C(বাজেট বা দেশ নেই)/D(ভিসা reject history) — চারটাই স্বাধীনভাবে যাচাই হয়, একজন ছাত্র একসাথে একাধিক ক্যাটাগরিতে পড়তে পারে।</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">২</div>
+      <div class="stage-body">
+        <h4>ডেটা সোর্স — Staging → Cutover লাইফসাইকেল</h4>
+        <p>ইউনিভার্সিটির তথ্য তিন উৎস থেকে আসে: <b>Scrape</b> (Firecrawl API), <b>PDF upload</b> (heading-ভিত্তিক section split), <b>Excel bootstrap import</b>। তিনটাই প্রথমে <span class="badge amber">staging</span> স্ট্যাটাসে যায়। Admin review করে <b>Cutover</b> ট্রিগার করলে transaction-এ পুরনো লাইভ ডেটা <span class="badge red">flagged</span> হয়, নতুনটা <span class="badge green">scraped</span> হয়ে যায় — Pinecone-এ vector write হয় এবং <b>fetch-confirm করার পরই</b> Postgres commit হয়।</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">৩</div>
+      <div class="stage-body">
+        <h4>Matching Engine — ৩-স্তর (বিস্তারিত পরবর্তী সেকশনে)</h4>
+        <p>Alumni-precedent → Approved-corpus (৩য় স্তর) → University-fallback — এই ক্রমে চলে। প্রতিটা স্তরে Hard Filter → Vector Similarity Search → Fuzzy Re-rank → Slot-filling।</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">৪</div>
+      <div class="stage-body">
+        <h4>AI Reasoning — Gemini দিয়ে মানুষের-মতো ব্যাখ্যা</h4>
+        <p><span class="code-ref">matching_ranking.py</span> — <b>gemini-3.1-flash-lite</b> মডেল প্রতিটা candidate-এর জন্য itemized breakdown লেখে, শুধু real chunk/story-তে যা লেখা আছে তার ভিত্তিতে (কখনো কিছু বানায় না)। কোড নিজেই টোন-ভায়োলেশন স্ক্যান করে প্রয়োজনে retry বা deterministic correction করে।</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">৫</div>
+      <div class="stage-body">
+        <h4>Result Delivery — OTP verification gate</h4>
+        <p>ফলাফল persist ও cache হয় <b>OTP চেক করার আগেই</b> (কখনো হারায় না)। ছাত্র email verify না করা পর্যন্ত শুধু #১ candidate দেখানো হয় (apply_url/closing_advice/improvement_advice বাদ দিয়ে) — Redis-backed, <b>fail-closed</b> (Redis down থাকলে verification আটকে যায়, silently bypass হয় না)। কোড ১০ মিনিট বৈধ, দিনে সর্বোচ্চ ৫ বার resend, ৫ বার ভুল দিলে block।</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 3. MATCHING ENGINE ============ -->
+<section id="matching">
+  <div class="section-tag"><span class="n">৩</span>ম্যাচিং ইঞ্জিন — নির্ভুল প্রযুক্তিগত বিবরণ</div>
+  <h2 class="section-title">প্রকৃত থ্রেশহোল্ড, ফিল্টার লজিক ও কনস্ট্যান্ট</h2>
+  <p class="section-intro">প্রতিটা সংখ্যা <span class="code-ref">matching_filters.py</span>, <span class="code-ref">matching_constants.py</span>, <span class="code-ref">matching_retrieval.py</span>, <span class="code-ref">matching_ranking.py</span>, <span class="code-ref">core/config.py</span> থেকে সরাসরি পড়া।</p>
+
+  <div class="stage-list">
+    <div class="stage">
+      <div class="stage-num">A</div>
+      <div class="stage-body">
+        <h4>Hard Filter</h4>
+        <p>দুই ধরনের শর্ত — <b>Fixed</b> (দেশ, ভিসা history, বাজেট — ছাত্র পরিবর্তন করতে পারে না) আর <b>Academic</b> (CGPA, IELTS — ছাত্র উন্নত করতে পারে)। সার্বজনীন নিয়ম: ইউনিভার্সিটির ফিল্ড <b>NULL মানে সবসময় "filter করো না"</b>, কখনো zero threshold না।</p>
+        <div class="const-row">
+          <div class="const-chip">বাজেট: <b>fee IS NULL OR fee ≤ budget</b></div>
+          <div class="const-chip">CGPA: শুধু <b>min_cgpa_required &gt; 10</b> হলে compare হয় (≤10 = অস্পষ্ট স্কেল, filter হয় না)</div>
+          <div class="const-chip">IELTS: শুধু ছাত্রের টেস্ট IELTS হলে (কোনো cross-conversion নেই)</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">B</div>
+      <div class="stage-body">
+        <h4>Vector Similarity Search</h4>
+        <p>Pinecone-এর নিজস্ব inference API, <b>multilingual-e5-large</b> মডেল, cosine similarity, ১০২৪-dimension।</p>
+        <div class="const-row">
+          <div class="const-chip">Alumni threshold: <b>0.78</b></div>
+          <div class="const-chip">University threshold: <b>0.85</b></div>
+          <div class="const-chip">CGPA closeness margin: <b>±10%</b></div>
+          <div class="const-chip">IELTS/PTE/TOEFL closeness: <b>±0.5 / ±5.0 / ±6.0</b></div>
+        </div>
+        <div class="callout warn" style="margin-top:12px;">
+          <b>বাস্তব ফলাফল — 0.85 threshold বেশিরভাগ সময় কেউ পার করে না</b>
+          বর্তমান ২৪২টা ইউনিভার্সিটির ডেটাসেটে real স্কোর সাধারণত 0.81–0.84-এ থাকে। মানে <span class="code-ref">meets_threshold=False</span> fallback ফলাফলই বেশিরভাগ ছাত্র দেখে — exception না, বরং common case। এই threshold একটা ইচ্ছাকৃত precision-biased সিদ্ধান্ত, নিশ্চিত calibration না।
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">C</div>
+      <div class="stage-body">
+        <h4>Re-ranking (Sprint 8 Part B)</h4>
+        <p><b>rapidfuzz</b>-এর <span class="code-ref">token_set_ratio</span> দিয়ে ছাত্রের চাওয়া কোর্সের সাথে chunk-এর program tag তুলনা করা হয় — hard filter না, soft down-weight।</p>
+        <div class="const-row">
+          <div class="const-chip">Raw pool: <b>৩০টা chunk</b> → চূড়ান্ত: <b>১৫টা</b></div>
+          <div class="const-chip">Mismatch threshold: <b>স্কোর &lt; 60</b></div>
+          <div class="const-chip">Penalty: score × <b>0.5</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">D</div>
+      <div class="stage-body">
+        <h4>৩-স্তরের ক্রম ও Slot-filling</h4>
+        <p>ক্রম: <b>alumni_precedent → approved_prior_suggestion → university_fallback</b>। পরের প্রতিটা স্তর আগের স্তরে ব্যবহৃত ইউনিভার্সিটি বাদ দিয়ে খোঁজে।</p>
+        <div class="const-row">
+          <div class="const-chip">Alumni top-k: <b>৩</b></div>
+          <div class="const-chip">Approved-corpus top-k: <b>৩</b></div>
+          <div class="const-chip">University fallback: <b>৫</b> (raw query top-৩০)</div>
+          <div class="const-chip">Thin-result: <b>১টা candidate হলেও</b> near-miss advisor যোগ হয়</div>
+        </div>
+        <p style="margin-top:10px;"><b>"সবসময় টার্গেট পর্যন্ত ভরাট করা" নিয়ম:</b> আগে যারা সত্যিই threshold পার করে (<span class="code-ref">meets_threshold=True</span>) তাদের নেওয়া হয়, তারপর বাকি স্লট থ্রেশহোল্ড ছাড়াই সেরা-স্কোরিং candidate দিয়ে ভরা হয় (<span class="code-ref">meets_threshold=False</span>) — যাতে result almost সবসময় টার্গেট সংখ্যায় পৌঁছায়।</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">E</div>
+      <div class="stage-body">
+        <h4>Final AI Reasoning</h4>
+        <p>মডেল: <b>gemini-3.1-flash-lite</b> (একমাত্র সংযুক্ত LLM provider)। ইনপুট থেকে <b>email/phone/apply_url বাদ</b> দেওয়া হয়। কঠোর grounding নিয়ম — candidate-এর নিজের chunk/story-তে যা নেই তা বলা যাবে না। Corporate/robotic শব্দ ("threshold", "leverage", "perfectly") নিষিদ্ধ।</p>
+        <div class="callout good">
+          <b>কোড-স্তরে self-correction — শুধু prompting না</b>
+          মডেল মাঝে মাঝে confidence-voice নিয়ম ভাঙে। কোড নিজেই প্রতিটা justification স্ক্যান করে violation phrase খোঁজে; পেলে পুরো কল <b>একবার retry</b> করে; আবার ভাঙলে শুধু সেই লাইনটা deterministic ভাবে ঠিক করে দেয় — কখনো স্ববিরোধী উত্তর real ছাত্রকে দেখায় না।
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-num">F</div>
+      <div class="stage-body">
+        <h4>Near-Miss Advisor — যখন strong match নেই</h4>
+        <p>Deterministic gap-খোঁজা (CGPA gap শুধু unambiguous স্কেলে, English gap শুধু exact test-type মিললে) → সেরা ৫টা candidate নিয়ে আলাদা LLM কল উপদেশ লেখে। এই কল fail করলে <span class="code-ref">None</span> রিটার্ন হয়, কখনো পুরো no-match response ভাঙে না।</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 4. ALUMNI PIPELINE ============ -->
+<section id="alumni">
+  <div class="section-tag"><span class="n">৪</span>অ্যালামনাই পাইপলাইন</div>
+  <h2 class="section-title">PII Redaction ও AI Merge Logic</h2>
+  <p class="section-intro">সোর্স: <span class="code-ref">pii.py</span>, <span class="code-ref">alumni_merge.py</span>, <span class="code-ref">alumni_extraction.py</span> — এক bulk-upload কল = এক batch = এক review (Sprint 5 redesign)।</p>
+
+  <div class="grid grid-3">
+    <div class="card">
+      <div class="badge blue" style="margin-bottom:10px;">Pass ১</div>
+      <div class="kicker">PII Redaction (deterministic)</div>
+      <p style="font-size:13.5px;">কোনো LLM টেক্সট দেখার <b>আগেই</b> regex দিয়ে email, phone, URL, DOB, "D/O"-টাইপ relation-connector লাইন, certificate-এর নাম-phrase বাদ দেওয়া হয়। Raw ফাইল কখনো storage-এ যায় না — শুধু redacted টেক্সট।</p>
+    </div>
+    <div class="card">
+      <div class="badge blue" style="margin-bottom:10px;">Pass ২</div>
+      <div class="kicker">Structured Extraction (LLM)</div>
+      <p style="font-size:13.5px;">প্রতিটা ফাইল আলাদাভাবে প্রসেস হয় — <span class="code-ref">alumni_staging</span> টেবিলে এক row প্রতি ফাইল, নিজস্ব <span class="code-ref">extracted_profile</span> সহ।</p>
+    </div>
+    <div class="card">
+      <div class="badge blue" style="margin-bottom:10px;">Pass ৩</div>
+      <div class="kicker">AI Merge (প্রতি batch-এ একবার)</div>
+      <p style="font-size:13.5px;">Certificate/transcript-কে degree-fact bundle-এর জন্য authoritative ধরা হয়, SOP/CV/recommendation letter supplementary। Bundle ফিল্ড সবসময় <b>একটা winning document থেকে একসাথে</b> নেওয়া হয়, মিশিয়ে না।</p>
+    </div>
+  </div>
+
+  <div class="grid grid-2" style="margin-top:16px;">
+    <div class="callout info">
+      <b>Review Modal-এ কোনো ফিল্ড বাধ্যতামূলক না</b>
+      স্টাফ যেকোনো ফিল্ড খালি রেখেই save করতে পারে। Store হলে <span class="code-ref">alumni_profiles</span>-এ final row তৈরি হয়, আর AI-লেখা success story (শুধু confirmed anonymized প্রোফাইল থেকে) Pinecone-এ embed হয়।
+    </div>
+    <div class="callout risk">
+      <b>Pinecone metadata-য় শুধু alumni_id</b>
+      GPA/IELTS/বাজেটের মতো sensitive ফিল্ড vector metadata-য় কখনো যোগ হয় না (CLAUDE.md non-negotiable) — leak/misuse ঝুঁকি কমাতে। আসল ডেটা শুধু Postgres-এ।
+    </div>
+  </div>
+  <p style="margin-top:14px;font-size:13.5px;color:var(--ink-muted);">
+    <b>OCR:</b> scan করা PDF-এর ফলব্যাক লোকাল <b>Tesseract</b> ইঞ্জিন (Google Vision নয় — billing/API gate সমস্যায় explicit reject করা হয়েছিল)। <b>Hard delete</b> (right-to-erasure) পুরো profile মুছে দেয়, কিন্তু batch row শুধু unlink হয় — cascade হয় না, কারণ batch-এ নিজস্ব কোনো PII নেই (আগেই redacted)।
+  </p>
+</section>
+
+<!-- ============ 5. ADMIN + RBAC ============ -->
+<section id="admin">
+  <div class="section-tag"><span class="n">৫</span>অ্যাডমিন প্যানেল ও RBAC</div>
+  <h2 class="section-title">Session Auth, Permission Model ও Rate Limiting</h2>
+
+  <div class="grid grid-2">
+    <div class="card">
+      <div class="kicker">🔐 Authentication</div>
+      <p style="font-size:13.5px;">Session-based (<span class="code-ref">admin_auth.py</span>) — Redis-এ session, পাসওয়ার্ড Argon2 দিয়ে হ্যাশ। প্রতিটা প্রোটেক্টেড API কল <b>প্রতিবার</b> সত্যিকারের DB lookup করে permission verify করে — cache করা claim না, তাই revoke সাথে সাথেই effective।</p>
+      <p style="font-size:13.5px;">Bootstrap account প্রথম deploy-এ migration <span class="code-ref">a1c7e5f92d34</span> দিয়ে তৈরি হয় (শুধু <span class="code-ref">admin_users</span> খালি থাকলে) — login করে সাথে সাথে real personal account বানিয়ে সেটা disable করে দিতে হয়।</p>
+    </div>
+    <div class="card">
+      <div class="kicker">🔑 Permission Model — resource:action, ৯টা real key</div>
+      <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;">
+        <span class="badge blue">universities:read</span><span class="badge blue">universities:write</span>
+        <span class="badge blue">alumni:read</span><span class="badge blue">alumni:write</span>
+        <span class="badge teal">records:read</span><span class="badge teal">leads:read</span><span class="badge teal">leads:review</span>
+        <span class="badge amber">admin:manage_users</span><span class="badge amber">files:write</span>
+      </div>
+      <p style="font-size:13px;margin-top:12px;color:var(--ink-muted);"><span class="code-ref">admin</span> role-এ সব ৯টা key seed করা। নতুন role (যেমন "counsellor") বানাতে শুধু নতুন row + subset key লাগে, schema পরিবর্তন লাগে না।</p>
+    </div>
+  </div>
+
+  <div class="table-wrap" style="margin-top:18px;">
+    <table class="data">
+      <tr><th>রুট / স্কোপ</th><th>রেট লিমিট</th></tr>
+      <tr><td>/matching/search</td><td>২০ বার / ১০ মিনিট (IP-ভিত্তিক)</td></tr>
+      <tr><td>/widget/submit-documents</td><td>৫ বার / ১০ মিনিট</td></tr>
+      <tr><td>Admin login</td><td>১০ বার / ১০ মিনিট</td></tr>
+      <tr><td>Admin password reset</td><td>১০ বার / ১০ মিনিট</td></tr>
+      <tr><td>Gemini LLM কল (sliding window)</td><td>১২ বার / মিনিট</td></tr>
+    </table>
+  </div>
+
+  <div class="callout info" style="margin-top:16px;">
+    <b>CRM Integration — সম্পূর্ণ আলাদা সিস্টেম</b>
+    <span class="code-ref">CRM_SHARED_SECRET</span> দিয়ে <span class="code-ref">/crm/*</span> ও <span class="code-ref">/submissions/*/verify</span> গেট করা হয় — admin panel-এর session auth থেকে সম্পূর্ণ স্বাধীন। RBAC migration (২০২৬-০৮-০৩)-এর পর admin frontend এই secret আর ব্যবহার করে না।
+  </div>
+</section>
+
+<!-- ============ 6. FILE STORAGE ============ -->
+<section id="storage">
+  <div class="section-tag"><span class="n">৬</span>ফাইল স্টোরেজ</div>
+  <h2 class="section-title">Cloudflare R2 (minio SDK দিয়ে)</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <p style="font-size:14px;"><span class="code-ref">backend/app/services/file_storage.py</span> — <b>minio</b> লাইব্রেরি (boto3 নয়)। এন্ডপয়েন্ট: <span class="code-ref">{account_id}.r2.cloudflarestorage.com</span>, region <span class="code-ref">"auto"</span>।</p>
+      <ul style="font-size:13.5px; color:var(--ink-muted); padding-right:18px; line-height:2;">
+        <li>সর্বোচ্চ আপলোড সাইজ: <b>২৫ MB</b></li>
+        <li>Random <span class="code-ref">uuid4</span> key — original filename রাখা হয় না (শুধু extension), কোনো PII leak হয় না</li>
+        <li>৫টা env var-এর যেকোনো একটা ফাঁকা থাকলে সরাসরি error — silently fail করে না</li>
+      </ul>
+    </div>
+    <div class="callout warn">
+      <b>দুটো আলাদা storage path — একটা gap আছে</b>
+      Widget document-upload R2 ব্যবহার করে। কিন্তু <b>পুরনো university PDF path</b> এখনো local Docker volume-এ (<span class="code-ref">pdf_storage_prod</span>) — production-এও cloud object storage-এ যায়নি (<span class="code-ref">DEPLOY.md</span>-এর স্বীকৃত gap)।
+    </div>
+  </div>
+</section>
+
+<!-- ============ 7. ARCHITECTURE DECISIONS ============ -->
+<section id="decisions">
+  <div class="section-tag"><span class="n">৭</span>আর্কিটেকচার সিদ্ধান্ত</div>
+  <h2 class="section-title">সিদ্ধান্ত ও তার পেছনের প্রকৃত কারণ</h2>
+  <p class="section-intro">সোর্স: <span class="code-ref">docs/roadmap.md</span>, <span class="code-ref">CLAUDE.md</span>-এর non-negotiable নিয়ম।</p>
+  <div class="table-wrap">
+    <table class="data">
+      <tr><th style="width:30%">সিদ্ধান্ত</th><th>কেন</th></tr>
+      <tr><td>Delete-এ Pinecone আগে, Postgres পরে</td><td>উল্টো ক্রমে করলে orphaned vector তৈরি হতে পারে যেটা কোনো row ট্র্যাক করে না</td></tr>
+      <tr><td>Restore chunk resurrect করে না, নতুন scrape লাগে</td><td>Stale ডেটা protection — flag করা সময়ে ইউনিভার্সিটি নিজেই তথ্য বদলে ফেলতে পারে</td></tr>
+      <tr><td>Alumni Pinecone metadata-য় শুধু alumni_id</td><td>GPA/IELTS-এর মতো sensitive ফিল্ড vector metadata-য় থাকলে leak/misuse ঝুঁকি বাড়ে</td></tr>
+      <tr><td>4-category matrix, single-route না</td><td>একজন ছাত্র একসাথে একাধিক ক্যাটাগরিতে পড়তে পারে (roadmap §9.6-এর real বাগ থেকে fix)</td></tr>
+      <tr><td>boto3 থেকে minio-তে সরানো</td><td>boto3 real সাইজ ২২.৬২ MB (৭৬% ছিল ৪৩১টা AWS সার্ভিসের ডেফিনিশন, কখনো ব্যবহার হয় না) — minio+pycryptodome মাত্র ৭.৩৯ MB, ১৫.২৩ MB প্রকৃত reduction</td></tr>
+      <tr><td>PyMuPDF শুধু dev dependency</td><td>Production-এ এর ৫২.৭১ MB সাইজ লাগে না — শুধু টেস্ট ফিক্সচারে ব্যবহৃত</td></tr>
+      <tr><td>Widget-এ Preact + valibot</td><td>Widget ছাত্রের ব্রাউজারে সরাসরি লোড হয় — bundle size সবচেয়ে গুরুত্বপূর্ণ metric</td></tr>
+      <tr><td>Admin RBAC প্রতি কলে DB lookup</td><td>Permission revoke সাথে সাথেই effective হওয়া দরকার, cached claim না</td></tr>
+      <tr><td>OTP verification fail-closed</td><td>Redis down হলে verification আটকে যাওয়া উচিত, silently bypass না</td></tr>
+      <tr><td>Approved-recommendations alumni-র কোড পুনর্ব্যবহার করে</td><td>Shape কাছাকাছি হওয়ায় একই hard-filter/closeness-check লজিক আবার লেখার দরকার নেই</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 8. LIMITATIONS ============ -->
+<section id="limitations">
+  <div class="section-tag"><span class="n">৮</span>সৎ সীমাবদ্ধতা</div>
+  <h2 class="section-title">যা সত্যিই অসম্পূর্ণ — বাড়িয়ে বলা হয়নি</h2>
+  <p class="section-intro">সোর্স: <span class="code-ref">docs/roadmap.md</span> §৯ ("Design Gotchas Worth Remembering")। ডেভেলপমেন্ট টিম নিজেরাই এগুলো ডকুমেন্ট করে রেখেছে।</p>
+
+  <div class="grid grid-2">
+    <div class="callout risk">
+      <b>🔴 CONFIRMED বাগ — Cutover-এ Excel-source chunk retire হয় না</b>
+      একই ইউনিভার্সিটি আবার scrape হলে পুরনো Excel-import chunk ডুপ্লিকেট হয়ে থেকে যায়।
+    </div>
+    <div class="callout good">
+      <b>🟢 FIXED — Alumni-precedent শুধু topic-similarity-তে match হতো</b>
+      CGPA/English closeness margin যোগ করা হয়েছে। কিন্তু বর্তমান live ডেটায় বাকি একমাত্র real alumnus-এর CGPA NULL — তাই এখন real match বাস্তবে সম্ভব না আরও ডেটা যোগ না হওয়া পর্যন্ত।
+    </div>
+    <div class="callout warn">
+      <b>🟠 University match threshold (0.85) বড় sample-এ re-verify হয়নি</b>
+      বর্তমান dominant thin-content ইউনিভার্সিটিগুলোর ওপর নতুন করে calibrate করা দরকার — prioritized ব্যাকলগ আইটেম।
+    </div>
+    <div class="callout warn">
+      <b>🟠 work_experience.field persist হয় না</b>
+      API accept করে কিন্তু পুরো সিস্টেমে কোথাও store হয় না — লজিক এখনো লেখা হয়নি।
+    </div>
+    <div class="callout warn">
+      <b>🟠 celery-worker healthcheck সবসময় "unhealthy" দেখায়</b>
+      Docker health status ভুল রিপোর্ট করে, যদিও worker আসলে কাজ করছে — কার্যকরী প্রভাব নেই।
+    </div>
+    <div class="callout warn">
+      <b>🟠 Widget-এ contactError কম্পিউট হয় কিন্তু UI-তে দেখানো হয় না</b>
+      এখনো open আইটেম।
+    </div>
+    <div class="callout info">
+      <b>ℹ️ ANTHROPIC_API_KEY/MODEL env var leftover</b>
+      Anthropic SDK কোড থেকে সম্পূর্ণ সরানো হয়েছে, কিন্তু <span class="code-ref">.env.prod.example</span>-এ পুরনো লাইন এখনো আছে — শুধু ডকুমেন্টেশন-স্তরের leftover, কার্যকরী প্রভাব নেই।
+    </div>
+    <div class="callout info">
+      <b>ℹ️ কোনো HTTPS/TLS নেই এখনো</b>
+      Production সাইট বর্তমানে plain port 80-এ চলে (<span class="code-ref">DEPLOY.md</span>-এর স্বীকৃত gap)। nginx-এ কোনো default_server catch-all-ও নেই।
+    </div>
+  </div>
+</section>
+
+<!-- ============ 9. DATABASE / ER ============ -->
+<section id="database">
+  <div class="section-tag"><span class="n">৯</span>ডেটাবেস স্ট্রাকচার</div>
+  <h2 class="section-title">ER ডায়াগ্রাম (<span class="code-ref">docs/schema.sql</span> থেকে verified)</h2>
+  <p class="section-intro">১৬টা টেবিল, ৫টা লজিক্যাল ক্লাস্টারে সংগঠিত। সলিড লাইন = ক্লাস্টারের ভেতরের সম্পর্ক, টিল ড্যাশড লাইন = ক্লাস্টার-অতিক্রমকারী foreign key।</p>
+
+  <div class="diagram-wrap">
+    <div class="er-diagram" id="er-diagram">
+      <svg class="connector-layer" id="er-svg"></svg>
+
+      <div class="er-outer-grid">
+        <div class="er-zone" id="ez-alumni">
+          <div class="er-zone-title">🎓 Alumni ক্লাস্টার</div>
+          <div class="er-grid" style="grid-template-columns:1fr;">
+            <div class="er-box hub" id="e-abatch"><div class="name">alumni_batches</div><div class="pk">PK batch_id</div></div>
+            <div class="er-grid" style="grid-template-columns:1fr 1fr;">
+              <div class="er-box" id="e-astage"><div class="name">alumni_staging</div><div class="pk">PK upload_id</div></div>
+              <div class="er-box" id="e-aprofile"><div class="name">alumni_profiles</div><div class="pk">PK alumni_id</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="er-zone" id="ez-university">
+          <div class="er-zone-title">🏫 University ক্লাস্টার</div>
+          <div class="er-box hub" id="e-umeta" style="margin-bottom:12px;max-width:340px;"><div class="name">university_metadata</div><div class="pk">PK master_university_id</div></div>
+          <div class="er-grid" style="grid-template-columns:repeat(3,1fr);">
+            <div class="er-box" id="e-whitelist"><div class="name">university_whitelist_urls</div></div>
+            <div class="er-box" id="e-pdfsrc"><div class="name">university_pdf_sources</div></div>
+            <div class="er-box" id="e-chunks"><div class="name">university_chunks</div><div class="pk">= Pinecone vector id</div></div>
+          </div>
+          <div class="er-grid" style="grid-template-columns:repeat(2,1fr); margin-top:12px;">
+            <div class="er-box" id="e-pdfsec"><div class="name">university_pdf_sections</div></div>
+            <div class="er-box" id="e-staging"><div class="name">university_metadata_staging</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="er-zone" id="ez-submission">
+        <div class="er-zone-title">📋 Student Submission ক্লাস্টার</div>
+        <div class="er-grid" style="grid-template-columns:repeat(5,1fr);">
+          <div class="er-box" id="e-srec"><div class="name">submission_recommendations</div></div>
+          <div class="er-box" id="e-scontact"><div class="name">submission_contacts</div><div class="pk">1:1</div></div>
+          <div class="er-box hub" id="e-ssub"><div class="name">student_submissions</div><div class="pk">PK submission_id</div></div>
+          <div class="er-box" id="e-sai"><div class="name">submission_ai_responses</div></div>
+          <div class="er-box" id="e-sdoc"><div class="name">submission_documents</div></div>
+        </div>
+      </div>
+
+      <div class="er-outer-grid2">
+        <div class="er-zone" id="ez-approved">
+          <div class="er-zone-title">🔗 ৩য় টিয়ার ব্রিজ</div>
+          <div class="er-box bridge" id="e-approved"><div class="name">approved_recommendations</div><div class="pk">PK id · FK → university_metadata, student_submissions, ai_responses</div></div>
+        </div>
+        <div class="er-zone" id="ez-rbac">
+          <div class="er-zone-title">🔐 Admin RBAC ক্লাস্টার</div>
+          <div class="er-grid" style="grid-template-columns:1fr;">
+            <div class="er-box hub" id="e-roles"><div class="name">admin_roles</div><div class="pk">PK role_id</div></div>
+            <div class="er-grid" style="grid-template-columns:1fr 1fr;">
+              <div class="er-box" id="e-perms"><div class="name">admin_role_permissions</div></div>
+              <div class="er-box" id="e-users"><div class="name">admin_users</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <details class="col-detail" style="margin-top:26px;">
+    <summary>বিস্তারিত কলাম রেফারেন্স দেখুন (সিনিয়র ডেভ / ডেটা টিমের জন্য)</summary>
+    <div class="table-wrap">
+      <table class="data">
+        <tr><th>টেবিল</th><th>গুরুত্বপূর্ণ ফিল্ড / নিয়ম</th></tr>
+        <tr><td><b>university_metadata</b></td><td>প্রায় সব requirement ফিল্ড (min_ielts_required, min_cgpa_required, average_tuition_fee_annual_gbp, scholarship_available) nullable — NULL মানে কখনো confirm করা হয়নি। data_source: scraped | excel_import।</td></tr>
+        <tr><td><b>university_chunks</b></td><td>chunk_id সরাসরি Pinecone vector id। status: staging | scraped | flagged। pinecone_status: synced | orphaned। detected_program_tags — LLM-ট্যাগড, re-rank সিগন্যাল।</td></tr>
+        <tr><td><b>university_metadata_staging</b></td><td>এক row প্রতি প্রস্তাবিত ফিল্ড পরিবর্তন — cutover-এ স্বয়ংক্রিয় apply অথবা manual review-এর জন্য আটকে থাকা।</td></tr>
+        <tr><td><b>alumni_batches</b></td><td>review_status: pending_review | reviewed | stored। alumni_id → alumni_profiles FK-এ কোনো ON DELETE CASCADE নেই — শুধু unlink হয়।</td></tr>
+        <tr><td><b>alumni_profiles</b></td><td>সব একাডেমিক ফিল্ড nullable (Review Modal-এ কোনো ফিল্ড বাধ্যতামূলক না)। alumni_english_test_type + score — একটা পেয়ার, একসাথে NULL বা একসাথে সেট।</td></tr>
+        <tr><td><b>student_submissions</b></td><td>document-derived ফিল্ড (nullable) + student-filled ফিল্ড (budget, preferred_countries)। cgpa_scale ডিফল্ট 4.0।</td></tr>
+        <tr><td><b>student_submission_ai_responses</b></td><td>পুরো real MatchResult JSON blob — এক submission-এ একাধিক row (প্রতিটা "Try again" নতুন row, ওভাররাইট হয় না)।</td></tr>
+        <tr><td><b>student_submission_documents</b></td><td>raw ফাইল সত্যিই রাখা হয় (alumni pipeline-এর বিপরীতে) — কারণ এগুলো live ছাত্রের নিজের ডকুমেন্ট, তৃতীয়-পক্ষের historical record না।</td></tr>
+        <tr><td><b>approved_recommendations</b></td><td>alumni_profiles-এর মতো shape, matching কোডের একই hard-filter/closeness-check পুনর্ব্যবহার করার জন্য। cgpa_percentage লেখার সময়ই pre-normalized।</td></tr>
+        <tr><td><b>admin_roles / admin_role_permissions / admin_users</b></td><td>Permission granularity resource:action (universities:write, leads:review ইত্যাদি), পুরো route বা wildcard না।</td></tr>
+      </table>
+    </div>
+  </details>
+</section>
+
+<!-- ============ 10. REAL NUMBERS ============ -->
+<section id="numbers">
+  <div class="section-tag"><span class="n">১০</span>প্রকৃত পরিমাপকৃত সংখ্যা</div>
+  <h2 class="section-title">যাচাইযোগ্য, real পরিমাপ — অনুমান নয়</h2>
+
+  <div class="grid grid-4">
+    <div class="kpi"><div class="val">~৫৪ KB</div><div class="lbl">Widget bundle (gzipped, real build)</div><div class="tag"><span class="badge green">measured</span></div></div>
+    <div class="kpi"><div class="val">২২.৬২ MB</div><div class="lbl">boto3 (পুরনো) real installed size</div><div class="tag"><span class="badge green">measured</span></div></div>
+    <div class="kpi"><div class="val">৭.৩৯ MB</div><div class="lbl">minio + pycryptodome (নতুন)</div><div class="tag"><span class="badge green">measured</span></div></div>
+    <div class="kpi"><div class="val">১৫.২৩ MB</div><div class="lbl">নেট reduction (boto3 → minio)</div><div class="tag"><span class="badge green">measured</span></div></div>
+    <div class="kpi"><div class="val">৫২.৭১ MB</div><div class="lbl">PyMuPDF — production থেকে সরানো</div><div class="tag"><span class="badge green">measured</span></div></div>
+    <div class="kpi"><div class="val">২৪২</div><div class="lbl">Real ইউনিভার্সিটি (calibration-এর সময়)</div><div class="tag"><span class="badge amber">সময়-নির্দিষ্ট</span></div></div>
+    <div class="kpi"><div class="val">৩০২</div><div class="lbl">Real chunk (calibration-এর সময়)</div><div class="tag"><span class="badge amber">সময়-নির্দিষ্ট</span></div></div>
+    <div class="kpi"><div class="val">১ জন</div><div class="lbl">বর্তমান real alumnus (CGPA ছাড়া)</div><div class="tag"><span class="badge red">সীমিত ডেটা</span></div></div>
+  </div>
+
+  <div class="callout warn" style="margin-top:20px;">
+    <b>যা এই সেশনে সরাসরি পরিমাপ করা হয়নি</b>
+    Docker image size এবং admin panel-এর frontend bundle size — এগুলো লাইভ পরিবেশে আলাদাভাবে মেপে নেওয়া প্রয়োজন, অনুমান করে বসানো হয়নি। ইউনিভার্সিটি/chunk সংখ্যা calibration-এর সময়কার, বর্তমান লাইভ count DB থেকে verify করা উচিত।
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="container">
+    <p>এই ডকুমেন্টের প্রতিটা তথ্য বর্তমান রিপোজিটরির বাস্তব কোড ও ডকুমেন্টেশন থেকে সরাসরি পড়ে যাচাই করা হয়েছে — অনুমান নয়।</p>
+    <div class="files">
+      <span>widget.py</span><span>widget_threshold.py</span><span>widget_matrix.py</span><span>widget_schema.py</span>
+      <span>matching.py</span><span>matching_filters.py</span><span>matching_constants.py</span><span>matching_retrieval.py</span>
+      <span>matching_ranking.py</span><span>matching_advisor.py</span><span>matching_near_miss.py</span>
+      <span>alumni_merge.py</span><span>pii.py</span><span>file_storage.py</span><span>admin_auth.py</span>
+      <span>admin_roles.py</span><span>otp.py</span><span>rate_limit.py</span><span>llm_rate_limiter.py</span>
+      <span>core/config.py</span><span>pyproject.toml</span><span>package.json ×2</span>
+      <span>docs/architecture.md</span><span>docs/schema.sql</span><span>docs/roadmap.md</span>
+      <span>docs/crm-integration.md</span><span>docs/widget-embed-guide.md</span><span>DEPLOY.md</span>
+      <span>docker-compose.prod.yml</span><span>.env.prod.example</span><span>docs/design-tokens.md</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  const NS = 'http://www.w3.org/2000/svg';
+
+  function rectOf(el, container){
+    const r = el.getBoundingClientRect();
+    const c = container.getBoundingClientRect();
+    return {
+      left:r.left-c.left, top:r.top-c.top, right:r.right-c.left, bottom:r.bottom-c.top,
+      cx:(r.left+r.right)/2-c.left, cy:(r.top+r.bottom)/2-c.top, width:r.width, height:r.height
+    };
+  }
+
+  function ensureDefs(svg, color){
+    if(svg.querySelector('defs')) return;
+    const defs = document.createElementNS(NS,'defs');
+    const marker = document.createElementNS(NS,'marker');
+    marker.setAttribute('id', svg.id+'-arrow');
+    marker.setAttribute('viewBox','0 0 10 10');
+    marker.setAttribute('refX','8'); marker.setAttribute('refY','5');
+    marker.setAttribute('markerWidth','7'); marker.setAttribute('markerHeight','7');
+    marker.setAttribute('orient','auto-start-reverse');
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d','M0,0 L10,5 L0,10 z');
+    path.setAttribute('fill', color);
+    marker.appendChild(path);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+  }
+
+  function drawPath(svg, pts, opts){
+    const d = pts.map((p,i)=> (i===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', opts.color || '#a9b3c9');
+    path.setAttribute('stroke-width', opts.width || 1.6);
+    if(opts.dashed) path.setAttribute('stroke-dasharray','5,4');
+    path.setAttribute('marker-end','url(#'+svg.id+'-arrow)');
+    if(opts.biStart) path.setAttribute('marker-start','url(#'+svg.id+'-arrow)');
+    svg.appendChild(path);
+    if(opts.label){
+      const i1 = pts.length/2 - 1, i2 = pts.length/2;
+      const p1 = pts[Math.max(0,Math.floor(i1))], p2 = pts[Math.min(pts.length-1,Math.ceil(i2))];
+      const mid = { x:(p1.x+p2.x)/2, y:(p1.y+p2.y)/2 };
+      const t = document.createElementNS(NS,'text');
+      t.setAttribute('x', mid.x); t.setAttribute('y', mid.y-7);
+      t.setAttribute('text-anchor','middle');
+      t.setAttribute('font-size','10.6');
+      t.setAttribute('font-weight','600');
+      t.setAttribute('fill', opts.labelColor || '#5b6577');
+      t.textContent = opts.label;
+      svg.appendChild(t);
+    }
+  }
+
+  function down(svg, container, fromEl, toEl, opts){
+    opts = opts||{};
+    const a = rectOf(fromEl,container), b = rectOf(toEl,container);
+    const midY = opts.midY!==undefined ? opts.midY : (a.bottom+b.top)/2;
+    drawPath(svg, [{x:a.cx,y:a.bottom},{x:a.cx,y:midY},{x:b.cx,y:midY},{x:b.cx,y:b.top}], opts);
+  }
+  function up(svg, container, fromEl, toEl, opts){
+    opts = opts||{};
+    const a = rectOf(fromEl,container), b = rectOf(toEl,container);
+    const midY = opts.midY!==undefined ? opts.midY : (a.top+b.bottom)/2;
+    drawPath(svg, [{x:a.cx,y:a.top},{x:a.cx,y:midY},{x:b.cx,y:midY},{x:b.cx,y:b.bottom}], opts);
+  }
+  function diag(svg, container, fromEl, toEl, opts){
+    opts = opts||{};
+    const a = rectOf(fromEl,container), b = rectOf(toEl,container);
+    const fromBelow = b.cy > a.cy;
+    const p1 = fromBelow ? {x:a.cx,y:a.bottom} : {x:a.cx,y:a.top};
+    const p2 = fromBelow ? {x:b.cx,y:b.top} : {x:b.cx,y:b.bottom};
+    drawPath(svg, [p1,p2], opts);
+  }
+  function side(svg, container, fromEl, toEl, opts){
+    opts = opts||{};
+    const a = rectOf(fromEl,container), b = rectOf(toEl,container);
+    if(a.cx <= b.cx) drawPath(svg,[{x:a.right,y:a.cy},{x:b.left,y:b.cy}],opts);
+    else drawPath(svg,[{x:a.left,y:a.cy},{x:b.right,y:b.cy}],opts);
+  }
+  function cross(svg, container, fromEl, toEl, opts){
+    opts = opts||{};
+    const a = rectOf(fromEl,container), b = rectOf(toEl,container);
+    const midY = (a.top + b.bottom)/2;
+    const p1 = b.cy < a.cy ? {x:a.cx,y:a.top} : {x:a.cx,y:a.bottom};
+    const p2 = b.cy < a.cy ? {x:b.cx,y:b.bottom} : {x:b.cx,y:b.top};
+    drawPath(svg, [p1,{x:a.cx,y:midY},{x:b.cx,y:midY},p2], opts);
+  }
+
+  const $ = id => document.getElementById(id);
+
+  function drawArch(){
+    const container = $('arch-diagram');
+    const svg = $('arch-svg');
+    if(!container || !svg) return;
+    svg.innerHTML=''; ensureDefs(svg,'#17356e');
+    const PRIMARY='#17356e', BRAND='#0d9488', DIM='#b7bfd0';
+
+    diag(svg,container,$('a-student'),$('a-widget'),{color:PRIMARY});
+    diag(svg,container,$('a-staff'),$('a-admin'),{color:PRIMARY});
+    diag(svg,container,$('a-widget'),$('a-backend'),{color:BRAND,label:'সরাসরি ব্রাউজার কল'});
+    diag(svg,container,$('a-admin'),$('a-backend'),{color:BRAND,label:'সার্ভার প্রক্সি + সেশন হেডার'});
+    side(svg,container,$('a-backend'),$('a-celery'),{color:PRIMARY,biStart:true,label:'Redis broker'});
+
+    const dataIds=['a-postgres','a-redis','a-mongo','a-r2','a-gemini','a-firecrawl','a-email','a-pinecone'];
+    dataIds.forEach(id=>{
+      down(svg,container,$('a-backend'),$(id),{color: id==='a-mongo'?DIM:PRIMARY, dashed: id==='a-mongo'});
+    });
+  }
+
+  function drawER(){
+    const container = $('er-diagram');
+    const svg = $('er-svg');
+    if(!container || !svg) return;
+    svg.innerHTML=''; ensureDefs(svg,'#0d9488');
+    const SOLID='#9aa6c2', CROSS='#0d9488';
+
+    down(svg,container,$('e-abatch'),$('e-astage'),{color:SOLID});
+    down(svg,container,$('e-abatch'),$('e-aprofile'),{color:SOLID});
+    down(svg,container,$('e-umeta'),$('e-whitelist'),{color:SOLID});
+    down(svg,container,$('e-umeta'),$('e-pdfsrc'),{color:SOLID});
+    down(svg,container,$('e-umeta'),$('e-chunks'),{color:SOLID});
+    down(svg,container,$('e-umeta'),$('e-staging'),{color:SOLID});
+    down(svg,container,$('e-pdfsrc'),$('e-pdfsec'),{color:SOLID});
+
+    down(svg,container,$('e-ssub'),$('e-srec'),{color:SOLID});
+    down(svg,container,$('e-ssub'),$('e-sai'),{color:SOLID});
+    down(svg,container,$('e-ssub'),$('e-scontact'),{color:SOLID});
+    down(svg,container,$('e-ssub'),$('e-sdoc'),{color:SOLID});
+
+    down(svg,container,$('e-roles'),$('e-perms'),{color:SOLID});
+    down(svg,container,$('e-roles'),$('e-users'),{color:SOLID});
+
+    cross(svg,container,$('e-aprofile'),$('e-umeta'),{color:CROSS,dashed:true,label:'FK'});
+    cross(svg,container,$('e-srec'),$('e-umeta'),{color:CROSS,dashed:true,label:'FK'});
+    cross(svg,container,$('e-approved'),$('e-umeta'),{color:CROSS,dashed:true,label:'FK'});
+    up(svg,container,$('e-approved'),$('e-ssub'),{color:CROSS,dashed:true,label:'FK'});
+    up(svg,container,$('e-approved'),$('e-sai'),{color:CROSS,dashed:true,label:'FK'});
+  }
+
+  function drawAll(){ drawArch(); drawER(); }
+
+  window.addEventListener('load', drawAll);
+  document.addEventListener('DOMContentLoaded', drawAll);
+  let t;
+  window.addEventListener('resize', ()=>{ clearTimeout(t); t=setTimeout(drawAll,120); });
+})();
+</script>
+
+</body>
+</html>

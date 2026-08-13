@@ -7,8 +7,8 @@ subjects/preferred-intakes list fields."""
 import pytest
 from pydantic import ValidationError
 
-from app.services.alumni_extraction import (
-    ExtractedAlumniProfile,
+from app.services.alumni_extraction import ExtractedAlumniProfile
+from app.services.document_text import (
     OcrNotConfiguredError,
     UnsupportedDocumentError,
     extract_document_text,
@@ -51,7 +51,7 @@ def test_unsupported_extension_is_rejected_regardless_of_pdf_ocr() -> None:
 
 def test_pdf_with_real_text_never_triggers_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "app.services.alumni_extraction.extract_pdf_text",
+        "app.services.document_text.extract_pdf_text",
         lambda data: "Bachelor of Science in Computer Science, First Class Honours.",
     )
     fake = _FakePdfOcr()
@@ -63,7 +63,7 @@ def test_pdf_with_real_text_never_triggers_ocr(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_empty_text_pdf_falls_back_to_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.services.alumni_extraction.extract_pdf_text", lambda data: "")
+    monkeypatch.setattr("app.services.document_text.extract_pdf_text", lambda data: "")
     fake = _FakePdfOcr(text="MSc Data Science, awarded 2023, CGPA 3.8/4.0")
 
     result = extract_document_text("certificate.pdf", b"%PDF-scanned", fake)
@@ -76,7 +76,7 @@ def test_near_empty_text_pdf_also_falls_back_to_ocr(monkeypatch: pytest.MonkeyPa
     """A stray page-number artifact ('Page 3') isn't real content either --
     the empty-text signature is deliberately a threshold, not an exact
     match, per the proven real-world diagnosis."""
-    monkeypatch.setattr("app.services.alumni_extraction.extract_pdf_text", lambda data: "Page 3")
+    monkeypatch.setattr("app.services.document_text.extract_pdf_text", lambda data: "Page 3")
     fake = _FakePdfOcr(text="Postgraduate Diploma in Project Management")
 
     result = extract_document_text("certificate.pdf", b"%PDF-scanned", fake)
@@ -87,7 +87,7 @@ def test_near_empty_text_pdf_also_falls_back_to_ocr(monkeypatch: pytest.MonkeyPa
 def test_empty_text_pdf_with_no_ocr_configured_fails_loudly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("app.services.alumni_extraction.extract_pdf_text", lambda data: "")
+    monkeypatch.setattr("app.services.document_text.extract_pdf_text", lambda data: "")
 
     with pytest.raises(OcrNotConfiguredError, match="certificate.pdf"):
         extract_document_text("certificate.pdf", b"%PDF-scanned", None)

@@ -23,7 +23,7 @@ from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
 )
-from app.services.matching_reasoning import RankingResult
+from app.services.matching_ranking import RankingResult
 from app.services.widget import StudentProfilePayload
 
 pytestmark = pytest.mark.smoke
@@ -91,9 +91,7 @@ async def _seed_approved_submission(
     return ai_response_id
 
 
-async def _cleanup(
-    engine: AsyncEngine, submission_id: str, university_id: str, settings
-) -> None:
+async def _cleanup(engine: AsyncEngine, submission_id: str, university_id: str, settings) -> None:
     from pinecone import Pinecone
 
     async with engine.begin() as conn:
@@ -112,9 +110,7 @@ async def _cleanup(
         )
     if rows:
         pinecone = Pinecone(api_key=settings.pinecone_api_key)
-        pinecone.Index(settings.pinecone_approved_corpus_index).delete(
-            ids=[r.id for r in rows]
-        )
+        pinecone.Index(settings.pinecone_approved_corpus_index).delete(ids=[r.id for r in rows])
     await engine.dispose()
 
 
@@ -180,7 +176,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             nationality="Bangladesh",
             priority="low",
         )
-        redis = None  # search_cache is exercised elsewhere; avoid a real cache dependency here
+        # search_cache is exercised elsewhere; avoid a real cache dependency here
         path, candidates, _qualifying_ids = await matching._compute_path_and_candidates(
             engine, settings, similar_student
         )

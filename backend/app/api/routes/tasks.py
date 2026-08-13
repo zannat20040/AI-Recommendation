@@ -49,7 +49,9 @@ def _fetch_task_status_sync(task_id: str) -> TaskStatusResponse:
     celery_state = async_result.state
     status = _STATE_MAP.get(celery_state, "running")
     result = async_result.result if status == "success" else None
-    error = (str(async_result.result) or f"task {celery_state.lower()}") if status == "failure" else None
+    error = None
+    if status == "failure":
+        error = str(async_result.result) or f"task {celery_state.lower()}"
     return TaskStatusResponse(
         task_id=task_id,
         status=status,

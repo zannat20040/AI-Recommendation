@@ -20,7 +20,9 @@ Key convention mirrors search_cache.py/scrape_lock.py:
 `otp:{submission_id}:verified` -> "1", TTL 24h (matches SEARCH_CACHE_TTL_SECONDS --
    once verified, the result stays unlocked for the rest of this "session" window,
    so a retried /matching/search call never re-locks something already proven)
-`otp:{submission_id}:result`   -> the full MatchResult JSON, TTL 24h
+`otp:{submission_id}:result`   -> the full MatchResult JSON, TTL 24h (owned by
+   otp_result_cache.py, re-exported here -- cache_full_result/get_full_result/
+   redact_for_lock)
 
 Fail-CLOSED on a Redis error (locked stays locked), deliberately the
 opposite of search_cache.py's fail-open posture: that cache is a pure
@@ -48,9 +50,32 @@ from redis.exceptions import RedisError
 
 from app.core.config import Settings
 from app.services.email import send_otp_email
-from app.services.matching import MatchResult
+from app.services.otp_result_cache import cache_full_result, get_full_result, redact_for_lock
 
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "VerifyOtpRequest",
+    "ResendOtpResponse",
+    "CODE_TTL_SECONDS",
+    "RESEND_COOLDOWN_SECONDS",
+    "RESEND_COUNT_TTL_SECONDS",
+    "MAX_RESENDS_PER_DAY",
+    "VERIFIED_TTL_SECONDS",
+    "MAX_ATTEMPTS",
+    "SendOutcome",
+    "VerifyOutcome",
+    "VerifyResult",
+    "maybe_send_initial_code",
+    "resend_code",
+    "resend_code_for_new_email",
+    "invalidate_code",
+    "verify_code",
+    "is_verified",
+    "cache_full_result",
+    "get_full_result",
+    "redact_for_lock",
+]
 
 
 class VerifyOtpRequest(BaseModel):
@@ -67,7 +92,6 @@ RESEND_COOLDOWN_SECONDS = 60
 RESEND_COUNT_TTL_SECONDS = 24 * 60 * 60
 MAX_RESENDS_PER_DAY = 5
 VERIFIED_TTL_SECONDS = 24 * 60 * 60
-RESULT_CACHE_TTL_SECONDS = 24 * 60 * 60
 MAX_ATTEMPTS = 5
 
 
@@ -85,10 +109,6 @@ def _resend_count_key(submission_id: str) -> str:
 
 def _verified_key(submission_id: str) -> str:
     return f"otp:{submission_id}:verified"
-
-
-def _result_key(submission_id: str) -> str:
-    return f"otp:{submission_id}:result"
 
 
 def _hash_code(code: str) -> str:
@@ -276,74 +296,3 @@ async def is_verified(redis: Redis, submission_id: str) -> bool:
             exc_info=True,
         )
         return False
-
-
-async def cache_full_result(redis: Redis, submission_id: str, result: MatchResult) -> None:
-    """Called unconditionally alongside persist_ai_response, on the real
-    un-redacted `result` -- see the /matching/search route's own comment for
-    why this call happens before any lock check, not in response to one."""
-    try:
-        await redis.set(
-            _result_key(submission_id), result.model_dump_json(), ex=RESULT_CACHE_TTL_SECONDS
-        )
-    except RedisError:
-        logger.warning(
-            "Caching full result failed for submission %r (Redis unavailable?) -- "
-            "the verify endpoint will have nothing to reveal until the next "
-            "/matching/search call repopulates this cache",
-            submission_id,
-            exc_info=True,
-        )
-
-
-async def get_full_result(redis: Redis, submission_id: str) -> MatchResult | None:
-    try:
-        raw = await redis.get(_result_key(submission_id))
-    except RedisError:
-        logger.warning(
-            "Fetching full result failed for submission %r (Redis unavailable?)",
-            submission_id,
-            exc_info=True,
-        )
-        return None
-    if raw is None:
-        return None
-    return MatchResult.model_validate_json(raw)
-
-
-def redact_for_lock(result: MatchResult) -> MatchResult:
-    """Pure function, no Redis -- a redacted COPY of `result` for an
-    unverified student's HTTP response only. Never mutates `result` itself:
-    by the time this is ever called, the real `result` has already been
-    queued for persistence and cached in full (see the route's own call
-    order) -- this only shapes what goes out over the wire from here on.
-
-    Visible: opening_message, `message` (plain status text, not "advice"),
-    and the #1 ranked candidate IN FULL -- rank/university_name/
-    meets_threshold/source AND its real justification (2026-08-02 design
-    change: justification used to also be blanked here, matching the
-    original "bare metadata only" spec for the visible candidate; a real,
-    confirmed bug report showed that blank string rendering as the
-    client's OWN unrelated "Details unavailable for this match right now"
-    fallback (MatchResults.tsx's CandidateCard, written for a genuinely
-    failed extraction) read as "we have no data" when real data existed
-    and was simply being withheld -- deliberately changed to show it for
-    real now). apply_url stays stripped -- "Apply now" is still real,
-    actionable value reserved for after verification, not asked to change.
-    Everything else that constitutes the actual counsellor-grade content --
-    every candidate beyond #1 (in full, including its justification),
-    closing_advice, improvement_advice, data_quality_note -- is still
-    stripped or truncated, never sent."""
-    visible = result.ranked_candidates[:1]
-    hidden_count = len(result.ranked_candidates) - len(visible)
-    redacted_candidates = [c.model_copy(update={"apply_url": None}) for c in visible]
-    return result.model_copy(
-        update={
-            "ranked_candidates": redacted_candidates,
-            "closing_advice": None,
-            "improvement_advice": None,
-            "data_quality_note": None,
-            "locked": True,
-            "locked_candidate_count": hidden_count,
-        }
-    )

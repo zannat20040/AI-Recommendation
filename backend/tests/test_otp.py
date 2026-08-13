@@ -15,7 +15,7 @@ from redis.asyncio import Redis
 from app.core.config import get_settings
 from app.services import otp
 from app.services.matching import MatchResult
-from app.services.matching_reasoning import RankedCandidate
+from app.services.matching_ranking import RankedCandidate
 
 pytestmark = pytest.mark.smoke
 

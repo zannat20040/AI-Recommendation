@@ -268,14 +268,18 @@ def test_remove_unknown_section_returns_404(monkeypatch: pytest.MonkeyPatch) -> 
 # test_student_submissions.py's own gate tests for the same dependency. ──
 
 
-def test_remove_pdf_returns_401_without_secret() -> None:
-    with TestClient(app) as client:  # no header at all
+@pytest.mark.enforce_admin_auth
+def test_remove_pdf_returns_401_without_login() -> None:
+    # 2026-08-03: moved off the shared secret entirely, onto the real
+    # per-user RBAC system (app.core.admin_auth).
+    with TestClient(app) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc123/remove")
     assert response.status_code == 401
 
 
-def test_list_sections_returns_401_with_wrong_secret() -> None:
-    with TestClient(app, headers={"X-Shared-Secret": "wrong-guess"}) as client:
+@pytest.mark.enforce_admin_auth
+def test_list_sections_returns_401_with_invalid_session() -> None:
+    with TestClient(app, headers={"X-Admin-Session": "not-a-real-token"}) as client:
         response = client.get("/universities/uni-x/pdfs/pdf-abc123/sections")
     assert response.status_code == 401
 

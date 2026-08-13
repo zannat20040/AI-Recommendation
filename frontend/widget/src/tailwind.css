@@ -1,51 +1,13 @@
 /* Tailwind v4, prefixed + Preflight-omitted -- this widget embeds into
- * arbitrary third-party host pages (see main.tsx), so utility classes must
- * never collide with the host's own CSS and Tailwind's base reset must
- * never leak outside the widget's own root. Utility classes compile to
- * `tw:` (colon), e.g. `tw:flex` -- Tailwind v4's actual prefix() output,
- * not the hyphenated `tw-flex` style from v3.
- *
- * Modular imports (theme + utilities only, no preflight.css) are how v4
- * documents omitting Preflight; prefix() is applied to each import that
- * emits class names. Verified together in an isolated spike before being
- * added here -- see chat for the build-output proof.
- *
- * Palette: full dark indigo/cyan "Indigo Nightshift" identity, matching the
- * admin panel's tokens exactly (frontend/admin/src/app/globals.css) --
- * intentionally replaces the widget's earlier warm coral/cream identity
- * (final decision 2026-07-27, after the admin panel redesign). Every
- * component (App.tsx, ChatFlow.tsx, UploadFlow.tsx, ClassificationResult.tsx,
- * PillRadioGroup.tsx, TagChipInput.tsx) now reads through these tokens.
+ * arbitrary third-party host pages. Utility classes use `tw:` prefix.
+ * Light theme matching the admin panel's "Genesis Navy" palette.
  */
-/* Explicit layer order declared up front so the custom resets below can live
- * in their own `base` layer positioned BEFORE `utilities`. Tailwind v4's own
- * @import ...layer(...) statements would otherwise fix the order as
- * theme, utilities (first-referenced-wins) -- which would put an unlayered
- * `base` after utilities and let it beat every Tailwind class regardless of
- * specificity (unlayered/later-declared CSS layers always win over earlier
- * ones, full stop -- that bug is exactly what this line prevents). */
 @layer theme, base, utilities;
 
 @import "tailwindcss/theme.css" layer(theme) prefix(tw);
 @import "tailwindcss/utilities.css" layer(utilities) prefix(tw);
 
 @layer base {
-  /* Preflight is intentionally omitted above (this widget must never reset the
-   * HOST page's own <button> elements) -- but that same omission left this
-   * widget's OWN <button>s carrying the browser's default opaque
-   * background-color/background-image. Invisible on solid-color buttons
-   * (Tailwind's bg-* utility just paints over it), but ChoiceCard's
-   * semi-transparent gradient (App.tsx) let that default bleed through
-   * underneath, washing out the intended card-background tint. This replicates
-   * just the one Preflight rule that prevents it, scoped to the widget's own
-   * mount root (#shabujglobal-widget, see main.tsx's MOUNT_ID) so the host
-   * page is still untouched. */
-  /* Without this, every fixed-height-plus-padding combination in this file
-   * computes TALLER than intended (padding adds on top of the set size instead
-   * of being included in it) -- the exact reason the App root (h-screen/h-dvh
-   * plus py-10 padding) was rendering about 80px taller than the real viewport
-   * and forcing a scrollbar on the host page itself. Scoped for the same
-   * reason as the rules below. */
   #shabujglobal-widget,
   #shabujglobal-widget * {
     box-sizing: border-box;
@@ -55,14 +17,6 @@
   #shabujglobal-widget input,
   #shabujglobal-widget select,
   #shabujglobal-widget textarea {
-    /* Zeroes the native default border (visible as a boxy outline around
-     * Back/Cancel/Send -- any button that doesn't declare its own border was
-     * showing the browser's default outset one). This lives in `base`
-     * (lower-priority than `utilities`, see the layer order above), so any
-     * element that DOES apply a Tailwind border-* utility (SkipButton,
-     * PillRadioGroup, form inputs) still gets its real border -- the utility
-     * class wins by layer order, regardless of the ID selector's higher
-     * specificity here. */
     border-width: 0;
     border-style: solid;
   }
@@ -71,20 +25,11 @@
     background-image: none;
   }
 
-  /* Matches the reference design's global `input::placeholder,
-   * textarea::placeholder{color:rgba(255,255,255,0.28)}` rule -- set once
-   * here instead of per-input, so every text field in the widget (chat,
-   * upload contact, upload review) gets the identical placeholder tint. */
   #shabujglobal-widget input::placeholder,
   #shabujglobal-widget textarea::placeholder {
-    color: rgb(255 255 255 / 0.28);
+    color: #A7AEBC;
   }
 
-  /* Reference never relies on a UA default margin anywhere -- its one <h1>
-   * sets margin:0 explicitly and every other gap comes from an explicit
-   * style. Preflight would normally zero these; since it's omitted here,
-   * <p>/<h1-6>/<ul>/<ol> would otherwise carry the browser's default
-   * block-margin on top of this widget's own explicit gap/margin utilities. */
   #shabujglobal-widget p,
   #shabujglobal-widget h1,
   #shabujglobal-widget h2,
@@ -97,59 +42,48 @@
     margin: 0;
   }
 
-  /* Scroll stays functional (mouse wheel/touch/drag/keyboard) everywhere
-   * overflow-y-auto is set (chat messages, upload content) -- only the native
-   * OS scrollbar track/thumb is hidden, since a boxy native scrollbar clashes
-   * with the design's own aesthetic. Scoped to the widget root, same reason
-   * as the rules above. */
   #shabujglobal-widget * {
-    scrollbar-width: none; /* Firefox */
+    scrollbar-width: none;
   }
   #shabujglobal-widget *::-webkit-scrollbar {
-    display: none; /* Chrome/Safari/Edge */
+    display: none;
   }
 }
 
 @theme {
-  --color-widget-primary: #696cff; /* indigo -- accent, user bubbles, CTAs */
-  --color-widget-primary-hover: #7c7fff;
-  --color-widget-primary-tint: #a5a7ff; /* lighter indigo -- text/icons on a tinted bg */
-  --color-widget-brand: #00cfe8; /* cyan -- secondary accent (upload, links) */
-  --color-widget-brand-tint: #5be3f2;
-  --color-widget-surface: #282a42; /* card/shell background */
-  --color-widget-paper: #1e1e2d; /* input fields, bot bubble bg, nested dark surfaces */
-  --color-widget-ink: #e4e4f0; /* primary text -- light, not pure white */
-  --color-widget-ink-muted: rgb(228 228 240 / 0.55);
-  --color-widget-error: #ff3e4d;
-  --color-widget-error-tint: #ff8890; /* lighter red -- text/icons on a tinted bg (Cancel & exit, tags/skip contexts) */
-  --color-widget-error-message: #ff9aa3; /* distinct, slightly lighter red -- chat error-bubble text specifically, per reference */
-  --color-widget-error-bg: rgb(255 62 77 / 0.1);
+  --color-widget-primary: #17356E;
+  --color-widget-primary-hover: #0E2450;
+  --color-widget-primary-tint: #2B4C7E;
+  --color-widget-brand: #0D9488;
+  --color-widget-brand-tint: #0F766E;
+  --color-widget-surface: #FFFFFF;
+  --color-widget-paper: #F6F7FB;
+  --color-widget-border: #E4E7EF;
+  --color-widget-border-subtle: #EEF0F5;
+  --color-widget-ink: #101B33;
+  --color-widget-ink-muted: #6B7688;
+  --color-widget-ink-subtle: #9AA3B2;
+  --color-widget-ink-faint: #7D8799;
+  --color-widget-ink-nav: #4A5567;
+  --color-widget-error: #E11D48;
+  --color-widget-error-tint: #9F1239;
+  --color-widget-error-message: #C51739;
+  --color-widget-error-bg: rgb(225 29 72 / 0.06);
+  --color-widget-conflict: #F59E0B;
+  --color-widget-success: #0F7A5A;
+  --color-widget-success-dot: #10B981;
+  --color-widget-success-bg: rgb(16 185 129 / 0.1);
+  --color-widget-navy-deep: #0F2450;
+  --color-widget-accent-blue: #EEF3FC;
+  --color-widget-accent-blue-border: #D6E0F3;
+  --color-widget-accent-red: #FEF3F5;
+  --color-widget-accent-red-border: #F5D3DA;
 
-  /* Amber -- reused verbatim from the admin panel's --color-health-amber
-   * (frontend/admin/src/app/globals.css), not a new ad-hoc hue. Reserved for
-   * "sources disagree, needs a look" (upload-review conflict tag); red stays
-   * reserved for genuine errors/destructive actions, same red/amber split
-   * the admin panel and the Cutover/Purge status banners already use. */
-  --color-widget-conflict: #ffb43c;
-
-  /* Loaded dynamically at mount (main.tsx's loadFonts) -- no static <link>
-   * to reference like next/font, since the widget has no HTML <head> of its
-   * own. Outfit = headings, Plus Jakarta Sans = body (matches the admin
-   * panel's pairing). */
-  --font-outfit: "Outfit", ui-sans-serif, system-ui, sans-serif;
-  --font-jakarta: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-outfit: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-jakarta: "DM Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
-/* Exact match for the reference design's chat typing-indicator dots --
-   Tailwind's built-in animate-bounce uses a different curve/duration/travel
-   distance (25% translateY, 1s cubic-bezier) than this design calls for. */
 @keyframes widget-typing-bounce {
-  0%,
-  80%,
-  100% {
-    transform: translateY(0);
-  }
-  40% {
-    transform: translateY(-5px);
-  }
+  0%, 80%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-5px); }
 }

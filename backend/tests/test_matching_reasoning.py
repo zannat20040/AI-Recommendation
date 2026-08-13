@@ -6,17 +6,17 @@ from typing import Any
 import pytest
 
 from app.services.llm import LLMOutputError, LLMRateLimitError
-from app.services.matching_reasoning import (
-    CandidateInput,
-    ChunkContent,
-    MatchReasoningError,
+from app.services.matching_advisor import (
     NearMissGap,
     NearMissUniversity,
+    generate_improvement_advice,
+)
+from app.services.matching_content_fetch import ChunkContent, get_alumni_story, get_chunks_by_ids
+from app.services.matching_ranking import (
+    CandidateInput,
+    MatchReasoningError,
     RankedCandidate,
     _reasoning_user_prompt,
-    generate_improvement_advice,
-    get_alumni_story,
-    get_chunks_by_ids,
     rank_candidates,
 )
 from app.services.widget import StudentProfilePayload
@@ -38,7 +38,7 @@ def _student(**overrides: object) -> StudentProfilePayload:
 
 # ── fake engine: matches by statement identity, same pattern as
 # test_alumni.py's _FakeEngine -- works cleanly here since both SQL
-# statements in matching_reasoning.py are fixed constants, not
+# statements in matching_content_fetch.py are fixed constants, not
 # dynamically built like matching.py's hard-filter queries. ──
 
 
@@ -83,7 +83,7 @@ class _Row:
 
 
 def test_get_alumni_story_returns_text_when_found() -> None:
-    from app.services.matching_reasoning import _SELECT_STORY
+    from app.services.matching_content_fetch import _SELECT_STORY
 
     engine = _FakeEngine(
         {_SELECT_STORY: _FakeResult([_Row(raw_success_story_text="A great story.")])}
@@ -93,7 +93,7 @@ def test_get_alumni_story_returns_text_when_found() -> None:
 
 
 def test_get_alumni_story_returns_none_when_missing() -> None:
-    # real-verified precondition (see matching_reasoning.py's docstring):
+    # real-verified precondition (see matching_content_fetch.py's docstring):
     # raw_success_story_text is NOT NULL at the schema level, so the only
     # way this can be missing is the row not existing at all -- not
     # "row exists, story is null."
@@ -113,7 +113,7 @@ def test_get_chunks_by_ids_returns_empty_list_without_querying_for_empty_input()
 
 
 def test_get_chunks_by_ids_maps_rows_to_chunk_content() -> None:
-    from app.services.matching_reasoning import _SELECT_CHUNKS_BY_IDS
+    from app.services.matching_content_fetch import _SELECT_CHUNKS_BY_IDS
 
     rows = [
         _Row(
@@ -196,7 +196,7 @@ def test_reasoning_system_prompt_preserves_grounding_rule_and_voice_rules() -> N
     # is the closest thing to an automated regression guard: a future prompt
     # edit that silently drops one of these rules should fail loudly here
     # rather than only being caught by a real E2E check.
-    from app.services.matching_reasoning import REASONING_SYSTEM_PROMPT
+    from app.services.matching_ranking import REASONING_SYSTEM_PROMPT
 
     normalized = " ".join(REASONING_SYSTEM_PROMPT.split())
 
@@ -332,7 +332,7 @@ def test_rank_candidates_returns_empty_result_without_calling_llm_for_no_candida
 
 
 def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -373,7 +373,7 @@ def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
     # CandidateInput -> RankedCandidate exactly like apply_url/
     # university_name, for both the model-ranked path and the
     # omitted-index backfill path.
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -421,7 +421,7 @@ def test_rank_candidates_threads_data_quality_note_through() -> None:
     # SAME single reasoning call -- confirms the field actually threads
     # through rank_candidates() into RankingResult, not just declared on
     # the schema and forgotten.
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -437,7 +437,7 @@ def test_rank_candidates_threads_data_quality_note_through() -> None:
 
 def test_rank_candidates_data_quality_note_defaults_to_none() -> None:
     # the normal, real-data case -- must stay None, not force-generated
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -453,7 +453,7 @@ def test_rank_candidates_data_quality_note_defaults_to_none() -> None:
 def test_rank_candidates_skips_a_hallucinated_index() -> None:
     # the model referenced an index it was never given -- never trust,
     # never invent a candidate to match it to
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -476,7 +476,7 @@ def test_rank_candidates_backfills_an_omitted_index() -> None:
     # structured self-report -- if it ranks only 1 of 3 real candidates, the
     # other 2 must still come back, not vanish (same class of real bug this
     # was written to catch: "3 fetched, 1 returned").
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     llm = _FakeLLM(
         result=_ReasoningResult(
@@ -516,7 +516,7 @@ def test_rank_candidates_translates_llm_output_error(
     # is a real, not hypothetical, risk and must degrade the same way a
     # rate limit does, not crash the whole /matching/search request.
     llm = _FakeLLM(error=LLMOutputError("gemini returned no parsed _ReasoningResult output"))
-    with caplog.at_level(logging.WARNING, logger="app.services.matching_reasoning"):
+    with caplog.at_level(logging.WARNING, logger="app.services.matching_ranking"):
         with pytest.raises(MatchReasoningError):
             asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
     assert any("matching reasoning call failed" in r.message for r in caplog.records)
@@ -530,7 +530,7 @@ def test_rank_candidates_translates_an_arbitrary_provider_exception(
     # LLM exception types at all -- this call site must not assume a
     # failure is always shaped like LLMRateLimitError/LLMOutputError.
     llm = _FakeLLM(error=ValueError("400 INVALID_ARGUMENT: API key not valid"))
-    with caplog.at_level(logging.WARNING, logger="app.services.matching_reasoning"):
+    with caplog.at_level(logging.WARNING, logger="app.services.matching_ranking"):
         with pytest.raises(MatchReasoningError):
             asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
     assert any("matching reasoning call failed" in r.message for r in caplog.records)
@@ -543,7 +543,7 @@ def test_rank_candidates_translates_an_arbitrary_provider_exception(
 
 
 def _violating_result(index: int = 0):
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     return _ReasoningResult(
         opening_message="Opening.",
@@ -562,7 +562,7 @@ def _violating_result(index: int = 0):
 
 
 def _compliant_result(index: int = 0):
-    from app.services.matching_reasoning import _RankedIndex, _ReasoningResult
+    from app.services.matching_ranking import _RankedIndex, _ReasoningResult
 
     return _ReasoningResult(
         opening_message="Opening.",
@@ -628,7 +628,7 @@ def test_rank_candidates_does_not_retry_when_meets_threshold_false_hedges() -> N
 
 
 def test_violates_confidence_voice_true_only_for_meets_threshold_true() -> None:
-    from app.services.matching_reasoning import _violates_confidence_voice
+    from app.services.matching_ranking import _violates_confidence_voice
 
     hedged_true = RankedCandidate(
         master_university_id="uni-x",
@@ -661,7 +661,7 @@ def test_violates_confidence_voice_catches_real_wording_variants() -> None:
     # wording between calls -- "This is a stretch for you..." (no "more
     # of a" prefix) slipped past the original exact-phrase-only list and
     # shipped hedged text for a real meets_threshold=true candidate.
-    from app.services.matching_reasoning import _violates_confidence_voice
+    from app.services.matching_ranking import _violates_confidence_voice
 
     def _true_candidate(justification: str) -> RankedCandidate:
         return RankedCandidate(
@@ -683,7 +683,7 @@ def test_violates_confidence_voice_catches_real_wording_variants() -> None:
 
 
 def test_correct_confidence_voice_anchors_in_alumni_precedent_when_present() -> None:
-    from app.services.matching_reasoning import _correct_confidence_voice
+    from app.services.matching_ranking import _correct_confidence_voice
 
     with_alumni = RankedCandidate(
         alumni_id="alm-x",
@@ -767,7 +767,7 @@ def test_generate_improvement_advice_returns_none_without_calling_llm_for_empty_
 
 
 def test_generate_improvement_advice_returns_real_llm_text() -> None:
-    from app.services.matching_reasoning import _ImprovementAdvice
+    from app.services.matching_advisor import _ImprovementAdvice
 
     llm = _FakeLLM(
         result=_ImprovementAdvice(
@@ -792,7 +792,7 @@ def test_generate_improvement_advice_returns_none_on_any_failure(
     # response the caller already has (the honest NO_MATCH_MESSAGE), unlike
     # rank_candidates' MatchReasoningError-raising contract.
     llm = _FakeLLM(error=ValueError("simulated provider failure"))
-    with caplog.at_level(logging.WARNING, logger="app.services.matching_reasoning"):
+    with caplog.at_level(logging.WARNING, logger="app.services.matching_advisor"):
         result = asyncio.run(
             generate_improvement_advice(llm, _student(), [_near_miss("uni-x")])  # type: ignore[arg-type]
         )
@@ -801,7 +801,7 @@ def test_generate_improvement_advice_returns_none_on_any_failure(
 
 
 def test_advisor_user_prompt_excludes_contact_pii_includes_name() -> None:
-    from app.services.matching_reasoning import _advisor_user_prompt
+    from app.services.matching_advisor import _advisor_user_prompt
 
     prompt = _advisor_user_prompt(
         _student(name="Priya Sharma", email="secret@example.com", phone="+1 999 999 9999"),
@@ -815,7 +815,7 @@ def test_advisor_user_prompt_excludes_contact_pii_includes_name() -> None:
 def test_advisor_user_prompt_excludes_apply_url() -> None:
     # same real leak risk as _reasoning_user_prompt -- structurally
     # excluded rather than trusted to a system-prompt rule alone.
-    from app.services.matching_reasoning import _advisor_user_prompt
+    from app.services.matching_advisor import _advisor_user_prompt
 
     near_miss = NearMissUniversity(
         master_university_id="uni-x",
@@ -829,7 +829,7 @@ def test_advisor_user_prompt_excludes_apply_url() -> None:
 
 
 def test_advisor_system_prompt_bans_overselling_and_guarantees() -> None:
-    from app.services.matching_reasoning import ADVISOR_SYSTEM_PROMPT
+    from app.services.matching_advisor import ADVISOR_SYSTEM_PROMPT
 
     normalized = " ".join(ADVISOR_SYSTEM_PROMPT.split())
     assert "Never claim or imply a university WILL accept" in normalized

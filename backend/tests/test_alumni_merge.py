@@ -13,6 +13,10 @@ import pytest
 
 from app.services.alumni_extraction import DocumentExtraction
 from app.services.alumni_merge import (
+    _BUNDLE_FIELDS,
+    _INDEPENDENT_SCALAR_FIELDS,
+    _LIST_UNION_FIELDS,
+    _PAIRED_FIELDS,
     DocumentProfile,
     DocumentRef,
     FieldSource,
@@ -23,6 +27,7 @@ from app.services.alumni_merge import (
     _SourcedBool,
     _SourcedInt,
     _SourcedString,
+    empty_field_sources,
     merge_documents,
 )
 
@@ -693,9 +698,24 @@ def test_merge_with_no_documents_returns_blank_profile_without_calling_the_llm()
     assert result.profile.alumni_cgpa is None
     assert result.profile.alumni_original_pref_countries == []
     assert isinstance(result, MergedProfile)
+    # Every field this module ever merges must have an entry -- not a
+    # hand-picked subset -- so a caller reading field_sources never sees a
+    # field silently missing just because no document has been merged yet.
+    assert set(result.field_sources.keys()) == set(
+        _BUNDLE_FIELDS + _PAIRED_FIELDS + _INDEPENDENT_SCALAR_FIELDS + _LIST_UNION_FIELDS
+    )
     for field, source in result.field_sources.items():
         assert source.sources == [], field
         assert source.conflicting is False, field
+
+
+def test_empty_field_sources_matches_the_no_documents_merge_result() -> None:
+    """empty_field_sources() is the single source of truth callers (e.g.
+    app/services/alumni.py's _build_staged_batch) use as a placeholder when
+    no merge has succeeded yet -- it must stay identical to what
+    merge_documents([]) itself returns, so the two can never drift apart."""
+    from_documents = asyncio.run(merge_documents(_NeverCalledLLM(), [])).field_sources
+    assert empty_field_sources() == from_documents
 
 
 # ── document_type flows into the AI call's input, not just the schema ──

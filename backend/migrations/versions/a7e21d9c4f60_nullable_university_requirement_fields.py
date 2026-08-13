@@ -44,8 +44,7 @@ _DEFAULTS = {
 def upgrade() -> None:
     for field in _DEFAULTS:
         op.execute(f"ALTER TABLE university_metadata ALTER COLUMN {field} DROP DEFAULT")
-        op.execute(
-            f"""
+        op.execute(f"""
             UPDATE university_metadata
             SET {field} = NULL
             WHERE NOT EXISTS (
@@ -54,8 +53,7 @@ def upgrade() -> None:
                   AND s.applied_at IS NOT NULL
                   AND jsonb_exists(s.proposed_changes, '{field}')
             )
-            """
-        )
+            """)
 
 
 def downgrade() -> None:

@@ -9,7 +9,12 @@ endpoints below are implemented in
 
 ## 1. Authentication
 
-Every endpoint in this document requires a single HTTP header:
+**As of the 2026-08-03 admin-RBAC migration, this document covers TWO
+separate auth mechanisms, not one — which one applies depends on the
+endpoint.** `/crm/*` and `/submissions/*/verify` are unchanged; every
+`/admin/*` endpoint moved off the shared secret onto real per-user sessions.
+
+### 1a. `/crm/*` and `PATCH /submissions/{id}/verify` — shared secret (unchanged)
 
 ```
 X-Shared-Secret: <the secret value>
@@ -30,21 +35,54 @@ endpoint in this document directly from browser-side JavaScript — that
 would expose the secret to anyone who opens devtools. If a CRM has a
 browser-facing UI, it must proxy these calls through its own backend.
 
+### 1b. Every `/admin/*` endpoint — real per-user session, NOT the shared secret
+
+`GET /admin/submissions`, `GET /admin/submissions/{id}`,
+`GET /admin/submissions/{id}/documents/{id}`, `GET /admin/records`,
+`GET /admin/leads`, and `PATCH /admin/ai-responses/{id}/review` all require
+a logged-in admin session instead:
+
+1. `POST /admin-auth/login` with a real admin email/password returns a
+   `session_token` in the JSON response body (`backend/app/api/routes/admin_auth.py`).
+2. Every subsequent `/admin/*` call must send that token as:
+   ```
+   x-admin-session: <session_token>
+   ```
+   (a missing/expired/unknown token, or an account since disabled, all
+   collapse to the same `401`, deliberately not distinguished —
+   `backend/app/core/admin_auth.py::get_current_admin_user`.)
+3. The token is further scoped by a specific permission per endpoint (real
+   per-route `Depends(require_permission(...))`, not one blanket "is an
+   admin" check) — see the table in §2 for exactly which permission each
+   endpoint needs. A valid session missing the required permission gets
+   `403 Forbidden`, not `401`.
+
+The admin panel's own browser UI never talks to this API directly — its
+Next.js server proxies these calls and wraps the session token in its own
+HttpOnly cookie for the browser (see DEPLOY.md). A CRM/external integration
+calling `/admin/*` directly does its own login + `x-admin-session` handling,
+same server-to-server-only posture as the shared secret above — this token
+must never reach browser-side JavaScript either.
+
+`X-Shared-Secret` **does not work** on any `/admin/*` endpoint — sending it
+alone gets a `401` from the session check, since these routes no longer
+look at that header at all.
+
 ---
 
 ## 2. Endpoint reference
 
-| Method & Path | Purpose | Use when |
-|---|---|---|
-| `GET /crm/submissions/{submission_id}` | Full joined record: personal info, documents, extracted info, AI recommendations | External CRM needs everything about one student in one call |
-| `GET /crm/submissions/{submission_id}/documents/{document_id}` | Download one raw uploaded file | Need the actual file bytes (PDF/DOCX/etc.) for one document |
-| `PATCH /submissions/{submission_id}/verify` | Set `counsellor_verified` on the whole record | Marking a record as counsellor-reviewed at the record level (not per-recommendation) |
-| `GET /admin/submissions` | List all submissions, summary view | Building an admin-style submissions list |
-| `GET /admin/submissions/{submission_id}` | Same as `GET /crm/submissions/{submission_id}` | Admin-namespace equivalent of the CRM read call |
-| `GET /admin/submissions/{submission_id}/documents/{document_id}` | Same as the `/crm` document download | Admin-namespace equivalent of the CRM document download |
-| `GET /admin/records` | List all AI recommendations, one row per recommendation run | Auditing/reviewing individual recommendation runs |
-| `GET /admin/leads` | List all students, one row per student | Lead-management / follow-up triage |
-| `PATCH /admin/ai-responses/{ai_response_id}/review` | Approve or flag ONE stored recommendation | Reviewing a specific AI recommendation |
+| Method & Path | Purpose | Use when | Auth (§1) |
+|---|---|---|---|
+| `GET /crm/submissions/{submission_id}` | Full joined record: personal info, documents, extracted info, AI recommendations | External CRM needs everything about one student in one call | shared secret |
+| `GET /crm/submissions/{submission_id}/documents/{document_id}` | Download one raw uploaded file | Need the actual file bytes (PDF/DOCX/etc.) for one document | shared secret |
+| `PATCH /submissions/{submission_id}/verify` | Set `counsellor_verified` on the whole record | Marking a record as counsellor-reviewed at the record level (not per-recommendation) | shared secret |
+| `GET /admin/submissions` | List all submissions, summary view | Building an admin-style submissions list | session, `records:read` |
+| `GET /admin/submissions/{submission_id}` | Same as `GET /crm/submissions/{submission_id}` | Admin-namespace equivalent of the CRM read call | session, `records:read` |
+| `GET /admin/submissions/{submission_id}/documents/{document_id}` | Same as the `/crm` document download | Admin-namespace equivalent of the CRM document download | session, `records:read` |
+| `GET /admin/records` | List all AI recommendations, one row per recommendation run | Auditing/reviewing individual recommendation runs | session, `records:read` |
+| `GET /admin/leads` | List all students, one row per student | Lead-management / follow-up triage | session, `leads:read` |
+| `PATCH /admin/ai-responses/{ai_response_id}/review` | Approve or flag ONE stored recommendation | Reviewing a specific AI recommendation | session, `leads:review` |
 
 ---
 
@@ -208,10 +246,10 @@ Response (`VerifyResponse`):
 
 ### `GET /admin/submissions`
 
-Summary list of every submission.
+Summary list of every submission. Requires `records:read` (§1b).
 
 ```bash
-curl -H "X-Shared-Secret: $CRM_SECRET" \
+curl -H "x-admin-session: $ADMIN_SESSION_TOKEN" \
   https://api.example.com/admin/submissions
 ```
 
@@ -246,10 +284,10 @@ above) — same underlying data, admin namespace.
 ### `GET /admin/records`
 
 One row **per stored AI recommendation run** — see §3 for when to use
-this over `/admin/leads`.
+this over `/admin/leads`. Requires `records:read` (§1b).
 
 ```bash
-curl -H "X-Shared-Secret: $CRM_SECRET" \
+curl -H "x-admin-session: $ADMIN_SESSION_TOKEN" \
   https://api.example.com/admin/records
 ```
 
@@ -321,10 +359,10 @@ all three source types.
 ### `GET /admin/leads`
 
 One row **per student** — see §3 for when to use this over
-`/admin/records`.
+`/admin/records`. Requires `leads:read` (§1b).
 
 ```bash
-curl -H "X-Shared-Secret: $CRM_SECRET" \
+curl -H "x-admin-session: $ADMIN_SESSION_TOKEN" \
   https://api.example.com/admin/leads
 ```
 
@@ -365,10 +403,10 @@ stored `"low"` answer.
 ### `PATCH /admin/ai-responses/{ai_response_id}/review`
 
 Approve or flag **one specific recommendation run** — distinct from the
-record-level `/verify` endpoint above.
+record-level `/verify` endpoint above. Requires `leads:review` (§1b).
 
 ```bash
-curl -X PATCH -H "X-Shared-Secret: $CRM_SECRET" \
+curl -X PATCH -H "x-admin-session: $ADMIN_SESSION_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"review_status": "approved"}' \
   https://api.example.com/admin/ai-responses/812/review

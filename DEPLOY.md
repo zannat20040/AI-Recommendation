@@ -28,6 +28,14 @@ git clone <repo> && cd AI-Recom
 cp .env.prod.example .env.prod
 # edit .env.prod with real production values (Pinecone key, Gemini key,
 # a freshly generated CRM_SHARED_SECRET, RESEND_API_KEY, etc.)
+
+ln -s .env.prod .env
+# docker-compose.prod.yml's backend/celery-worker/admin-frontend services
+# each set `env_file: .env` (a literal filename) to load real values INTO
+# the container's environment -- a completely separate mechanism from the
+# `--env-file .env.prod` flag used below, which only feeds Compose's own
+# ${VAR} substitution inside the compose YAML itself. Without this symlink,
+# those three containers start with none of the real env vars set.
 ```
 
 **`ADMIN_CORS_ORIGINS`** needs a real value here too, but it's easy to set
@@ -50,8 +58,8 @@ into the nginx image. No separate manual build step on the VPS anymore --
 just re-run the "Bring up the full stack" command below whenever the
 widget changes, and nginx picks up the new build on its next deploy.
 
-Embed it on any page with (both are the real subdomains, not the same
-domain anymore):
+Embed it on any page with (both are the real subdomains from the table
+above, not the same domain anymore):
 
 ```html
 <script src="https://widget-hema.studyuk.today/widget.js" data-api-url="https://api-hema.studyuk.today"></script>
@@ -59,17 +67,33 @@ domain anymore):
 
 ## Bring up the full stack
 
+This admin panel has real per-user login (2026-08-03) instead of the old
+shared secret — universities.py/alumni.py/pdfs.py/admin_submissions_router
+all require a real session now. A brand-new deploy needs the very first
+admin account to exist before anyone can log in — this is now fully
+automatic: **before your very first deploy**, set `BOOTSTRAP_ADMIN_EMAIL`
+and `BOOTSTRAP_ADMIN_PASSWORD` in `.env.prod` (see `.env.prod.example`'s
+own comment). Migration `a1c7e5f92d34` seeds that one account as part of
+the boot sequence below — no separate manual step, no docker-exec command.
+If you forget to set them, the deploy fails loudly (backend container
+won't come up clean) rather than silently leaving no way to ever log in.
+
+**1. Deploy:**
+
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
 This builds and starts: `postgres`, `redis`, `mongo`, `backend` (runs
-`alembic upgrade head` on boot, then `uvicorn`), `celery-worker` (same image
-as `backend`, different command — Celery must run as its own process),
-`admin-frontend` (Next.js standalone build), and `nginx` (one container,
-three name-based virtual hosts — see the subdomain table above).
+`alembic upgrade head` on boot — which creates the `admin_roles`/
+`admin_role_permissions`/`admin_users` tables, seeds the `admin` role's
+permissions, and seeds the one bootstrap account from the env vars above —
+then `uvicorn`), `celery-worker` (same image as `backend`, different
+command — Celery must run as its own process), `admin-frontend` (Next.js
+standalone build), and `nginx` (one container, three name-based virtual
+hosts — see the subdomain table above).
 
-## Verifying a deploy
+**2. Wait for `backend` to report healthy:**
 
 ```bash
 docker compose -f docker-compose.prod.yml ps                          # every service healthy
@@ -79,6 +103,74 @@ curl -I https://aicounsellor.studyuk.today/                            # admin p
 ```
 
 (No `-H "Host: ..."` trick needed anymore -- DNS for all three real domains already points at this VPS and each has its own Let's Encrypt cert provisioned in Dokploy's Domains tab. The old sslip.io hostnames still work too, HTTP only, if you ever need to bypass DNS/cert entirely.)
+
+If it's not healthy, check `docker compose -f docker-compose.prod.yml logs
+backend` first — a missing/blank `BOOTSTRAP_ADMIN_EMAIL`/
+`BOOTSTRAP_ADMIN_PASSWORD` on a genuinely first-ever deploy shows up here
+as a loud migration failure, not a silent skip.
+
+**3. Verify — log in for real before considering the deploy done:**
+
+These run from ON the VPS itself, hitting `nginx` directly on its container
+network rather than through Dokploy's Traefik/the public hostnames (so no
+real Host-header simulation is needed the way a placeholder-domain setup
+would need — nginx still name-routes on the real hostnames below):
+
+```bash
+curl -H "Host: api-hema.studyuk.today" http://localhost/health          # backend, through nginx
+curl -H "Host: widget-hema.studyuk.today" -I http://localhost/widget.js  # widget served, 200
+curl -H "Host: aicounsellor.studyuk.today" -I http://localhost/          # admin panel, through nginx
+```
+
+Then open `https://aicounsellor.studyuk.today`
+in a real browser and log in with the `BOOTSTRAP_ADMIN_EMAIL`/
+`BOOTSTRAP_ADMIN_PASSWORD` you set — a real, end-to-end confirmation the
+whole chain (backend session issuance, the Next.js login route's HttpOnly
+cookie, `middleware.ts`'s session gate, and a real gated page load) actually
+works, not just that each container individually boots. **Immediately after
+this first login**, create your real personal account via
+`/settings/user-management` and disable the bootstrap account (toggle
+`is_active` off on that same page) — it's a one-time credential, not meant
+for ongoing use. Additional staff accounts after that are created through
+the admin panel itself, same page.
+
+(The old sslip.io hostnames still work too for all the commands above, HTTP
+only -- see `nginx.conf`'s own `server_name` lines for the current exact
+values if the Dokploy service is ever recreated.)
+
+## Local deploy-simulation testing (not the real VPS deploy)
+
+Testing `docker-compose.prod.yml` locally on a machine that also runs
+`docker-compose.yml` (the lightweight Postgres/Redis/Mongo-only dev infra
+file `make dev` uses) needs one extra flag the real VPS deploy above never
+needs: **always pass an explicit project name.**
+
+Both files define services literally named `postgres`/`redis`/`mongo`, and
+neither sets a `container_name` or an explicit project name — Compose's
+default project name (derived from the directory, `ai-recom` either way)
+makes them collide on the exact same container names. Whichever file you
+`up` second silently replaces the other's containers. Real incident,
+2026-08-03: a local `docker-compose.prod.yml` deploy-simulation tore down a
+running dev backend's Postgres/Redis mid-session — the dev data survived
+(named volumes aren't deleted by a plain `down`), but the dev backend's live
+connections didn't, producing a confusing hang-then-500 on the next request.
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env -p ai-recom-prodsim up -d --build
+```
+
+`-p ai-recom-prodsim` namespaces every container/volume/network under that
+project name instead of the shared default `ai-recom`, so it runs alongside
+`docker compose up` (dev infra, default project name) with zero collision.
+Tear it down the same way, not a bare `down`:
+
+```bash
+docker compose -f docker-compose.prod.yml -p ai-recom-prodsim down
+```
+
+This only matters for local testing — the real VPS has no separate dev
+compose file running alongside it, so the "Bring up the full stack" command
+above (no `-p` flag) is correct as-is for the actual deploy.
 
 ## Known gaps, out of scope for this deploy pass
 

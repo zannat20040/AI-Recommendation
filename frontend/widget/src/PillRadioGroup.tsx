@@ -6,7 +6,7 @@ export type PillOption = { value: string; label: string; dotColor?: string };
 // generic "select" step) -- these three hex values are the exact ones the
 // reference's own cgpa-scale example uses (primary/brand/primary-tint), not
 // arbitrary picks.
-const DEFAULT_DOT_COLORS = ["#696cff", "#00cfe8", "#a5a7ff"];
+const DEFAULT_DOT_COLORS = ["#17356E", "#0D9488", "#7C3AED"];
 
 // Accessible replacement for a native <select>/radio-button-row: a single
 // role="radiogroup" with roving tabindex, so Tab treats the whole group as
@@ -58,7 +58,7 @@ export function PillRadioGroup({
           tabIndex={i === 0 ? 0 : -1}
           onClick={() => onSelect(opt)}
           onKeyDown={(e) => handleKeyDown(e, i)}
-          class="tw:flex tw:items-center tw:gap-2 tw:rounded-[24px] tw:border-[1.5px] tw:border-widget-primary/40 tw:bg-widget-surface tw:px-5.5 tw:py-2.75 tw:text-[13.5px] tw:font-bold tw:text-white tw:shadow-[0_2px_8px_-2px_rgba(0,0,0,0.3)] tw:outline-none tw:transition-all tw:hover:-translate-y-px tw:hover:border-widget-primary tw:hover:bg-widget-primary tw:focus-visible:ring-2 tw:focus-visible:ring-widget-primary tw:focus-visible:ring-offset-2"
+          class="tw:flex tw:items-center tw:gap-2 tw:h-[34px] tw:rounded-full tw:border tw:border-[#C9D9F2] tw:bg-[#F6F9FF] tw:px-[15px] tw:text-[13px] tw:font-semibold tw:text-widget-primary tw:outline-none tw:transition-[background,color] tw:duration-[120ms] tw:hover:bg-widget-primary tw:hover:border-widget-primary tw:hover:text-white"
         >
           <span
             aria-hidden="true"

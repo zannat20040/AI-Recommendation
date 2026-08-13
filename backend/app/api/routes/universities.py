@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.auth import require_shared_secret
+from app.core.admin_auth import require_permission
 from app.services import admin_actions as admin_actions_service
 from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
@@ -14,6 +14,7 @@ from app.services import overview as overview_service
 from app.services import scrape_lock
 from app.services import scraping as scraping_service
 from app.services import universities as universities_service
+from app.services import university_detail as university_detail_service
 from app.services import whitelist as whitelist_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -22,29 +23,30 @@ from app.services.admin_actions import (
     PurgeReport,
     UniversityHasAlumniError,
 )
+from app.services.countries import InvalidCountryError
 from app.services.excel_removal import RemoveExcelCascadeError, RemoveExcelDataReport
 from app.services.link_discovery import (
     DiscoveredLink,
     LinkDiscoveryError,
     LinkDiscoveryNotConfiguredError,
     SiteUnreachableOrEmptyError,
-    StaleWhitelistedLink,
 )
+from app.services.link_staleness import StaleWhitelistedLink
 from app.services.metadata_delta import (
     DeltaNotFoundError,
     DeltaNotReviewableError,
     DeltaReviewValidationError,
     ResolvedField,
 )
-from app.services.overview import UniversityDetail, UniversitySummary
+from app.services.overview import UniversitySummary
 from app.services.universities import (
-    InvalidCountryError,
     UniversityAlreadyExistsError,
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
     UniversityRequirementsPatch,
 )
+from app.services.university_detail import UniversityDetail
 from app.services.whitelist import (
     RemoveCascadeError,
     WhitelistRemovedEntry,
@@ -54,9 +56,15 @@ from app.services.whitelist import (
 )
 from app.worker import cutover_university, scrape_university, task_is_alive
 
-router = APIRouter(
-    prefix="/universities", tags=["universities"], dependencies=[Depends(require_shared_secret)]
-)
+# Per-route require_permission (universities:read vs universities:write),
+# not a blanket router-level dependency -- this router mixes GET (read) and
+# POST/PATCH/DELETE (write) endpoints, and a real permission-granular system
+# needs to tell them apart even though only one role exists today (see
+# admin_auth.py's own docstring).
+router = APIRouter(prefix="/universities", tags=["universities"])
+
+_read = Depends(require_permission("universities:read"))
+_write = Depends(require_permission("universities:write"))
 
 
 class WhitelistRequest(BaseModel):
@@ -113,6 +121,9 @@ class DiscoverLinksResponse(BaseModel):
 class ScrapeEnqueueResponse(BaseModel):
     task_id: str
     master_university_id: str
+    # a stale lock from a provably-dead task was taken over automatically --
+    # see enqueue_scrape's own docstring for why this matters
+    stale_lock_takeover: bool = False
 
 
 class CutoverEnqueueResponse(BaseModel):
@@ -123,21 +134,38 @@ class CutoverEnqueueResponse(BaseModel):
     stale_lock_takeover: bool = False
 
 
-@router.get("", response_model=list[UniversitySummary])
+@router.get("", response_model=list[UniversitySummary], dependencies=[_read])
 async def list_universities(request: Request) -> list[UniversitySummary]:
     """Universities with source/chunk/delta status summaries for the admin UI."""
     return await overview_service.list_universities(request.app.state.clients.engine)
 
 
-@router.get("/{university_id}", response_model=UniversityDetail)
+@router.get("/{university_id}", response_model=UniversityDetail, dependencies=[_read])
 async def get_university(request: Request, university_id: str) -> UniversityDetail:
     """Full admin view: metadata, whitelist, PDFs + sections, chunk counts, newest delta."""
     try:
-        return await overview_service.get_university_detail(
+        return await university_detail_service.get_university_detail(
             request.app.state.clients.engine, university_id
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+async def _lock_conflict_detail(
+    clients: Any, university_id: str, message: str, *, kind: str = "scrape"
+) -> dict[str, Any]:
+    """Structured 409 body -- real UX fix (2026-08-05): a bare string told
+    the user a lock exists and nothing else, indistinguishable from a truly
+    stuck run. task_id lets the frontend poll GET /tasks/{task_id} for real
+    live status instead of leaving the user at a dead-end error toast;
+    elapsed_seconds lets it show "started Xm ago" instead of just "running"."""
+    return {
+        "message": message,
+        "task_id": await scrape_lock.holder(clients.redis, university_id, kind=kind),
+        "elapsed_seconds": await scrape_lock.elapsed_seconds(
+            clients.redis, university_id, kind=kind
+        ),
+    }
 
 
 async def _acquire_both_locks_or_409(
@@ -147,20 +175,22 @@ async def _acquire_both_locks_or_409(
     (or another admin action) must block them, exactly like cutover blocks scrapes."""
     clients = request.app.state.clients
     if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="cutover"):
-        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a cutover for {university_id!r} is running (task {in_flight}) — "
-            f"{action} cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a cutover for {university_id!r} is running — {action} cannot start until it finishes",
+            kind="cutover",
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     if not await scrape_lock.acquire(clients.redis, university_id, task_id, kind="scrape"):
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is running (task {in_flight}) — "
-            f"{action} cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a scrape for {university_id!r} is running — {action} cannot start until it finishes",
+            kind="scrape",
         )
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
 
 
 async def _release_both_locks(request: Request, university_id: str, task_id: str) -> None:
@@ -169,7 +199,7 @@ async def _release_both_locks(request: Request, university_id: str, task_id: str
     await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
 
 
-@router.delete("/{university_id}", response_model=DeleteEntityReport)
+@router.delete("/{university_id}", response_model=DeleteEntityReport, dependencies=[_write])
 async def delete_university(request: Request, university_id: str) -> DeleteEntityReport:
     """Delete Entity — Pinecone-first cascade; blocked while alumni still reference it."""
     clients = request.app.state.clients
@@ -194,7 +224,7 @@ async def delete_university(request: Request, university_id: str) -> DeleteEntit
         await _release_both_locks(request, university_id, task_id)
 
 
-@router.post("/{university_id}/purge", response_model=PurgeReport)
+@router.post("/{university_id}/purge", response_model=PurgeReport, dependencies=[_write])
 async def purge_university(request: Request, university_id: str) -> PurgeReport:
     """Clean Up / Purge — hard-delete retired content (flagged/superseded chunks,
     removed rows), Pinecone-first, with orphan tracking on partial failure."""
@@ -215,7 +245,9 @@ async def purge_university(request: Request, university_id: str) -> PurgeReport:
         await _release_both_locks(request, university_id, task_id)
 
 
-@router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", response_model=UniversityRead, status_code=status.HTTP_201_CREATED, dependencies=[_write]
+)
 async def create_university(request: Request, payload: UniversityCreate) -> UniversityRead:
     try:
         return await universities_service.create_university(
@@ -227,7 +259,7 @@ async def create_university(request: Request, payload: UniversityCreate) -> Univ
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.patch("/{university_id}/requirements", response_model=UniversityRead)
+@router.patch("/{university_id}/requirements", response_model=UniversityRead, dependencies=[_write])
 async def update_requirements(
     request: Request, university_id: str, payload: UniversityRequirementsPatch
 ) -> UniversityRead:
@@ -249,6 +281,7 @@ async def update_requirements(
     "/{university_id}/whitelist",
     response_model=WhitelistResult,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
 )
 async def add_whitelist_urls(
     request: Request, university_id: str, payload: WhitelistRequest
@@ -264,6 +297,7 @@ async def add_whitelist_urls(
 @router.post(
     "/{university_id}/whitelist/{url_id}/remove",
     response_model=WhitelistRemovedEntry,
+    dependencies=[_write],
 )
 async def remove_whitelist_url(
     request: Request, university_id: str, url_id: int
@@ -287,6 +321,7 @@ async def remove_whitelist_url(
 @router.post(
     "/{university_id}/whitelist/{url_id}/restore",
     response_model=WhitelistRestoredEntry,
+    dependencies=[_write],
 )
 async def restore_whitelist_url(
     request: Request, university_id: str, url_id: int
@@ -304,6 +339,7 @@ async def restore_whitelist_url(
     "/{university_id}/scrape",
     response_model=ScrapeEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[_write],
 )
 async def enqueue_scrape(
     request: Request, university_id: str, payload: ScrapeRequest | None = None
@@ -317,6 +353,14 @@ async def enqueue_scrape(
     At most one scrape per university runs at a time: the Redis lock is taken
     before enqueueing (so there is no race window) and the worker releases it
     when the task finishes or fails.
+
+    A lock held by a provably dead task (a worker killed mid-scrape) is taken
+    over automatically -- same mechanism enqueue_cutover already used; before
+    2026-08-05 this endpoint took the lock with a plain `acquire`, so a truly
+    orphaned scrape lock had no way to clear before its full 30-minute TTL.
+    Scrape only ever INSERTs new staging rows (never touches live/scraped
+    data), so unlike cutover's stale takeover there is no PG-vs-Pinecone
+    consistency to reconcile on takeover here.
     """
     clients = request.app.state.clients
     if not await universities_service.university_exists(clients.engine, university_id):
@@ -342,13 +386,18 @@ async def enqueue_scrape(
             f"section_ids: {missing_sections}",
         )
 
+    async def _alive(owner_task_id: str) -> bool:
+        return await asyncio.to_thread(task_is_alive, owner_task_id)
+
     task_id = uuid4().hex
-    if not await scrape_lock.acquire(clients.redis, university_id, task_id):
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is already running (task {in_flight})",
+    acquired, stale_takeover = await scrape_lock.acquire_with_stale_takeover(
+        clients.redis, university_id, task_id, "scrape", _alive
+    )
+    if not acquired:
+        detail = await _lock_conflict_detail(
+            clients, university_id, f"a scrape for {university_id!r} is already running"
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     try:
         scrape_university.apply_async(
             args=[university_id],
@@ -358,13 +407,16 @@ async def enqueue_scrape(
     except Exception:
         await scrape_lock.release(clients.redis, university_id, task_id)
         raise
-    return ScrapeEnqueueResponse(task_id=task_id, master_university_id=university_id)
+    return ScrapeEnqueueResponse(
+        task_id=task_id, master_university_id=university_id, stale_lock_takeover=stale_takeover
+    )
 
 
 @router.post(
     "/{university_id}/cutover",
     response_model=CutoverEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[_write],
 )
 async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueueResponse:
     """Enqueue the cutover_university Celery task; the task id is returned immediately.
@@ -392,22 +444,24 @@ async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueu
         clients.redis, university_id, task_id, "cutover", _alive
     )
     if not acquired:
-        in_flight = await scrape_lock.holder(clients.redis, university_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a cutover for {university_id!r} is already running (task {in_flight})",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a cutover for {university_id!r} is already running",
+            kind="cutover",
         )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     acquired, scrape_takeover = await scrape_lock.acquire_with_stale_takeover(
         clients.redis, university_id, task_id, "scrape", _alive
     )
     if not acquired:
-        in_flight = await scrape_lock.holder(clients.redis, university_id)
-        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"a scrape for {university_id!r} is running (task {in_flight}) — "
-            "cutover cannot start until it finishes",
+        detail = await _lock_conflict_detail(
+            clients,
+            university_id,
+            f"a scrape for {university_id!r} is running — cutover cannot start until it finishes",
         )
+        await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     stale_takeover = cutover_takeover or scrape_takeover
     try:
         cutover_university.apply_async(
@@ -439,6 +493,7 @@ class ResolveFieldRequest(BaseModel):
     "/{university_id}/delta/{field_id}/review",
     response_model=ResolvedField,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
 )
 async def review_delta(
     request: Request, university_id: str, field_id: int, payload: ResolveFieldRequest
@@ -463,7 +518,11 @@ async def review_delta(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/{university_id}/discover-links", response_model=DiscoverLinksResponse)
+@router.post(
+    "/{university_id}/discover-links",
+    response_model=DiscoverLinksResponse,
+    dependencies=[_write],
+)
 async def discover_links(
     request: Request, university_id: str, payload: DiscoverLinksRequest
 ) -> DiscoverLinksResponse:
@@ -490,6 +549,7 @@ async def discover_links(
 @router.post(
     "/{university_id}/remove-excel-data",
     response_model=RemoveExcelDataReport,
+    dependencies=[_write],
 )
 async def remove_excel_data(request: Request, university_id: str) -> RemoveExcelDataReport:
     """Manually flag every live source_type='excel' chunk for this university

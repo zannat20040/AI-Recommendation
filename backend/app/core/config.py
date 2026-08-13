@@ -31,8 +31,6 @@ class Settings(BaseSettings):
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
-    anthropic_api_key: str = ""
-    anthropic_model: str = "claude-opus-4-8"
     pinecone_embed_model: str = "multilingual-e5-large"
     # Sprint 7 matching engine (docs/roadmap.md). Both indexes confirmed
     # metric=cosine, dimension=1024 (real-checked against the live Pinecone
@@ -68,6 +66,13 @@ class Settings(BaseSettings):
     tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
     pdf_storage_dir: str = "storage/pdfs"
     admin_cors_origins: str = "http://localhost:3000"  # comma-separated browser origins
+    # Admin panel's own real, public base URL (2026-08-06, password reset) --
+    # nothing needed this before: every prior email (OTP) is a code the
+    # student types back into the SAME page they're already on, never a
+    # link to a different origin. A reset email is the first thing that
+    # needs to build an absolute URL pointing back at this app from outside
+    # it. Dev default matches admin_cors_origins' own dev default.
+    admin_panel_base_url: str = "http://localhost:3000"
     crm_shared_secret: str = (
         ""  # static server-to-server secret gating /crm, /submissions/*/verify,
     )
@@ -91,6 +96,55 @@ class Settings(BaseSettings):
     # sender is a config-only change (this field's value), no code change.
     resend_api_key: str = ""
     resend_from_email: str = "onboarding@resend.dev"
+
+    # EmailJS (2026-08-06) -- the real, working send path while
+    # shabujglobal.com stays domain-unverified in Resend (see above): EmailJS
+    # sends AS a real connected Gmail/Outlook account (set up once in the
+    # EmailJS dashboard, not here), so it needs no domain verification at all
+    # and can actually deliver to real student inboxes today. app/services/
+    # email.py prefers this provider whenever every one of these four is set;
+    # blank (any one of them) falls through to Resend, then to the existing
+    # log-the-code dev fallback if that's blank too -- same "an optional
+    # integration being unconfigured must never take down the real feature"
+    # posture as everything else in this file.
+    #
+    # emailjs_public_key is EmailJS's own "user_id" REST param; emailjs_
+    # private_key is the ACCOUNT'S private key, required as the "accessToken"
+    # param for any non-browser (server-side) call -- EmailJS blocks API
+    # calls from outside a browser origin by default, until "Allow EmailJS
+    # API for non-browser applications" is switched on in Account > Security
+    # AND the request includes this token. Never send the private key to a
+    # browser (same posture as crm_shared_secret above) -- it grants full
+    # send-as-this-account permission, unlike the public key.
+    emailjs_service_id: str = ""
+    emailjs_template_id: str = ""
+    emailjs_public_key: str = ""
+    emailjs_private_key: str = ""
+
+    # Cloudflare R2 (2026-08-06) -- app/services/file_storage.py, the real
+    # backend behind POST /files/upload. S3-compatible (minio, since
+    # 2026-08-09's boto3->minio weight-audit swap; endpoint=
+    # {r2_account_id}.r2.cloudflarestorage.com, region="auto"), NOT a
+    # hand-rolled httpx call the way Resend/EmailJS are -- SigV4 request
+    # signing without a real SDK is a genuine correctness/security risk to
+    # get subtly wrong, unlike those two providers' plain bearer-token JSON
+    # POSTs. Free tier: 10GB storage, 1M writes/10M
+    # reads/month, free egress -- but Cloudflare requires a card on file to
+    # activate R2 at all, even to stay within the free tier.
+    #
+    # r2_public_base_url is the bucket's "Public Development URL"
+    # (pub-<hex>.r2.dev, enabled once per-bucket in the R2 dashboard) --
+    # Cloudflare's own docs call this a rate-limited "debug hostname, not a
+    # production CDN," used here because a real custom domain needs
+    # shabujglobal.com on Cloudflare, blocked on the same DNS-access gap as
+    # Resend's domain verification above. Switching to a custom domain
+    # later is a config-only change to this one field, no code change --
+    # same reasoning as resend_from_email's own comment.
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket_name: str = ""
+    r2_public_base_url: str = ""
 
 
 @lru_cache
@@ -119,12 +173,22 @@ def validate_production_config(settings: Settings) -> None:
         missing.append("CRM_SHARED_SECRET")
     if not settings.pinecone_api_key:
         missing.append("PINECONE_API_KEY")
-    if not settings.resend_api_key:
-        missing.append("RESEND_API_KEY")
+    # Either real provider is acceptable -- EmailJS is the one that can
+    # actually deliver to real students today (see this file's own comment
+    # above), Resend is kept for when shabujglobal.com is domain-verified.
+    emailjs_configured = bool(
+        settings.emailjs_service_id
+        and settings.emailjs_template_id
+        and settings.emailjs_public_key
+        and settings.emailjs_private_key
+    )
+    if not settings.resend_api_key and not emailjs_configured:
+        missing.append(
+            "RESEND_API_KEY or EMAILJS_SERVICE_ID/EMAILJS_TEMPLATE_ID/"
+            "EMAILJS_PUBLIC_KEY/EMAILJS_PRIVATE_KEY"
+        )
     if settings.llm_provider == "gemini" and not settings.gemini_api_key:
         missing.append("GEMINI_API_KEY")
-    elif settings.llm_provider == "anthropic" and not settings.anthropic_api_key:
-        missing.append("ANTHROPIC_API_KEY")
     if missing:
         raise ProductionConfigError(
             "Refusing to start in production with missing config: " + ", ".join(missing)

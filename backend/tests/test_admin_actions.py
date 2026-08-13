@@ -25,10 +25,11 @@ from app.services.admin_actions import (
     delete_university,
     purge_university,
 )
-from app.services.overview import ChunkCounts, UniversityDetail, UniversitySummary
+from app.services.overview import ChunkCounts, UniversitySummary
 from app.services.pdf_sections import SectionNotFoundError, SectionRestoredEntry
 from app.services.pdf_sources import PdfNotFoundError, PdfRestoredEntry
 from app.services.universities import UniversityCreate, UniversityNotFoundError, UniversityRead
+from app.services.university_detail import UniversityDetail
 from app.services.whitelist import (
     RemoveCascadeError,
     WhitelistRestoredEntry,
@@ -813,7 +814,7 @@ def test_get_university_detail_route(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         return UniversityDetail(metadata=metadata, whitelist=[], pdfs=[], chunks=ChunkCounts())
 
-    monkeypatch.setattr("app.services.overview.get_university_detail", fake_detail)
+    monkeypatch.setattr("app.services.university_detail.get_university_detail", fake_detail)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x")
@@ -826,7 +827,7 @@ def test_get_university_detail_unknown_returns_404(monkeypatch: pytest.MonkeyPat
     async def fake_detail(engine: object, university_id: str) -> UniversityDetail:
         raise UniversityNotFoundError(university_id)
 
-    monkeypatch.setattr("app.services.overview.get_university_detail", fake_detail)
+    monkeypatch.setattr("app.services.university_detail.get_university_detail", fake_detail)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-missing")
