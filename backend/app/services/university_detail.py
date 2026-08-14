@@ -95,7 +95,7 @@ _SELECT_PDF_ROWS = text("""
     SELECT pdf_id, original_filename, status, uploaded_at
     FROM university_pdf_sources
     WHERE master_university_id = :master_university_id
-    ORDER BY uploaded_at, pdf_id
+    ORDER BY uploaded_at DESC
     """)
 
 _SELECT_PENDING_DELTA_FIELDS = text("""
