@@ -647,8 +647,6 @@ _LEADS_EXPORT_CSV_HEADERS = [
     "Consent to Contact",
     "Recommended Universities",
     "Recommendation Justifications",
-    "Document Filenames",
-    "Document Types",
     "Document Links",
 ]
 
@@ -732,11 +730,7 @@ def _select_leads_export(where_clause: str) -> Any:
         ) ai ON true
         LEFT JOIN LATERAL (
             SELECT json_agg(
-                json_build_object(
-                    'document_id', document_id,
-                    'original_filename', original_filename,
-                    'document_type', document_type
-                ) ORDER BY uploaded_at
+                json_build_object('document_id', document_id) ORDER BY uploaded_at
             ) AS documents
             FROM student_submission_documents
             WHERE submission_id = s.submission_id
@@ -772,8 +766,6 @@ def _leads_export_row(row: Any, admin_panel_base_url: str) -> list[str]:
     justifications = [
         f"{c.university_name}: {c.justification}" for c in candidates if c.justification
     ]
-    doc_filenames = [d["original_filename"] for d in documents]
-    doc_types = [d.get("document_type") or "unknown" for d in documents]
     # Points at the ADMIN FRONTEND's own existing document-viewing proxy
     # (frontend/admin/src/app/api/submissions/[submissionId]/documents/
     # [documentId]/route.ts, already real and working), not the backend
@@ -814,8 +806,6 @@ def _leads_export_row(row: Any, admin_panel_base_url: str) -> list[str]:
         _na(row.consent_to_contact),
         _na(recommended),
         _na(justifications),
-        _na(doc_filenames),
-        _na(doc_types),
         _na(doc_links),
     ]
 

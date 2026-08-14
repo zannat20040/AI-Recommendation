@@ -938,7 +938,9 @@ async def _export_leads_csv_scenario() -> None:
             row_high["Recommendation Justifications"]
             == "Greenwich: A real, specific justification."
         )
-        assert row_high["Document Filenames"] == "NA"  # no documents attached
+        assert row_high["Document Links"] == "NA"  # no documents attached
+        assert "Document Filenames" not in row_high
+        assert "Document Types" not in row_high
 
         row_low = by_email["export-low@example.com"]
         assert row_low["Priority"] == "Low"
