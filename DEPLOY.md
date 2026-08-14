@@ -80,19 +80,11 @@ the boot sequence below — no separate manual step, no docker-exec command.
 If you forget to set them, the deploy fails loudly (backend container
 won't come up clean) rather than silently leaving no way to ever log in.
 
-**One-time step for THIS deploy only** (backend/celery-worker switching to a
-non-root `appuser`, UID 10001): if `pdf_storage_prod` already exists from a
-prior deploy, its files are still owned by `root` from every PDF uploaded
-under the old root-user setup. Fix its ownership BEFORE bringing the new
-containers up, or new PDF uploads will fail with a permission-denied error:
-
-```bash
-docker run --rm -v pdf_storage_prod:/data busybox chown -R 10001:10001 /data
-```
-
-A brand-new deployment (no existing `pdf_storage_prod` volume) needs no such
-step — Docker populates a new named volume straight from the image, `appuser`
-ownership included.
+This deploy uses a fresh `pdf_storage_prod_v2` volume (renamed from
+`pdf_storage_prod`) so Docker creates it new, with correct `appuser` (UID
+10001) ownership from the start — no manual chown needed. The old
+`pdf_storage_prod` volume, if it exists from a prior deploy, is simply left
+unmounted; nothing reads from it anymore.
 
 **1. Deploy:**
 
@@ -188,7 +180,7 @@ above (no `-p` flag) is correct as-is for the actual deploy.
 - No TLS/HTTPS termination configured yet — `nginx.conf` listens on plain
   port 80 only. A real domain + certificate (e.g. Certbot) needs to be
   layered on before this is safe for real student PII in production.
-- No cloud object storage for uploaded PDFs — `pdf_storage_prod` is a local
-  Docker volume on this one VPS, not yet the `spaces://` backend
+- No cloud object storage for uploaded PDFs — `pdf_storage_prod_v2` is a
+  local Docker volume on this one VPS, not yet the `spaces://` backend
   `docs/schema.sql` already anticipates. Fine for a single-server deploy;
   revisit before any multi-server/cloud-storage migration.

@@ -71,7 +71,7 @@ services:
       context: ./backend
     env_file: .env
     volumes:
-      - pdf_storage_prod:/app/storage/pdfs
+      - pdf_storage_prod_v2:/app/storage/pdfs
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,7 +87,7 @@ services:
     env_file: .env
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
     volumes:
-      - pdf_storage_prod:/app/storage/pdfs
+      - pdf_storage_prod_v2:/app/storage/pdfs
     depends_on:
       postgres:
         condition: service_healthy
@@ -129,4 +129,4 @@ volumes:
   # Uploaded alumni/PDF documents (app/services/pdf_sources.py's local://
   # storage_path scheme) -- the same persistence concern as the databases
   # above, just easy to overlook since it's plain local disk under the hood.
-  pdf_storage_prod:
+  pdf_storage_prod_v2:
