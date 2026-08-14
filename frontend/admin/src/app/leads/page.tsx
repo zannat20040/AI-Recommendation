@@ -5,6 +5,7 @@ import { ApiError, api, type LeadListItem } from "@/lib/api";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/components/skeletons/Skeleton";
+import { IconChevronDown } from "@/components/icons";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -31,11 +32,10 @@ function statusInfo(lead: LeadListItem) {
   return { label: "Unreviewed", dotClassName: "bg-[#94A0B4]", colorClassName: "text-[#5E6A7D]" };
 }
 
-// medium/low map onto existing tokens exactly (hover-subtle / paper); high
-// has no matching token.
+// "low" and null (not yet reviewed) map onto the same token -- only two
+// real display tiers exist, no backend value ever produces "medium".
 function priorityInfo(priority: string | null) {
   if (priority === "high") return { label: "High", fgClassName: "text-[#B4791A]", bgClassName: "bg-[rgba(217,145,32,.12)]" };
-  if (priority === "medium") return { label: "Medium", fgClassName: "text-ink-nav", bgClassName: "bg-hover-subtle" };
   return { label: "Low", fgClassName: "text-ink-faint", bgClassName: "bg-paper" };
 }
 
@@ -46,6 +46,8 @@ export default function LeadsPage() {
   const [profileLead, setProfileLead] = useState<LeadListItem | null>(null);
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"created_at" | "priority">("created_at");
+  const [highPriorityOnly, setHighPriorityOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [narrow, setNarrow] = useState(false);
 
@@ -92,14 +94,30 @@ export default function LeadsPage() {
       if (tab === "unreviewed" && l.review_status !== null) return false;
       if (tab !== "unreviewed" && l.review_status !== tab) return false;
     }
+    if (highPriorityOnly && l.priority !== "high") return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q);
   });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+  // "low" and null (not yet reviewed) rank together as the same second tier,
+  // per the priority migration's own intent -- never ranked against each
+  // other, only against "high". created_at DESC as a stable secondary sort
+  // within a tier (also the backend's own default order, so "created_at"
+  // above is a no-op re-sort, not a behavior change).
+  const sorted = [...filtered];
+  sorted.sort((a, b) => {
+    if (sort === "priority") {
+      const rank = (p: string | null) => (p === "high" ? 0 : 1);
+      const rankDiff = rank(a.priority) - rank(b.priority);
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+  });
+
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PER_PAGE));
   const currentPage = Math.min(page, totalPages);
-  const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+  const paginated = sorted.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
   return (
     <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
@@ -180,10 +198,33 @@ export default function LeadsPage() {
                 {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
               </button>
             ))}
+            <button type="button"
+              onClick={() => { setHighPriorityOnly((v) => !v); setPage(1); }}
+              aria-pressed={highPriorityOnly}
+              className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
+                highPriorityOnly ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
+              }`}
+            >
+              High priority only
+            </button>
           </div>
-          <div className="ml-auto pb-1.75 relative min-w-35 flex-[0_1_200px]">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-            <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, email or phone" className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none" />
+          <div className="ml-auto flex items-center gap-3.5">
+            <span className="relative inline-block min-w-32 flex-none pb-1.75">
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as typeof sort)}
+                aria-label="Sort leads"
+                className="w-full appearance-none rounded-md border-0 bg-transparent py-0 pl-0 pr-6.5 font-sans text-[13px] text-ink-faint outline-none"
+              >
+                <option value="created_at">Sort: newest first</option>
+                <option value="priority">Sort: priority</option>
+              </select>
+              <IconChevronDown className="pointer-events-none absolute right-0 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+            </span>
+            <div className="relative min-w-35 flex-[0_1_200px] pb-1.75">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+              <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, email or phone" className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none" />
+            </div>
           </div>
         </div>
       )}
@@ -199,7 +240,7 @@ export default function LeadsPage() {
             <span className="flex-none ml-auto" />
           </div>
 
-          {filtered.length === 0 ? (
+          {sorted.length === 0 ? (
             <div className="py-12 px-5 text-center">
               <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
               <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
@@ -270,12 +311,12 @@ export default function LeadsPage() {
           )}
 
           {/* Pagination */}
-          {filtered.length > 0 && (
+          {sorted.length > 0 && (
             <div
               className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
             >
               <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filtered.length)}–{Math.min(currentPage * PER_PAGE, filtered.length)} of {filtered.length} leads
+                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, sorted.length)}–{Math.min(currentPage * PER_PAGE, sorted.length)} of {sorted.length} leads
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                 <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}
