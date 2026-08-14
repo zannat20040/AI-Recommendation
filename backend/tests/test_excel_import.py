@@ -435,4 +435,9 @@ def test_skipped_rate_limited_is_not_a_settled_outcome() -> None:
     from app.services.excel_import import SETTLED_OUTCOMES
 
     assert "skipped_rate_limited" not in SETTLED_OUTCOMES
-    assert SETTLED_OUTCOMES == {"imported", "skipped_incoherent", "skipped_no_content"}
+    assert SETTLED_OUTCOMES == {
+        "imported",
+        "skipped_incoherent",
+        "skipped_no_content",
+        "skipped_missing_country",
+    }

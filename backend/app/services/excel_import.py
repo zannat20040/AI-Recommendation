@@ -250,12 +250,20 @@ def build_narrative_content(row: dict[str, str | None]) -> str:
 # safe to skip on a future re-run without re-billing or re-processing.
 # "skipped_rate_limited" is deliberately NOT settled: it means this row was
 # never actually attempted to completion, so a future run must retry it.
-SETTLED_OUTCOMES = frozenset({"imported", "skipped_incoherent", "skipped_no_content"})
+SETTLED_OUTCOMES = frozenset(
+    {"imported", "skipped_incoherent", "skipped_no_content", "skipped_missing_country"}
+)
 
 
 class ImportRowResult(BaseModel):
     source_slug: str
-    outcome: Literal["imported", "skipped_incoherent", "skipped_no_content", "skipped_rate_limited"]
+    outcome: Literal[
+        "imported",
+        "skipped_incoherent",
+        "skipped_no_content",
+        "skipped_rate_limited",
+        "skipped_missing_country",
+    ]
     master_university_id: str | None = None
     concern: str | None = None  # set when outcome == skipped_incoherent
     chunks_created: int = 0
@@ -298,6 +306,12 @@ async def import_one_row(
         return ImportRowResult(source_slug=slug, outcome="skipped_rate_limited")
     country = row.get("Country") if _is_present(row.get("Country")) else None
     city = row.get("City") if _is_present(row.get("City")) else None
+    # UniversityCreate.country is required (no longer accepts None) -- a
+    # blank Excel cell is a real, settled data gap in the source row, not a
+    # transient failure a re-run would fix, so it gets its own skip outcome
+    # rather than a raw ValidationError bubbling out of UniversityCreate below.
+    if country is None:
+        return ImportRowResult(source_slug=slug, outcome="skipped_missing_country")
 
     payload = UniversityCreate(
         university_name=row.get("University Name") or slug,

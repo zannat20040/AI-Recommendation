@@ -80,7 +80,7 @@ class UniversityCreate(BaseModel):
     max_study_gap_years: int | None = None
     available_intakes: list[str] | None = None
     available_degrees: list[str] | None = None
-    country: str | None = Field(default=None, max_length=100)
+    country: str = Field(min_length=1, max_length=100)
     city: str | None = Field(default=None, max_length=100)
     data_source: Literal["scraped", "excel_import"] = "scraped"
     apply_url: str | None = None
@@ -100,6 +100,14 @@ class UniversityCreate(BaseModel):
 class UniversityRead(UniversityCreate):
     master_university_id: str = Field(min_length=1, max_length=50)
     last_updated: datetime
+    # Overrides UniversityCreate.country back to optional -- this model is
+    # also built directly from existing DB rows (see university_detail.
+    # _metadata_read), including rows created before country was required, or
+    # any real production row still missing it pending backfill (docs/schema.sql's
+    # own comment: existing rows are backfilled by hand, not by a migration).
+    # Requiring it here would 500 on every read of a legacy NULL-country row,
+    # not just block new creation -- same reasoning as _validate_ranges below.
+    country: str | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRead":

@@ -808,8 +808,9 @@ def test_list_universities_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_get_university_detail_route(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_detail(engine: object, university_id: str) -> UniversityDetail:
+        base = UniversityCreate(university_name="University of X", country="United Kingdom")
         metadata = UniversityRead(
-            **UniversityCreate(university_name="University of X").model_dump()
+            **base.model_dump()
             | {"master_university_id": university_id, "last_updated": datetime(2026, 7, 16)}
         )
         return UniversityDetail(metadata=metadata, whitelist=[], pdfs=[], chunks=ChunkCounts())

@@ -93,6 +93,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             engine,
             UniversityCreate(
                 university_name=f"Excel Removal Smoke Uni {uuid4().hex[:6]}",
+                country="United Kingdom",
                 data_source="excel_import",
             ),
         )

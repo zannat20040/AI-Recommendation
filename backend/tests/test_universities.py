@@ -51,7 +51,11 @@ def test_create_university_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
-            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+            json={
+                "master_university_id": "uni-oxford",
+                "university_name": "University of Oxford",
+                "country": "United Kingdom",
+            },
         )
 
     assert response.status_code == 201
@@ -70,7 +74,11 @@ def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
-            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+            json={
+                "master_university_id": "uni-oxford",
+                "university_name": "University of Oxford",
+                "country": "United Kingdom",
+            },
         )
 
     assert response.status_code == 409
@@ -119,7 +127,9 @@ def test_create_university_invalid_country_returns_422(monkeypatch: pytest.Monke
     ],
 )
 def test_create_university_accepts_in_range_values(kwargs: dict) -> None:
-    UniversityCreate(university_name="University of Oxford", **kwargs)  # must not raise
+    UniversityCreate(
+        university_name="University of Oxford", country="United Kingdom", **kwargs
+    )  # must not raise
 
 
 @pytest.mark.parametrize(
@@ -140,7 +150,7 @@ def test_create_university_accepts_in_range_values(kwargs: dict) -> None:
 )
 def test_create_university_rejects_out_of_range_values(kwargs: dict) -> None:
     with pytest.raises(ValueError):
-        UniversityCreate(university_name="University of Oxford", **kwargs)
+        UniversityCreate(university_name="University of Oxford", country="United Kingdom", **kwargs)
 
 
 @pytest.mark.parametrize(

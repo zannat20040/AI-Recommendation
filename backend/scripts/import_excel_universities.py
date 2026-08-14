@@ -22,8 +22,9 @@ run) -- before counting RetryingStructuredLLM's up to 4x retry multiplier on
 anything that hits a transient rate limit. A single run can legitimately
 span more than one calendar day. Every run reads --report (if it already exists)
 first, skips any source_slug already in a SETTLED outcome (imported,
-skipped_incoherent, skipped_no_content -- a real, completed attempt), and
-only processes the rest. skipped_rate_limited rows are deliberately NOT
+skipped_incoherent, skipped_no_content, skipped_missing_country -- a real,
+completed attempt), and only processes the rest. skipped_rate_limited rows
+are deliberately NOT
 settled, so a future run naturally retries them without re-billing or
 re-processing anything that already succeeded. The report file accumulates
 across runs (merged, not overwritten).
@@ -164,6 +165,9 @@ if __name__ == "__main__":
             "skipped_incoherent": sum(1 for r in results if r.outcome == "skipped_incoherent"),
             "skipped_no_content": sum(1 for r in results if r.outcome == "skipped_no_content"),
             "skipped_rate_limited": sum(1 for r in results if r.outcome == "skipped_rate_limited"),
+            "skipped_missing_country": sum(
+                1 for r in results if r.outcome == "skipped_missing_country"
+            ),
             "unexpected_errors_this_run": unexpected_errors,
             "elapsed_seconds": elapsed_seconds,
             "report_path": args.report,
