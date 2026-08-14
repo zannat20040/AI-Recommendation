@@ -47,7 +47,9 @@ export default function LeadsPage() {
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<"created_at" | "priority">("created_at");
-  const [highPriorityOnly, setHighPriorityOnly] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState<"all" | "high" | "low">("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const [narrow, setNarrow] = useState(false);
 
@@ -82,23 +84,46 @@ export default function LeadsPage() {
     { label: "Leads on file", value: stats.docsOnFile, note: "across all leads", fgClassName: "text-ink-strong" },
   ];
 
-  const tabs: { key: TabKey; label: string; count: number }[] = [
-    { key: "all", label: "All leads", count: stats.total },
-    { key: "unreviewed", label: "Unreviewed", count: stats.unreviewed },
-    { key: "approved", label: "Approved", count: leads?.filter((l) => l.review_status === "approved").length ?? 0 },
-    { key: "flagged", label: "Contacted", count: leads?.filter((l) => l.review_status === "flagged").length ?? 0 },
+  const TAB_DEFS: { key: TabKey; label: string }[] = [
+    { key: "all", label: "All leads" },
+    { key: "unreviewed", label: "Unreviewed" },
+    { key: "approved", label: "Approved" },
+    // Matches statusInfo() above and the backend's own review_status_label()
+    // ("Flagged" means a counsellor marked the AI recommendation wrong/
+    // unsuitable -- it has nothing to do with the student being contacted).
+    { key: "flagged", label: "Flagged" },
   ];
 
-  const filtered = (leads ?? []).filter((l) => {
-    if (tab !== "all") {
-      if (tab === "unreviewed" && l.review_status !== null) return false;
-      if (tab !== "unreviewed" && l.review_status !== tab) return false;
+  function matchesTab(l: LeadListItem, tabKey: TabKey): boolean {
+    if (tabKey === "all") return true;
+    if (tabKey === "unreviewed") return l.review_status === null;
+    return l.review_status === tabKey;
+  }
+
+  // Every non-tab filter dimension, AND-combined -- shared by both the
+  // displayed list and the per-tab counts below, so a count always answers
+  // "how many rows would this tab show right now" rather than drifting from
+  // what's actually on screen.
+  function matchesNonTabFilters(l: LeadListItem): boolean {
+    if (priorityFilter === "high" && l.priority !== "high") return false;
+    // "low" filter = low OR null, the same single display tier as
+    // priorityInfo()/the existing sort -- never a third "unknown" bucket.
+    if (priorityFilter === "low" && l.priority === "high") return false;
+    if (dateFrom && new Date(l.created_at) < new Date(`${dateFrom}T00:00:00`)) return false;
+    if (dateTo && new Date(l.created_at) > new Date(`${dateTo}T23:59:59.999`)) return false;
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      if (!(l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q)) return false;
     }
-    if (highPriorityOnly && l.priority !== "high") return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q);
-  });
+    return true;
+  }
+
+  const tabs = TAB_DEFS.map((t) => ({
+    ...t,
+    count: (leads ?? []).filter((l) => matchesTab(l, t.key) && matchesNonTabFilters(l)).length,
+  }));
+
+  const filtered = (leads ?? []).filter((l) => matchesTab(l, tab) && matchesNonTabFilters(l));
 
   // "low" and null (not yet reviewed) rank together as the same second tier,
   // per the priority migration's own intent -- never ranked against each
@@ -184,47 +209,80 @@ export default function LeadsPage() {
         </div>
       )}
 
-      {/* Tabs + search */}
+      {/* Tabs */}
       {leads && leads.length > 0 && (
-        <div className="flex flex-wrap items-center gap-4.5 border-b border-line">
-          <div className="flex flex-wrap gap-4.5">
-            {tabs.map((t) => (
-              <button key={t.key} type="button"
-                onClick={() => { setTab(t.key); setPage(1); }}
-                className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
-                  tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
-                }`}
-              >
-                {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
-              </button>
-            ))}
-            <button type="button"
-              onClick={() => { setHighPriorityOnly((v) => !v); setPage(1); }}
-              aria-pressed={highPriorityOnly}
+        <div className="flex flex-wrap gap-4.5 border-b border-line">
+          {tabs.map((t) => (
+            <button key={t.key} type="button"
+              onClick={() => { setTab(t.key); setPage(1); }}
               className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
-                highPriorityOnly ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
+                tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
               }`}
             >
-              High priority only
+              {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
             </button>
-          </div>
-          <div className="ml-auto flex items-center gap-3.5">
-            <span className="relative inline-block min-w-32 flex-none pb-1.75">
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value as typeof sort)}
-                aria-label="Sort leads"
-                className="w-full appearance-none rounded-md border-0 bg-transparent py-0 pl-0 pr-6.5 font-sans text-[13px] text-ink-faint outline-none"
-              >
-                <option value="created_at">Sort: newest first</option>
-                <option value="priority">Sort: priority</option>
-              </select>
-              <IconChevronDown className="pointer-events-none absolute right-0 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
-            </span>
-            <div className="relative min-w-35 flex-[0_1_200px] pb-1.75">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-              <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, email or phone" className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none" />
-            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Filter toolbar: priority, date range, sort, search -- all boxed in
+          the same style as universities/SearchFilterBar.tsx. */}
+      {leads && leads.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="relative inline-block min-w-35 flex-[0_1_170px]">
+            <select
+              value={priorityFilter}
+              onChange={(e) => { setPriorityFilter(e.target.value as typeof priorityFilter); setPage(1); }}
+              aria-label="Filter by priority"
+              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            >
+              <option value="all">All priorities</option>
+              <option value="high">High only</option>
+              <option value="low">Low only</option>
+            </select>
+            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+          </span>
+          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+            From
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+              aria-label="Created from date"
+              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+            To
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+              aria-label="Created to date"
+              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
+          </label>
+          <span className="relative inline-block min-w-35 flex-[0_1_190px]">
+            <select
+              value={sort}
+              onChange={(e) => { setSort(e.target.value as typeof sort); setPage(1); }}
+              aria-label="Sort leads"
+              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            >
+              <option value="created_at">Sort: newest first</option>
+              <option value="priority">Sort: priority</option>
+            </select>
+            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+          </span>
+          <div className="relative min-w-35 flex-[1_1_200px] ml-auto">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-3.5 top-1/2 -translate-y-1/2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+            <input
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              placeholder="Search name, email or phone"
+              aria-label="Search leads"
+              className="h-10.5 w-full rounded-md border border-line bg-surface pl-9.5 pr-3.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
           </div>
         </div>
       )}
@@ -243,7 +301,7 @@ export default function LeadsPage() {
           {sorted.length === 0 ? (
             <div className="py-12 px-5 text-center">
               <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
-              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
+              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab, or adjust the priority/date filters and search.</div>
             </div>
           ) : (
             <ul>
