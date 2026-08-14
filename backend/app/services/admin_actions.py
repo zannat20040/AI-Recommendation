@@ -26,7 +26,6 @@ call, not on a later Purge.
 
 import asyncio
 import time
-from pathlib import Path
 from typing import Any
 
 from pinecone import Pinecone
@@ -37,7 +36,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import search_cache, universities
-from app.services.pdf_sources import _local_path
 from app.services.pinecone_delete import (
     PINECONE_CONFIRM_WAITS_SECONDS as PINECONE_DELETE_CONFIRM_WAITS_SECONDS,
 )
@@ -120,11 +118,6 @@ _SELECT_PURGEABLE_CHUNKS = text("""
     ORDER BY chunk_id
     """)
 
-_SELECT_ALL_PDF_PATHS = text("""
-    SELECT storage_path FROM university_pdf_sources
-    WHERE master_university_id = :master_university_id
-    """)
-
 _MARK_CHUNKS_ORPHANED = text("""
     UPDATE university_chunks SET pinecone_status = 'orphaned'
     WHERE chunk_id = ANY(:chunk_ids)
@@ -181,7 +174,6 @@ _DELETE_REMOVED_PDFS_UNREFERENCED = text("""
     WHERE p.master_university_id = :master_university_id AND p.status = 'removed'
       AND NOT EXISTS (SELECT 1 FROM university_pdf_sections s WHERE s.pdf_id = p.pdf_id)
       AND NOT EXISTS (SELECT 1 FROM university_chunks c WHERE c.pdf_id = p.pdf_id)
-    RETURNING storage_path
     """)
 
 _DELETE_REMOVED_URLS = text("""
@@ -310,19 +302,6 @@ async def _stamp_best_effort(
     return len(chunk_ids), None
 
 
-def _delete_files_sync(settings: Settings, storage_paths: list[str]) -> int:
-    deleted = 0
-    for storage_path in storage_paths:
-        try:
-            path: Path = _local_path(settings, storage_path)
-            if path.exists():
-                path.unlink()
-                deleted += 1
-        except Exception:
-            continue  # a leftover file is harmless; rows and vectors are gone
-    return deleted
-
-
 async def delete_university(
     engine: AsyncEngine, settings: Settings, master_university_id: str
 ) -> DeleteEntityReport:
@@ -335,7 +314,6 @@ async def delete_university(
         if alumni:
             raise UniversityHasAlumniError(master_university_id, alumni)
         chunk_rows = (await conn.execute(_SELECT_ALL_CHUNKS, params)).all()
-        storage_paths = list((await conn.execute(_SELECT_ALL_PDF_PATHS, params)).scalars())
 
     synced_ids = [row.chunk_id for row in chunk_rows if row.pinecone_status == "synced"]
     await _delete_synced_vectors(settings, synced_ids)  # Pinecone first — raises on failure
@@ -362,7 +340,6 @@ async def delete_university(
             ),
         )
 
-    files = await asyncio.to_thread(_delete_files_sync, settings, storage_paths)
     return DeleteEntityReport(
         master_university_id=master_university_id,
         vectors_deleted=len(synced_ids),
@@ -371,7 +348,6 @@ async def delete_university(
         pdfs_deleted=pdfs,
         urls_deleted=urls,
         deltas_deleted=deltas,
-        files_deleted=files,
         success=True,
     )
 
@@ -420,9 +396,7 @@ async def purge_university(
                 else 0
             )
             sections = (await conn.execute(_DELETE_REMOVED_SECTIONS_UNREFERENCED, params)).rowcount
-            storage_paths = list(
-                (await conn.execute(_DELETE_REMOVED_PDFS_UNREFERENCED, params)).scalars()
-            )
+            pdfs = (await conn.execute(_DELETE_REMOVED_PDFS_UNREFERENCED, params)).rowcount
             urls = (await conn.execute(_DELETE_REMOVED_URLS, params)).rowcount
     except Exception as exc:
         orphaned, orphan_error = await _mark_orphaned_best_effort(engine, synced_ids)
@@ -438,16 +412,14 @@ async def purge_university(
             ),
         )
 
-    files = await asyncio.to_thread(_delete_files_sync, settings, storage_paths)
     await search_cache.invalidate_university(redis, master_university_id)
     return PurgeReport(
         master_university_id=master_university_id,
         vectors_deleted=len(synced_ids),
         chunks_deleted=chunks,
         sections_deleted=sections,
-        pdfs_deleted=len(storage_paths),
+        pdfs_deleted=pdfs,
         urls_deleted=urls,
-        files_deleted=files,
         success=True,
     )
 

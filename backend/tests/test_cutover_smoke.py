@@ -171,8 +171,8 @@ async def _seed_pdf_with_section(
         await conn.execute(
             text(
                 "INSERT INTO university_pdf_sources "
-                "(pdf_id, master_university_id, original_filename, storage_path) "
-                "VALUES (:pdf_id, :id, 'smoke.pdf', 'local://smoke.pdf')"
+                "(pdf_id, master_university_id, original_filename, candidate_sections) "
+                "VALUES (:pdf_id, :id, 'smoke.pdf', '[]'::jsonb)"
             ),
             {"pdf_id": pdf_id, "id": university_id},
         )

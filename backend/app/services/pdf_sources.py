@@ -1,12 +1,22 @@
 """PDF sources uploaded as an alternative to scraping.
 
-Files are written to settings.pdf_storage_dir and the row's storage_path
-records "local://<pdf_id>.pdf" (dev); prod will use spaces:// with the same
-resolution seam (docs/schema.sql). "Remove" flags status='removed', never
-deletes — only the Purge action hard-deletes (CLAUDE.md).
+Extract-then-discard (2026-08-14): the raw file is never written to disk.
+save_pdf() extracts text and heading-splits it into candidate sections
+in-memory, right at upload, persisting only candidate_sections (JSONB) --
+Review Sections (pdf_sections.py) reads that back instead of re-deriving it
+live from a stored file every request. "Remove" flags status='removed',
+never deletes — only the Purge action hard-deletes (CLAUDE.md).
+
+_local_path()/load_pdf_bytes()/_LOCAL_SCHEME/pdf_storage_dir are kept for a
+DIFFERENT, still-real caller: student_submission_admin.get_submission_
+document_location() reads legacy local://-stored student-submission
+documents (pre-2026-08-06, before that pipeline switched to R2) through
+these same functions. Nothing in this file's own upload path uses them
+anymore, but they are not dead code.
 """
 
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import universities
+from app.services.pdf_section_splitting import SplitSection, extract_pdf_text, split_sections
 
 MAX_PDF_BYTES = 25 * 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
@@ -43,7 +54,6 @@ class PdfSourceRead(BaseModel):
     pdf_id: str
     master_university_id: str
     original_filename: str
-    storage_path: str
     status: str
     uploaded_at: datetime
 
@@ -64,14 +74,19 @@ class PdfRestoredEntry(BaseModel):
 
 _INSERT_PDF = text("""
     INSERT INTO university_pdf_sources
-        (pdf_id, master_university_id, original_filename, storage_path)
-    VALUES (:pdf_id, :master_university_id, :original_filename, :storage_path)
+        (pdf_id, master_university_id, original_filename, candidate_sections)
+    VALUES (:pdf_id, :master_university_id, :original_filename, CAST(:candidate_sections AS JSONB))
     RETURNING uploaded_at
     """)
 
 _SELECT_ACTIVE_PDF = text("""
-    SELECT pdf_id, master_university_id, original_filename, storage_path, status, uploaded_at
+    SELECT pdf_id, master_university_id, original_filename, status, uploaded_at
     FROM university_pdf_sources
+    WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
+    """)
+
+_SELECT_CANDIDATE_SECTIONS = text("""
+    SELECT candidate_sections FROM university_pdf_sources
     WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
     """)
 
@@ -97,14 +112,12 @@ _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
 
 
 def _local_path(settings: Settings, storage_path: str) -> Path:
+    """Still real: resolves legacy local://-stored STUDENT SUBMISSION
+    documents (student_submission_admin.get_submission_document_location),
+    not anything in this file's own upload path anymore."""
     if not storage_path.startswith(_LOCAL_SCHEME):
         raise InvalidPdfError(f"unsupported storage scheme in {storage_path!r}")
     return Path(settings.pdf_storage_dir) / storage_path.removeprefix(_LOCAL_SCHEME)
-
-
-def _write_file(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
 
 
 async def load_pdf_bytes(settings: Settings, storage_path: str) -> bytes:
@@ -125,11 +138,13 @@ async def save_pdf(
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
 
+    # Extract-then-discard: the file itself is never written anywhere --
+    # only the heading-split candidates derived from it are persisted.
+    text_content = await asyncio.to_thread(extract_pdf_text, data)
+    sections = split_sections(text_content)
+    candidate_sections = json.dumps([s.model_dump() for s in sections])
+
     pdf_id = f"pdf-{uuid4().hex[:12]}"
-    storage_path = f"{_LOCAL_SCHEME}{pdf_id}.pdf"
-    # file first, row second: an orphaned file is harmless, a row without its
-    # file would break every later sections request
-    await asyncio.to_thread(_write_file, _local_path(settings, storage_path), data)
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -138,7 +153,7 @@ async def save_pdf(
                     "pdf_id": pdf_id,
                     "master_university_id": master_university_id,
                     "original_filename": original_filename,
-                    "storage_path": storage_path,
+                    "candidate_sections": candidate_sections,
                 },
             )
         ).one()
@@ -146,10 +161,24 @@ async def save_pdf(
         pdf_id=pdf_id,
         master_university_id=master_university_id,
         original_filename=original_filename,
-        storage_path=storage_path,
         status="active",
         uploaded_at=row.uploaded_at,
     )
+
+
+async def get_pdf_candidate_sections(
+    engine: AsyncEngine, master_university_id: str, pdf_id: str
+) -> list[SplitSection]:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                _SELECT_CANDIDATE_SECTIONS,
+                {"pdf_id": pdf_id, "master_university_id": master_university_id},
+            )
+        ).first()
+    if row is None:
+        raise PdfNotFoundError(pdf_id)
+    return [SplitSection(**section) for section in row.candidate_sections]
 
 
 async def get_active_pdf(

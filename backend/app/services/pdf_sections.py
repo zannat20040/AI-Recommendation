@@ -1,23 +1,20 @@
 """The PDF section-selection review flow.
 
 Mirrors the whitelist UX for links (CLAUDE.md): GET sections returns
-*candidates* from a deterministic heading split of the stored file (the
-splitting logic itself lives in pdf_section_splitting.py) — nothing is
-persisted; POST sections persists only the ones the admin selected (dedup
-by section_index, like the whitelist dedups by normalized_url); "remove"
-flags status='removed', never deletes.
+*candidates* from university_pdf_sources.candidate_sections (computed once,
+in-memory, at upload time by pdf_sources.save_pdf() — see that module's own
+docstring) — nothing is persisted here until POST sections persists the
+ones the admin selected (dedup by section_index, like the whitelist dedups
+by normalized_url); "remove" flags status='removed', never deletes.
 """
-
-import asyncio
 
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.core.config import Settings
 from app.services import pdf_sources
 from app.services.data_tagging import suggest_data_type_for_text
-from app.services.pdf_section_splitting import SplitSection, extract_pdf_text, split_sections
+from app.services.pdf_section_splitting import SplitSection
 
 
 class SectionNotFoundError(Exception):
@@ -110,19 +107,10 @@ _RESTORE_SECTION = text("""
     """)
 
 
-async def _split_stored_pdf(
-    engine: AsyncEngine, settings: Settings, master_university_id: str, pdf_id: str
-) -> list[SplitSection]:
-    pdf = await pdf_sources.get_active_pdf(engine, master_university_id, pdf_id)
-    data = await pdf_sources.load_pdf_bytes(settings, pdf.storage_path)
-    text_content = await asyncio.to_thread(extract_pdf_text, data)
-    return split_sections(text_content)
-
-
 async def list_section_candidates(
-    engine: AsyncEngine, settings: Settings, master_university_id: str, pdf_id: str
+    engine: AsyncEngine, master_university_id: str, pdf_id: str
 ) -> list[SectionCandidate]:
-    sections = await _split_stored_pdf(engine, settings, master_university_id, pdf_id)
+    sections = await pdf_sources.get_pdf_candidate_sections(engine, master_university_id, pdf_id)
     async with engine.connect() as conn:
         result = await conn.execute(
             _SELECT_SECTION_INDEXES,
@@ -144,12 +132,11 @@ async def list_section_candidates(
 
 async def select_sections(
     engine: AsyncEngine,
-    settings: Settings,
     master_university_id: str,
     pdf_id: str,
     section_indexes: list[int],
 ) -> SectionSelectionResult:
-    sections = await _split_stored_pdf(engine, settings, master_university_id, pdf_id)
+    sections = await pdf_sources.get_pdf_candidate_sections(engine, master_university_id, pdf_id)
     requested = sorted(set(section_indexes))
     bad = [i for i in requested if i < 0 or i >= len(sections)]
     if bad:

@@ -60,6 +60,8 @@ async def upload_pdf(request: Request, university_id: str, file: UploadFile) -> 
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except PdfTooLargeError as exc:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
+    except PdfExtractionError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.post("/{pdf_id}/remove", response_model=PdfRemovedEntry, dependencies=[_write])
@@ -92,14 +94,11 @@ async def list_sections(
     try:
         sections = await pdf_sections_service.list_section_candidates(
             request.app.state.clients.engine,
-            request.app.state.settings,
             university_id,
             pdf_id,
         )
     except PdfNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    except (PdfExtractionError, InvalidPdfError) as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     return SectionCandidatesResponse(sections=sections)
 
 
@@ -116,14 +115,13 @@ async def select_sections(
     try:
         return await pdf_sections_service.select_sections(
             request.app.state.clients.engine,
-            request.app.state.settings,
             university_id,
             pdf_id,
             payload.section_indexes,
         )
     except PdfNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    except (InvalidSectionIndexError, PdfExtractionError, InvalidPdfError) as exc:
+    except InvalidSectionIndexError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 

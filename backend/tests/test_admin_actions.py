@@ -234,7 +234,6 @@ def _delete_engine(fail_pg: bool = False) -> _FakeEngine:
         {
             admin_actions._COUNT_ALUMNI: _FakeResult(scalar=0),
             admin_actions._SELECT_ALL_CHUNKS: _FakeResult(rows=chunk_rows),
-            admin_actions._SELECT_ALL_PDF_PATHS: _FakeResult(rows=["local://pdf-a.pdf"]),
             admin_actions._DELETE_ALL_CHUNKS: _FakeResult(rowcount=3),
             admin_actions._DELETE_ALL_SECTIONS: _FakeResult(rowcount=2),
             admin_actions._DELETE_ALL_PDFS: _FakeResult(rowcount=1),
@@ -269,23 +268,11 @@ def _patch_invalidate(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return invalidated
 
 
-def _patch_file_delete(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    removed: list[str] = []
-
-    def fake_files(settings: Settings, storage_paths: list[str]) -> int:
-        removed.extend(storage_paths)
-        return len(storage_paths)
-
-    monkeypatch.setattr("app.services.admin_actions._delete_files_sync", fake_files)
-    return removed
-
-
 def test_delete_entity_deletes_pinecone_first_then_all_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_exists(monkeypatch)
     deleted = _patch_vector_delete(monkeypatch)
-    files = _patch_file_delete(monkeypatch)
     engine = _delete_engine()
 
     report = asyncio.run(delete_university(engine, _SETTINGS, "uni-x"))
@@ -295,8 +282,6 @@ def test_delete_entity_deletes_pinecone_first_then_all_rows(
     assert report.vectors_deleted == 2
     assert (report.chunks_deleted, report.sections_deleted) == (3, 2)
     assert (report.pdfs_deleted, report.urls_deleted, report.deltas_deleted) == (1, 4, 2)
-    assert report.files_deleted == 1
-    assert files == ["local://pdf-a.pdf"]
     # Pinecone deletion happened BEFORE the PG transaction (which then committed)
     first_pg_write = next(
         i for i, (stmt, _) in enumerate(engine.log) if stmt is admin_actions._DELETE_ALL_CHUNKS
@@ -467,9 +452,7 @@ def _purge_engine(fail_pg: bool = False) -> _FakeEngine:
             admin_actions._SELECT_PURGEABLE_CHUNKS: _FakeResult(rows=purgeable),
             admin_actions._DELETE_CHUNKS: _FakeResult(rowcount=2),
             admin_actions._DELETE_REMOVED_SECTIONS_UNREFERENCED: _FakeResult(rowcount=1),
-            admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED: _FakeResult(
-                rows=["local://pdf-b.pdf"]
-            ),
+            admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED: _FakeResult(rowcount=1),
             admin_actions._DELETE_REMOVED_URLS: _FakeResult(rowcount=2),
         },
         fail_stmts={admin_actions._DELETE_CHUNKS} if fail_pg else set(),
@@ -479,7 +462,6 @@ def _purge_engine(fail_pg: bool = False) -> _FakeEngine:
 def test_purge_deletes_retired_content_pinecone_first(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_exists(monkeypatch)
     deleted = _patch_vector_delete(monkeypatch)
-    files = _patch_file_delete(monkeypatch)
     invalidated = _patch_invalidate(monkeypatch)
     engine = _purge_engine()
 
@@ -490,7 +472,6 @@ def test_purge_deletes_retired_content_pinecone_first(monkeypatch: pytest.Monkey
     assert report.vectors_deleted == 1
     assert report.chunks_deleted == 2  # both rows go, orphaned included
     assert (report.sections_deleted, report.pdfs_deleted, report.urls_deleted) == (1, 1, 2)
-    assert files == ["local://pdf-b.pdf"]
     chunk_delete = next(p for stmt, p in engine.log if stmt is admin_actions._DELETE_CHUNKS)
     assert chunk_delete == {"chunk_ids": [10, 11]}
     assert invalidated == ["uni-x"]  # search cache invalidated on a real purge completion
@@ -575,7 +556,7 @@ def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
     engine.results[admin_actions._SELECT_PURGEABLE_CHUNKS] = _FakeResult(rows=[])
     engine.results[admin_actions._DELETE_CHUNKS] = _FakeResult(rowcount=0)
     engine.results[admin_actions._DELETE_REMOVED_SECTIONS_UNREFERENCED] = _FakeResult(rowcount=0)
-    engine.results[admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED] = _FakeResult(rows=[])
+    engine.results[admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED] = _FakeResult(rowcount=0)
     engine.results[admin_actions._DELETE_REMOVED_URLS] = _FakeResult(rowcount=0)
 
     report = asyncio.run(purge_university(engine, _SETTINGS, None, "uni-x"))  # type: ignore[arg-type]

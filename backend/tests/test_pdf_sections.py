@@ -1,5 +1,15 @@
 """Section splitting, heading detection, and PDF text extraction."""
 
+import asyncio
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.core.config import get_settings
+from app.services import pdf_sections, pdf_sources
 from app.services.data_tagging import suggest_data_type_for_text
 from app.services.pdf_section_splitting import _is_heading, extract_pdf_text, split_sections
 
@@ -155,3 +165,76 @@ def test_extracted_pdf_splits_into_sections() -> None:
     sections = split_sections(extract_pdf_text(pdf))
 
     assert [s.heading for s in sections] == ["TUITION FEES", "ACCOMMODATION"]
+
+
+# ── extract-then-discard upload, real Postgres -- no file ever touches disk ──
+
+
+@pytest.mark.smoke
+def test_save_pdf_extracts_and_discards_real_postgres_round_trip() -> None:
+    asyncio.run(_save_pdf_extract_then_discard_scenario())
+
+
+async def _save_pdf_extract_then_discard_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-smoke-{uuid4().hex[:8]}"
+    pdf_bytes = _minimal_pdf(
+        [
+            "TUITION FEES",
+            "Undergraduate courses cost 15,000 GBP per year.",
+            "ACCOMMODATION",
+            "Halls cost 6,000 GBP per year.",
+        ]
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO university_metadata (master_university_id, university_name) "
+                    "VALUES (:id, 'PDF Extract Smoke University')"
+                ),
+                {"id": university_id},
+            )
+
+        saved = await pdf_sources.save_pdf(
+            engine, settings, university_id, "prospectus.pdf", pdf_bytes
+        )
+
+        assert saved.status == "active"
+        assert not hasattr(saved, "storage_path")
+
+        # candidate_sections was persisted with the real split -- confirmed by
+        # reading it straight back out of Postgres, not just trusting the
+        # return value.
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT candidate_sections FROM university_pdf_sources "
+                        "WHERE pdf_id = :pdf_id"
+                    ),
+                    {"pdf_id": saved.pdf_id},
+                )
+            ).one()
+        headings = [s["heading"] for s in row.candidate_sections]
+        assert headings == ["TUITION FEES", "ACCOMMODATION"]
+
+        # no file was ever written anywhere under pdf_storage_dir for this upload
+        storage_root = Path(settings.pdf_storage_dir)
+        written_files = (
+            list(storage_root.glob(f"*{saved.pdf_id}*")) if storage_root.exists() else []
+        )
+        assert written_files == []
+
+        # Review Sections reads the persisted split back, matching save_pdf's own
+        candidates = await pdf_sections.list_section_candidates(engine, university_id, saved.pdf_id)
+        assert [c.heading for c in candidates] == ["TUITION FEES", "ACCOMMODATION"]
+        assert candidates[0].suggested_data_type == "tuition_fees"
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                {"id": university_id},
+            )
+        await engine.dispose()

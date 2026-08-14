@@ -61,29 +61,34 @@ CREATE TABLE university_whitelist_urls (
 );
 
 -- ─────────────────────────────────────────────
--- PDFs uploaded as an alternative to scraping
+-- PDFs uploaded as an alternative to scraping (2026-08-14: extract-then-
+-- discard -- the raw file is never written to disk; text is extracted and
+-- heading-split into candidate_sections at upload time, in-memory)
 -- ─────────────────────────────────────────────
 CREATE TABLE university_pdf_sources (
     pdf_id                VARCHAR(50) PRIMARY KEY,
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
     original_filename     TEXT NOT NULL,
-    storage_path          TEXT NOT NULL,   -- local:// in dev, spaces:// in prod
+    candidate_sections    JSONB NOT NULL,  -- list[SplitSection] (section_index, heading,
+                                           -- content) from the deterministic heading split,
+                                           -- computed once at upload -- Review Sections reads
+                                           -- this instead of re-deriving it from a stored file
     status                VARCHAR(20) DEFAULT 'active',  -- active | removed
     uploaded_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ─────────────────────────────────────────────
 -- Selected PDF sections (review flow mirrors the whitelist UX for links:
--- the section list endpoint returns *candidates* from a deterministic
--- heading-based split of the stored file — nothing persisted; only the
--- sections an admin selects are inserted here. "Remove" flags, never deletes.
+-- the section list endpoint returns *candidates* from
+-- university_pdf_sources.candidate_sections — nothing persisted here until
+-- the admin selects; "Remove" flags, never deletes.
 -- ─────────────────────────────────────────────
 CREATE TABLE university_pdf_sections (
     id                    SERIAL PRIMARY KEY,
     pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id) ON DELETE CASCADE,
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
     section_index         INT NOT NULL,    -- position in the heading split; stable because the
-                                           -- split is deterministic over the stored file
+                                           -- split is deterministic over candidate_sections
     heading               TEXT,            -- NULL = preamble before the first detected heading
     content               TEXT NOT NULL,   -- section body (heading excluded)
     data_type             VARCHAR(100),    -- same vocabulary + rules as university_chunks.data_type

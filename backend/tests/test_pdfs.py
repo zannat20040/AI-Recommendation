@@ -47,7 +47,6 @@ def test_upload_pdf_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
             pdf_id="pdf-abc123",
             master_university_id=university_id,
             original_filename=filename,
-            storage_path="local://pdf-abc123.pdf",
             status="active",
             uploaded_at=datetime(2026, 7, 15),
         )
@@ -60,7 +59,7 @@ def test_upload_pdf_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.status_code == 201
     body = response.json()
     assert body["pdf_id"] == "pdf-abc123"
-    assert body["storage_path"] == "local://pdf-abc123.pdf"
+    assert "storage_path" not in body
     assert captured == {
         "university_id": "uni-x",
         "filename": "prospectus.pdf",
@@ -131,9 +130,7 @@ def test_remove_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_list_sections_returns_tagged_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_list(
-        engine: object, settings: object, university_id: str, pdf_id: str
-    ) -> list[SectionCandidate]:
+    async def fake_list(engine: object, university_id: str, pdf_id: str) -> list[SectionCandidate]:
         return [
             SectionCandidate(
                 section_index=0,
@@ -179,7 +176,7 @@ def test_list_sections_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) 
 
 def test_select_sections_returns_added_and_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_select(
-        engine: object, settings: object, university_id: str, pdf_id: str, indexes: list[int]
+        engine: object, university_id: str, pdf_id: str, indexes: list[int]
     ) -> SectionSelectionResult:
         return SectionSelectionResult(
             added=[
@@ -285,9 +282,7 @@ def test_list_sections_returns_401_with_invalid_session() -> None:
 
 
 def test_list_sections_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_list_sections(
-        engine: object, settings: object, university_id: str, pdf_id: str
-    ) -> list:
+    async def fake_list_sections(engine: object, university_id: str, pdf_id: str) -> list:
         return []
 
     monkeypatch.setattr("app.services.pdf_sections.list_section_candidates", fake_list_sections)
