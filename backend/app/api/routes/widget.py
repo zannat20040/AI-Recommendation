@@ -20,6 +20,8 @@ from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
 from app.services.rate_limit import (
     SUBMIT_DOCUMENTS_LIMIT,
     SUBMIT_DOCUMENTS_WINDOW_SECONDS,
+    SUBMIT_PROFILE_LIMIT,
+    SUBMIT_PROFILE_WINDOW_SECONDS,
     rate_limiter,
 )
 from app.services.student_submission_contact import (
@@ -48,9 +50,16 @@ router = APIRouter(prefix="/widget", tags=["widget"])
 submit_documents_rate_limit = rate_limiter(
     "submit_documents", SUBMIT_DOCUMENTS_LIMIT, SUBMIT_DOCUMENTS_WINDOW_SECONDS
 )
+submit_profile_rate_limit = rate_limiter(
+    "submit_profile", SUBMIT_PROFILE_LIMIT, SUBMIT_PROFILE_WINDOW_SECONDS
+)
 
 
-@router.post("/submit-profile", response_model=WidgetSubmissionResponse)
+@router.post(
+    "/submit-profile",
+    response_model=WidgetSubmissionResponse,
+    dependencies=[Depends(submit_profile_rate_limit)],
+)
 async def submit_profile(
     request: Request, payload: StudentProfilePayload, background_tasks: BackgroundTasks
 ) -> WidgetSubmissionResponse:

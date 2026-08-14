@@ -35,7 +35,7 @@ from app.services.student_submissions import (
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
 )
-from app.services.widget import WidgetSubmissionResponse
+from app.services.widget import StudentProfilePayload, WidgetSubmissionResponse
 
 
 class _FakeRedis:
@@ -339,3 +339,59 @@ def test_submit_documents_single_real_user_flow_is_unaffected(
 
     assert response.status_code == 200
     assert response.json()["submission_id"] == "sub-x"
+
+
+def _minimal_profile_payload() -> dict[str, object]:
+    return StudentProfilePayload(
+        name="Jane Doe",
+        email="jane@example.com",
+        phone="+1 234 567 8900",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        cgpa=3.5,
+        cgpa_scale=4.0,
+        desired_degree_level="masters",
+        priority="low",
+    ).model_dump(mode="json")
+
+
+async def _fake_persist_chat_submission(*args: object, **kwargs: object) -> None:
+    return None
+
+
+@pytest.mark.enforce_rate_limits
+def test_submit_profile_returns_429_after_the_real_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.api.routes.widget.persist_chat_submission", _fake_persist_chat_submission
+    )
+    headers = {"X-Forwarded-For": "203.0.113.30"}
+    payload = _minimal_profile_payload()
+
+    with TestClient(app) as client:
+        _reset_rate_limit("submit_profile", "203.0.113.30")
+        for _ in range(20):  # SUBMIT_PROFILE_LIMIT
+            response = client.post("/widget/submit-profile", json=payload, headers=headers)
+            assert response.status_code == 200
+        blocked = client.post("/widget/submit-profile", json=payload, headers=headers)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == RATE_LIMIT_DETAIL
+
+
+@pytest.mark.enforce_rate_limits
+def test_submit_profile_single_real_user_flow_is_unaffected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real student submitting once, well under the limit, sees zero difference."""
+    monkeypatch.setattr(
+        "app.api.routes.widget.persist_chat_submission", _fake_persist_chat_submission
+    )
+    headers = {"X-Forwarded-For": "203.0.113.31"}
+
+    with TestClient(app) as client:
+        _reset_rate_limit("submit_profile", "203.0.113.31")
+        response = client.post(
+            "/widget/submit-profile", json=_minimal_profile_payload(), headers=headers
+        )
+
+    assert response.status_code == 200

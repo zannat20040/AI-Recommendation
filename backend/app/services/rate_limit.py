@@ -52,6 +52,15 @@ MATCHING_SEARCH_WINDOW_SECONDS = 10 * 60
 SUBMIT_DOCUMENTS_LIMIT = 5
 SUBMIT_DOCUMENTS_WINDOW_SECONDS = 10 * 60
 
+# /widget/submit-profile makes no LLM call at all (classify_profile() is pure,
+# in-memory logic) -- the real risk isn't AI cost, it's an unauthenticated
+# endpoint that always writes a DB row, so an attacker could flood the
+# database with junk submissions. Same shape as /matching/search (cap abuse
+# VOLUME on a cheap-per-call route), not /submit-documents (cap expensive
+# calls) -- reusing that already-considered number rather than inventing one.
+SUBMIT_PROFILE_LIMIT = 20
+SUBMIT_PROFILE_WINDOW_SECONDS = 10 * 60
+
 RATE_LIMIT_DETAIL = "Too many requests. Please wait a few minutes and try again."
 
 
