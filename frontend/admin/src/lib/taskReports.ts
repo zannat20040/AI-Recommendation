@@ -17,7 +17,26 @@ export function formatScrapeResult(raw: unknown): FormattedResult {
     return { tier: "error", message: "Scrape finished, but the result couldn't be read." };
   }
   const r = parsed.data;
-  const parts = [`${r.pages_scraped} page${r.pages_scraped === 1 ? "" : "s"} scraped`];
+  const tier = r.pages_failed === 0 && !r.delta_check_error ? "success" : "error";
+
+  // A real, honest "nothing changed" beats a bare "0 pages scraped" -- that
+  // phrasing reads as failure for a PDF-only university (pages_scraped is
+  // always 0 there), even on a genuine success with real PDF content staged
+  // or with truly nothing new to stage.
+  if (tier === "success" && r.chunks_created === 0) {
+    return { tier, message: "Scrape completed — no new content to stage." };
+  }
+
+  const parts: string[] = [];
+  // Only mention page count when it's real or the university has no PDFs at
+  // all -- a PDF-only scrape has pages_scraped=0 by definition, and leading
+  // with that number there is misleading, not informative.
+  if (r.pages_scraped > 0 || r.pdfs_chunked === 0) {
+    parts.push(`${r.pages_scraped} page${r.pages_scraped === 1 ? "" : "s"} scraped`);
+  }
+  if (r.pdfs_chunked > 0) {
+    parts.push(`${r.pdfs_chunked} PDF${r.pdfs_chunked === 1 ? "" : "s"} processed`);
+  }
   if (r.chunks_created > 0) {
     parts.push(`${r.chunks_created} chunk${r.chunks_created === 1 ? "" : "s"} staged`);
   }
@@ -27,7 +46,6 @@ export function formatScrapeResult(raw: unknown): FormattedResult {
   if (r.delta_check_error) {
     parts.push(`fact-check failed: ${r.delta_check_error}`);
   }
-  const tier = r.pages_failed === 0 && !r.delta_check_error ? "success" : "error";
   return { tier, message: `${parts.join(", ")}.` };
 }
 
