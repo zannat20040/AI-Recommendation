@@ -72,14 +72,14 @@ class WhitelistRequest(BaseModel):
 
 
 class ScrapeRequest(BaseModel):
-    """Selective scrape: specific whitelist url ids and/or PDF section ids.
+    """Selective scrape: specific whitelist url ids and/or PDF ids.
 
     Omit the body entirely for a full scrape of every active source. A body
     with neither field set is rejected — 'scrape nothing' is never intended.
     """
 
     url_ids: list[int] | None = None
-    section_ids: list[int] | None = None
+    pdf_ids: list[str] | None = None
 
 
 class DiscoverLinksRequest(BaseModel):
@@ -142,7 +142,7 @@ async def list_universities(request: Request) -> list[UniversitySummary]:
 
 @router.get("/{university_id}", response_model=UniversityDetail, dependencies=[_read])
 async def get_university(request: Request, university_id: str) -> UniversityDetail:
-    """Full admin view: metadata, whitelist, PDFs + sections, chunk counts, newest delta."""
+    """Full admin view: metadata, whitelist, PDFs, chunk counts, newest delta."""
     try:
         return await university_detail_service.get_university_detail(
             request.app.state.clients.engine, university_id
@@ -347,8 +347,8 @@ async def enqueue_scrape(
     """Enqueue the scrape_university Celery task; the task id is returned immediately.
 
     Without a body, every active source is scraped. With a body, only the
-    given whitelist url ids / PDF section ids are scraped (per-item
-    re-scrape) — unknown or inactive ids are rejected up front.
+    given whitelist url ids / PDF ids are scraped (per-item re-scrape) —
+    unknown or inactive ids are rejected up front.
 
     At most one scrape per university runs at a time: the Redis lock is taken
     before enqueueing (so there is no race window) and the worker releases it
@@ -369,21 +369,20 @@ async def enqueue_scrape(
         )
 
     url_ids = payload.url_ids if payload else None
-    section_ids = payload.section_ids if payload else None
-    if payload is not None and not url_ids and not section_ids:
+    pdf_ids = payload.pdf_ids if payload else None
+    if payload is not None and not url_ids and not pdf_ids:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "selective scrape needs at least one url_id or section_id "
+            "selective scrape needs at least one url_id or pdf_id "
             "(omit the body to scrape everything)",
         )
-    missing_urls, missing_sections = await scraping_service.find_missing_source_ids(
-        clients.engine, university_id, url_ids, section_ids
+    missing_urls, missing_pdfs = await scraping_service.find_missing_source_ids(
+        clients.engine, university_id, url_ids, pdf_ids
     )
-    if missing_urls or missing_sections:
+    if missing_urls or missing_pdfs:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"unknown or inactive sources — url_ids: {missing_urls}, "
-            f"section_ids: {missing_sections}",
+            f"unknown or inactive sources — url_ids: {missing_urls}, " f"pdf_ids: {missing_pdfs}",
         )
 
     async def _alive(owner_task_id: str) -> bool:
@@ -401,7 +400,7 @@ async def enqueue_scrape(
     try:
         scrape_university.apply_async(
             args=[university_id],
-            kwargs={"url_ids": url_ids, "section_ids": section_ids},
+            kwargs={"url_ids": url_ids, "pdf_ids": pdf_ids},
             task_id=task_id,
         )
     except Exception:

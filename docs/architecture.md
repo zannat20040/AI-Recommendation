@@ -115,12 +115,14 @@ CLAUDE.md's non-negotiable rules.
 ## 4. Three real data pipelines
 
 ### University ingestion
-Scrape (`app/services/scraping.py`, Firecrawl `/v1/scrape`) **or** Excel
-import (`app/services/excel_import.py::parse_excel_rows` + an LLM
-extraction call per row) **or** PDF upload (`app/api/routes/pdfs.py` +
-`app/services/pdf_sections.py`) — all three write `status='staging'`
-chunks. An admin reviews via `app/api/routes/universities.py`/`tasks.py`,
-then Cutover (§3) promotes staging → scraped and syncs Pinecone.
+Scrape (`app/services/scraping.py`, Firecrawl `/v1/scrape` for whitelisted
+URLs; PDF upload — `app/api/routes/pdfs.py` + `app/services/pdf_sources.py`
+— only extracts and stores raw text at upload time, chunking is deferred
+to this same scrape step) **or** Excel import (`app/services/
+excel_import.py::parse_excel_rows` + an LLM extraction call per row) — all
+paths write `status='staging'` chunks. An admin reviews via
+`app/api/routes/universities.py`/`tasks.py`, then Cutover (§3) promotes
+staging → scraped and syncs Pinecone.
 
 ### Alumni pipeline
 1. Bulk upload — `app/api/routes/alumni.py::bulk_upload` →

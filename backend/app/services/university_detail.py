@@ -44,20 +44,11 @@ class WhitelistUrlRow(BaseModel):
     added_at: datetime
 
 
-class PdfSectionRow(BaseModel):
-    id: int
-    section_index: int
-    heading: str | None
-    data_type: str | None
-    status: str
-
-
 class PdfRow(BaseModel):
     pdf_id: str
     original_filename: str
     status: str
     uploaded_at: datetime
-    sections: list[PdfSectionRow] = []
 
 
 class UniversityDetail(BaseModel):
@@ -107,13 +98,6 @@ _SELECT_PDF_ROWS = text("""
     ORDER BY uploaded_at, pdf_id
     """)
 
-_SELECT_SECTION_ROWS = text("""
-    SELECT id, pdf_id, section_index, heading, data_type, status
-    FROM university_pdf_sections
-    WHERE master_university_id = :master_university_id
-    ORDER BY pdf_id, section_index
-    """)
-
 _SELECT_PENDING_DELTA_FIELDS = text("""
     SELECT id, field_name, proposed_changes, model_used, created_at
     FROM university_metadata_staging
@@ -143,23 +127,10 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
             raise universities.UniversityNotFoundError(master_university_id)
         whitelist_rows = (await conn.execute(_SELECT_WHITELIST_ROWS, params)).all()
         pdf_rows = (await conn.execute(_SELECT_PDF_ROWS, params)).all()
-        section_rows = (await conn.execute(_SELECT_SECTION_ROWS, params)).all()
         chunk_row = (await conn.execute(_CHUNK_COUNTS_FOR_ONE, params)).first()
         excel_chunks_live = (await conn.execute(_COUNT_LIVE_EXCEL_CHUNKS, params)).scalar_one()
         pending_rows = (await conn.execute(_SELECT_PENDING_DELTA_FIELDS, params)).mappings().all()
         latest_row = (await conn.execute(_SELECT_LATEST_STAGING_ROW, params)).mappings().first()
-
-    sections_by_pdf: dict[str, list[PdfSectionRow]] = {}
-    for row in section_rows:
-        sections_by_pdf.setdefault(row.pdf_id, []).append(
-            PdfSectionRow(
-                id=row.id,
-                section_index=row.section_index,
-                heading=row.heading,
-                data_type=row.data_type,
-                status=row.status,
-            )
-        )
 
     pending_delta_fields = []
     for row in pending_rows:
@@ -194,7 +165,6 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
                 original_filename=row.original_filename,
                 status=row.status,
                 uploaded_at=row.uploaded_at,
-                sections=sections_by_pdf.get(row.pdf_id, []),
             )
             for row in pdf_rows
         ],

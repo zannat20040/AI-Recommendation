@@ -26,7 +26,6 @@ from app.services.admin_actions import (
     purge_university,
 )
 from app.services.overview import ChunkCounts, UniversitySummary
-from app.services.pdf_sections import SectionNotFoundError, SectionRestoredEntry
 from app.services.pdf_sources import PdfNotFoundError, PdfRestoredEntry
 from app.services.universities import UniversityCreate, UniversityNotFoundError, UniversityRead
 from app.services.university_detail import UniversityDetail
@@ -235,7 +234,6 @@ def _delete_engine(fail_pg: bool = False) -> _FakeEngine:
             admin_actions._COUNT_ALUMNI: _FakeResult(scalar=0),
             admin_actions._SELECT_ALL_CHUNKS: _FakeResult(rows=chunk_rows),
             admin_actions._DELETE_ALL_CHUNKS: _FakeResult(rowcount=3),
-            admin_actions._DELETE_ALL_SECTIONS: _FakeResult(rowcount=2),
             admin_actions._DELETE_ALL_PDFS: _FakeResult(rowcount=1),
             admin_actions._DELETE_ALL_URLS: _FakeResult(rowcount=4),
             admin_actions._DELETE_ALL_DELTAS: _FakeResult(rowcount=2),
@@ -280,7 +278,7 @@ def test_delete_entity_deletes_pinecone_first_then_all_rows(
     assert report.success is True
     assert deleted == [[1, 2]]  # synced vectors only; orphaned chunk 3 has no vector
     assert report.vectors_deleted == 2
-    assert (report.chunks_deleted, report.sections_deleted) == (3, 2)
+    assert report.chunks_deleted == 3
     assert (report.pdfs_deleted, report.urls_deleted, report.deltas_deleted) == (1, 4, 2)
     # Pinecone deletion happened BEFORE the PG transaction (which then committed)
     first_pg_write = next(
@@ -451,7 +449,6 @@ def _purge_engine(fail_pg: bool = False) -> _FakeEngine:
         {
             admin_actions._SELECT_PURGEABLE_CHUNKS: _FakeResult(rows=purgeable),
             admin_actions._DELETE_CHUNKS: _FakeResult(rowcount=2),
-            admin_actions._DELETE_REMOVED_SECTIONS_UNREFERENCED: _FakeResult(rowcount=1),
             admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED: _FakeResult(rowcount=1),
             admin_actions._DELETE_REMOVED_URLS: _FakeResult(rowcount=2),
         },
@@ -471,7 +468,7 @@ def test_purge_deletes_retired_content_pinecone_first(monkeypatch: pytest.Monkey
     assert deleted == [[10]]  # only the synced vector; the orphaned one is already gone
     assert report.vectors_deleted == 1
     assert report.chunks_deleted == 2  # both rows go, orphaned included
-    assert (report.sections_deleted, report.pdfs_deleted, report.urls_deleted) == (1, 1, 2)
+    assert (report.pdfs_deleted, report.urls_deleted) == (1, 2)
     chunk_delete = next(p for stmt, p in engine.log if stmt is admin_actions._DELETE_CHUNKS)
     assert chunk_delete == {"chunk_ids": [10, 11]}
     assert invalidated == ["uni-x"]  # search cache invalidated on a real purge completion
@@ -555,7 +552,6 @@ def test_purge_with_nothing_retired_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
     engine = _purge_engine()
     engine.results[admin_actions._SELECT_PURGEABLE_CHUNKS] = _FakeResult(rows=[])
     engine.results[admin_actions._DELETE_CHUNKS] = _FakeResult(rowcount=0)
-    engine.results[admin_actions._DELETE_REMOVED_SECTIONS_UNREFERENCED] = _FakeResult(rowcount=0)
     engine.results[admin_actions._DELETE_REMOVED_PDFS_UNREFERENCED] = _FakeResult(rowcount=0)
     engine.results[admin_actions._DELETE_REMOVED_URLS] = _FakeResult(rowcount=0)
 
@@ -947,36 +943,5 @@ def test_restore_pdf_route_unknown_returns_404(monkeypatch: pytest.MonkeyPatch) 
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-missing/restore")
-
-    assert response.status_code == 404
-
-
-def test_restore_section_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_restore(
-        engine: object, uid: str, pdf_id: str, section_id: int
-    ) -> SectionRestoredEntry:
-        return SectionRestoredEntry(
-            id=section_id, section_index=2, heading="TUITION FEES", status="active"
-        )
-
-    monkeypatch.setattr("app.services.pdf_sections.restore_section", fake_restore)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/universities/uni-x/pdfs/pdf-abc/sections/5/restore")
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "active"
-
-
-def test_restore_section_route_unknown_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_restore(
-        engine: object, uid: str, pdf_id: str, section_id: int
-    ) -> SectionRestoredEntry:
-        raise SectionNotFoundError(section_id)
-
-    monkeypatch.setattr("app.services.pdf_sections.restore_section", fake_restore)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/universities/uni-x/pdfs/pdf-abc/sections/999/restore")
 
     assert response.status_code == 404

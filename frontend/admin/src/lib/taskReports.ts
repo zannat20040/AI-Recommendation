@@ -89,7 +89,7 @@ export function formatPurgeResult(r: PurgeReport): FormattedResult {
   if (!r.success) {
     return { tier: "error", message: r.error ?? "Clean up failed." };
   }
-  const total = r.chunks_deleted + r.urls_deleted + r.sections_deleted + r.pdfs_deleted;
+  const total = r.chunks_deleted + r.urls_deleted + r.pdfs_deleted;
   if (total === 0) {
     return { tier: "success", message: "Nothing to clean up — no retired content was found." };
   }
@@ -97,8 +97,5 @@ export function formatPurgeResult(r: PurgeReport): FormattedResult {
   if (r.chunks_deleted > 0) parts.push(`${r.chunks_deleted} chunk${r.chunks_deleted === 1 ? "" : "s"}`);
   if (r.urls_deleted > 0) parts.push(`${r.urls_deleted} removed link${r.urls_deleted === 1 ? "" : "s"}`);
   if (r.pdfs_deleted > 0) parts.push(`${r.pdfs_deleted} PDF${r.pdfs_deleted === 1 ? "" : "s"}`);
-  if (r.sections_deleted > 0) {
-    parts.push(`${r.sections_deleted} section${r.sections_deleted === 1 ? "" : "s"}`);
-  }
   return { tier: "success", message: `Cleaned up ${parts.join(", ")}.` };
 }

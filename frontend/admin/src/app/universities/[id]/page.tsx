@@ -102,8 +102,8 @@ export default function UniversityDetailPage() {
   const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [gone, setGone] = useState(false);
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
-  const [selectedSectionIds, setSelectedSectionIds] = useState<Set<number>>(new Set());
-  const selectedCount = selectedUrlIds.size + selectedSectionIds.size;
+  const [selectedPdfIds, setSelectedPdfIds] = useState<Set<string>>(new Set());
+  const selectedCount = selectedUrlIds.size + selectedPdfIds.size;
   const abortRef = useRef<AbortController>(new AbortController());
   const { setCrumb } = useBreadcrumb();
 
@@ -118,7 +118,7 @@ export default function UniversityDetailPage() {
     }
   }, [detail, setCrumb]);
 
-  function toggleIn(set: Set<number>, val: number): Set<number> {
+  function toggleIn<T>(set: Set<T>, val: T): Set<T> {
     const next = new Set(set);
     if (next.has(val)) next.delete(val);
     else next.add(val);
@@ -317,10 +317,10 @@ export default function UniversityDetailPage() {
                     async () => {
                       const result = await api.scrape(id, {
                         url_ids: [...selectedUrlIds],
-                        section_ids: [...selectedSectionIds],
+                        pdf_ids: [...selectedPdfIds],
                       });
                       setSelectedUrlIds(new Set());
-                      setSelectedSectionIds(new Set());
+                      setSelectedPdfIds(new Set());
                       return result;
                     },
                     SCRAPE_MAX_POLL_ATTEMPTS,
@@ -479,8 +479,8 @@ export default function UniversityDetailPage() {
             pdfs={detail.pdfs}
             busy={busy}
             run={run}
-            selected={selectedSectionIds}
-            onToggle={(sectionId) => setSelectedSectionIds((prev) => toggleIn(prev, sectionId))}
+            selected={selectedPdfIds}
+            onToggle={(pdfId) => setSelectedPdfIds((prev) => toggleIn(prev, pdfId))}
           />
         </>
       )}

@@ -20,7 +20,7 @@ were about to apply move together or not at all. The flip is retried up to
 CUTOVER_MAX_ATTEMPTS times; a failed cutover leaves both stores exactly as
 they were.
 
-The flip is PER-SOURCE: only live chunks whose source (url / pdf section)
+The flip is PER-SOURCE: only live chunks whose source (url / pdf)
 has fresh staging chunks are retired — sources not in the pending batch keep
 their live content, which is what lets a selective scrape cut over on its
 own. A full scrape stages every source, making the flip university-wide as
@@ -213,7 +213,7 @@ _SELECT_LIVE_METADATA_FOR_UPDATE = text(f"""
 # excluded — cutover promotes only the newest batch; superseded rows await Purge.
 #
 # The flip is PER-SOURCE: live ('scraped') chunks are retired only when their
-# source (url / pdf section) has fresh staging chunks replacing them. A full
+# source (url / pdf) has fresh staging chunks replacing them. A full
 # scrape stages every source, so every live chunk flips — identical to the old
 # whole-university behavior. A selective scrape retires only what it replaces,
 # so the other sources' live content survives the cutover untouched.
@@ -228,8 +228,8 @@ _SELECT_FLIP_SETS_FOR_UPDATE = text("""
                  WHERE master_university_id = :master_university_id
                    AND status = 'staging' AND superseded_at IS NULL
                    AND source_type = 'url'))
-             OR (source_type = 'pdf' AND pdf_section_id IN (
-                 SELECT DISTINCT pdf_section_id FROM university_chunks
+             OR (source_type = 'pdf' AND pdf_id IN (
+                 SELECT DISTINCT pdf_id FROM university_chunks
                  WHERE master_university_id = :master_university_id
                    AND status = 'staging' AND superseded_at IS NULL
                    AND source_type = 'pdf'))

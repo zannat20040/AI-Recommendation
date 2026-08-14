@@ -1,11 +1,15 @@
 """PDF sources uploaded as an alternative to scraping.
 
-Extract-then-discard (2026-08-14): the raw file is never written to disk.
-save_pdf() extracts text and heading-splits it into candidate sections
-in-memory, right at upload, persisting only candidate_sections (JSONB) --
-Review Sections (pdf_sections.py) reads that back instead of re-deriving it
-live from a stored file every request. "Remove" flags status='removed',
-never deletes — only the Purge action hard-deletes (CLAUDE.md).
+Deferred chunking (2026-08-15): upload only extracts text via
+extract_pdf_text() and stores it as extracted_text -- the raw file is
+never written to disk, and no chunking/AI call happens here. A PDF
+mirrors a whitelist URL exactly: it is either active or removed, with no
+intermediate "candidate"/"selected" phase. Chunking happens at scrape
+time (app.services.scraping.get_pdf_sources_for_scrape ->
+chunk_markdown()), reusing the exact same staging/tagging/delta/cutover
+pipeline URL-scraped content already goes through. "Remove" flags
+status='removed', never deletes — only the Purge action hard-deletes
+(CLAUDE.md).
 
 _local_path()/load_pdf_bytes()/_LOCAL_SCHEME/pdf_storage_dir are kept for a
 DIFFERENT, still-real caller: student_submission_admin.get_submission_
@@ -16,7 +20,6 @@ anymore, but they are not dead code.
 """
 
 import asyncio
-import json
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -27,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import universities
-from app.services.pdf_section_splitting import SplitSection, extract_pdf_text, split_sections
+from app.services.pdf_section_splitting import extract_pdf_text
 
 MAX_PDF_BYTES = 25 * 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
@@ -68,25 +71,20 @@ class PdfRemovedEntry(BaseModel):
 class PdfRestoredEntry(BaseModel):
     pdf_id: str
     original_filename: str
-    status: str  # back to 'active'; sections re-chunk on the next scrape
+    status: str  # back to 'active'; content returns after the next scrape + cutover
     chunks_superseded: int = 0  # still-staging chunks retired with the PDF
 
 
 _INSERT_PDF = text("""
     INSERT INTO university_pdf_sources
-        (pdf_id, master_university_id, original_filename, candidate_sections)
-    VALUES (:pdf_id, :master_university_id, :original_filename, CAST(:candidate_sections AS JSONB))
+        (pdf_id, master_university_id, original_filename, extracted_text)
+    VALUES (:pdf_id, :master_university_id, :original_filename, :extracted_text)
     RETURNING uploaded_at
     """)
 
 _SELECT_ACTIVE_PDF = text("""
     SELECT pdf_id, master_university_id, original_filename, status, uploaded_at
     FROM university_pdf_sources
-    WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
-    """)
-
-_SELECT_CANDIDATE_SECTIONS = text("""
-    SELECT candidate_sections FROM university_pdf_sources
     WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
     """)
 
@@ -103,8 +101,8 @@ _RESTORE_PDF = text("""
     RETURNING pdf_id, original_filename, status
     """)
 
-# removal retires the PDF's staged-but-not-live chunks (all sections) in the
-# SAME transaction — superseded chunks are excluded from cutover (no delete)
+# removal retires the PDF's staged-but-not-live chunks in the SAME
+# transaction — superseded chunks are excluded from cutover (no delete)
 _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
     WHERE pdf_id = :pdf_id AND status = 'staging' AND superseded_at IS NULL
@@ -139,10 +137,9 @@ async def save_pdf(
         raise universities.UniversityNotFoundError(master_university_id)
 
     # Extract-then-discard: the file itself is never written anywhere --
-    # only the heading-split candidates derived from it are persisted.
-    text_content = await asyncio.to_thread(extract_pdf_text, data)
-    sections = split_sections(text_content)
-    candidate_sections = json.dumps([s.model_dump() for s in sections])
+    # only the raw extracted text is persisted. Chunking is deferred to
+    # scrape time (app.services.scraping.get_pdf_sources_for_scrape).
+    extracted_text = await asyncio.to_thread(extract_pdf_text, data)
 
     pdf_id = f"pdf-{uuid4().hex[:12]}"
     async with engine.begin() as conn:
@@ -153,7 +150,7 @@ async def save_pdf(
                     "pdf_id": pdf_id,
                     "master_university_id": master_university_id,
                     "original_filename": original_filename,
-                    "candidate_sections": candidate_sections,
+                    "extracted_text": extracted_text,
                 },
             )
         ).one()
@@ -164,21 +161,6 @@ async def save_pdf(
         status="active",
         uploaded_at=row.uploaded_at,
     )
-
-
-async def get_pdf_candidate_sections(
-    engine: AsyncEngine, master_university_id: str, pdf_id: str
-) -> list[SplitSection]:
-    async with engine.connect() as conn:
-        row = (
-            await conn.execute(
-                _SELECT_CANDIDATE_SECTIONS,
-                {"pdf_id": pdf_id, "master_university_id": master_university_id},
-            )
-        ).first()
-    if row is None:
-        raise PdfNotFoundError(pdf_id)
-    return [SplitSection(**section) for section in row.candidate_sections]
 
 
 async def get_active_pdf(
@@ -226,7 +208,7 @@ async def flag_pdf_removed(
 async def restore_pdf(
     engine: AsyncEngine, master_university_id: str, pdf_id: str
 ) -> PdfRestoredEntry:
-    """Restore (un-flag) a removed PDF; its selected sections re-enter the pipeline.
+    """Restore (un-flag) a removed PDF.
 
     Superseded chunks stay superseded — content returns with the next
     scrape + cutover, never by resurrecting possibly-stale chunks.
