@@ -75,6 +75,7 @@ export default function LeadsPage() {
     unreviewed: leads?.filter((l) => l.review_status === null).length ?? 0,
     highPriority: leads?.filter((l) => l.priority === "high").length ?? 0,
     flagged: leads?.filter((l) => l.review_status === "flagged").length ?? 0,
+    approved: leads?.filter((l) => l.review_status === "approved").length ?? 0,
   };
 
   const statCards = [
@@ -82,7 +83,7 @@ export default function LeadsPage() {
     { label: "Awaiting review", value: stats.unreviewed, note: "needs a counsellor", fgClassName: "text-[#B4791A]" },
     { label: "High priority", value: stats.highPriority, note: "follow up today", fgClassName: "text-status-green" },
     { label: "Flagged", value: stats.flagged, note: "excluded from matching", fgClassName: "text-[#C51739]" },
-    { label: "Unreviewed", value: stats.unreviewed, note: "not yet reviewed", fgClassName: "text-[#B4791A]" },
+    { label: "Approved", value: stats.approved, note: "trusted for matching", fgClassName: "text-status-green" },
   ];
 
   const TAB_DEFS: { key: TabKey; label: string }[] = [
