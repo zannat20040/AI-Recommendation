@@ -80,6 +80,20 @@ the boot sequence below — no separate manual step, no docker-exec command.
 If you forget to set them, the deploy fails loudly (backend container
 won't come up clean) rather than silently leaving no way to ever log in.
 
+**One-time step for THIS deploy only** (backend/celery-worker switching to a
+non-root `appuser`, UID 10001): if `pdf_storage_prod` already exists from a
+prior deploy, its files are still owned by `root` from every PDF uploaded
+under the old root-user setup. Fix its ownership BEFORE bringing the new
+containers up, or new PDF uploads will fail with a permission-denied error:
+
+```bash
+docker run --rm -v pdf_storage_prod:/data busybox chown -R 10001:10001 /data
+```
+
+A brand-new deployment (no existing `pdf_storage_prod` volume) needs no such
+step — Docker populates a new named volume straight from the image, `appuser`
+ownership included.
+
 **1. Deploy:**
 
 ```bash
