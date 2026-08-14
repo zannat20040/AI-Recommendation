@@ -39,6 +39,45 @@ function priorityInfo(priority: string | null) {
   return { label: "Low", fgClassName: "text-ink-faint", bgClassName: "bg-paper" };
 }
 
+// RFC 4180-ish: wrap in quotes (and double any internal quote) only when the
+// value actually contains a comma, quote, or newline -- no library needed
+// for 8 mostly-plain-text columns.
+function csvEscape(value: string): string {
+  if (/[",\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+const CSV_HEADERS = [
+  "Name",
+  "Email",
+  "Phone",
+  "Status",
+  "Priority",
+  "Created At",
+  "Suggested Universities",
+  "Documents",
+];
+
+function leadsToCsv(leads: LeadListItem[]): string {
+  const rows = leads.map((l) =>
+    [
+      l.name,
+      l.email,
+      l.phone,
+      l.review_status_label,
+      l.priority_label,
+      l.created_at,
+      l.suggested_universities.join("; "),
+      String(l.document_count),
+    ]
+      .map(csvEscape)
+      .join(",")
+  );
+  return [CSV_HEADERS.join(","), ...rows].join("\n");
+}
+
 export default function LeadsPage() {
   const [leads, setLeads] = useState<LeadListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,6 +185,23 @@ export default function LeadsPage() {
   const currentPage = Math.min(page, totalPages);
   const paginated = sorted.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
+  function handleExport() {
+    // `sorted` -- every row matching the active tab/priority/date/search
+    // filters, across all pages -- not `paginated` (just the visible page).
+    const csv = leadsToCsv(sorted);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const filename =
+      dateFrom || dateTo
+        ? `leads_export_${dateFrom || "start"}_to_${dateTo || "today"}.csv`
+        : `leads_export_${new Date().toISOString().slice(0, 10)}.csv`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
       {/* Header + Export */}
@@ -158,7 +214,13 @@ export default function LeadsPage() {
         </div>
         <button
           type="button"
-          className="flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border border-[#D6E0F3] bg-[#EEF3FC] text-primary font-sans text-[12.5px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+          onClick={handleExport}
+          disabled={sorted.length === 0}
+          className={`flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border font-sans text-[12.5px] font-semibold whitespace-nowrap ${
+            sorted.length === 0
+              ? "border-line bg-white text-[#C7CDD9] cursor-not-allowed"
+              : "border-[#D6E0F3] bg-[#EEF3FC] text-primary cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+          }`}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
           Export CSV
