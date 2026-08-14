@@ -60,7 +60,11 @@ def test_create_university_and_whitelist_roundtrip() -> None:
 
             duplicate = client.post(
                 "/universities",
-                json={"master_university_id": university_id, "university_name": "Dup"},
+                json={
+                    "master_university_id": university_id,
+                    "university_name": "Dup",
+                    "country": "uk",
+                },
             )
             assert duplicate.status_code == 409, duplicate.text
 
@@ -104,6 +108,7 @@ def test_update_requirements_roundtrip() -> None:
                     "master_university_id": university_id,
                     "university_name": "Smoke Test University",
                     "min_ielts_required": 6.5,
+                    "country": "uk",
                 },
             )
             assert created.status_code == 201, created.text
@@ -193,6 +198,7 @@ def test_discover_links_real_domain_returns_non_empty_link_tree() -> None:
                 json={
                     "master_university_id": university_id,
                     "university_name": "Smoke Test University",
+                    "country": "uk",
                 },
             )
             assert created.status_code == 201, created.text

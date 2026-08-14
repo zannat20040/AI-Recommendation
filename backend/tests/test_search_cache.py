@@ -185,7 +185,7 @@ async def _cleanup_university(engine: AsyncEngine, university_id: str) -> None:
 def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.services import matching
+    from app.services import matching, matching_near_miss
 
     async def _scenario() -> None:
         settings = Settings()
@@ -220,6 +220,28 @@ def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
         # cache path specifically, so an empty alumni result is correct here,
         # not just a workaround.
         monkeypatch.setattr(matching, "_query_alumni_candidates_sync", lambda *a, **kw: [])
+        # same gap, different tier (this session, 2026-08-14): the approved-
+        # recommendations tier was never mocked either -- real approved-corpus
+        # data now exists in the dev DB matching this test's hardcoded student
+        # profile, sending the dimension-1 [0.0] stub to that real 1024-dim
+        # index too. This test is about the UNIVERSITY-fallback cache path
+        # specifically, so an empty approved-recommendations result is correct
+        # here, not just a workaround.
+        monkeypatch.setattr(matching, "_query_approved_recommendations_sync", lambda *a, **kw: [])
+        # a THIRD, distinct gap found while fixing the above two (this
+        # session, 2026-08-14): matching_near_miss.py imports its own
+        # _query_universities_raw_sync directly from matching_retrieval --
+        # a separate module-level name binding that patching matching.py's
+        # own copy does NOT affect. The second search() call below hits
+        # path="no_match", which runs _find_near_miss_universities
+        # (matching_near_miss.py) for improvement-advice -- unmocked, so it
+        # sent the same dimension-1 stub to the real 1024-dim university
+        # index. Reuses the same fake as the main tier's mock -- same
+        # "real match only for this test's own university_id" behavior is
+        # correct here too.
+        monkeypatch.setattr(
+            matching_near_miss, "_query_universities_raw_sync", fake_query_universities_raw_sync
+        )
         monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
         monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
         monkeypatch.setattr(
