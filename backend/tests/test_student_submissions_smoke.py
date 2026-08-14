@@ -28,6 +28,7 @@ from app.services.llm import LLMOutputError
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     DocumentNotFoundError,
+    export_leads_csv,
     get_submission,
     get_submission_document_location,
     list_leads,
@@ -866,6 +867,115 @@ async def _list_leads_scenario() -> None:
 
 def test_list_leads_real_postgres_round_trip() -> None:
     asyncio.run(_list_leads_scenario())
+
+
+# ── admin leads CSV export -- real Postgres, real filter predicates,
+# real ranked_candidates/document json_agg ──
+
+
+async def _export_leads_csv_scenario() -> None:
+    import csv
+    import io
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    sub_high = f"sub-smoke-{uuid4().hex[:8]}"
+    sub_low = f"sub-smoke-{uuid4().hex[:8]}"
+    profile_high = StudentProfilePayload(
+        name="Export High Priority",
+        email="export-high@example.com",
+        phone="+44 7911 000888",
+        previous_major="Computer Science",
+        previous_degree_level="BSc",
+        cgpa=3.6,
+        cgpa_scale=4.0,
+        desired_degree_level="MSc",
+        priority="high",
+    )
+    profile_low = StudentProfilePayload(
+        name="Export Low Priority",
+        email="export-low@example.com",
+        phone="+44 7911 000999",
+        previous_major="Physics",
+        previous_degree_level="BSc",
+        desired_degree_level="MSc",
+        priority="low",
+    )
+    real_response_json = (
+        '{"path": "university_fallback", "opening_message": "Real opening.", '
+        '"closing_advice": "Real closing.", "ranked_candidates": '
+        '[{"master_university_id": "uni-x", "university_name": "Greenwich", '
+        '"alumni_id": null, "meets_threshold": true, "rank": 1, '
+        '"justification": "A real, specific justification."}], '
+        '"reasoning_error": null, "message": null, "improvement_advice": null, '
+        '"data_quality_note": null}'
+    )
+    try:
+        await persist_chat_submission(engine, sub_high, profile_high)
+        await persist_ai_response(engine, sub_high, real_response_json)
+        await persist_chat_submission(engine, sub_low, profile_low)
+
+        # Unfiltered: both real rows present, "NA" for every genuinely
+        # missing field, real values for what was actually provided.
+        csv_text = await export_leads_csv(
+            engine, settings, tab="all", priority="all", date_from=None, date_to=None, search=None
+        )
+        reader = csv.DictReader(io.StringIO(csv_text))
+        by_email = {row["Email"]: row for row in reader}
+        assert "export-high@example.com" in by_email
+        assert "export-low@example.com" in by_email
+
+        row_high = by_email["export-high@example.com"]
+        assert row_high["Name"] == "Export High Priority"
+        assert row_high["Priority"] == "High"
+        assert row_high["CGPA"] == "3.6"
+        assert row_high["Grade Descriptor"] == "NA"  # genuinely never provided
+        assert row_high["Recommended Universities"] == (
+            "Greenwich (Based on matching the student's profile against "
+            "university data, Strong Match)"
+        )
+        assert (
+            row_high["Recommendation Justifications"]
+            == "Greenwich: A real, specific justification."
+        )
+        assert row_high["Document Filenames"] == "NA"  # no documents attached
+
+        row_low = by_email["export-low@example.com"]
+        assert row_low["Priority"] == "Low"
+        assert row_low["Recommended Universities"] == "NA"  # no AI response stored at all
+
+        # priority=high filter: only the real high-priority row comes back.
+        csv_high_only = await export_leads_csv(
+            engine, settings, tab="all", priority="high", date_from=None, date_to=None, search=None
+        )
+        emails_high_only = {row["Email"] for row in csv.DictReader(io.StringIO(csv_high_only))}
+        assert "export-high@example.com" in emails_high_only
+        assert "export-low@example.com" not in emails_high_only
+
+        # search filter: matches only the row it should.
+        csv_searched = await export_leads_csv(
+            engine,
+            settings,
+            tab="all",
+            priority="all",
+            date_from=None,
+            date_to=None,
+            search="export-low",
+        )
+        emails_searched = {row["Email"] for row in csv.DictReader(io.StringIO(csv_searched))}
+        assert emails_searched == {"export-low@example.com"}
+    finally:
+        async with engine.begin() as conn:
+            for sub_id in (sub_high, sub_low):
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": sub_id},
+                )
+        await engine.dispose()
+
+
+def test_export_leads_csv_real_postgres_round_trip() -> None:
+    asyncio.run(_export_leads_csv_scenario())
 
 
 async def _set_ai_response_review_status_raises_for_unknown_id_scenario() -> None:

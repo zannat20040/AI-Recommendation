@@ -39,45 +39,6 @@ function priorityInfo(priority: string | null) {
   return { label: "Low", fgClassName: "text-ink-faint", bgClassName: "bg-paper" };
 }
 
-// RFC 4180-ish: wrap in quotes (and double any internal quote) only when the
-// value actually contains a comma, quote, or newline -- no library needed
-// for 8 mostly-plain-text columns.
-function csvEscape(value: string): string {
-  if (/[",\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
-
-const CSV_HEADERS = [
-  "Name",
-  "Email",
-  "Phone",
-  "Status",
-  "Priority",
-  "Created At",
-  "Suggested Universities",
-  "Documents",
-];
-
-function leadsToCsv(leads: LeadListItem[]): string {
-  const rows = leads.map((l) =>
-    [
-      l.name,
-      l.email,
-      l.phone,
-      l.review_status_label,
-      l.priority_label,
-      l.created_at,
-      l.suggested_universities.join("; "),
-      String(l.document_count),
-    ]
-      .map(csvEscape)
-      .join(",")
-  );
-  return [CSV_HEADERS.join(","), ...rows].join("\n");
-}
-
 export default function LeadsPage() {
   const [leads, setLeads] = useState<LeadListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -185,21 +146,16 @@ export default function LeadsPage() {
   const currentPage = Math.min(page, totalPages);
   const paginated = sorted.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
+  // Full detail + filenames/URLs are now assembled server-side (same
+  // tab/priority/date/search filters as matchesTab()/matchesNonTabFilters()
+  // above, just computed in SQL instead of in the browser) -- this page no
+  // longer builds or holds the CSV itself, it only triggers the download.
   function handleExport() {
-    // `sorted` -- every row matching the active tab/priority/date/search
-    // filters, across all pages -- not `paginated` (just the visible page).
-    const csv = leadsToCsv(sorted);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const filename =
-      dateFrom || dateTo
-        ? `leads_export_${dateFrom || "start"}_to_${dateTo || "today"}.csv`
-        : `leads_export_${new Date().toISOString().slice(0, 10)}.csv`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
+    const params = new URLSearchParams({ tab, priority: priorityFilter });
+    if (dateFrom) params.set("date_from", dateFrom);
+    if (dateTo) params.set("date_to", dateTo);
+    if (search.trim()) params.set("search", search.trim());
+    window.location.href = `/api/leads/export?${params.toString()}`;
   }
 
   return (

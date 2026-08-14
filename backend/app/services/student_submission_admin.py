@@ -9,6 +9,8 @@ every function here is reached only via crm_router/submissions_router's
 shared-secret gate or admin_submissions_router's per-user RBAC
 (app/api/routes/student_submissions.py)."""
 
+import csv
+import io
 import logging
 import mimetypes
 from dataclasses import dataclass
@@ -611,6 +613,234 @@ async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
     return [_lead_from_row(r) for r in rows]
+
+
+# ── admin leads CSV export -- full detail, server-side, filtered the same
+# way the Leads page's own matchesTab()/matchesNonTabFilters() are ──
+
+_LEADS_EXPORT_CSV_HEADERS = [
+    "Name",
+    "Email",
+    "Phone",
+    "Status",
+    "Priority",
+    "Created At",
+    "Previous Major",
+    "Previous Degree Level",
+    "CGPA",
+    "CGPA Scale",
+    "Grade Descriptor",
+    "English Test Type",
+    "English Test Score",
+    "Work Experience (Years)",
+    "Publications Count",
+    "Nationality",
+    "Current Residence Country",
+    "Budget (GBP)",
+    "Preferred Countries",
+    "Intake Preference",
+    "Desired Degree Level",
+    "Desired Course",
+    "Scholarship Required",
+    "MOI Accepted",
+    "Visa Rejection History",
+    "Consent to Contact",
+    "Recommended Universities",
+    "Recommendation Justifications",
+    "Document Filenames",
+    "Document Types",
+    "Document Links",
+]
+
+
+def _leads_export_filter(
+    tab: str,
+    priority: str,
+    date_from: str | None,
+    date_to: str | None,
+    search: str | None,
+) -> tuple[str, dict[str, object]]:
+    """Same shape as matching_filters.py's own predicate builders -- a list
+    of fixed, code-defined SQL fragments assembled in Python based on which
+    filters are actually active, real VALUES always bound as params, never
+    string-interpolated. tab/priority are validated against a fixed
+    allowlist by the route layer before this is ever called, so :tab is
+    always one of the 4 real review_status-adjacent values, never raw
+    user text."""
+    predicates: list[str] = []
+    params: dict[str, object] = {}
+
+    if tab == "unreviewed":
+        predicates.append("ai.review_status IS NULL")
+    elif tab != "all":
+        predicates.append("ai.review_status = :tab")
+        params["tab"] = tab
+
+    if priority == "high":
+        predicates.append("s.priority = 'high'")
+    elif priority == "low":
+        # "low" = low OR unknown/null, the same single display tier the
+        # frontend's own matchesNonTabFilters() and priorityInfo() use --
+        # never a third "unknown" bucket.
+        predicates.append("(s.priority IS NULL OR s.priority != 'high')")
+
+    if date_from:
+        predicates.append("s.created_at >= :date_from")
+        # asyncpg requires a real datetime for timestamp comparison -- a
+        # plain ISO string 500s here (real-confirmed, not a guess).
+        params["date_from"] = datetime.fromisoformat(f"{date_from}T00:00:00")
+    if date_to:
+        predicates.append("s.created_at <= :date_to")
+        params["date_to"] = datetime.fromisoformat(f"{date_to}T23:59:59.999000")
+
+    if search:
+        predicates.append(
+            "(c.name ILIKE :search OR c.email ILIKE :search OR c.phone ILIKE :search)"
+        )
+        params["search"] = f"%{search}%"
+
+    where_clause = " AND ".join(predicates) if predicates else "true"
+    return where_clause, params
+
+
+def _select_leads_export(where_clause: str) -> Any:
+    # Same base join + LATERAL pattern as _SELECT_LEADS_LIST above, extended
+    # with the full student_submissions profile columns (s.*, minus the ones
+    # already named explicitly to avoid a duplicate-column error) and a
+    # json_agg LATERAL for documents instead of just a count -- one round
+    # trip regardless of how many leads match, same as the existing list
+    # query already proves feasible.
+    return text(f"""
+        SELECT s.submission_id, c.name, c.email, c.phone, c.consent_to_contact,
+               s.previous_major, s.previous_degree_level, s.cgpa, s.cgpa_scale,
+               s.grade_descriptor, s.english_test_type, s.english_test_score,
+               s.work_experience_years, s.publications_count, s.visa_rejection_history,
+               s.moi_accepted, s.desired_degree_level, s.desired_course,
+               s.budget_annual_gbp, s.preferred_countries, s.intake_preference,
+               s.scholarship_required, s.nationality, s.current_residence_country,
+               s.priority, s.created_at,
+               ai.review_status, ai.response_json,
+               COALESCE(docs.documents, '[]'::json) AS documents
+        FROM student_submissions s
+        JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+        LEFT JOIN LATERAL (
+            SELECT review_status, response_json
+            FROM student_submission_ai_responses
+            WHERE submission_id = s.submission_id
+            ORDER BY created_at DESC
+            LIMIT 1
+        ) ai ON true
+        LEFT JOIN LATERAL (
+            SELECT json_agg(
+                json_build_object(
+                    'document_id', document_id,
+                    'original_filename', original_filename,
+                    'document_type', document_type
+                ) ORDER BY uploaded_at
+            ) AS documents
+            FROM student_submission_documents
+            WHERE submission_id = s.submission_id
+        ) docs ON true
+        WHERE {where_clause}
+        ORDER BY s.created_at DESC
+        """)
+
+
+def _na(value: Any) -> str:
+    """The one shared "missing" placeholder for every column -- None and an
+    empty list both mean "nothing recorded here", never a bare empty string
+    (which would be indistinguishable from a real blank in a spreadsheet)."""
+    if value is None or value == []:
+        return "NA"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, list):
+        return "; ".join(str(v) for v in value)
+    return str(value)
+
+
+def _leads_export_row(row: Any, admin_panel_base_url: str) -> list[str]:
+    response = row.response_json or {}
+    candidates = _parse_ranked_candidates(response) if row.response_json is not None else []
+    documents = row.documents or []
+
+    recommended = [
+        f"{c.university_name} ({c.source_label}, "
+        f"{'Strong Match' if c.meets_threshold else 'Other Option'})"
+        for c in candidates
+    ]
+    justifications = [
+        f"{c.university_name}: {c.justification}" for c in candidates if c.justification
+    ]
+    doc_filenames = [d["original_filename"] for d in documents]
+    doc_types = [d.get("document_type") or "unknown" for d in documents]
+    # Points at the ADMIN FRONTEND's own existing document-viewing proxy
+    # (frontend/admin/src/app/api/submissions/[submissionId]/documents/
+    # [documentId]/route.ts, already real and working), not the backend
+    # directly -- the backend requires an X-Admin-Session header a browser
+    # can never hold; the frontend proxy re-authenticates via the browser's
+    # own cookie on click, same security property a leaked CSV link needs.
+    doc_links = [
+        f"{admin_panel_base_url}/api/submissions/{row.submission_id}/documents/{d['document_id']}"
+        for d in documents
+    ]
+
+    return [
+        _na(row.name),
+        _na(row.email),
+        _na(row.phone),
+        _na(review_status_label(row.review_status)),
+        _na(priority_label(row.priority)),
+        _na(row.created_at.isoformat() if row.created_at else None),
+        _na(row.previous_major),
+        _na(row.previous_degree_level),
+        _na(row.cgpa),
+        _na(row.cgpa_scale),
+        _na(row.grade_descriptor),
+        _na(row.english_test_type),
+        _na(row.english_test_score),
+        _na(row.work_experience_years),
+        _na(row.publications_count),
+        _na(row.nationality),
+        _na(row.current_residence_country),
+        _na(row.budget_annual_gbp),
+        _na(row.preferred_countries),
+        _na(row.intake_preference),
+        _na(row.desired_degree_level),
+        _na(row.desired_course),
+        _na(row.scholarship_required),
+        _na(row.moi_accepted),
+        _na(row.visa_rejection_history),
+        _na(row.consent_to_contact),
+        _na(recommended),
+        _na(justifications),
+        _na(doc_filenames),
+        _na(doc_types),
+        _na(doc_links),
+    ]
+
+
+async def export_leads_csv(
+    engine: AsyncEngine,
+    settings: Settings,
+    *,
+    tab: str,
+    priority: str,
+    date_from: str | None,
+    date_to: str | None,
+    search: str | None,
+) -> str:
+    where_clause, params = _leads_export_filter(tab, priority, date_from, date_to, search)
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_select_leads_export(where_clause), params)).all()
+
+    admin_panel_base_url = settings.admin_panel_base_url.rstrip("/")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(_LEADS_EXPORT_CSV_HEADERS)
+    for row in rows:
+        writer.writerow(_leads_export_row(row, admin_panel_base_url))
+    return buffer.getvalue()
 
 
 async def set_ai_response_review_status(
