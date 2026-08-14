@@ -74,14 +74,15 @@ export default function LeadsPage() {
     total: leads?.length ?? 0,
     unreviewed: leads?.filter((l) => l.review_status === null).length ?? 0,
     highPriority: leads?.filter((l) => l.priority === "high").length ?? 0,
-    docsOnFile: leads?.length ?? 0,
+    flagged: leads?.filter((l) => l.review_status === "flagged").length ?? 0,
   };
 
   const statCards = [
     { label: "Total leads", value: stats.total, note: "all time", fgClassName: "text-ink-strong" },
     { label: "Awaiting review", value: stats.unreviewed, note: "needs a counsellor", fgClassName: "text-[#B4791A]" },
-    { label: "High priority", value: stats.highPriority, note: "follow up today", fgClassName: "text-[#C51739]" },
-    { label: "Leads on file", value: stats.docsOnFile, note: "across all leads", fgClassName: "text-ink-strong" },
+    { label: "High priority", value: stats.highPriority, note: "follow up today", fgClassName: "text-status-green" },
+    { label: "Flagged", value: stats.flagged, note: "excluded from matching", fgClassName: "text-[#C51739]" },
+    { label: "Unreviewed", value: stats.unreviewed, note: "not yet reviewed", fgClassName: "text-[#B4791A]" },
   ];
 
   const TAB_DEFS: { key: TabKey; label: string }[] = [
@@ -184,7 +185,7 @@ export default function LeadsPage() {
 
       {!leads && !error && (
         <>
-          <SkeletonStatCards count={4} />
+          <SkeletonStatCards count={5} />
           <SkeletonToolbar />
           <div className="bg-white border border-line rounded-xl overflow-hidden">
             <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
