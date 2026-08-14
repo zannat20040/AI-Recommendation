@@ -104,11 +104,23 @@ export default function UniversityDetailPage() {
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
   const [selectedPdfIds, setSelectedPdfIds] = useState<Set<string>>(new Set());
   const selectedCount = selectedUrlIds.size + selectedPdfIds.size;
-  const abortRef = useRef<AbortController>(new AbortController());
+  const abortRef = useRef<AbortController | null>(null);
   const { setCrumb } = useBreadcrumb();
 
   useEffect(() => {
-    const controller = abortRef.current;
+    // Created HERE, not at useRef-init time: React Strict Mode's dev-only
+    // mount -> cleanup -> mount double-invoke would otherwise abort this
+    // exact controller during the simulated cleanup and never replace it,
+    // permanently poisoning every later poll for the rest of this page
+    // instance's life (pollTaskUntilTerminal's first check would see
+    // signal.aborted === true immediately and silently bail out of
+    // runTask with no banner shown, even though the real scrape/cutover
+    // task keeps running server-side). Creating a fresh controller on
+    // each real effect run means Strict Mode's extra cycle gets its own
+    // instance, aborted and discarded, while the surviving mount gets one
+    // that's never been touched.
+    const controller = new AbortController();
+    abortRef.current = controller;
     return () => controller.abort();
   }, []);
 
@@ -183,7 +195,7 @@ export default function UniversityDetailPage() {
     setBanner(null);
     try {
       const { task_id } = await enqueue();
-      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current.signal);
+      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current?.signal);
       if (outcome.kind === "aborted") return;
       reportPollOutcome(
         outcome,
@@ -203,7 +215,7 @@ export default function UniversityDetailPage() {
           detail: `A ${actionKind} for this university is already running${startedText}. Watching it for you…`,
         });
         try {
-          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current.signal);
+          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current?.signal);
           if (outcome.kind === "aborted") return;
           reportPollOutcome(
             outcome,
