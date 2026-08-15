@@ -257,7 +257,7 @@ export default function UniversityDetailPage() {
           </p>
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2450] px-5 py-3 text-sm font-semibold text-white hover:bg-[#17356E]"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2450] px-5 py-3 text-sm font-semibold text-white hover:bg-[#17356E]"
           >
             Back to universities
           </Link>
