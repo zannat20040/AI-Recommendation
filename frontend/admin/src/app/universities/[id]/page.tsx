@@ -306,12 +306,7 @@ export default function UniversityDetailPage() {
                     </span>
                   </>
                 )}
-                {hasFlagged && (
-                  <span className="inline-flex items-center gap-1.25 text-[11.5px] font-semibold text-status-amber bg-status-amber-bg rounded-full py-0.75 px-2.25">
-                    <span className="h-1.25 w-1.25 rounded-full bg-health-amber" />
-                    {flaggedCount} flagged
-                  </span>
-                )}
+               
               </div>
             </div>
           </div>
