@@ -1,4 +1,7 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
+from sqlalchemy.exc import DBAPIError
 
 from app.core.admin_auth import require_permission
 from app.services import pdf_sources as pdf_sources_service
@@ -18,6 +21,7 @@ from app.services.universities import UniversityNotFoundError
 # category, per-route not router-level for the same read/write-mixing
 # reason as universities.py.
 router = APIRouter(prefix="/universities/{university_id}/pdfs", tags=["pdfs"])
+logger = logging.getLogger(__name__)
 
 _write = Depends(require_permission("universities:write"))
 
@@ -43,6 +47,15 @@ async def upload_pdf(request: Request, university_id: str, file: UploadFile) -> 
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
     except PdfExtractionError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except DBAPIError as exc:
+        # Safety net for any unexpected DB-layer failure (not just the NUL-byte
+        # case this was written for) -- never surface raw DB internals to the
+        # client, but keep the real traceback in the server log.
+        logger.exception("unexpected database error during PDF upload")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "upload failed, please try again or contact support",
+        ) from exc
 
 
 @router.post("/{pdf_id}/remove", response_model=PdfRemovedEntry, dependencies=[_write])

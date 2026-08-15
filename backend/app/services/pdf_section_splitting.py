@@ -18,7 +18,12 @@ def extract_pdf_text(data: bytes) -> str:
 
     try:
         reader = PdfReader(io.BytesIO(data))
-        pages = [page.extract_text() or "" for page in reader.pages]
+        # Some embedded/subset fonts (seen in real-world non-Latin-script PDFs,
+        # e.g. Bengali conjuncts) make pypdf emit stray NUL bytes mid-word --
+        # Postgres TEXT columns reject those outright (asyncpg
+        # CharacterNotInRepertoireError), so strip here once for every caller
+        # rather than at each DB-writing call site.
+        pages = [(page.extract_text() or "").replace("\x00", "") for page in reader.pages]
     except Exception as exc:
         raise PdfExtractionError(str(exc)) from exc
     return "\n\n".join(page for page in pages if page.strip())
