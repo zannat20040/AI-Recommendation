@@ -174,6 +174,19 @@ export default function AlumniPage() {
     [refresh],
   );
 
+  const purgeBatch = useCallback(
+    async (batch: StagedBatch) => {
+      try {
+        const result = await api.alumniPurgeBatch(batch.batch_id);
+        setMessage({ title: "Batch permanently discarded", detail: `${result.documents_deleted} documents deleted`, hasFailures: false });
+        await refresh();
+      } catch (exc) {
+        setError({ title: "Failed to discard", detail: exc instanceof Error ? exc.message : String(exc) });
+      }
+    },
+    [refresh],
+  );
+
   const remergeBatch = useCallback(
     async (batch: StagedBatch) => {
       try {
@@ -310,6 +323,7 @@ export default function AlumniPage() {
         onDiscard={() => void discardBatch(batch)}
         onDeleteProfile={() => void deleteProfile(batch)}
         onRetrySync={() => void retrySync(batch)}
+        onPurgeBatch={() => void purgeBatch(batch)}
       />
     );
   }

@@ -44,9 +44,24 @@ letting the nested `overflow-x: auto` region scroll — the card itself needs `m
 horizontal scroll silently turns into content clipped at the viewport edge instead of being
 reachable. Both batch-table cards set this; keep it if you touch their outer `<div>`.
 
-## Terminal states have no action button
+## Permanently discarding a stored-then-profile-deleted batch
 
-A stored batch whose profile was later deleted (`review_status === "stored" && !alumni_id`) gets
-no discard/delete button at all — that's intentional, matching the pre-redesign behavior, not a
-missing feature. The only way out of that state is confirming a fresh outcome (creates a new
-record) via "Add files" → Review.
+A stored batch whose profile was later deleted (`review_status === "stored" && !alumni_id`) used
+to have no discard/delete button at all — that was a deliberate design decision (matching
+pre-redesign behavior), not a missing feature. **Reversed 2026-08-15**: the only way out of that
+state was confirming a fresh outcome via "Add files" → Review, but that reopens the SAME
+`batch_id` and re-merges from EVERY `alumni_staging` row ever attached to it
+(`app.services.alumni_intake._run_and_persist_merge` selects the full set, not just newly-added
+files) — a real, live-verified bug where documents from *before* the profile deletion silently
+resurface into the new merge. Real repro: store a batch (real `alumni_profiles` row + Pinecone
+vector), hard-delete the profile, `add_documents()` with one new file — the merge call included
+both the old and new documents, not just the new one.
+
+`purge_alumni_batch()` (`app/services/alumni.py`) closes this: a real hard delete of the
+`alumni_batches` row (cascades `alumni_staging` automatically, `ON DELETE CASCADE`), blocked with
+`BatchStillLinkedError` while `alumni_id` is still set (the profile must be deleted first, same
+dependency order the profile-delete unlink already establishes). Route: `DELETE
+/alumni/batch/{batch_id}/purge`. `BatchRow.tsx` shows a "Permanently discard" button specifically
+in this terminal state (`profileDeleted`), with a real confirm dialog — it does not touch the
+"Add files" → Review path, which still exists as the *other* way out for anyone who genuinely
+wants to re-store this batch under a fresh outcome despite the resurrection risk.

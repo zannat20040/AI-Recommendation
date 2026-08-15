@@ -18,12 +18,14 @@ from app.services.admin_actions import (
 from app.services.alumni import (
     AlreadyStoredError,
     BatchNotFoundError,
+    BatchStillLinkedError,
     ConfirmedProfile,
     DiscardedBatch,
     MissingRequiredFieldsError,
     NotReviewedError,
     OutcomeRequest,
     PiiInInputError,
+    PurgedBatch,
     StagedBatch,
     StoredAlumni,
 )
@@ -149,6 +151,20 @@ async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except AlreadyStoredError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+@router.delete("/batch/{batch_id}/purge", response_model=PurgedBatch, dependencies=[_write])
+async def purge_batch(request: Request, batch_id: str) -> PurgedBatch:
+    """Permanently discard a batch stuck in the one terminal state
+    discard_batch() can never reach: stored, then its profile hard-deleted.
+    Blocked with 409 while a profile is still linked — delete that profile
+    first (DELETE /alumni/{alumni_id}), then purge the batch."""
+    try:
+        return await alumni_service.purge_alumni_batch(request.app.state.clients.engine, batch_id)
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except BatchStillLinkedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 

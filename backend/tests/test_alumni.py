@@ -19,6 +19,7 @@ from app.services.alumni import (
     AlreadyStoredError,
     BatchDocumentStatus,
     BatchNotFoundError,
+    BatchStillLinkedError,
     ConfirmedProfile,
     MissingRequiredFieldsError,
     NotReviewedError,
@@ -1508,6 +1509,57 @@ def test_discard_batch_loses_the_outcome_race_raises_already_stored() -> None:
         asyncio.run(alumni.discard_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
 
 
+# ── purge_alumni_batch: permanent removal for the terminal state discard_batch() can never reach ──
+
+
+def test_purge_alumni_batch_deletes_a_profile_less_stored_batch() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[_batch_row(review_status="stored", alumni_id=None, stored_at=datetime(2026, 7, 18))]
+            ),
+            alumni._COUNT_BATCH_DOCUMENTS: _FakeResult(scalar=2),
+            alumni._PURGE_BATCH: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
+        }
+    )
+
+    result = asyncio.run(alumni.purge_alumni_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert result.batch_id == "bat-abc123"
+    assert result.documents_deleted == 2
+    purge_params = next(p for stmt, p in engine.log if stmt is alumni._PURGE_BATCH)
+    assert purge_params == {"batch_id": "bat-abc123"}
+    assert engine.committed == [True]
+
+
+def test_purge_alumni_batch_unknown_id_raises_without_deleting() -> None:
+    engine = _FakeEngine({alumni._SELECT_BATCH_STATUS: _FakeResult(rows=[])})
+
+    with pytest.raises(BatchNotFoundError):
+        asyncio.run(alumni.purge_alumni_batch(engine, "bat-missing"))  # type: ignore[arg-type]
+
+    assert engine.committed == []
+
+
+def test_purge_alumni_batch_blocked_while_profile_still_linked() -> None:
+    engine = _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(
+                rows=[
+                    _batch_row(
+                        review_status="stored", alumni_id="alm-existing", stored_at=datetime(2026, 7, 18)
+                    )
+                ]
+            ),
+        }
+    )
+
+    with pytest.raises(BatchStillLinkedError, match="alm-existing"):
+        asyncio.run(alumni.purge_alumni_batch(engine, "bat-abc123"))  # type: ignore[arg-type]
+
+    assert engine.committed == []  # nothing was touched
+
+
 # ── outcome: story from the confirmed profile, storage split, amend-in-place ──
 
 
@@ -2067,6 +2119,51 @@ def test_discard_batch_route_already_stored_returns_409(monkeypatch: pytest.Monk
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/alumni/batch/bat-abc123")
+
+    assert response.status_code == 409
+    assert "alm-existing" in response.json()["detail"]
+
+
+# ── Purge batch route — permanent removal for the terminal state discard_batch() can never reach ──
+
+
+def test_purge_batch_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.alumni import PurgedBatch
+
+    async def fake_purge(engine: object, batch_id: str) -> PurgedBatch:
+        return PurgedBatch(batch_id=batch_id, documents_deleted=2)
+
+    monkeypatch.setattr("app.services.alumni.purge_alumni_batch", fake_purge)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-abc123/purge")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["batch_id"] == "bat-abc123"
+    assert body["documents_deleted"] == 2
+
+
+def test_purge_batch_route_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_purge(engine: object, batch_id: str) -> Any:
+        raise BatchNotFoundError(batch_id)
+
+    monkeypatch.setattr("app.services.alumni.purge_alumni_batch", fake_purge)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-missing/purge")
+
+    assert response.status_code == 404
+
+
+def test_purge_batch_route_still_linked_returns_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_purge(engine: object, batch_id: str) -> Any:
+        raise BatchStillLinkedError(batch_id, "alm-existing")
+
+    monkeypatch.setattr("app.services.alumni.purge_alumni_batch", fake_purge)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-abc123/purge")
 
     assert response.status_code == 409
     assert "alm-existing" in response.json()["detail"]

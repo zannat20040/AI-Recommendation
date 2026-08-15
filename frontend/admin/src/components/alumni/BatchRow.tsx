@@ -59,6 +59,7 @@ export function BatchRow({
   onDiscard,
   onDeleteProfile,
   onRetrySync,
+  onPurgeBatch,
 }: {
   batch: StagedBatch;
   isOpen: boolean;
@@ -71,6 +72,7 @@ export function BatchRow({
   onDiscard: () => void;
   onDeleteProfile: () => void;
   onRetrySync: () => void;
+  onPurgeBatch: () => void;
 }) {
   // Real backend values (docs/schema.sql): pending_review | reviewed | stored.
   // "reviewed" means the profile step is done but the outcome isn't mapped
@@ -120,10 +122,15 @@ export function BatchRow({
     input.click();
   }
 
-  // Matches the old BatchTable exactly: a not-yet-stored batch can always be
-  // discarded (confirmed first); a stored batch can only be deleted while it
-  // still has a linked profile. A stored batch whose profile was already
-  // deleted gets no action here -- that state is terminal, same as before.
+  // A not-yet-stored batch can always be discarded (confirmed first); a
+  // stored batch with a linked profile deletes that profile instead. A
+  // stored batch whose profile was already deleted (profileDeleted) is
+  // handled separately below by handlePurgeClick -- reopening it via
+  // "Add files" used to be the only way out, which resurrects every
+  // alumni_staging row ever attached to this batch_id into the next merge
+  // (app.services.alumni_intake._run_and_persist_merge selects the full
+  // set, not just newly-added files) -- Purge gives a real way out that
+  // doesn't do that.
   function handleDiscardOrDeleteClick(e: MouseEvent<HTMLButtonElement>) {
     e.stopPropagation();
     if (notStored) {
@@ -139,6 +146,15 @@ export function BatchRow({
         onConfirm: onDeleteProfile,
       });
     }
+  }
+
+  function handlePurgeClick(e: MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    confirmAction({
+      description: `Permanently discard batch ${batch.batch_id}? Its documents were already used once, but this record is otherwise unrecoverable — this can't be undone.`,
+      confirmLabel: "Permanently discard",
+      onConfirm: onPurgeBatch,
+    });
   }
 
   return (
@@ -219,6 +235,14 @@ export function BatchRow({
           {(notStored || batch.alumni_id) && (
             <button type="button" title={notStored ? "Discard batch" : "Delete profile"} aria-label={notStored ? "Discard batch" : "Delete profile"}
               onClick={handleDiscardOrDeleteClick}
+              className="grid place-items-center h-7.5 w-7.5 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] cursor-pointer hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>
+            </button>
+          )}
+          {profileDeleted && (
+            <button type="button" title="Permanently discard" aria-label="Permanently discard"
+              onClick={handlePurgeClick}
               className="grid place-items-center h-7.5 w-7.5 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] cursor-pointer hover:bg-[#FBE3E8] hover:border-[#EFB9C4]"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>

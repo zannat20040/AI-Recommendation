@@ -96,6 +96,12 @@ export const DiscardedBatchSchema = z.object({
 });
 export type DiscardedBatch = z.infer<typeof DiscardedBatchSchema>;
 
+export const PurgedBatchSchema = z.object({
+  batch_id: z.string(),
+  documents_deleted: z.number(),
+});
+export type PurgedBatch = z.infer<typeof PurgedBatchSchema>;
+
 // GET /alumni/upload-status/{attempt_id} -- the bulk-upload/add-documents
 // requests are fully synchronous (no Celery task), so this is NOT a
 // task-polling result like ScrapeReport/CutoverReport. It only answers
@@ -202,6 +208,13 @@ export const alumniApi = {
   // Discard — hard delete of a batch never mapped to an outcome
   alumniDiscardBatch: (batchId: string) =>
     request(DiscardedBatchSchema, `/alumni/batch/${batchId}`, {
+      method: "DELETE",
+    }),
+  // Purge — permanent hard delete for a batch stuck in the terminal state
+  // (stored, profile since deleted) discard can never reach; rejected (409)
+  // if a profile is still linked.
+  alumniPurgeBatch: (batchId: string) =>
+    request(PurgedBatchSchema, `/alumni/batch/${batchId}/purge`, {
       method: "DELETE",
     }),
   // Delete Alumni Profile — immediate hard delete (right-to-erasure),

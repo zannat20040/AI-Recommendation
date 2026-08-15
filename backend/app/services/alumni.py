@@ -63,6 +63,14 @@ class AlreadyStoredError(Exception):
         super().__init__(f"alumni batch {batch_id!r} is already stored as {alumni_id!r}")
 
 
+class BatchStillLinkedError(Exception):
+    def __init__(self, batch_id: str, alumni_id: str) -> None:
+        super().__init__(
+            f"alumni batch {batch_id!r} is still linked to profile {alumni_id!r} — "
+            "delete that profile first (DELETE /alumni/{alumni_id}), then purge the batch"
+        )
+
+
 class PiiInInputError(Exception):
     def __init__(self, where: str, findings: list[str]) -> None:
         super().__init__(
@@ -162,6 +170,11 @@ class DiscardedBatch(BaseModel):
     documents_deleted: int
 
 
+class PurgedBatch(BaseModel):
+    batch_id: str
+    documents_deleted: int
+
+
 class StoredAlumni(BaseModel):
     alumni_id: str
     batch_id: str
@@ -210,6 +223,19 @@ _COUNT_ALUMNI_PROFILES = text("SELECT COUNT(*) FROM alumni_profiles")
 # review_status are right now.
 _DISCARD_BATCH = text("""
     DELETE FROM alumni_batches WHERE batch_id = :batch_id AND stored_at IS NULL
+    RETURNING batch_id
+    """)
+
+# Purge: permanent removal for a batch whose profile is already gone
+# (alumni_id IS NULL) -- the terminal state discard_batch() can never reach
+# (stored_at is always set there). Deliberately no stored_at guard: unlike
+# discard_batch(), a purge-eligible batch WAS stored once, that's the whole
+# scenario this exists for. alumni_id IS NULL is checked by the caller
+# (purge_alumni_batch) before this runs, inside the same transaction, so a
+# profile minted between the check and this DELETE can never be silently
+# orphaned. alumni_staging rows cascade-delete automatically.
+_PURGE_BATCH = text("""
+    DELETE FROM alumni_batches WHERE batch_id = :batch_id AND alumni_id IS NULL
     RETURNING batch_id
     """)
 
@@ -515,6 +541,40 @@ async def discard_batch(engine: AsyncEngine, batch_id: str) -> DiscardedBatch:
         raise AlreadyStoredError(batch_id, fresh.alumni_id or "unknown")
 
     return DiscardedBatch(batch_id=batch_id, documents_deleted=doc_count)
+
+
+async def purge_alumni_batch(engine: AsyncEngine, batch_id: str) -> PurgedBatch:
+    """Permanent removal for a batch stuck in the one terminal state
+    discard_batch() can never reach: stored, then its profile hard-deleted
+    (alumni_id NULL, but stored_at still set forever -- see discard_batch's
+    own docstring for why that combination permanently blocks it there).
+
+    Without this, the only way to leave that state was Add files -> Review,
+    which reopens the SAME batch_id and re-merges from EVERY alumni_staging
+    row ever attached to it (app.services.alumni_intake._run_and_persist_
+    merge selects the full set, not just newly-added files) -- resurrecting
+    documents that predate the profile deletion into the new outcome. This
+    action gives a genuine way out that doesn't do that: delete the batch
+    (and its now-orphaned staging rows, cascade) outright.
+
+    Blocked (BatchStillLinkedError) while alumni_id is still set -- the
+    profile must be deleted first (DELETE /alumni/{alumni_id}), same
+    dependency order _UNLINK_ALUMNI_BATCHES already establishes elsewhere.
+    """
+    row = await _batch_status_row(engine, batch_id)
+    if row.alumni_id is not None:
+        raise BatchStillLinkedError(batch_id, row.alumni_id)
+
+    async with engine.begin() as conn:
+        doc_count = (
+            await conn.execute(_COUNT_BATCH_DOCUMENTS, {"batch_id": batch_id})
+        ).scalar_one()
+        deleted = (await conn.execute(_PURGE_BATCH, {"batch_id": batch_id})).first()
+    if deleted is None:
+        fresh = await _batch_status_row(engine, batch_id)
+        raise BatchStillLinkedError(batch_id, fresh.alumni_id or "unknown")
+
+    return PurgedBatch(batch_id=batch_id, documents_deleted=doc_count)
 
 
 def _missing_required_fields(profile: ConfirmedProfile) -> list[str]:
