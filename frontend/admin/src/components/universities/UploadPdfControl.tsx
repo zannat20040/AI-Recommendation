@@ -22,20 +22,58 @@ export function UploadPdfControl({ id, busy, run }: { id: string; busy: boolean;
       <input
         ref={inputRef}
         type="file"
+        multiple
         accept="application/pdf,.pdf"
         className="hidden"
         onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (!file) return;
-          void run(`Upload ${file.name}`, async () => {
-            try {
-              const result = await api.uploadPdf(id, file);
-              if (inputRef.current) inputRef.current.value = "";
-              return result;
-            } catch (exc) {
-              const raw = exc instanceof Error ? exc.message : String(exc);
-              throw new Error(friendlyUploadError(file.name, raw));
+          const files = Array.from(event.target.files ?? []);
+          if (files.length === 0) return;
+          const label = files.length === 1 ? `Upload ${files[0].name}` : `Upload ${files.length} PDFs`;
+          void run(label, async () => {
+            // Concurrent save_pdf() calls are real-verified safe (each opens
+            // its own DB connection, pdf_id is a per-call random UUID, no
+            // shared mutable state) -- parallel, not sequential, so the
+            // admin isn't waiting N x as long for N files.
+            const settled = await Promise.allSettled(files.map((file) => api.uploadPdf(id, file)));
+            if (inputRef.current) inputRef.current.value = "";
+
+            const succeeded: unknown[] = [];
+            const failures: { file: File; raw: string }[] = [];
+            settled.forEach((outcome, i) => {
+              if (outcome.status === "fulfilled") {
+                succeeded.push(outcome.value);
+              } else {
+                const raw = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+                failures.push({ file: files[i], raw });
+              }
+            });
+
+            if (failures.length === 0) {
+              // Single-file case returns the real result unchanged (same
+              // shape run()/summarize() already handled before this change);
+              // multi-file success gets an explicit summary detail.
+              return succeeded.length === 1 ? succeeded[0] : { detail: `Uploaded ${succeeded.length} PDFs` };
             }
+
+            if (succeeded.length === 0) {
+              // All failed -- single-file wording matches today's message
+              // exactly; multi-file lists each failure by name.
+              throw new Error(
+                files.length === 1
+                  ? friendlyUploadError(files[0].name, failures[0].raw)
+                  : `All ${files.length} uploads failed: ` +
+                      failures.map(({ file, raw }) => friendlyUploadError(file.name, raw)).join("; "),
+              );
+            }
+
+            // Partial failure: something real changed (worth refreshing),
+            // so this resolves rather than throws -- a per-file breakdown of
+            // what didn't make it, not just a bare failure count.
+            return {
+              detail:
+                `${succeeded.length} of ${files.length} uploaded — ${failures.length} failed: ` +
+                failures.map(({ file, raw }) => friendlyUploadError(file.name, raw)).join("; "),
+            };
           });
         }}
       />

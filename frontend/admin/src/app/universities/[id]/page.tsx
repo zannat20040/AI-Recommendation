@@ -498,6 +498,10 @@ export default function UniversityDetailPage() {
 function summarize(result: unknown): string {
   if (result !== null && typeof result === "object") {
     const r = result as Record<string, unknown>;
+    // An explicit pre-formatted detail wins over every heuristic below --
+    // e.g. UploadPdfControl's multi-file summary ("3 of 5 uploaded — 2
+    // failed: ..."), which no generic shape here could reconstruct.
+    if (typeof r.detail === "string") return r.detail;
     if ("task_id" in r) return `task ${String(r.task_id)}`;
     if ("success" in r) {
       const counts = Object.entries(r)
