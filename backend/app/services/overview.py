@@ -24,9 +24,15 @@ class ChunkCounts(BaseModel):
     scraped: int = 0  # live
     flagged: int = 0  # retired, awaiting Purge
     superseded: int = 0  # staging that will never go live, awaiting Purge
-    orphaned: int = 0  # rows with no Pinecone vector
+    orphaned: int = 0  # rows with no Pinecone vector, ANY status (general
+    # bookkeeping visibility -- not the Retry Sync action's own scope, see below)
     purge_failed: int = 0  # stamped purge_failed_at — a Purge's Pinecone delete
     # failed and needs a retry; never silent, always visible on the university
+    retryable_orphaned: int = 0  # status='scraped' AND pinecone_status='orphaned'
+    # specifically -- the Retry Sync action's exact eligibility scope
+    # (app.services.retry_sync.retry_chunk_sync). Deliberately narrower than
+    # `orphaned` above: a staging/flagged orphaned chunk already has a working
+    # remedy (re-scrape, or Purge) and is never retry-sync-eligible.
 
 
 class UniversitySummary(BaseModel):
@@ -72,7 +78,9 @@ _CHUNK_COUNTS_SELECT = """
     COUNT(*) FILTER (WHERE status = 'flagged') AS flagged,
     COUNT(*) FILTER (WHERE status = 'staging' AND superseded_at IS NOT NULL) AS superseded,
     COUNT(*) FILTER (WHERE pinecone_status = 'orphaned') AS orphaned,
-    COUNT(*) FILTER (WHERE purge_failed_at IS NOT NULL) AS purge_failed
+    COUNT(*) FILTER (WHERE purge_failed_at IS NOT NULL) AS purge_failed,
+    COUNT(*) FILTER (WHERE status = 'scraped' AND pinecone_status = 'orphaned')
+        AS retryable_orphaned
     """
 
 _CHUNK_COUNTS_BY_UNIVERSITY = text(f"""
@@ -108,6 +116,7 @@ def _chunk_counts(row: Any) -> ChunkCounts:
         superseded=row.superseded,
         orphaned=row.orphaned,
         purge_failed=row.purge_failed,
+        retryable_orphaned=row.retryable_orphaned,
     )
 
 

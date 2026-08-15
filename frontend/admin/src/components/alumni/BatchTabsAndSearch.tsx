@@ -5,9 +5,13 @@ export function BatchTabsAndSearch({
   search,
   onSearchChange,
 }: {
-  tabs: { key: "all" | "pending" | "stored" | "deleted"; label: string; count: number }[];
-  activeTab: "all" | "pending" | "stored" | "deleted";
-  onTabChange: (key: "all" | "pending" | "stored" | "deleted") => void;
+  tabs: {
+    key: "all" | "pending" | "stored" | "deleted" | "needs_retry";
+    label: string;
+    count: number;
+  }[];
+  activeTab: "all" | "pending" | "stored" | "deleted" | "needs_retry";
+  onTabChange: (key: "all" | "pending" | "stored" | "deleted" | "needs_retry") => void;
   search: string;
   onSearchChange: (value: string) => void;
 }) {

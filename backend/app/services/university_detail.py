@@ -51,11 +51,23 @@ class PdfRow(BaseModel):
     uploaded_at: datetime
 
 
+class RetryableChunkRow(BaseModel):
+    """One status='scraped'/pinecone_status='orphaned' chunk -- exactly
+    app.services.retry_sync.retry_chunk_sync's eligibility scope. preview is
+    a short excerpt so the admin can tell which real content this is without
+    opening anything else; the actual retry POSTs chunk_id alone."""
+
+    chunk_id: int
+    data_type: str | None
+    preview: str
+
+
 class UniversityDetail(BaseModel):
     metadata: universities.UniversityRead
     whitelist: list[WhitelistUrlRow]
     pdfs: list[PdfRow]
     chunks: ChunkCounts
+    retryable_chunks: list[RetryableChunkRow] = []
     pending_delta_fields: list[PendingDeltaField] = []
     # non-None = the MOST RECENT delta-check attempt for this university failed
     # before extracting anything; clears itself once a later attempt succeeds
@@ -98,6 +110,14 @@ _SELECT_PDF_ROWS = text("""
     ORDER BY uploaded_at DESC
     """)
 
+_SELECT_RETRYABLE_CHUNKS = text("""
+    SELECT chunk_id, data_type, LEFT(raw_chunked_data, 160) AS preview
+    FROM university_chunks
+    WHERE master_university_id = :master_university_id
+      AND status = 'scraped' AND pinecone_status = 'orphaned'
+    ORDER BY chunk_id
+    """)
+
 _SELECT_PENDING_DELTA_FIELDS = text("""
     SELECT id, field_name, proposed_changes, model_used, created_at
     FROM university_metadata_staging
@@ -128,6 +148,7 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
         whitelist_rows = (await conn.execute(_SELECT_WHITELIST_ROWS, params)).all()
         pdf_rows = (await conn.execute(_SELECT_PDF_ROWS, params)).all()
         chunk_row = (await conn.execute(_CHUNK_COUNTS_FOR_ONE, params)).first()
+        retryable_rows = (await conn.execute(_SELECT_RETRYABLE_CHUNKS, params)).all()
         excel_chunks_live = (await conn.execute(_COUNT_LIVE_EXCEL_CHUNKS, params)).scalar_one()
         pending_rows = (await conn.execute(_SELECT_PENDING_DELTA_FIELDS, params)).mappings().all()
         latest_row = (await conn.execute(_SELECT_LATEST_STAGING_ROW, params)).mappings().first()
@@ -169,6 +190,10 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
             for row in pdf_rows
         ],
         chunks=_chunk_counts(chunk_row) if chunk_row else ChunkCounts(),
+        retryable_chunks=[
+            RetryableChunkRow(chunk_id=row.chunk_id, data_type=row.data_type, preview=row.preview)
+            for row in retryable_rows
+        ],
         pending_delta_fields=pending_delta_fields,
         latest_delta_check_error=latest_delta_check_error,
         excel_chunks_live=excel_chunks_live,

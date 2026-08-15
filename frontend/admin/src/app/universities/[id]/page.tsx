@@ -470,7 +470,7 @@ export default function UniversityDetailPage() {
       ) : detail === null ? null : (
         <>
           <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
-          <ChunksCard detail={detail} />
+          <ChunksCard id={id} detail={detail} busy={busy} run={run} />
           <DeltaCard
             id={id}
             fields={detail.pending_delta_fields}

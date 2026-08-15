@@ -148,6 +148,13 @@ class StagedBatch(BaseModel):
     # unlike alumni_id (nulled by a profile hard-delete) or review_status (reset by
     # a later add_documents reopen). Frontend: gate any "was this ever stored"
     # decision (e.g. Discard-eligibility) on this, not alumni_id/review_status.
+    pinecone_status: str | None = None  # the stored profile's own sync state
+    # (synced | orphaned), read from alumni_profiles via alumni_id -- None when
+    # alumni_id is None (never stored, or profile since hard-deleted). Retry-sync
+    # eligible only when 'orphaned' AND delete_initiated_at is also None below.
+    delete_initiated_at: datetime | None = None  # non-NULL = this profile is
+    # mid-deletion (see admin_actions.py) -- a retry-sync action must exclude it
+    # even though pinecone_status also reads 'orphaned' in that state.
 
 
 class DiscardedBatch(BaseModel):
@@ -253,6 +260,10 @@ _SAVE_REVIEW = text("""
 _SELECT_ALUMNI_OUTCOME = text("""
     SELECT master_university_id, enrolled_course, intake, degree_level
     FROM alumni_profiles WHERE alumni_id = :alumni_id
+    """)
+
+_SELECT_ALUMNI_SYNC_STATUS = text("""
+    SELECT pinecone_status, delete_initiated_at FROM alumni_profiles WHERE alumni_id = :alumni_id
     """)
 
 _INSERT_ALUMNI = text("""
@@ -365,6 +376,22 @@ async def _existing_outcome(engine: AsyncEngine, alumni_id: str | None) -> Outco
     )
 
 
+async def _alumni_sync_status(
+    engine: AsyncEngine, alumni_id: str | None
+) -> tuple[str | None, datetime | None]:
+    """(pinecone_status, delete_initiated_at) for the Retry Sync discovery
+    badge -- deliberately separate from _existing_outcome/OutcomeRequest
+    (a different-purpose model, also reused as a request body elsewhere) so
+    this doesn't mix sync-status fields into it."""
+    if alumni_id is None:
+        return None, None
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_ALUMNI_SYNC_STATUS, {"alumni_id": alumni_id})).first()
+    if row is None:
+        return None, None
+    return row.pinecone_status, row.delete_initiated_at
+
+
 async def _build_staged_batch(
     engine: AsyncEngine, batch_row: Any, doc_rows: list[Any]
 ) -> StagedBatch:
@@ -381,6 +408,9 @@ async def _build_staged_batch(
         else MergedProfile(profile=ExtractedAlumniProfile(), field_sources=empty_field_sources())
     )
     existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
+    pinecone_status, delete_initiated_at = await _alumni_sync_status(
+        engine, batch_row.alumni_id
+    )
     return StagedBatch(
         batch_id=batch_row.batch_id,
         documents=documents,
@@ -394,6 +424,8 @@ async def _build_staged_batch(
         has_late_append=batch_row.has_late_append,
         created_at=batch_row.created_at,
         stored_at=batch_row.stored_at,
+        pinecone_status=pinecone_status,
+        delete_initiated_at=delete_initiated_at,
     )
 
 

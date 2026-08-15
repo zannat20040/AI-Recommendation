@@ -73,6 +73,14 @@ export const StagedBatchSchema = z.object({
   // Unlike alumni_id (nulled by a profile hard-delete) or review_status
   // (reset by a later add-documents reopen), this stays truthy regardless.
   stored_at: z.string().nullable(),
+  // The stored profile's own Pinecone sync state (synced | orphaned), read
+  // via alumni_id -- null when alumni_id is null (never stored, or since
+  // hard-deleted). Retry Sync eligible only when 'orphaned' AND
+  // delete_initiated_at below is also null.
+  pinecone_status: z.string().nullable(),
+  // non-null = this profile is mid-deletion -- a retry-sync action must
+  // exclude it even though pinecone_status also reads 'orphaned' then.
+  delete_initiated_at: z.string().nullable(),
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 
@@ -121,6 +129,14 @@ export const StoredAlumniSchema = z.object({
   embedding_synced: z.boolean(),
 });
 export type StoredAlumni = z.infer<typeof StoredAlumniSchema>;
+
+// Mirrors backend app/services/retry_sync.py's AlumniRetrySyncReport exactly.
+export const AlumniRetrySyncReportSchema = z.object({
+  alumni_id: z.string(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type AlumniRetrySyncReport = z.infer<typeof AlumniRetrySyncReportSchema>;
 
 export type OutcomePayload = {
   master_university_id: string;
@@ -193,5 +209,12 @@ export const alumniApi = {
   alumniDeleteProfile: (alumniId: string) =>
     request(DeleteAlumniProfileReportSchema, `/alumni/${alumniId}`, {
       method: "DELETE",
+    }),
+  // Retry Pinecone Sync — re-embeds + re-upserts one orphaned profile's
+  // already-stored story; rejected (409) if not eligible, including a
+  // profile currently mid-deletion (delete_initiated_at set).
+  alumniRetrySync: (alumniId: string) =>
+    request(AlumniRetrySyncReportSchema, `/alumni/${alumniId}/retry-sync`, {
+      method: "POST",
     }),
 };

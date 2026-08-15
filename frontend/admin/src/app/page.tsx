@@ -44,6 +44,7 @@ export default function UniversitiesPage() {
   const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [search, setSearch] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
+  const [onlyNeedsSyncRetry, setOnlyNeedsSyncRetry] = useState(false);
   const [sort, setSort] = useState<"name" | "country" | "live" | "flagged">("name");
   const [addOpen, setAddOpen] = useState(false);
   const [page, setPage] = useState(1);
@@ -108,6 +109,13 @@ export default function UniversitiesPage() {
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [universities]);
 
+  // Universities with at least one status='scraped'/pinecone_status='orphaned'
+  // chunk -- exactly ChunksCard's own Retry Sync eligibility scope.
+  const needsSyncRetryCount = useMemo(
+    () => (universities ?? []).filter((u) => u.chunks.retryable_orphaned > 0).length,
+    [universities],
+  );
+
   const filteredUniversities = useMemo(() => {
     if (!universities) return null;
     const query = search.trim().toLowerCase();
@@ -118,7 +126,8 @@ export default function UniversitiesPage() {
         u.master_university_id.toLowerCase().includes(query);
       const matchesCountry =
         countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
-      return matchesSearch && matchesCountry;
+      const matchesSyncRetry = !onlyNeedsSyncRetry || u.chunks.retryable_orphaned > 0;
+      return matchesSearch && matchesCountry && matchesSyncRetry;
     });
     const sorted = [...filtered];
     if (sort === "country") {
@@ -131,14 +140,14 @@ export default function UniversitiesPage() {
       sorted.sort((a, b) => a.university_name.localeCompare(b.university_name));
     }
     return sorted;
-  }, [universities, search, countryFilter, sort]);
+  }, [universities, search, countryFilter, sort, onlyNeedsSyncRetry]);
 
   // A new search/filter/sort result set invalidates whatever page the user
   // was on -- always land back on page 1 rather than risk showing an empty
   // page 4 of a now-3-page result.
   useEffect(() => {
     setPage(1);
-  }, [search, countryFilter, sort]);
+  }, [search, countryFilter, sort, onlyNeedsSyncRetry]);
 
   const totalPages = Math.max(1, Math.ceil((filteredUniversities?.length ?? 0) / PAGE_SIZE));
   // Clamps without a render loop: only fires when the list shrinks out from
@@ -323,6 +332,22 @@ export default function UniversitiesPage() {
       </div>
 
       <StatusBanner banner={banner} onDismiss={() => setBanner(null)} />
+
+      {needsSyncRetryCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setOnlyNeedsSyncRetry((v) => !v)}
+          aria-pressed={onlyNeedsSyncRetry}
+          className={`self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-semibold cursor-pointer whitespace-nowrap ${
+            onlyNeedsSyncRetry
+              ? "border-status-red bg-status-red/15 text-status-red"
+              : "border-status-red-line bg-status-red/10 text-status-red"
+          }`}
+        >
+          {needsSyncRetryCount} {needsSyncRetryCount === 1 ? "university" : "universities"} need
+          {needsSyncRetryCount === 1 ? "s" : ""} sync retry
+        </button>
+      )}
 
       {addOpen && (
         <CreateUniversityCard

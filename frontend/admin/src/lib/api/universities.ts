@@ -8,6 +8,10 @@ export const ChunkCountsSchema = z.object({
   superseded: z.number(),
   orphaned: z.number(),
   purge_failed: z.number(), // stamped purge_failed_at — purge retry pending
+  // status='scraped' AND pinecone_status='orphaned' specifically -- the
+  // Retry Sync action's exact eligibility scope, narrower than `orphaned`
+  // above (a staging/flagged orphaned chunk already has a working remedy).
+  retryable_orphaned: z.number(),
 });
 
 export const UniversitySummarySchema = z.object({
@@ -41,6 +45,23 @@ export const PdfRowSchema = z.object({
   uploaded_at: z.string(),
 });
 export type PdfRow = z.infer<typeof PdfRowSchema>;
+
+// One status='scraped'/pinecone_status='orphaned' chunk -- Retry Sync's
+// exact eligibility scope. preview is a short excerpt, not the full text.
+export const RetryableChunkRowSchema = z.object({
+  chunk_id: z.number(),
+  data_type: z.string().nullable(),
+  preview: z.string(),
+});
+export type RetryableChunkRow = z.infer<typeof RetryableChunkRowSchema>;
+
+// Mirrors backend app/services/retry_sync.py's ChunkRetrySyncReport exactly.
+export const ChunkRetrySyncReportSchema = z.object({
+  chunk_id: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type ChunkRetrySyncReport = z.infer<typeof ChunkRetrySyncReportSchema>;
 
 // One pending field-row awaiting an explicit keep/accept/edit decision --
 // "new" (current === null) or "conflict" (a real live value being challenged).
@@ -93,6 +114,7 @@ export const UniversityDetailSchema = z.object({
   whitelist: z.array(WhitelistUrlRowSchema),
   pdfs: z.array(PdfRowSchema),
   chunks: ChunkCountsSchema,
+  retryable_chunks: z.array(RetryableChunkRowSchema),
   pending_delta_fields: z.array(PendingDeltaFieldSchema),
   latest_delta_check_error: z.string().nullable(),
   // real, currently-live source_type='excel' chunk count -- see
@@ -327,6 +349,13 @@ export const universitiesApi = {
     }),
   restorePdf: (id: string, pdfId: string) =>
     request(AnyReport, `/universities/${id}/pdfs/${pdfId}/restore`, {
+      method: "POST",
+    }),
+  // Retry Pinecone Sync — re-embeds + re-upserts one live, orphaned chunk's
+  // already-stored text; rejected (409) for anything not status='scraped'/
+  // pinecone_status='orphaned'.
+  retryChunkSync: (id: string, chunkId: number) =>
+    request(ChunkRetrySyncReportSchema, `/universities/${id}/chunks/${chunkId}/retry-sync`, {
       method: "POST",
     }),
 };

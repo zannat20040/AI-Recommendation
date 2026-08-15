@@ -42,7 +42,7 @@ export default function AlumniPage() {
   const [universitiesError, setUniversitiesError] = useState(false);
 
   // Tab + search + pagination state for the unified UI
-  const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted">("all");
+  const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted" | "needs_retry">("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set());
@@ -205,6 +205,24 @@ export default function AlumniPage() {
     [refresh],
   );
 
+  const retrySync = useCallback(
+    async (batch: StagedBatch) => {
+      if (!batch.alumni_id) return;
+      try {
+        const result = await api.alumniRetrySync(batch.alumni_id);
+        setMessage({
+          title: result.success ? "Sync retried" : "Retry failed",
+          detail: result.success ? undefined : (result.error ?? undefined),
+          hasFailures: !result.success,
+        });
+        await refresh();
+      } catch (exc) {
+        setError({ title: "Retry failed", detail: exc instanceof Error ? exc.message : String(exc) });
+      }
+    },
+    [refresh],
+  );
+
   const allBatches: StagedBatch[] = [
     ...(pending ?? []),
     ...(recentlyStored ?? []),
@@ -227,6 +245,10 @@ export default function AlumniPage() {
   const storedFiltered = (recentlyStored ?? []).filter((b) => {
     // Tab filter: "deleted" tab shows only profile-deleted batches (no alumni_id)
     if (tab === "deleted") return !b.alumni_id;
+    // "needs_retry" shows only rows eligible for Retry Sync -- pinecone_status
+    // 'orphaned' EXCLUDING a profile currently mid-deletion (delete_initiated_at
+    // set), same guard as retry_sync.py's own eligibility check.
+    if (tab === "needs_retry") return b.pinecone_status === "orphaned" && !b.delete_initiated_at;
     // Don't include pending batches in stored card
     if (b.review_status !== "stored") return false;
     if (!search.trim()) return true;
@@ -249,6 +271,9 @@ export default function AlumniPage() {
     pending: (pending ?? []).length,
     stored: (recentlyStored ?? []).length,
     deleted: (recentlyStored ?? []).filter((b) => !b.alumni_id).length,
+    needsRetry: (recentlyStored ?? []).filter(
+      (b) => b.pinecone_status === "orphaned" && !b.delete_initiated_at,
+    ).length,
   };
 
   const tabs = [
@@ -256,6 +281,9 @@ export default function AlumniPage() {
     { key: "pending" as const, label: "Awaiting review", count: counts.pending },
     { key: "stored" as const, label: "Stored", count: counts.stored },
     { key: "deleted" as const, label: "Profile deleted", count: counts.deleted },
+    ...(counts.needsRetry > 0
+      ? [{ key: "needs_retry" as const, label: "Needs sync retry", count: counts.needsRetry }]
+      : []),
   ];
 
   function renderBatchRow(batch: StagedBatch) {
@@ -281,6 +309,7 @@ export default function AlumniPage() {
         onAddDocuments={(files) => void addDocuments(batch, files)}
         onDiscard={() => void discardBatch(batch)}
         onDeleteProfile={() => void deleteProfile(batch)}
+        onRetrySync={() => void retrySync(batch)}
       />
     );
   }

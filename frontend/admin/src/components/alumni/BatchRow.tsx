@@ -58,6 +58,7 @@ export function BatchRow({
   onAddDocuments,
   onDiscard,
   onDeleteProfile,
+  onRetrySync,
 }: {
   batch: StagedBatch;
   isOpen: boolean;
@@ -69,6 +70,7 @@ export function BatchRow({
   onAddDocuments: (files: FileList | null) => void;
   onDiscard: () => void;
   onDeleteProfile: () => void;
+  onRetrySync: () => void;
 }) {
   // Real backend values (docs/schema.sql): pending_review | reviewed | stored.
   // "reviewed" means the profile step is done but the outcome isn't mapped
@@ -77,6 +79,11 @@ export function BatchRow({
   const isReviewed = batch.review_status === "reviewed";
   const profileDeleted = batch.review_status === "stored" && !batch.alumni_id;
   const hasMergeError = !!batch.merge_error;
+  // pinecone_status also reads 'orphaned' while a right-to-erasure delete is
+  // mid-flight (delete_initiated_at set) -- that state must never offer a
+  // retry, or it would resurrect a profile the delete is in the middle of
+  // removing (app.services.retry_sync.retry_alumni_sync's own guard).
+  const needsSyncRetry = batch.pinecone_status === "orphaned" && !batch.delete_initiated_at;
   const info = uniInfo(batch, universities);
   const totalPii = batch.documents.reduce((sum, doc) => sum + doc.pii_redactions, 0);
   const failedCount = batch.documents.filter((doc) => doc.extraction_error !== null).length;
@@ -187,6 +194,14 @@ export function BatchRow({
             <button type="button" title="Retry merge" aria-label="Retry merge"
               onClick={(e) => { e.stopPropagation(); onRemerge(); }}
               className="grid place-items-center h-7.5 w-7.5 rounded-md border border-health-amber/40 bg-health-amber/12 text-status-amber cursor-pointer hover:bg-health-amber/20"
+            >
+              <IconRefresh className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {needsSyncRetry && (
+            <button type="button" title="Retry sync" aria-label="Retry sync"
+              onClick={(e) => { e.stopPropagation(); onRetrySync(); }}
+              className="grid place-items-center h-7.5 w-7.5 rounded-md border border-status-red-line bg-status-red/10 text-status-red cursor-pointer hover:bg-status-red/20"
             >
               <IconRefresh className="h-3.5 w-3.5" />
             </button>
