@@ -50,6 +50,18 @@ COPY scripts ./scripts
 # Postgres/Redis, just easy to miss since it's plain local disk.
 RUN mkdir -p /app/storage/pdfs
 
+# Non-root user (least-privilege) -- fixed UID 10001, deliberately outside
+# the common 1000 range in case a host bind mount is ever added later. Must
+# come after apt-get/pip install (both need root to write system paths) and
+# after mkdir (chown needs the directory to already exist). See DEPLOY.md
+# for the one-time volume-ownership fix this requires on an EXISTING
+# deployment's pdf_storage_prod volume (a fresh deployment needs no such
+# step -- Docker populates a new named volume from the image, appuser
+# ownership included).
+RUN groupadd -g 10001 appuser && useradd -g 10001 -u 10001 -d /app -s /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
 EXPOSE 8000
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \

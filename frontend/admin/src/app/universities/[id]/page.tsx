@@ -102,13 +102,25 @@ export default function UniversityDetailPage() {
   const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [gone, setGone] = useState(false);
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
-  const [selectedSectionIds, setSelectedSectionIds] = useState<Set<number>>(new Set());
-  const selectedCount = selectedUrlIds.size + selectedSectionIds.size;
-  const abortRef = useRef<AbortController>(new AbortController());
+  const [selectedPdfIds, setSelectedPdfIds] = useState<Set<string>>(new Set());
+  const selectedCount = selectedUrlIds.size + selectedPdfIds.size;
+  const abortRef = useRef<AbortController | null>(null);
   const { setCrumb } = useBreadcrumb();
 
   useEffect(() => {
-    const controller = abortRef.current;
+    // Created HERE, not at useRef-init time: React Strict Mode's dev-only
+    // mount -> cleanup -> mount double-invoke would otherwise abort this
+    // exact controller during the simulated cleanup and never replace it,
+    // permanently poisoning every later poll for the rest of this page
+    // instance's life (pollTaskUntilTerminal's first check would see
+    // signal.aborted === true immediately and silently bail out of
+    // runTask with no banner shown, even though the real scrape/cutover
+    // task keeps running server-side). Creating a fresh controller on
+    // each real effect run means Strict Mode's extra cycle gets its own
+    // instance, aborted and discarded, while the surviving mount gets one
+    // that's never been touched.
+    const controller = new AbortController();
+    abortRef.current = controller;
     return () => controller.abort();
   }, []);
 
@@ -118,7 +130,7 @@ export default function UniversityDetailPage() {
     }
   }, [detail, setCrumb]);
 
-  function toggleIn(set: Set<number>, val: number): Set<number> {
+  function toggleIn<T>(set: Set<T>, val: T): Set<T> {
     const next = new Set(set);
     if (next.has(val)) next.delete(val);
     else next.add(val);
@@ -183,7 +195,7 @@ export default function UniversityDetailPage() {
     setBanner(null);
     try {
       const { task_id } = await enqueue();
-      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current.signal);
+      const outcome = await pollTaskUntilTerminal(task_id, maxAttempts, abortRef.current?.signal);
       if (outcome.kind === "aborted") return;
       reportPollOutcome(
         outcome,
@@ -203,7 +215,7 @@ export default function UniversityDetailPage() {
           detail: `A ${actionKind} for this university is already running${startedText}. Watching it for you…`,
         });
         try {
-          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current.signal);
+          const outcome = await pollTaskUntilTerminal(exc.taskId, maxAttempts, abortRef.current?.signal);
           if (outcome.kind === "aborted") return;
           reportPollOutcome(
             outcome,
@@ -317,10 +329,10 @@ export default function UniversityDetailPage() {
                     async () => {
                       const result = await api.scrape(id, {
                         url_ids: [...selectedUrlIds],
-                        section_ids: [...selectedSectionIds],
+                        pdf_ids: [...selectedPdfIds],
                       });
                       setSelectedUrlIds(new Set());
-                      setSelectedSectionIds(new Set());
+                      setSelectedPdfIds(new Set());
                       return result;
                     },
                     SCRAPE_MAX_POLL_ATTEMPTS,
@@ -479,8 +491,8 @@ export default function UniversityDetailPage() {
             pdfs={detail.pdfs}
             busy={busy}
             run={run}
-            selected={selectedSectionIds}
-            onToggle={(sectionId) => setSelectedSectionIds((prev) => toggleIn(prev, sectionId))}
+            selected={selectedPdfIds}
+            onToggle={(pdfId) => setSelectedPdfIds((prev) => toggleIn(prev, pdfId))}
           />
         </>
       )}

@@ -51,7 +51,11 @@ def test_create_university_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
-            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+            json={
+                "master_university_id": "uni-oxford",
+                "university_name": "University of Oxford",
+                "country": "United Kingdom",
+            },
         )
 
     assert response.status_code == 201
@@ -70,7 +74,11 @@ def test_create_university_duplicate_returns_409(monkeypatch: pytest.MonkeyPatch
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
             "/universities",
-            json={"master_university_id": "uni-oxford", "university_name": "University of Oxford"},
+            json={
+                "master_university_id": "uni-oxford",
+                "university_name": "University of Oxford",
+                "country": "United Kingdom",
+            },
         )
 
     assert response.status_code == 409
@@ -119,7 +127,9 @@ def test_create_university_invalid_country_returns_422(monkeypatch: pytest.Monke
     ],
 )
 def test_create_university_accepts_in_range_values(kwargs: dict) -> None:
-    UniversityCreate(university_name="University of Oxford", **kwargs)  # must not raise
+    UniversityCreate(
+        university_name="University of Oxford", country="United Kingdom", **kwargs
+    )  # must not raise
 
 
 @pytest.mark.parametrize(
@@ -140,7 +150,7 @@ def test_create_university_accepts_in_range_values(kwargs: dict) -> None:
 )
 def test_create_university_rejects_out_of_range_values(kwargs: dict) -> None:
     with pytest.raises(ValueError):
-        UniversityCreate(university_name="University of Oxford", **kwargs)
+        UniversityCreate(university_name="University of Oxford", country="United Kingdom", **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -603,7 +613,7 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
     assert body["stale_lock_takeover"] is False
     assert enqueued["args"] == ["uni-x"]
     # no body -> full scrape, no source filter
-    assert enqueued["kwargs"] == {"url_ids": None, "section_ids": None}
+    assert enqueued["kwargs"] == {"url_ids": None, "pdf_ids": None}
     assert lock_calls["acquired_with"] == ("uni-x", body["task_id"])
     assert lock_calls["released"] is None  # the worker releases, not the endpoint
 
@@ -654,8 +664,8 @@ def test_selective_scrape_passes_source_ids_to_the_task(
         engine: object,
         university_id: str,
         url_ids: list[int] | None,
-        section_ids: list[int] | None,
-    ) -> tuple[list[int], list[int]]:
+        pdf_ids: list[str] | None,
+    ) -> tuple[list[int], list[str]]:
         return [], []  # all requested ids are valid, active sources
 
     enqueued: dict[str, object] = {}
@@ -675,11 +685,11 @@ def test_selective_scrape_passes_source_ids_to_the_task(
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post(
-            "/universities/uni-x/scrape", json={"url_ids": [15, 16], "section_ids": [7]}
+            "/universities/uni-x/scrape", json={"url_ids": [15, 16], "pdf_ids": ["pdf-abc"]}
         )
 
     assert response.status_code == 202
-    assert enqueued["kwargs"] == {"url_ids": [15, 16], "section_ids": [7]}
+    assert enqueued["kwargs"] == {"url_ids": [15, 16], "pdf_ids": ["pdf-abc"]}
 
 
 def test_selective_scrape_rejects_unknown_source_ids(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -690,8 +700,8 @@ def test_selective_scrape_rejects_unknown_source_ids(monkeypatch: pytest.MonkeyP
         engine: object,
         university_id: str,
         url_ids: list[int] | None,
-        section_ids: list[int] | None,
-    ) -> tuple[list[int], list[int]]:
+        pdf_ids: list[str] | None,
+    ) -> tuple[list[int], list[str]]:
         return [99], []
 
     async def fake_acquire(*args: object, **kwargs: object) -> bool:

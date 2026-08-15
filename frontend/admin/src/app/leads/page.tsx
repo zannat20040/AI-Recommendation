@@ -5,6 +5,7 @@ import { ApiError, api, type LeadListItem } from "@/lib/api";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/components/skeletons/Skeleton";
+import { IconChevronDown } from "@/components/icons";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -31,11 +32,10 @@ function statusInfo(lead: LeadListItem) {
   return { label: "Unreviewed", dotClassName: "bg-[#94A0B4]", colorClassName: "text-[#5E6A7D]" };
 }
 
-// medium/low map onto existing tokens exactly (hover-subtle / paper); high
-// has no matching token.
+// "low" and null (not yet reviewed) map onto the same token -- only two
+// real display tiers exist, no backend value ever produces "medium".
 function priorityInfo(priority: string | null) {
   if (priority === "high") return { label: "High", fgClassName: "text-[#B4791A]", bgClassName: "bg-[rgba(217,145,32,.12)]" };
-  if (priority === "medium") return { label: "Medium", fgClassName: "text-ink-nav", bgClassName: "bg-hover-subtle" };
   return { label: "Low", fgClassName: "text-ink-faint", bgClassName: "bg-paper" };
 }
 
@@ -46,6 +46,10 @@ export default function LeadsPage() {
   const [profileLead, setProfileLead] = useState<LeadListItem | null>(null);
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"created_at" | "priority">("created_at");
+  const [priorityFilter, setPriorityFilter] = useState<"all" | "high" | "low">("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const [narrow, setNarrow] = useState(false);
 
@@ -70,36 +74,89 @@ export default function LeadsPage() {
     total: leads?.length ?? 0,
     unreviewed: leads?.filter((l) => l.review_status === null).length ?? 0,
     highPriority: leads?.filter((l) => l.priority === "high").length ?? 0,
-    docsOnFile: leads?.length ?? 0,
+    flagged: leads?.filter((l) => l.review_status === "flagged").length ?? 0,
+    approved: leads?.filter((l) => l.review_status === "approved").length ?? 0,
   };
 
   const statCards = [
     { label: "Total leads", value: stats.total, note: "all time", fgClassName: "text-ink-strong" },
     { label: "Awaiting review", value: stats.unreviewed, note: "needs a counsellor", fgClassName: "text-[#B4791A]" },
-    { label: "High priority", value: stats.highPriority, note: "follow up today", fgClassName: "text-[#C51739]" },
-    { label: "Leads on file", value: stats.docsOnFile, note: "across all leads", fgClassName: "text-ink-strong" },
+    { label: "High priority", value: stats.highPriority, note: "follow up today", fgClassName: "text-status-green" },
+    { label: "Flagged", value: stats.flagged, note: "excluded from matching", fgClassName: "text-[#C51739]" },
+    { label: "Approved", value: stats.approved, note: "trusted for matching", fgClassName: "text-status-green" },
   ];
 
-  const tabs: { key: TabKey; label: string; count: number }[] = [
-    { key: "all", label: "All leads", count: stats.total },
-    { key: "unreviewed", label: "Unreviewed", count: stats.unreviewed },
-    { key: "approved", label: "Approved", count: leads?.filter((l) => l.review_status === "approved").length ?? 0 },
-    { key: "flagged", label: "Contacted", count: leads?.filter((l) => l.review_status === "flagged").length ?? 0 },
+  const TAB_DEFS: { key: TabKey; label: string }[] = [
+    { key: "all", label: "All leads" },
+    { key: "unreviewed", label: "Unreviewed" },
+    { key: "approved", label: "Approved" },
+    // Matches statusInfo() above and the backend's own review_status_label()
+    // ("Flagged" means a counsellor marked the AI recommendation wrong/
+    // unsuitable -- it has nothing to do with the student being contacted).
+    { key: "flagged", label: "Flagged" },
   ];
 
-  const filtered = (leads ?? []).filter((l) => {
-    if (tab !== "all") {
-      if (tab === "unreviewed" && l.review_status !== null) return false;
-      if (tab !== "unreviewed" && l.review_status !== tab) return false;
+  function matchesTab(l: LeadListItem, tabKey: TabKey): boolean {
+    if (tabKey === "all") return true;
+    if (tabKey === "unreviewed") return l.review_status === null;
+    return l.review_status === tabKey;
+  }
+
+  // Every non-tab filter dimension, AND-combined -- shared by both the
+  // displayed list and the per-tab counts below, so a count always answers
+  // "how many rows would this tab show right now" rather than drifting from
+  // what's actually on screen.
+  function matchesNonTabFilters(l: LeadListItem): boolean {
+    if (priorityFilter === "high" && l.priority !== "high") return false;
+    // "low" filter = low OR null, the same single display tier as
+    // priorityInfo()/the existing sort -- never a third "unknown" bucket.
+    if (priorityFilter === "low" && l.priority === "high") return false;
+    if (dateFrom && new Date(l.created_at) < new Date(`${dateFrom}T00:00:00`)) return false;
+    if (dateTo && new Date(l.created_at) > new Date(`${dateTo}T23:59:59.999`)) return false;
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      if (!(l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q)) return false;
     }
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q);
+    return true;
+  }
+
+  const tabs = TAB_DEFS.map((t) => ({
+    ...t,
+    count: (leads ?? []).filter((l) => matchesTab(l, t.key) && matchesNonTabFilters(l)).length,
+  }));
+
+  const filtered = (leads ?? []).filter((l) => matchesTab(l, tab) && matchesNonTabFilters(l));
+
+  // "low" and null (not yet reviewed) rank together as the same second tier,
+  // per the priority migration's own intent -- never ranked against each
+  // other, only against "high". created_at DESC as a stable secondary sort
+  // within a tier (also the backend's own default order, so "created_at"
+  // above is a no-op re-sort, not a behavior change).
+  const sorted = [...filtered];
+  sorted.sort((a, b) => {
+    if (sort === "priority") {
+      const rank = (p: string | null) => (p === "high" ? 0 : 1);
+      const rankDiff = rank(a.priority) - rank(b.priority);
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PER_PAGE));
   const currentPage = Math.min(page, totalPages);
-  const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+  const paginated = sorted.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+
+  // Full detail + filenames/URLs are now assembled server-side (same
+  // tab/priority/date/search filters as matchesTab()/matchesNonTabFilters()
+  // above, just computed in SQL instead of in the browser) -- this page no
+  // longer builds or holds the CSV itself, it only triggers the download.
+  function handleExport() {
+    const params = new URLSearchParams({ tab, priority: priorityFilter });
+    if (dateFrom) params.set("date_from", dateFrom);
+    if (dateTo) params.set("date_to", dateTo);
+    if (search.trim()) params.set("search", search.trim());
+    window.location.href = `/api/leads/export?${params.toString()}`;
+  }
 
   return (
     <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
@@ -113,7 +170,13 @@ export default function LeadsPage() {
         </div>
         <button
           type="button"
-          className="flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border border-[#D6E0F3] bg-[#EEF3FC] text-primary font-sans text-[12.5px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+          onClick={handleExport}
+          disabled={sorted.length === 0}
+          className={`flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border font-sans text-[12.5px] font-semibold whitespace-nowrap ${
+            sorted.length === 0
+              ? "border-line bg-white text-[#C7CDD9] cursor-not-allowed"
+              : "border-[#D6E0F3] bg-[#EEF3FC] text-primary cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+          }`}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
           Export CSV
@@ -141,7 +204,7 @@ export default function LeadsPage() {
 
       {!leads && !error && (
         <>
-          <SkeletonStatCards count={4} />
+          <SkeletonStatCards count={5} />
           <SkeletonToolbar />
           <div className="bg-white border border-line rounded-xl overflow-hidden">
             <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
@@ -166,24 +229,80 @@ export default function LeadsPage() {
         </div>
       )}
 
-      {/* Tabs + search */}
+      {/* Tabs */}
       {leads && leads.length > 0 && (
-        <div className="flex flex-wrap items-center gap-4.5 border-b border-line">
-          <div className="flex flex-wrap gap-4.5">
-            {tabs.map((t) => (
-              <button key={t.key} type="button"
-                onClick={() => { setTab(t.key); setPage(1); }}
-                className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
-                  tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
-                }`}
-              >
-                {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
-              </button>
-            ))}
-          </div>
-          <div className="ml-auto pb-1.75 relative min-w-35 flex-[0_1_200px]">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-            <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, email or phone" className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none" />
+        <div className="flex flex-wrap gap-4.5 border-b border-line">
+          {tabs.map((t) => (
+            <button key={t.key} type="button"
+              onClick={() => { setTab(t.key); setPage(1); }}
+              className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
+                tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
+              }`}
+            >
+              {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Filter toolbar: priority, date range, sort, search -- all boxed in
+          the same style as universities/SearchFilterBar.tsx. */}
+      {leads && leads.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="relative inline-block min-w-35 flex-[0_1_170px]">
+            <select
+              value={priorityFilter}
+              onChange={(e) => { setPriorityFilter(e.target.value as typeof priorityFilter); setPage(1); }}
+              aria-label="Filter by priority"
+              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            >
+              <option value="all">All priorities</option>
+              <option value="high">High only</option>
+              <option value="low">Low only</option>
+            </select>
+            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+          </span>
+          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+            From
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+              aria-label="Created from date"
+              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+            To
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+              aria-label="Created to date"
+              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
+          </label>
+          <span className="relative inline-block min-w-35 flex-[0_1_190px]">
+            <select
+              value={sort}
+              onChange={(e) => { setSort(e.target.value as typeof sort); setPage(1); }}
+              aria-label="Sort leads"
+              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            >
+              <option value="created_at">Sort: newest first</option>
+              <option value="priority">Sort: priority</option>
+            </select>
+            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+          </span>
+          <div className="relative min-w-35 flex-[1_1_200px] ml-auto">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-3.5 top-1/2 -translate-y-1/2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+            <input
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              placeholder="Search name, email or phone"
+              aria-label="Search leads"
+              className="h-10.5 w-full rounded-md border border-line bg-surface pl-9.5 pr-3.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+            />
           </div>
         </div>
       )}
@@ -199,10 +318,10 @@ export default function LeadsPage() {
             <span className="flex-none ml-auto" />
           </div>
 
-          {filtered.length === 0 ? (
+          {sorted.length === 0 ? (
             <div className="py-12 px-5 text-center">
               <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
-              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
+              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab, or adjust the priority/date filters and search.</div>
             </div>
           ) : (
             <ul>
@@ -270,12 +389,12 @@ export default function LeadsPage() {
           )}
 
           {/* Pagination */}
-          {filtered.length > 0 && (
+          {sorted.length > 0 && (
             <div
               className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
             >
               <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filtered.length)}–{Math.min(currentPage * PER_PAGE, filtered.length)} of {filtered.length} leads
+                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, sorted.length)}–{Math.min(currentPage * PER_PAGE, sorted.length)} of {sorted.length} leads
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                 <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}

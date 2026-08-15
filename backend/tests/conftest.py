@@ -21,7 +21,10 @@ from app.api.routes.admin_auth import (  # noqa: E402
     reset_password_rate_limit,
 )
 from app.api.routes.matching import matching_search_rate_limit  # noqa: E402
-from app.api.routes.widget import submit_documents_rate_limit  # noqa: E402
+from app.api.routes.widget import (  # noqa: E402
+    submit_documents_rate_limit,
+    submit_profile_rate_limit,
+)
 from app.core.admin_auth import AdminUser, get_current_admin_user  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import llm as llm_module  # noqa: E402
@@ -45,9 +48,9 @@ async def _no_rate_limit() -> None:
 def _bypass_rate_limits_by_default(request: pytest.FixtureRequest):
     """Rate limiting (app/services/rate_limit.py) is a cost/abuse safety net
     for real traffic, not something every unrelated test hitting
-    /matching/search, /widget/submit-documents, or /admin-auth/login through
-    TestClient should have to account for -- most tests share the same
-    default client IP
+    /matching/search, /widget/submit-documents, /widget/submit-profile, or
+    /admin-auth/login through TestClient should have to account for -- most
+    tests share the same default client IP
     (no X-Forwarded-For), so without this the real Redis-backed counter
     leaks across tests and trips based on run order/count, not on what the
     test itself is doing.
@@ -60,11 +63,13 @@ def _bypass_rate_limits_by_default(request: pytest.FixtureRequest):
         return
     app.dependency_overrides[matching_search_rate_limit] = _no_rate_limit
     app.dependency_overrides[submit_documents_rate_limit] = _no_rate_limit
+    app.dependency_overrides[submit_profile_rate_limit] = _no_rate_limit
     app.dependency_overrides[admin_login_rate_limit] = _no_rate_limit
     app.dependency_overrides[reset_password_rate_limit] = _no_rate_limit
     yield
     app.dependency_overrides.pop(matching_search_rate_limit, None)
     app.dependency_overrides.pop(submit_documents_rate_limit, None)
+    app.dependency_overrides.pop(submit_profile_rate_limit, None)
     app.dependency_overrides.pop(admin_login_rate_limit, None)
     app.dependency_overrides.pop(reset_password_rate_limit, None)
 

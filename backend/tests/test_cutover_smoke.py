@@ -134,8 +134,8 @@ def test_cutover_promotes_only_the_newest_scrape_batch(monkeypatch: pytest.Monke
 #    even when a cutover runs immediately after the removal (no scrape between) ──
 
 
-def _pdf_source(pdf_id: str, section_id: int, content: str) -> ChunkSource:
-    return ChunkSource(source_type="pdf", content=content, pdf_id=pdf_id, pdf_section_id=section_id)
+def _pdf_source(pdf_id: str, content: str) -> ChunkSource:
+    return ChunkSource(source_type="pdf", content=content, pdf_id=pdf_id)
 
 
 async def _seed_university(engine: AsyncEngine, university_id: str) -> None:
@@ -164,29 +164,16 @@ async def _seed_whitelist_url(engine: AsyncEngine, university_id: str, url: str)
     return int(row.id)
 
 
-async def _seed_pdf_with_section(
-    engine: AsyncEngine, university_id: str, pdf_id: str, section_index: int
-) -> int:
+async def _seed_pdf(engine: AsyncEngine, university_id: str, pdf_id: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO university_pdf_sources "
-                "(pdf_id, master_university_id, original_filename, storage_path) "
-                "VALUES (:pdf_id, :id, 'smoke.pdf', 'local://smoke.pdf')"
+                "(pdf_id, master_university_id, original_filename, extracted_text) "
+                "VALUES (:pdf_id, :id, 'smoke.pdf', 'body')"
             ),
             {"pdf_id": pdf_id, "id": university_id},
         )
-        row = (
-            await conn.execute(
-                text(
-                    "INSERT INTO university_pdf_sections "
-                    "(pdf_id, master_university_id, section_index, heading, content) "
-                    "VALUES (:pdf_id, :id, :section_index, 'FEES', 'body') RETURNING id"
-                ),
-                {"pdf_id": pdf_id, "id": university_id, "section_index": section_index},
-            )
-        ).one()
-    return int(row.id)
 
 
 async def _cleanup_university(engine: AsyncEngine, university_id: str) -> None:
@@ -287,59 +274,6 @@ def test_cutover_after_url_removal_never_promotes_its_chunks(
     asyncio.run(_removed_url_scenario(monkeypatch))
 
 
-async def _removed_section_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = get_settings().model_copy(update={"pinecone_api_key": "pc-smoke"})
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-    university_id = f"uni-smoke-{uuid4().hex[:8]}"
-    pdf_id = f"pdf-smoke-{uuid4().hex[:8]}"
-    try:
-        from app.services import pdf_sections
-
-        _patch_no_tagging(monkeypatch)
-        await _seed_university(engine, university_id)
-        section_a = await _seed_pdf_with_section(engine, university_id, pdf_id, 0)
-        async with engine.begin() as conn:
-            section_b = (
-                await conn.execute(
-                    text(
-                        "INSERT INTO university_pdf_sections "
-                        "(pdf_id, master_university_id, section_index, heading, content) "
-                        "VALUES (:pdf_id, :id, 1, 'HOUSING', 'body') RETURNING id"
-                    ),
-                    {"pdf_id": pdf_id, "id": university_id},
-                )
-            ).one()[0]
-        staged, _ = await insert_staging_chunks(
-            engine,
-            None,  # type: ignore[arg-type]
-            university_id,
-            [
-                _pdf_source(
-                    pdf_id, section_a, "Tuition fees are 15,000 GBP per year for this course."
-                ),
-                _pdf_source(pdf_id, section_b, "Accommodation in halls costs 6,000 GBP per year."),
-            ],
-        )
-        section_a_chunks = [c.chunk_id for c in staged if c.pdf_section_id == section_a]
-
-        removed = await pdf_sections.flag_section_removed(engine, university_id, pdf_id, section_a)
-        assert removed.chunks_superseded == len(section_a_chunks)
-
-        report = await _run_cutover_with_fake_pinecone(monkeypatch, engine, settings, university_id)
-
-        assert report.success is True, report.error
-        assert report.promoted_chunks == len(staged) - len(section_a_chunks)
-        await _assert_never_promoted(engine, section_a_chunks)
-    finally:
-        await _cleanup_university(engine, university_id)
-
-
-def test_cutover_after_section_removal_never_promotes_its_chunks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    asyncio.run(_removed_section_scenario(monkeypatch))
-
-
 async def _removed_pdf_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = get_settings().model_copy(update={"pinecone_api_key": "pc-smoke"})
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -351,19 +285,15 @@ async def _removed_pdf_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
         _patch_no_tagging(monkeypatch)
         await _seed_university(engine, university_id)
-        section_a = await _seed_pdf_with_section(engine, university_id, pdf_a, 0)
-        section_b = await _seed_pdf_with_section(engine, university_id, pdf_b, 0)
+        await _seed_pdf(engine, university_id, pdf_a)
+        await _seed_pdf(engine, university_id, pdf_b)
         staged, _ = await insert_staging_chunks(
             engine,
             None,  # type: ignore[arg-type]
             university_id,
             [
-                _pdf_source(
-                    pdf_a, section_a, "This fee schedule lists per-course tuition figures."
-                ),
-                _pdf_source(
-                    pdf_b, section_b, "This prospectus describes scholarships up to 5,000 GBP."
-                ),
+                _pdf_source(pdf_a, "This fee schedule lists per-course tuition figures."),
+                _pdf_source(pdf_b, "This prospectus describes scholarships up to 5,000 GBP."),
             ],
         )
         pdf_a_chunks = [c.chunk_id for c in staged if c.pdf_id == pdf_a]

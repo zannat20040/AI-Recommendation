@@ -80,7 +80,7 @@ async def _run_scrape_with_fresh_engine(
     master_university_id: str,
     task_id: str,
     url_ids: list[int] | None,
-    section_ids: list[int] | None,
+    pdf_ids: list[str] | None,
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -90,7 +90,7 @@ async def _run_scrape_with_fresh_engine(
     )
     try:
         report = await scraping.run_scrape(
-            engine, settings, master_university_id, url_ids=url_ids, section_ids=section_ids
+            engine, settings, master_university_id, url_ids=url_ids, pdf_ids=pdf_ids
         )
         return report.model_dump()
     finally:
@@ -110,15 +110,15 @@ def scrape_university(
     self: Any,
     master_university_id: str,
     url_ids: list[int] | None = None,
-    section_ids: list[int] | None = None,
+    pdf_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Scrape sources, stage chunks + embeddings, stage the metadata delta.
 
-    url_ids/section_ids narrow the run to specific sources (per-item
+    url_ids/pdf_ids narrow the run to specific sources (per-item
     re-scrape); both None = full scrape of every active source.
     """
     return asyncio.run(
-        _run_scrape_with_fresh_engine(master_university_id, self.request.id, url_ids, section_ids)
+        _run_scrape_with_fresh_engine(master_university_id, self.request.id, url_ids, pdf_ids)
     )
 
 

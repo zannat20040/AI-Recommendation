@@ -27,6 +27,9 @@ call these routes MUST proxy the request through its own backend -- never
 call them directly from browser-side JS.
 """
 
+from datetime import UTC, datetime
+from typing import Literal
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
@@ -197,6 +200,52 @@ async def admin_list_leads(request: Request) -> list[LeadListItem]:
     distinct from /records's one-row-per-AI-response shape. See
     LeadListItem's own docstring."""
     return await service.list_leads(request.app.state.clients.engine)
+
+
+@admin_submissions_router.get("/leads/export", dependencies=[_leads_read, _records_read])
+async def admin_export_leads_csv(
+    request: Request,
+    tab: Literal["all", "unreviewed", "approved", "flagged"] = "all",
+    priority: Literal["all", "high", "low"] = "all",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    search: str | None = None,
+) -> Response:
+    """Full per-lead detail, server-generated -- mirrors the Leads page's
+    own matchesTab()/matchesNonTabFilters() filter semantics exactly, so
+    "what you see is what you export" holds with the filtering computed
+    here instead of client-side. tab/priority are FastAPI-validated
+    Literal types (422 on anything else), so no raw, unvalidated string
+    ever reaches the SQL predicate builder.
+
+    Gated by BOTH leads:read (the page this lives on) and records:read
+    (the underlying data -- cgpa/test scores/nationality/etc. -- is
+    already only ever shown one-record-at-a-time behind records:read via
+    StudentProfileModal; requiring both here keeps that same real
+    sensitivity boundary for the bulk export, rather than letting
+    leads:read alone unlock data leads:read has never granted access to
+    anywhere else)."""
+    clients = request.app.state.clients
+    csv_text = await service.export_leads_csv(
+        clients.engine,
+        request.app.state.settings,
+        tab=tab,
+        priority=priority,
+        date_from=date_from,
+        date_to=date_to,
+        search=search,
+    )
+    date_part = (
+        f"{date_from or 'start'}_to_{date_to or 'today'}"
+        if date_from or date_to
+        else datetime.now(UTC).date().isoformat()
+    )
+    filename = f"leads_export_{date_part}.csv"
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @admin_submissions_router.patch(

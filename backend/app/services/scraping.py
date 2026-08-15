@@ -55,17 +55,18 @@ class ScrapeNotConfiguredError(Exception):
 
 
 class ChunkSource(BaseModel):
-    """One piece of content to chunk — a scraped page, a selected PDF section,
-    or (Sprint 9, Excel bootstrap-import) a narrative blob built from an
-    imported Excel row. "excel" sets neither source_url nor pdf_id -- there
-    is no scraped page or uploaded file behind it."""
+    """One piece of content to chunk — a whole scraped page, a whole PDF's
+    extracted text (chunking is deferred to scrape time, mirroring a URL's
+    own page-then-chunk order exactly), or (Sprint 9, Excel bootstrap-import)
+    a narrative blob built from an imported Excel row. "excel" sets neither
+    source_url nor pdf_id -- there is no scraped page or uploaded file
+    behind it."""
 
     source_type: Literal["url", "pdf", "excel"]
     content: str
     data_type: str | None = None
     source_url: str | None = None  # set when source_type = url
     pdf_id: str | None = None  # set when source_type = pdf
-    pdf_section_id: int | None = None  # set when source_type = pdf
 
 
 class StagedChunk(BaseModel):
@@ -73,7 +74,6 @@ class StagedChunk(BaseModel):
     source_type: Literal["url", "pdf", "excel"] = "url"
     source_url: str | None = None
     pdf_id: str | None = None
-    pdf_section_id: int | None = None
     data_type: str | None
     raw_chunked_data: str
     detected_program_tags: list[str] = []
@@ -84,7 +84,7 @@ class ScrapeReport(BaseModel):
     pages_scraped: int  # pages fetched successfully
     pages_failed: int = 0  # pages that failed after retries; marked last_scrape_error
     failed_urls: list[str] = []
-    pdf_sections_chunked: int = 0  # selected PDF sections that went through chunking
+    pdfs_chunked: int = 0  # active PDFs whose extracted text went through chunking
     chunks_superseded: int = 0  # previous batch's staging chunks replaced by this run
     chunks_created: int
     chunk_ids: list[int]
@@ -117,12 +117,10 @@ _SELECT_VALID_URL_IDS = text("""
       AND id = ANY(:url_ids)
     """)
 
-_SELECT_VALID_SECTION_IDS = text("""
-    SELECT s.id FROM university_pdf_sections s
-    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
-    WHERE s.master_university_id = :master_university_id
-      AND s.status = 'active' AND p.status = 'active'
-      AND s.id = ANY(:section_ids)
+_SELECT_VALID_PDF_IDS = text("""
+    SELECT pdf_id FROM university_pdf_sources
+    WHERE master_university_id = :master_university_id AND status = 'active'
+      AND pdf_id = ANY(:pdf_ids)
     """)
 
 _SELECT_CURRENT_METADATA = text("""
@@ -152,39 +150,34 @@ _SUPERSEDE_STAGING_FOR_URLS = text("""
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
-_SUPERSEDE_STAGING_FOR_SECTIONS = text("""
+_SUPERSEDE_STAGING_FOR_PDFS = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
-    WHERE pdf_section_id = ANY(:section_ids)
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'pdf' AND pdf_id = ANY(:pdf_ids)
       AND status = 'staging' AND superseded_at IS NULL
     """)
 
 _INSERT_STAGING_CHUNK = text("""
     INSERT INTO university_chunks
-        (master_university_id, source_type, source_url, pdf_id, pdf_section_id,
+        (master_university_id, source_type, source_url, pdf_id,
          data_type, raw_chunked_data, detected_program_tags, status)
     VALUES
-        (:master_university_id, :source_type, :source_url, :pdf_id, :pdf_section_id,
+        (:master_university_id, :source_type, :source_url, :pdf_id,
          :data_type, :raw_chunked_data, :detected_program_tags, 'staging')
     RETURNING chunk_id
     """)
 
-_SELECT_SELECTED_PDF_SECTIONS = text("""
-    SELECT s.id AS section_id, s.pdf_id, s.heading, s.content, s.data_type
-    FROM university_pdf_sections s
-    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
-    WHERE s.master_university_id = :master_university_id
-      AND s.status = 'active' AND p.status = 'active'
-    ORDER BY s.pdf_id, s.section_index
+_SELECT_ACTIVE_PDFS = text("""
+    SELECT pdf_id, extracted_text FROM university_pdf_sources
+    WHERE master_university_id = :master_university_id AND status = 'active'
+    ORDER BY pdf_id
     """)
 
-_SELECT_SELECTED_PDF_SECTIONS_BY_IDS = text("""
-    SELECT s.id AS section_id, s.pdf_id, s.heading, s.content, s.data_type
-    FROM university_pdf_sections s
-    JOIN university_pdf_sources p ON p.pdf_id = s.pdf_id
-    WHERE s.master_university_id = :master_university_id
-      AND s.status = 'active' AND p.status = 'active'
-      AND s.id = ANY(:section_ids)
-    ORDER BY s.pdf_id, s.section_index
+_SELECT_ACTIVE_PDFS_BY_IDS = text("""
+    SELECT pdf_id, extracted_text FROM university_pdf_sources
+    WHERE master_university_id = :master_university_id AND status = 'active'
+      AND pdf_id = ANY(:pdf_ids)
+    ORDER BY pdf_id
     """)
 
 _MARK_CHUNKS_ORPHANED = text("""
@@ -286,7 +279,7 @@ async def insert_staging_chunks(
         else:
             superseded = 0
             replaced_urls = [s.source_url for s in sources if s.source_type == "url"]
-            replaced_sections = [s.pdf_section_id for s in sources if s.source_type == "pdf"]
+            replaced_pdfs = [s.pdf_id for s in sources if s.source_type == "pdf"]
             if replaced_urls:
                 superseded += (
                     await conn.execute(
@@ -294,10 +287,11 @@ async def insert_staging_chunks(
                         {"master_university_id": master_university_id, "urls": replaced_urls},
                     )
                 ).rowcount
-            if replaced_sections:
+            if replaced_pdfs:
                 superseded += (
                     await conn.execute(
-                        _SUPERSEDE_STAGING_FOR_SECTIONS, {"section_ids": replaced_sections}
+                        _SUPERSEDE_STAGING_FOR_PDFS,
+                        {"master_university_id": master_university_id, "pdf_ids": replaced_pdfs},
                     )
                 ).rowcount
         for (source, chunk_text), tags in zip(chunked, all_tags, strict=True):
@@ -309,7 +303,6 @@ async def insert_staging_chunks(
                         "source_type": source.source_type,
                         "source_url": source.source_url,
                         "pdf_id": source.pdf_id,
-                        "pdf_section_id": source.pdf_section_id,
                         "data_type": source.data_type,
                         "raw_chunked_data": chunk_text,
                         "detected_program_tags": tags,
@@ -322,7 +315,6 @@ async def insert_staging_chunks(
                     source_type=source.source_type,
                     source_url=source.source_url,
                     pdf_id=source.pdf_id,
-                    pdf_section_id=source.pdf_section_id,
                     data_type=source.data_type,
                     raw_chunked_data=chunk_text,
                     detected_program_tags=tags,
@@ -331,29 +323,29 @@ async def insert_staging_chunks(
     return staged, superseded
 
 
-async def get_selected_pdf_sections(
-    engine: AsyncEngine, master_university_id: str, section_ids: list[int] | None = None
+async def get_pdf_sources_for_scrape(
+    engine: AsyncEngine, master_university_id: str, pdf_ids: list[str] | None = None
 ) -> list[ChunkSource]:
-    """Selected (active) sections of active PDFs, ready for the chunking pipeline.
-
-    section_ids narrows to specific sections (selective scrape); None = all.
-    The heading is prepended to the body so every chunk of the section carries
-    its context into the embedding.
-    """
+    """Active PDFs' extracted text, ready for the chunking pipeline --
+    mirrors get_active_whitelist_urls() exactly. One ChunkSource per whole
+    PDF (chunk_markdown splits it inside insert_staging_chunks, same as a
+    URL's whole-page markdown); pdf_ids narrows to specific PDFs (selective
+    scrape), None = all. data_type is None -- a PDF has no path to derive a
+    category from the way a URL does, same as any URL whose own path
+    doesn't match a known category."""
     params: dict[str, Any] = {"master_university_id": master_university_id}
-    statement = _SELECT_SELECTED_PDF_SECTIONS
-    if section_ids is not None:
-        statement = _SELECT_SELECTED_PDF_SECTIONS_BY_IDS
-        params["section_ids"] = section_ids
+    statement = _SELECT_ACTIVE_PDFS
+    if pdf_ids is not None:
+        statement = _SELECT_ACTIVE_PDFS_BY_IDS
+        params["pdf_ids"] = pdf_ids
     async with engine.connect() as conn:
         rows = (await conn.execute(statement, params)).mappings().all()
     return [
         ChunkSource(
             source_type="pdf",
-            content=f"{row['heading']}\n\n{row['content']}" if row["heading"] else row["content"],
-            data_type=row["data_type"],
+            content=row["extracted_text"],
+            data_type=None,
             pdf_id=row["pdf_id"],
-            pdf_section_id=row["section_id"],
         )
         for row in rows
     ]
@@ -451,16 +443,16 @@ async def find_missing_source_ids(
     engine: AsyncEngine,
     master_university_id: str,
     url_ids: list[int] | None,
-    section_ids: list[int] | None,
-) -> tuple[list[int], list[int]]:
-    """(unknown url ids, unknown section ids) — requested ids that are not
+    pdf_ids: list[str] | None,
+) -> tuple[list[int], list[str]]:
+    """(unknown url ids, unknown pdf ids) — requested ids that are not
     active sources of this university. Used by the endpoint to 422 before
     enqueueing a selective scrape."""
     missing_urls: list[int] = []
-    missing_sections: list[int] = []
+    missing_pdfs: list[str] = []
     async with engine.connect() as conn:
         if url_ids:
-            found = set(
+            found_urls = set(
                 (
                     await conn.execute(
                         _SELECT_VALID_URL_IDS,
@@ -468,21 +460,18 @@ async def find_missing_source_ids(
                     )
                 ).scalars()
             )
-            missing_urls = sorted(set(url_ids) - found)
-        if section_ids:
-            found = set(
+            missing_urls = sorted(set(url_ids) - found_urls)
+        if pdf_ids:
+            found_pdfs = set(
                 (
                     await conn.execute(
-                        _SELECT_VALID_SECTION_IDS,
-                        {
-                            "master_university_id": master_university_id,
-                            "section_ids": section_ids,
-                        },
+                        _SELECT_VALID_PDF_IDS,
+                        {"master_university_id": master_university_id, "pdf_ids": pdf_ids},
                     )
                 ).scalars()
             )
-            missing_sections = sorted(set(section_ids) - found)
-    return missing_urls, missing_sections
+            missing_pdfs = sorted(set(pdf_ids) - found_pdfs)
+    return missing_urls, missing_pdfs
 
 
 async def get_current_metadata(engine: AsyncEngine, master_university_id: str) -> dict[str, Any]:
@@ -506,17 +495,17 @@ async def run_scrape(
     settings: Settings,
     master_university_id: str,
     url_ids: list[int] | None = None,
-    section_ids: list[int] | None = None,
+    pdf_ids: list[str] | None = None,
 ) -> ScrapeReport:
     """Scrape the university's sources and stage the results.
 
-    url_ids/section_ids select specific sources (per-item re-scrape): only
+    url_ids/pdf_ids select specific sources (per-item re-scrape): only
     those are fetched, and only their previous staging chunks are superseded.
     Both None = full scrape (every active source, whole-batch supersede).
     """
     current = await get_current_metadata(engine, master_university_id)
 
-    selective = url_ids is not None or section_ids is not None
+    selective = url_ids is not None or pdf_ids is not None
     if selective:
         urls = (
             await get_active_whitelist_urls(engine, master_university_id, url_ids)
@@ -524,13 +513,13 @@ async def run_scrape(
             else []
         )
         pdf_sources = (
-            await get_selected_pdf_sections(engine, master_university_id, section_ids)
-            if section_ids
+            await get_pdf_sources_for_scrape(engine, master_university_id, pdf_ids)
+            if pdf_ids
             else []
         )
     else:
         urls = await get_active_whitelist_urls(engine, master_university_id)
-        pdf_sources = await get_selected_pdf_sections(engine, master_university_id)
+        pdf_sources = await get_pdf_sources_for_scrape(engine, master_university_id)
     if not urls and not pdf_sources:
         return ScrapeReport(
             master_university_id=master_university_id,
@@ -627,7 +616,7 @@ async def run_scrape(
         pages_scraped=len(pages),
         pages_failed=len(failed_pages),
         failed_urls=sorted(failed_pages),
-        pdf_sections_chunked=len(pdf_sources),
+        pdfs_chunked=len(pdf_sources),
         chunks_superseded=chunks_superseded,
         chunks_created=len(chunks),
         chunk_ids=[chunk.chunk_id for chunk in chunks],

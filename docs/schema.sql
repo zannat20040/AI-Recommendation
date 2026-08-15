@@ -61,35 +61,22 @@ CREATE TABLE university_whitelist_urls (
 );
 
 -- ─────────────────────────────────────────────
--- PDFs uploaded as an alternative to scraping
+-- PDFs uploaded as an alternative to scraping (2026-08-15: deferred
+-- chunking -- upload only extracts + stores the raw text; the raw file
+-- itself is never written to disk. A PDF mirrors a whitelist URL exactly:
+-- no per-chunk row exists until the admin explicitly scrapes it, at
+-- which point extracted_text is chunk_markdown()'d and staged through the
+-- SAME pipeline URL-scraped content uses. There is no more "review
+-- sections" step and no separate per-chunk table -- university_chunks.
+-- pdf_id alone is the PDF-side identity key, exactly mirroring source_url.
 -- ─────────────────────────────────────────────
 CREATE TABLE university_pdf_sources (
     pdf_id                VARCHAR(50) PRIMARY KEY,
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
     original_filename     TEXT NOT NULL,
-    storage_path          TEXT NOT NULL,   -- local:// in dev, spaces:// in prod
+    extracted_text        TEXT NOT NULL,   -- raw pypdf extraction, chunked at scrape time
     status                VARCHAR(20) DEFAULT 'active',  -- active | removed
     uploaded_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
--- ─────────────────────────────────────────────
--- Selected PDF sections (review flow mirrors the whitelist UX for links:
--- the section list endpoint returns *candidates* from a deterministic
--- heading-based split of the stored file — nothing persisted; only the
--- sections an admin selects are inserted here. "Remove" flags, never deletes.
--- ─────────────────────────────────────────────
-CREATE TABLE university_pdf_sections (
-    id                    SERIAL PRIMARY KEY,
-    pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id) ON DELETE CASCADE,
-    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    section_index         INT NOT NULL,    -- position in the heading split; stable because the
-                                           -- split is deterministic over the stored file
-    heading               TEXT,            -- NULL = preamble before the first detected heading
-    content               TEXT NOT NULL,   -- section body (heading excluded)
-    data_type             VARCHAR(100),    -- same vocabulary + rules as university_chunks.data_type
-    status                VARCHAR(20) DEFAULT 'active',  -- active | removed
-    added_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (pdf_id, section_index)
 );
 
 -- ─────────────────────────────────────────────
@@ -100,10 +87,9 @@ CREATE TABLE university_chunks (
     master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
     source_type           VARCHAR(10) NOT NULL DEFAULT 'url',  -- url | pdf | excel
     source_url            TEXT,                  -- null if source_type = pdf
-    pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id),  -- null if source_type = url
-    pdf_section_id        INT REFERENCES university_pdf_sections(id),  -- null if source_type = url;
-                                                  -- links a pdf chunk to the selected section it came
-                                                  -- from (cutover completeness checks per section)
+    pdf_id                VARCHAR(50) REFERENCES university_pdf_sources(pdf_id),  -- null if source_type = url;
+                                                  -- the sole PDF-side identity key (supersede/cutover
+                                                  -- key on this directly, exactly like source_url)
     data_type             VARCHAR(100),           -- tuition_fees | admission_criteria | accommodation | ...
                                                   -- Auto-tagging: regexes below run against the normalized
                                                   -- URL (lowercase host+path, no query params); first match
@@ -126,8 +112,8 @@ CREATE TABLE university_chunks (
     superseded_at         TIMESTAMP,      -- non-NULL = this still-staging chunk will never go live:
                                           -- either a newer scrape replaced it (set in the same
                                           -- transaction that inserts the replacement batch) or its
-                                          -- source (whitelist URL / PDF / PDF section) was flagged
-                                          -- removed (set in the same transaction as the removal).
+                                          -- source (whitelist URL / PDF) was flagged removed (set
+                                          -- in the same transaction as the removal).
                                           -- Cutover promotes only staging chunks with
                                           -- superseded_at IS NULL; superseded rows await Purge.
     detected_program_tags TEXT[],         -- every program this chunk names (e.g. 'MSc Data

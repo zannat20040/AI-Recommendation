@@ -34,21 +34,11 @@ export const WhitelistUrlRowSchema = z.object({
 });
 export type WhitelistUrlRow = z.infer<typeof WhitelistUrlRowSchema>;
 
-export const PdfSectionRowSchema = z.object({
-  id: z.number(),
-  section_index: z.number(),
-  heading: z.string().nullable(),
-  data_type: z.string().nullable(),
-  status: z.string(),
-});
-export type PdfSectionRow = z.infer<typeof PdfSectionRowSchema>;
-
 export const PdfRowSchema = z.object({
   pdf_id: z.string(),
   original_filename: z.string(),
   status: z.string(),
   uploaded_at: z.string(),
-  sections: z.array(PdfSectionRowSchema),
 });
 export type PdfRow = z.infer<typeof PdfRowSchema>;
 
@@ -136,7 +126,7 @@ export type DiscoverResponse = z.infer<typeof DiscoverResponseSchema>;
 
 export type ScrapeSelection = {
   url_ids?: number[];
-  section_ids?: number[];
+  pdf_ids?: string[];
 };
 
 // Scrape/Cutover are enqueued Celery tasks -- these are just the enqueue
@@ -162,7 +152,6 @@ export const PurgeReportSchema = z.object({
   vectors_deleted: z.number(),
   chunks_deleted: z.number(),
   urls_deleted: z.number(),
-  sections_deleted: z.number(),
   pdfs_deleted: z.number(),
   files_deleted: z.number(),
   orphaned_marked: z.number(),
@@ -197,7 +186,7 @@ export const ScrapeReportSchema = z.object({
   pages_scraped: z.number(),
   pages_failed: z.number(),
   failed_urls: z.array(z.string()),
-  pdf_sections_chunked: z.number(),
+  pdfs_chunked: z.number(),
   chunks_superseded: z.number(),
   chunks_created: z.number(),
   chunk_ids: z.array(z.number()),
@@ -220,16 +209,6 @@ export const TaskStatusSchema = z.object({
   error: z.string().nullable(),
 });
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
-
-export const SectionCandidateSchema = z.object({
-  section_index: z.number(),
-  heading: z.string().nullable(),
-  content: z.string(),
-  char_count: z.number(),
-  suggested_data_type: z.string().nullable(),
-  already_selected: z.boolean(),
-});
-export type SectionCandidate = z.infer<typeof SectionCandidateSchema>;
 
 export const UniversityCreatedSchema = z
   .object({
@@ -316,7 +295,8 @@ export const universitiesApi = {
       body: JSON.stringify({ urls }),
     }),
 
-  // PDF upload (multipart; the review/select-sections flow follows it)
+  // PDF upload (multipart; extracted text is stored, chunking is deferred
+  // to an explicit Scrape, mirroring the whitelist URL flow exactly)
   uploadPdf: (id: string, file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -325,18 +305,6 @@ export const universitiesApi = {
       body: form,
     });
   },
-
-  // PDF section review (mirrors discover-links: candidates, then selection)
-  listSections: (id: string, pdfId: string) =>
-    request(
-      z.object({ sections: z.array(SectionCandidateSchema) }),
-      `/universities/${id}/pdfs/${pdfId}/sections`,
-    ),
-  selectSections: (id: string, pdfId: string, sectionIndexes: number[]) =>
-    request(AnyReport, `/universities/${id}/pdfs/${pdfId}/sections`, {
-      method: "POST",
-      body: JSON.stringify({ section_indexes: sectionIndexes }),
-    }),
 
   // Remove (flag cascade) / Restore (un-flag)
   removeUrl: (id: string, urlId: number) =>
@@ -361,16 +329,4 @@ export const universitiesApi = {
     request(AnyReport, `/universities/${id}/pdfs/${pdfId}/restore`, {
       method: "POST",
     }),
-  removeSection: (id: string, pdfId: string, sectionId: number) =>
-    request(
-      AnyReport,
-      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/remove`,
-      { method: "POST" },
-    ),
-  restoreSection: (id: string, pdfId: string, sectionId: number) =>
-    request(
-      AnyReport,
-      `/universities/${id}/pdfs/${pdfId}/sections/${sectionId}/restore`,
-      { method: "POST" },
-    ),
 };

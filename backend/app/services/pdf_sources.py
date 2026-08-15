@@ -1,9 +1,22 @@
 """PDF sources uploaded as an alternative to scraping.
 
-Files are written to settings.pdf_storage_dir and the row's storage_path
-records "local://<pdf_id>.pdf" (dev); prod will use spaces:// with the same
-resolution seam (docs/schema.sql). "Remove" flags status='removed', never
-deletes — only the Purge action hard-deletes (CLAUDE.md).
+Deferred chunking (2026-08-15): upload only extracts text via
+extract_pdf_text() and stores it as extracted_text -- the raw file is
+never written to disk, and no chunking/AI call happens here. A PDF
+mirrors a whitelist URL exactly: it is either active or removed, with no
+intermediate "candidate"/"selected" phase. Chunking happens at scrape
+time (app.services.scraping.get_pdf_sources_for_scrape ->
+chunk_markdown()), reusing the exact same staging/tagging/delta/cutover
+pipeline URL-scraped content already goes through. "Remove" flags
+status='removed', never deletes — only the Purge action hard-deletes
+(CLAUDE.md).
+
+_local_path()/load_pdf_bytes()/_LOCAL_SCHEME/pdf_storage_dir are kept for a
+DIFFERENT, still-real caller: student_submission_admin.get_submission_
+document_location() reads legacy local://-stored student-submission
+documents (pre-2026-08-06, before that pipeline switched to R2) through
+these same functions. Nothing in this file's own upload path uses them
+anymore, but they are not dead code.
 """
 
 import asyncio
@@ -17,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import universities
+from app.services.pdf_section_splitting import extract_pdf_text
 
 MAX_PDF_BYTES = 25 * 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
@@ -43,7 +57,6 @@ class PdfSourceRead(BaseModel):
     pdf_id: str
     master_university_id: str
     original_filename: str
-    storage_path: str
     status: str
     uploaded_at: datetime
 
@@ -58,19 +71,19 @@ class PdfRemovedEntry(BaseModel):
 class PdfRestoredEntry(BaseModel):
     pdf_id: str
     original_filename: str
-    status: str  # back to 'active'; sections re-chunk on the next scrape
+    status: str  # back to 'active'; content returns after the next scrape + cutover
     chunks_superseded: int = 0  # still-staging chunks retired with the PDF
 
 
 _INSERT_PDF = text("""
     INSERT INTO university_pdf_sources
-        (pdf_id, master_university_id, original_filename, storage_path)
-    VALUES (:pdf_id, :master_university_id, :original_filename, :storage_path)
+        (pdf_id, master_university_id, original_filename, extracted_text)
+    VALUES (:pdf_id, :master_university_id, :original_filename, :extracted_text)
     RETURNING uploaded_at
     """)
 
 _SELECT_ACTIVE_PDF = text("""
-    SELECT pdf_id, master_university_id, original_filename, storage_path, status, uploaded_at
+    SELECT pdf_id, master_university_id, original_filename, status, uploaded_at
     FROM university_pdf_sources
     WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
     """)
@@ -88,8 +101,8 @@ _RESTORE_PDF = text("""
     RETURNING pdf_id, original_filename, status
     """)
 
-# removal retires the PDF's staged-but-not-live chunks (all sections) in the
-# SAME transaction — superseded chunks are excluded from cutover (no delete)
+# removal retires the PDF's staged-but-not-live chunks in the SAME
+# transaction — superseded chunks are excluded from cutover (no delete)
 _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
     WHERE pdf_id = :pdf_id AND status = 'staging' AND superseded_at IS NULL
@@ -97,14 +110,12 @@ _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
 
 
 def _local_path(settings: Settings, storage_path: str) -> Path:
+    """Still real: resolves legacy local://-stored STUDENT SUBMISSION
+    documents (student_submission_admin.get_submission_document_location),
+    not anything in this file's own upload path anymore."""
     if not storage_path.startswith(_LOCAL_SCHEME):
         raise InvalidPdfError(f"unsupported storage scheme in {storage_path!r}")
     return Path(settings.pdf_storage_dir) / storage_path.removeprefix(_LOCAL_SCHEME)
-
-
-def _write_file(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
 
 
 async def load_pdf_bytes(settings: Settings, storage_path: str) -> bytes:
@@ -125,11 +136,12 @@ async def save_pdf(
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
 
+    # Extract-then-discard: the file itself is never written anywhere --
+    # only the raw extracted text is persisted. Chunking is deferred to
+    # scrape time (app.services.scraping.get_pdf_sources_for_scrape).
+    extracted_text = await asyncio.to_thread(extract_pdf_text, data)
+
     pdf_id = f"pdf-{uuid4().hex[:12]}"
-    storage_path = f"{_LOCAL_SCHEME}{pdf_id}.pdf"
-    # file first, row second: an orphaned file is harmless, a row without its
-    # file would break every later sections request
-    await asyncio.to_thread(_write_file, _local_path(settings, storage_path), data)
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -138,7 +150,7 @@ async def save_pdf(
                     "pdf_id": pdf_id,
                     "master_university_id": master_university_id,
                     "original_filename": original_filename,
-                    "storage_path": storage_path,
+                    "extracted_text": extracted_text,
                 },
             )
         ).one()
@@ -146,7 +158,6 @@ async def save_pdf(
         pdf_id=pdf_id,
         master_university_id=master_university_id,
         original_filename=original_filename,
-        storage_path=storage_path,
         status="active",
         uploaded_at=row.uploaded_at,
     )
@@ -197,7 +208,7 @@ async def flag_pdf_removed(
 async def restore_pdf(
     engine: AsyncEngine, master_university_id: str, pdf_id: str
 ) -> PdfRestoredEntry:
-    """Restore (un-flag) a removed PDF; its selected sections re-enter the pipeline.
+    """Restore (un-flag) a removed PDF.
 
     Superseded chunks stay superseded — content returns with the next
     scrape + cutover, never by resurrecting possibly-stale chunks.

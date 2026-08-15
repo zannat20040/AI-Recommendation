@@ -509,6 +509,77 @@ def test_admin_review_ai_response_route_returns_401_without_login() -> None:
     assert response.status_code == 401
 
 
+# ── admin leads CSV export (full detail, server-side) ──
+
+
+@pytest.mark.enforce_admin_auth
+def test_admin_export_leads_route_returns_401_without_login() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/leads/export")
+    assert response.status_code == 401
+
+
+def test_admin_export_leads_returns_real_csv(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_export_leads_csv(engine: object, settings: object, **kwargs: Any) -> str:
+        captured.update(kwargs)
+        return "Name,Email\r\nJane Doe,jane@example.com\r\n"
+
+    monkeypatch.setattr(
+        "app.services.student_submission_admin.export_leads_csv", fake_export_leads_csv
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/admin/leads/export",
+            params={"tab": "unreviewed", "priority": "high", "search": "jane"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+    assert "leads_export_" in response.headers["content-disposition"]
+    assert response.text == "Name,Email\r\nJane Doe,jane@example.com\r\n"
+    assert captured == {
+        "tab": "unreviewed",
+        "priority": "high",
+        "date_from": None,
+        "date_to": None,
+        "search": "jane",
+    }
+
+
+def test_admin_export_leads_filename_reflects_date_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_export_leads_csv(engine: object, settings: object, **kwargs: Any) -> str:
+        return "Name,Email\r\n"
+
+    monkeypatch.setattr(
+        "app.services.student_submission_admin.export_leads_csv", fake_export_leads_csv
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/admin/leads/export",
+            params={"date_from": "2026-08-01", "date_to": "2026-08-14"},
+        )
+
+    assert response.status_code == 200
+    assert 'filename="leads_export_2026-08-01_to_2026-08-14.csv"' in (
+        response.headers["content-disposition"]
+    )
+
+
+def test_admin_export_leads_rejects_invalid_tab() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/leads/export", params={"tab": "not-a-real-tab"})
+    assert response.status_code == 422
+
+
+def test_admin_export_leads_rejects_invalid_priority() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/leads/export", params={"priority": "medium"})
+    assert response.status_code == 422
+
+
 def test_admin_review_ai_response_approves_with_correct_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

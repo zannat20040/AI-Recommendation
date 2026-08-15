@@ -78,6 +78,12 @@ the boot sequence below — no separate manual step, no docker-exec command.
 If you forget to set them, the deploy fails loudly (backend container
 won't come up clean) rather than silently leaving no way to ever log in.
 
+This deploy uses a fresh `pdf_storage_prod_v2` volume (renamed from
+`pdf_storage_prod`) so Docker creates it new, with correct `appuser` (UID
+10001) ownership from the start — no manual chown needed. The old
+`pdf_storage_prod` volume, if it exists from a prior deploy, is simply left
+unmounted; nothing reads from it anymore.
+
 **1. Deploy:**
 
 ```bash
@@ -175,7 +181,7 @@ above (no `-p` flag) is correct as-is for the actual deploy.
 ## Known gaps, out of scope for this deploy pass
 
 - ~~No TLS/HTTPS termination configured yet~~ -- resolved 2026-08-03: all three real domains now have HTTPS via Let's Encrypt, provisioned per-domain in Dokploy's Domains tab (Traefik terminates TLS in front of the `nginx` container; `nginx.conf` itself still only listens on plain port 80).
-- No cloud object storage for uploaded PDFs — `pdf_storage_prod` is a local
-  Docker volume on this one VPS, not yet the `spaces://` backend
+- No cloud object storage for uploaded PDFs — `pdf_storage_prod_v2` is a
+  local Docker volume on this one VPS, not yet the `spaces://` backend
   `docs/schema.sql` already anticipates. Fine for a single-server deploy;
   revisit before any multi-server/cloud-storage migration.

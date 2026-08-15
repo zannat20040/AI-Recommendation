@@ -19,11 +19,9 @@ const CreateUniversityForm = z.object({
   country: z
     .string()
     .trim()
+    .min(1, "Country is required")
     .max(100, "Country must be 100 characters or fewer")
-    .optional()
-    .or(z.literal(""))
     .transform((value, ctx) => {
-      if (!value) return value;
       const result = validateCountry(value);
       if (!result.ok) {
         ctx.addIssue({
@@ -72,7 +70,7 @@ export function CreateUniversityCard({
       const created = await api.createUniversity(
         parsed.data.university_name,
         parsed.data.master_university_id || undefined,
-        parsed.data.country || undefined,
+        parsed.data.country,
       );
       setName("");
       setId("");
@@ -128,7 +126,7 @@ export function CreateUniversityCard({
           )}
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-ink-black">Country (optional)</span>
+          <span className="text-[13px] font-medium text-ink-black">Country</span>
           <input
             value={country}
             onChange={(e) => setCountry(e.target.value)}

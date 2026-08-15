@@ -62,10 +62,10 @@ def _patch_pipeline(
         calls["whitelist_url_ids"] = url_ids
         return urls
 
-    async def fake_pdf_sections(
-        engine: object, university_id: str, section_ids: list[int] | None = None
+    async def fake_pdf_sources(
+        engine: object, university_id: str, pdf_ids: list[str] | None = None
     ) -> list[ChunkSource]:
-        calls["pdf_section_ids"] = section_ids
+        calls["pdf_ids"] = pdf_ids
         return list(pdf_sections or [])
 
     async def fake_fetch(settings: Settings, url: str) -> str:
@@ -94,7 +94,6 @@ def _patch_pipeline(
                 source_type=source.source_type,
                 source_url=source.source_url,
                 pdf_id=source.pdf_id,
-                pdf_section_id=source.pdf_section_id,
                 data_type=source.data_type,
                 raw_chunked_data=source.content,
             )
@@ -138,7 +137,7 @@ def _patch_pipeline(
 
     monkeypatch.setattr("app.services.scraping.get_current_metadata", fake_current)
     monkeypatch.setattr("app.services.scraping.get_active_whitelist_urls", fake_whitelist)
-    monkeypatch.setattr("app.services.scraping.get_selected_pdf_sections", fake_pdf_sections)
+    monkeypatch.setattr("app.services.scraping.get_pdf_sources_for_scrape", fake_pdf_sources)
     monkeypatch.setattr("app.services.scraping.fetch_page_markdown", fake_fetch)
     monkeypatch.setattr("app.services.scraping.record_page_outcomes", fake_record_outcomes)
     monkeypatch.setattr("app.services.scraping.insert_staging_chunks", fake_insert)
@@ -215,42 +214,40 @@ def test_run_scrape_with_no_sources_is_a_noop(monkeypatch: pytest.MonkeyPatch) -
     assert report.staged_delta_ids == []
 
 
-_PDF_SECTION = ChunkSource(
+_PDF_SOURCE = ChunkSource(
     source_type="pdf",
     content="TUITION FEES\n\nPostgraduate courses cost 17,500 GBP per year.",
-    data_type="tuition_fees",
+    data_type=None,
     pdf_id="pdf-abc123",
-    pdf_section_id=7,
 )
 
 
-def test_run_scrape_chunks_pdf_sections_alongside_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _patch_pipeline(monkeypatch, urls=list(PAGES), pdf_sections=[_PDF_SECTION])
+def test_run_scrape_chunks_pdfs_alongside_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_pipeline(monkeypatch, urls=list(PAGES), pdf_sections=[_PDF_SOURCE])
 
     report = _run()
 
     assert report.pages_scraped == 2
-    assert report.pdf_sections_chunked == 1
+    assert report.pdfs_chunked == 1
     assert report.chunks_created == 3
     assert [s.source_type for s in calls["insert_sources"]] == ["url", "url", "pdf"]
     pdf_source = calls["insert_sources"][2]
     assert pdf_source.pdf_id == "pdf-abc123"
-    assert pdf_source.pdf_section_id == 7
     assert pdf_source.source_url is None
-    # pdf section content feeds the delta check alongside the pages
+    # pdf content feeds the delta check alongside the pages
     assert "17,500 GBP" in calls["extract_content"]
     assert "15,000 GBP" in calls["extract_content"]
 
 
-def test_run_scrape_with_only_pdf_sections_needs_no_firecrawl(
+def test_run_scrape_with_only_pdfs_needs_no_firecrawl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _patch_pipeline(monkeypatch, urls=[], pdf_sections=[_PDF_SECTION])
+    calls = _patch_pipeline(monkeypatch, urls=[], pdf_sections=[_PDF_SOURCE])
 
     report = _run()
 
     assert report.pages_scraped == 0
-    assert report.pdf_sections_chunked == 1
+    assert report.pdfs_chunked == 1
     assert report.chunks_created == 1
     assert [s.source_type for s in calls["insert_sources"]] == ["pdf"]
 
@@ -267,31 +264,31 @@ def test_full_scrape_replaces_the_whole_staging_batch(monkeypatch: pytest.Monkey
 def test_selective_scrape_filters_sources_and_partial_supersedes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SECTION])
+    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SOURCE])
 
     report = asyncio.run(
-        run_scrape(None, Settings(), "uni-x", url_ids=[15], section_ids=[7])  # type: ignore[arg-type]
+        run_scrape(None, Settings(), "uni-x", url_ids=[15], pdf_ids=["pdf-abc123"])  # type: ignore[arg-type]
     )
 
     assert calls["whitelist_url_ids"] == [15]
-    assert calls["pdf_section_ids"] == [7]
+    assert calls["pdf_ids"] == ["pdf-abc123"]
     # only the re-scraped sources' staging chunks may be superseded
     assert calls["replace_whole_batch"] is False
     assert report.pages_scraped == 1
-    assert report.pdf_sections_chunked == 1
+    assert report.pdfs_chunked == 1
 
 
-def test_selective_scrape_with_only_url_ids_never_touches_pdf_sections(
+def test_selective_scrape_with_only_url_ids_never_touches_pdfs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SECTION])
+    calls = _patch_pipeline(monkeypatch, urls=["https://x.ac.uk/fees"], pdf_sections=[_PDF_SOURCE])
 
     report = asyncio.run(
         run_scrape(None, Settings(), "uni-x", url_ids=[15])  # type: ignore[arg-type]
     )
 
-    assert "pdf_section_ids" not in calls  # the section query never even runs
-    assert report.pdf_sections_chunked == 0
+    assert "pdf_ids" not in calls  # the pdf query never even runs
+    assert report.pdfs_chunked == 0
     assert [s.source_type for s in calls["insert_sources"]] == ["url"]
 
 
@@ -323,7 +320,7 @@ class _InsertFakeEngine:
                     return _InsertResult(rowcount=9)
                 if stmt is scraping._SUPERSEDE_STAGING_FOR_URLS:
                     return _InsertResult(rowcount=2)
-                if stmt is scraping._SUPERSEDE_STAGING_FOR_SECTIONS:
+                if stmt is scraping._SUPERSEDE_STAGING_FOR_PDFS:
                     return _InsertResult(rowcount=1)
                 engine._next_chunk_id += 1
                 return _InsertResult(chunk_id=engine._next_chunk_id)
@@ -371,16 +368,16 @@ def test_insert_selective_scrape_supersedes_only_its_sources(
             engine,  # type: ignore[arg-type]
             None,  # type: ignore[arg-type]
             "uni-x",
-            [_URL_SOURCE, _PDF_SECTION],
+            [_URL_SOURCE, _PDF_SOURCE],
             replace_whole_batch=False,
         )
     )
 
-    assert superseded == 3  # 2 url chunks + 1 section chunk, never the whole batch
+    assert superseded == 3  # 2 url chunks + 1 pdf chunk, never the whole batch
     by_stmt = dict(engine.executed)
     assert scraping._SUPERSEDE_PREVIOUS_STAGING not in by_stmt
     assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_URLS]["urls"] == ["https://x.ac.uk/fees"]
-    assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_SECTIONS]["section_ids"] == [7]
+    assert by_stmt[scraping._SUPERSEDE_STAGING_FOR_PDFS]["pdf_ids"] == ["pdf-abc123"]
 
 
 def test_insert_staging_chunks_tags_each_chunk_and_stores_them(
@@ -496,7 +493,7 @@ def test_vector_metadata_pdf_source_still_sets_pdf_id() -> None:
     assert "source_url" not in metadata
 
 
-def test_insert_selective_scrape_with_urls_only_skips_section_statement(
+def test_insert_selective_scrape_with_urls_only_skips_pdf_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_no_tagging(monkeypatch)
@@ -508,7 +505,7 @@ def test_insert_selective_scrape_with_urls_only_skips_section_statement(
 
     assert superseded == 2
     executed = [stmt for stmt, _ in engine.executed]
-    assert scraping._SUPERSEDE_STAGING_FOR_SECTIONS not in executed
+    assert scraping._SUPERSEDE_STAGING_FOR_PDFS not in executed
 
 
 def test_run_scrape_isolates_a_failing_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -762,7 +759,6 @@ def test_upsert_embeddings_metadata_branches_on_source_type(
             chunk_id=2,
             source_type="pdf",
             pdf_id="pdf-abc123",
-            pdf_section_id=7,
             data_type=None,
             raw_chunked_data="17,500 GBP",
         ),
