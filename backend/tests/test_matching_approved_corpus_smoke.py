@@ -124,7 +124,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         ai_response_id = await _seed_approved_submission(engine, submission_id, university_id)
 
         # ── real sync: real Postgres write + real Pinecone embed/upsert ──
-        await sync_approved_recommendation(engine, settings, ai_response_id)
+        await sync_approved_recommendation(engine, settings, ai_response_id, university_id)
 
         async with engine.connect() as conn:
             corpus_row = (
@@ -191,7 +191,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         assert matched.meets_threshold is True
 
         # ── flag-after-approve: real orphan-on-flag path ──
-        await orphan_approved_recommendations_for_ai_response(engine, ai_response_id)
+        await orphan_approved_recommendations_for_ai_response(engine, ai_response_id, university_id)
         async with engine.connect() as conn:
             after_flag = (
                 await conn.execute(

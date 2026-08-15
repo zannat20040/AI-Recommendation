@@ -48,6 +48,16 @@ class AiResponseNotFoundError(Exception):
         self.ai_response_id = ai_response_id
 
 
+class CandidateNotFoundError(Exception):
+    def __init__(self, ai_response_id: int, master_university_id: str) -> None:
+        super().__init__(
+            f"university {master_university_id!r} is not one of AI response "
+            f"{ai_response_id}'s ranked candidates"
+        )
+        self.ai_response_id = ai_response_id
+        self.master_university_id = master_university_id
+
+
 class SubmissionDocumentInfo(BaseModel):
     document_id: str
     original_filename: str
@@ -73,7 +83,15 @@ class RecordCandidateSummary(BaseModel):
     one (both have alumni_id=None) now that a single response can mix all
     three. Defaults to "alumni" or "fallback" (never "approved_corpus") for
     any response_json stored before this field existed -- see
-    _parse_ranked_candidates' own comment for why that default is safe."""
+    _parse_ranked_candidates' own comment for why that default is safe.
+
+    master_university_id/review_status/review_status_label (2026-08-16,
+    per-university approve/flag): master_university_id is what the review
+    action is actually keyed on (ai_response_candidate_reviews' composite
+    key) -- included here so the frontend can send it back on Approve/Flag
+    without re-deriving it. review_status is None (Unreviewed) when no row
+    exists yet for this (ai_response_id, master_university_id) pair, same
+    "absence = default" convention as the table itself."""
 
     university_name: str
     meets_threshold: bool
@@ -83,6 +101,9 @@ class RecordCandidateSummary(BaseModel):
     alumni_id: str | None = None
     source: str = "fallback"
     source_label: str = "Based on matching the student's profile against university data"
+    master_university_id: str | None = None
+    review_status: str | None = None
+    review_status_label: str = "Unreviewed"
 
 
 class SubmissionAiResponseDetail(BaseModel):
@@ -247,14 +268,14 @@ class LeadListItem(BaseModel):
     document_count: int
 
 
-class ReviewAiResponseRequest(BaseModel):
+class ReviewCandidateRequest(BaseModel):
     review_status: Literal["approved", "flagged"]
 
 
-class ReviewAiResponseResponse(BaseModel):
+class CandidateReviewResponse(BaseModel):
     ai_response_id: int
-    submission_id: str
-    review_status: str | None
+    master_university_id: str
+    review_status: str
     review_status_label: str
 
 
@@ -291,9 +312,12 @@ _SELECT_RECOMMENDATIONS_FOR_SUBMISSION = text("""
 
 # Phase 4 (CRM API): scoped down to one submission_id, oldest first --
 # same underlying table as _SELECT_RECORDS_LIST below, just filtered
-# instead of joined across every record.
+# instead of joined across every record. 2026-08-16: review_status is no
+# longer selected here -- it's a deprecated, no-longer-written column;
+# get_submission() derives the real status per response from
+# ai_response_candidate_reviews instead, same as _record_from_row.
 _SELECT_AI_RESPONSES_FOR_SUBMISSION = text("""
-    SELECT id AS ai_response_id, response_json, review_status, created_at
+    SELECT id AS ai_response_id, response_json, created_at
     FROM student_submission_ai_responses
     WHERE submission_id = :submission_id
     ORDER BY created_at
@@ -320,9 +344,13 @@ _UPDATE_COUNSELLOR_VERIFIED = text("""
     """)
 
 # Admin record-visibility Phase 2: one row per real AI response (not per
-# record) -- see RecordListItem's own docstring for why.
+# record) -- see RecordListItem's own docstring for why. Per-candidate
+# review_status is NOT joined here -- fetched separately in one batch query
+# (_SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES) and merged in Python, simpler
+# and more robust than a jsonb_array_elements join against every response's
+# own candidate list just to attach a status per element.
 _SELECT_RECORDS_LIST = text("""
-    SELECT ai.id AS ai_response_id, ai.submission_id, ai.response_json, ai.review_status,
+    SELECT ai.id AS ai_response_id, ai.submission_id, ai.response_json,
            ai.created_at, c.name, c.email,
            s.previous_major, s.desired_degree_level, s.desired_course
     FROM student_submission_ai_responses ai
@@ -331,23 +359,60 @@ _SELECT_RECORDS_LIST = text("""
     ORDER BY ai.created_at DESC
     """)
 
+# Per-university approve/flag (2026-08-16): batch-fetch every candidate
+# review row for a set of ai_response_ids in one round trip -- merged in
+# Python against each response's own ranked_candidates by master_university_id.
+_SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES = text("""
+    SELECT ai_response_id, master_university_id, review_status
+    FROM ai_response_candidate_reviews
+    WHERE ai_response_id = ANY(:ai_response_ids)
+    """)
+
+# The derived priority-rule status for one ai_response's full candidate set:
+# ANY flagged -> 'flagged'; else, only if there's at least one real candidate
+# AND all of them are approved -> 'approved'; otherwise NULL (unreviewed).
+# The COUNT(elem) > 0 guard matters: bool_and() over zero rows returns NULL,
+# not TRUE, so a genuine no-match response (empty ranked_candidates) must be
+# excluded from the "all approved" branch explicitly, or it would silently
+# misreport as approved. LEFT JOIN LATERAL (not a plain/CROSS join) on both
+# jsonb_array_elements and the review table, so a response with a real but
+# entirely unreviewed candidate set still produces exactly one grouped row.
+_DERIVED_CANDIDATE_STATUS_CASE = """
+    CASE
+      WHEN bool_or(rc.review_status = 'flagged') THEN 'flagged'
+      WHEN COUNT(elem) > 0 AND bool_and(rc.review_status = 'approved') THEN 'approved'
+      ELSE NULL
+    END
+    """
+
 # Feature 2 (2026-08-01): one row per STUDENT, not per AI response --
 # LEFT JOIN LATERAL so a submission with zero stored AI responses still
 # appears (real lead, just nothing to suggest yet), and only the single
 # most recent response (if more than one real retry exists) is consulted.
-_SELECT_LEADS_LIST = text("""
+# 2026-08-16: review_status is now the DERIVED priority-rule status over
+# that response's own candidates (see _DERIVED_CANDIDATE_STATUS_CASE),
+# not a single stored column -- LeadListItem's shape is unchanged, only
+# what populates it changed.
+_SELECT_LEADS_LIST = text(f"""
     SELECT s.submission_id, c.name, c.email, c.phone, s.priority, s.created_at,
-           ai.review_status, ai.response_json,
+           latest.derived_status AS review_status, latest.response_json,
            COALESCE(doc_count.document_count, 0) AS document_count
     FROM student_submissions s
     JOIN student_submission_contacts c ON c.submission_id = s.submission_id
     LEFT JOIN LATERAL (
-        SELECT review_status, response_json
-        FROM student_submission_ai_responses
-        WHERE submission_id = s.submission_id
-        ORDER BY created_at DESC
+        SELECT ai.response_json, {_DERIVED_CANDIDATE_STATUS_CASE} AS derived_status
+        FROM student_submission_ai_responses ai
+        LEFT JOIN LATERAL
+            jsonb_array_elements(ai.response_json->'ranked_candidates') AS elem
+            ON true
+        LEFT JOIN ai_response_candidate_reviews rc
+          ON rc.ai_response_id = ai.id
+          AND rc.master_university_id = elem->>'master_university_id'
+        WHERE ai.submission_id = s.submission_id
+        GROUP BY ai.id
+        ORDER BY ai.created_at DESC
         LIMIT 1
-    ) ai ON true
+    ) latest ON true
     LEFT JOIN LATERAL (
         SELECT count(*) AS document_count
         FROM student_submission_documents
@@ -356,10 +421,24 @@ _SELECT_LEADS_LIST = text("""
     ORDER BY s.created_at DESC
     """)
 
-_UPDATE_AI_RESPONSE_REVIEW_STATUS = text("""
-    UPDATE student_submission_ai_responses SET review_status = :review_status
-    WHERE id = :ai_response_id
-    RETURNING id, submission_id, review_status
+# Per-university approve/flag: fetch just enough to validate that
+# master_university_id is a real member of THIS response's own
+# ranked_candidates before ever writing a review row for it.
+_SELECT_RESPONSE_FOR_CANDIDATE_CHECK = text("""
+    SELECT id, response_json FROM student_submission_ai_responses WHERE id = :ai_response_id
+    """)
+
+# Same ON CONFLICT DO UPDATE shape as approved_corpus.py's own
+# _UPSERT_APPROVED_RECOMMENDATION -- re-reviewing (approved -> flagged or
+# back) updates the existing row in place rather than erroring or
+# duplicating.
+_UPSERT_CANDIDATE_REVIEW = text("""
+    INSERT INTO ai_response_candidate_reviews (ai_response_id, master_university_id, review_status)
+    VALUES (:ai_response_id, :master_university_id, :review_status)
+    ON CONFLICT (ai_response_id, master_university_id) DO UPDATE SET
+        review_status = EXCLUDED.review_status,
+        reviewed_at = CURRENT_TIMESTAMP
+    RETURNING ai_response_id, master_university_id, review_status
     """)
 
 
@@ -388,28 +467,55 @@ async def get_submission(engine: AsyncEngine, submission_id: str) -> SubmissionD
                 _SELECT_AI_RESPONSES_FOR_SUBMISSION, {"submission_id": submission_id}
             )
         ).all()
+        ai_response_ids = [r.ai_response_id for r in ai_response_rows]
+        review_rows = (
+            (
+                await conn.execute(
+                    _SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES,
+                    {"ai_response_ids": ai_response_ids},
+                )
+            ).all()
+            if ai_response_ids
+            else []
+        )
+
+    reviews_by_response: dict[int, dict[str, str]] = {}
+    for r in review_rows:
+        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
+            r.review_status
+        )
 
     data = dict(row)
-    return SubmissionDetail(
-        **data,
-        recommended_university_ids=[r.master_university_id for r in rec_rows],
-        documents=[SubmissionDocumentInfo(**dict(d._mapping)) for d in doc_rows],
-        ai_responses=[
+    ai_responses = []
+    for r in ai_response_rows:
+        candidates = _parse_ranked_candidates(
+            r.response_json, reviews_by_response.get(r.ai_response_id, {})
+        )
+        # Same derived-priority-rule status _record_from_row computes for
+        # Records -- this endpoint's review_status/review_status_label were
+        # previously read straight off the now-deprecated whole-response
+        # column, which stops being written to at all after 2026-08-16.
+        derived_status = _derive_priority_status([c.review_status for c in candidates])
+        ai_responses.append(
             SubmissionAiResponseDetail(
                 ai_response_id=r.ai_response_id,
                 created_at=r.created_at,
-                review_status=r.review_status,
-                review_status_label=review_status_label(r.review_status),
+                review_status=derived_status,
+                review_status_label=review_status_label(derived_status),
                 path=r.response_json.get("path", "unknown"),
                 path_label=path_label(r.response_json.get("path", "unknown")),
                 opening_message=r.response_json.get("opening_message"),
                 closing_advice=r.response_json.get("closing_advice"),
                 improvement_advice=r.response_json.get("improvement_advice"),
                 data_quality_note=r.response_json.get("data_quality_note"),
-                ranked_candidates=_parse_ranked_candidates(r.response_json),
+                ranked_candidates=candidates,
             )
-            for r in ai_response_rows
-        ],
+        )
+    return SubmissionDetail(
+        **data,
+        recommended_university_ids=[r.master_university_id for r in rec_rows],
+        documents=[SubmissionDocumentInfo(**dict(d._mapping)) for d in doc_rows],
+        ai_responses=ai_responses,
     )
 
 
@@ -524,12 +630,41 @@ async def set_counsellor_verified(
 # approve/flag ─────────────────────────────────────────────
 
 
-def _parse_ranked_candidates(response: dict[str, Any]) -> list[RecordCandidateSummary]:
+def _derive_priority_status(candidate_statuses: list[str | None]) -> str | None:
+    """The shared priority rule for a whole response's derived status, from
+    its individual candidates: ANY flagged -> 'flagged'; else, only when
+    there's at least one real candidate AND every one of them is approved
+    -> 'approved'; otherwise None (unreviewed). A response with zero
+    candidates (a genuine no-match) is never 'approved' -- there's nothing
+    to have approved. Used identically by Records (per-row derived status,
+    computed in Python here) and mirrored in SQL by
+    _DERIVED_CANDIDATE_STATUS_CASE for Leads/CSV export, which can't use
+    this Python helper directly since they never materialize a full
+    RecordListItem per response."""
+    if any(status == "flagged" for status in candidate_statuses):
+        return "flagged"
+    if candidate_statuses and all(status == "approved" for status in candidate_statuses):
+        return "approved"
+    return None
+
+
+def _parse_ranked_candidates(
+    response: dict[str, Any], candidate_reviews: dict[str, str] | None = None
+) -> list[RecordCandidateSummary]:
     # response_json comes back from asyncpg already parsed into a plain
     # dict (real-confirmed elsewhere in this codebase's smoke tests) --
     # no json.loads needed. Shared by _record_from_row (list_records) and
     # get_submission's own ai_responses field (Phase 4) so both read
     # paths parse the same real JSON shape identically.
+    #
+    # candidate_reviews (2026-08-16, per-university approve/flag): this
+    # response's OWN ai_response_candidate_reviews rows, keyed by
+    # master_university_id -- absence of a key means Unreviewed, same
+    # "no row = default" convention as the table itself. None (the CSV
+    # export path, which doesn't always look this up) means every
+    # candidate renders as Unreviewed, which is a safe, honest default,
+    # never a wrong-but-plausible-looking status.
+    reviews = candidate_reviews or {}
     result = []
     for c in response.get("ranked_candidates", []):
         # real bug fix (2026-08-02): response_json stored before `source`
@@ -539,6 +674,8 @@ def _parse_ranked_candidates(response: dict[str, Any]) -> list[RecordCandidateSu
         # back then). A response stored AFTER this field shipped always
         # has a real source value; this default never overrides one.
         source = c.get("source") or ("alumni" if c.get("alumni_id") else "fallback")
+        master_university_id = c.get("master_university_id")
+        review_status = reviews.get(master_university_id) if master_university_id else None
         result.append(
             RecordCandidateSummary(
                 university_name=c.get("university_name", ""),
@@ -549,14 +686,24 @@ def _parse_ranked_candidates(response: dict[str, Any]) -> list[RecordCandidateSu
                 alumni_id=c.get("alumni_id"),
                 source=source,
                 source_label=candidate_source_label(source),
+                master_university_id=master_university_id,
+                review_status=review_status,
+                review_status_label=review_status_label(review_status),
             )
         )
     return result
 
 
-def _record_from_row(row: Any) -> RecordListItem:
+def _record_from_row(row: Any, candidate_reviews: dict[str, str]) -> RecordListItem:
     response = row.response_json
     path = response.get("path", "unknown")
+    candidates = _parse_ranked_candidates(response, candidate_reviews)
+    # The response-level review_status is now a DERIVED aggregate over its
+    # own candidates (same priority rule Leads/CSV export use), not a
+    # stored column -- drives the collapsed row's badge and the tab-filter
+    # membership; tab COUNTS are computed separately, per-candidate, by the
+    # caller (records/page.tsx flattens ranked_candidates across every row).
+    derived_status = _derive_priority_status([c.review_status for c in candidates])
     return RecordListItem(
         ai_response_id=row.ai_response_id,
         submission_id=row.submission_id,
@@ -566,22 +713,40 @@ def _record_from_row(row: Any) -> RecordListItem:
         desired_degree_level=row.desired_degree_level,
         desired_course=row.desired_course,
         created_at=row.created_at,
-        review_status=row.review_status,
-        review_status_label=review_status_label(row.review_status),
+        review_status=derived_status,
+        review_status_label=review_status_label(derived_status),
         path=path,
         path_label=path_label(path),
         opening_message=response.get("opening_message"),
         closing_advice=response.get("closing_advice"),
         improvement_advice=response.get("improvement_advice"),
         data_quality_note=response.get("data_quality_note"),
-        ranked_candidates=_parse_ranked_candidates(response),
+        ranked_candidates=candidates,
     )
 
 
 async def list_records(engine: AsyncEngine) -> list[RecordListItem]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_RECORDS_LIST)).all()
-    return [_record_from_row(r) for r in rows]
+        ai_response_ids = [r.ai_response_id for r in rows]
+        review_rows = (
+            (
+                await conn.execute(
+                    _SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES,
+                    {"ai_response_ids": ai_response_ids},
+                )
+            ).all()
+            if ai_response_ids
+            else []
+        )
+    reviews_by_response: dict[int, dict[str, str]] = {}
+    for r in review_rows:
+        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
+            r.review_status
+        )
+    return [
+        _record_from_row(r, reviews_by_response.get(r.ai_response_id, {})) for r in rows
+    ]
 
 
 def _lead_from_row(row: Any) -> LeadListItem:
@@ -669,9 +834,9 @@ def _leads_export_filter(
     params: dict[str, object] = {}
 
     if tab == "unreviewed":
-        predicates.append("ai.review_status IS NULL")
+        predicates.append("latest.derived_status IS NULL")
     elif tab != "all":
-        predicates.append("ai.review_status = :tab")
+        predicates.append("latest.derived_status = :tab")
         params["tab"] = tab
 
     if priority == "high":
@@ -707,7 +872,10 @@ def _select_leads_export(where_clause: str) -> Any:
     # already named explicitly to avoid a duplicate-column error) and a
     # json_agg LATERAL for documents instead of just a count -- one round
     # trip regardless of how many leads match, same as the existing list
-    # query already proves feasible.
+    # query already proves feasible. 2026-08-16: latest.ai_response_id is
+    # also selected now, so export_leads_csv can batch-fetch this response's
+    # own per-candidate review rows and enrich "Recommended Universities"
+    # with each one's real status, not just the derived aggregate below.
     return text(f"""
         SELECT s.submission_id, c.name, c.email, c.phone, c.consent_to_contact,
                s.previous_major, s.previous_degree_level, s.cgpa, s.cgpa_scale,
@@ -717,17 +885,25 @@ def _select_leads_export(where_clause: str) -> Any:
                s.budget_annual_gbp, s.preferred_countries, s.intake_preference,
                s.scholarship_required, s.nationality, s.current_residence_country,
                s.priority, s.created_at,
-               ai.review_status, ai.response_json,
+               latest.ai_response_id, latest.derived_status AS review_status, latest.response_json,
                COALESCE(docs.documents, '[]'::json) AS documents
         FROM student_submissions s
         JOIN student_submission_contacts c ON c.submission_id = s.submission_id
         LEFT JOIN LATERAL (
-            SELECT review_status, response_json
-            FROM student_submission_ai_responses
-            WHERE submission_id = s.submission_id
-            ORDER BY created_at DESC
+            SELECT ai.id AS ai_response_id, ai.response_json,
+                   {_DERIVED_CANDIDATE_STATUS_CASE} AS derived_status
+            FROM student_submission_ai_responses ai
+            LEFT JOIN LATERAL
+                jsonb_array_elements(ai.response_json->'ranked_candidates') AS elem
+                ON true
+            LEFT JOIN ai_response_candidate_reviews rc
+              ON rc.ai_response_id = ai.id
+              AND rc.master_university_id = elem->>'master_university_id'
+            WHERE ai.submission_id = s.submission_id
+            GROUP BY ai.id
+            ORDER BY ai.created_at DESC
             LIMIT 1
-        ) ai ON true
+        ) latest ON true
         LEFT JOIN LATERAL (
             SELECT json_agg(
                 json_build_object('document_id', document_id) ORDER BY uploaded_at
@@ -753,14 +929,23 @@ def _na(value: Any) -> str:
     return str(value)
 
 
-def _leads_export_row(row: Any, admin_panel_base_url: str) -> list[str]:
+def _leads_export_row(
+    row: Any, admin_panel_base_url: str, candidate_reviews: dict[str, str]
+) -> list[str]:
     response = row.response_json or {}
-    candidates = _parse_ranked_candidates(response) if row.response_json is not None else []
+    candidates = (
+        _parse_ranked_candidates(response, candidate_reviews)
+        if row.response_json is not None
+        else []
+    )
     documents = row.documents or []
 
+    # "Status" (below) is the same derived aggregate Leads uses -- this
+    # column is the per-university detail alongside it: each entry now
+    # carries its own real review status, not just the whole-row aggregate.
     recommended = [
         f"{c.university_name} ({c.source_label}, "
-        f"{'Strong Match' if c.meets_threshold else 'Other Option'})"
+        f"{'Strong Match' if c.meets_threshold else 'Other Option'}, {c.review_status_label})"
         for c in candidates
     ]
     justifications = [
@@ -823,31 +1008,71 @@ async def export_leads_csv(
     where_clause, params = _leads_export_filter(tab, priority, date_from, date_to, search)
     async with engine.connect() as conn:
         rows = (await conn.execute(_select_leads_export(where_clause), params)).all()
+        ai_response_ids = [r.ai_response_id for r in rows if r.ai_response_id is not None]
+        review_rows = (
+            (
+                await conn.execute(
+                    _SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES,
+                    {"ai_response_ids": ai_response_ids},
+                )
+            ).all()
+            if ai_response_ids
+            else []
+        )
+    reviews_by_response: dict[int, dict[str, str]] = {}
+    for r in review_rows:
+        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
+            r.review_status
+        )
 
     admin_panel_base_url = settings.admin_panel_base_url.rstrip("/")
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(_LEADS_EXPORT_CSV_HEADERS)
     for row in rows:
-        writer.writerow(_leads_export_row(row, admin_panel_base_url))
+        candidate_reviews = reviews_by_response.get(row.ai_response_id, {})
+        writer.writerow(_leads_export_row(row, admin_panel_base_url, candidate_reviews))
     return buffer.getvalue()
 
 
-async def set_ai_response_review_status(
-    engine: AsyncEngine, ai_response_id: int, review_status: str
-) -> ReviewAiResponseResponse:
+async def set_candidate_review_status(
+    engine: AsyncEngine, ai_response_id: int, master_university_id: str, review_status: str
+) -> CandidateReviewResponse:
+    """Approve/flag ONE university within ONE stored response -- replaces
+    the old whole-response set_ai_response_review_status. Validates
+    master_university_id is a real member of this response's own
+    ranked_candidates before ever writing a row for it (rejects a typo'd
+    or unrelated id with CandidateNotFoundError rather than silently
+    creating an orphaned review row nothing will ever display)."""
+    async with engine.connect() as conn:
+        response_row = (
+            await conn.execute(
+                _SELECT_RESPONSE_FOR_CANDIDATE_CHECK, {"ai_response_id": ai_response_id}
+            )
+        ).first()
+    if response_row is None:
+        raise AiResponseNotFoundError(ai_response_id)
+    candidate_ids = {
+        c.get("master_university_id")
+        for c in response_row.response_json.get("ranked_candidates", [])
+    }
+    if master_university_id not in candidate_ids:
+        raise CandidateNotFoundError(ai_response_id, master_university_id)
+
     async with engine.begin() as conn:
         row = (
             await conn.execute(
-                _UPDATE_AI_RESPONSE_REVIEW_STATUS,
-                {"ai_response_id": ai_response_id, "review_status": review_status},
+                _UPSERT_CANDIDATE_REVIEW,
+                {
+                    "ai_response_id": ai_response_id,
+                    "master_university_id": master_university_id,
+                    "review_status": review_status,
+                },
             )
-        ).first()
-    if row is None:
-        raise AiResponseNotFoundError(ai_response_id)
-    return ReviewAiResponseResponse(
-        ai_response_id=row.id,
-        submission_id=row.submission_id,
+        ).one()
+    return CandidateReviewResponse(
+        ai_response_id=row.ai_response_id,
+        master_university_id=row.master_university_id,
         review_status=row.review_status,
         review_status_label=review_status_label(row.review_status),
     )

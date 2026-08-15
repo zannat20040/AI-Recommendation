@@ -80,13 +80,16 @@ _UPSERT_APPROVED_RECOMMENDATION = text("""
     RETURNING id
     """)
 
+# 2026-08-16: scoped down to one candidate (AND master_university_id),
+# not the whole response -- review_status is now per-university.
 _SELECT_CORPUS_IDS_FOR_AI_RESPONSE = text(
-    "SELECT id FROM approved_recommendations WHERE source_ai_response_id = :ai_response_id"
+    "SELECT id FROM approved_recommendations "
+    "WHERE source_ai_response_id = :ai_response_id AND master_university_id = :master_university_id"
 )
 
 _MARK_ORPHANED_BY_AI_RESPONSE = text(
     "UPDATE approved_recommendations SET pinecone_status = 'orphaned' "
-    "WHERE source_ai_response_id = :ai_response_id"
+    "WHERE source_ai_response_id = :ai_response_id AND master_university_id = :master_university_id"
 )
 
 
@@ -128,18 +131,15 @@ def _upsert_corpus_embedding_sync(settings: Settings, corpus_id: str, text_: str
 
 
 async def sync_approved_recommendation(
-    engine: AsyncEngine, settings: Settings, ai_response_id: int
+    engine: AsyncEngine, settings: Settings, ai_response_id: int, master_university_id: str
 ) -> None:
-    """Fired on Approve (admin_review_ai_response route), via BackgroundTasks.
-    One `approved_recommendations` row per real candidate university in the
-    approved response's OWN ranked_candidates -- review_status is set on the
-    whole response, not per-candidate, so one approval can seed several real
-    precedents at once, each independently searchable later.
+    """Fired on Approve (the per-candidate review route), via BackgroundTasks.
+    One `approved_recommendations` row for the ONE candidate university just
+    approved -- review_status is per-university (2026-08-16), so approving
+    one candidate seeds exactly one real precedent, not every candidate in
+    the response at once.
 
-    Never raises -- see this module's own docstring for why. Per-candidate
-    isolation mirrors _build_alumni_candidates' own "one bad row never sinks
-    the others" discipline: a Pinecone failure for ONE university doesn't
-    stop the rest of this response's candidates from being synced."""
+    Never raises -- see this module's own docstring for why."""
     try:
         async with engine.connect() as conn:
             ai_row = (
@@ -151,10 +151,14 @@ async def sync_approved_recommendation(
             )
             return
         candidates = ai_row.response_json.get("ranked_candidates", [])
-        if not candidates:
-            logger.info(
-                "approved-corpus sync: ai_response_id=%r approved with zero ranked_candidates, "
-                "nothing to seed",
+        candidate = next(
+            (c for c in candidates if c.get("master_university_id") == master_university_id), None
+        )
+        if candidate is None:
+            logger.warning(
+                "approved-corpus sync skipped: university=%r is not one of ai_response_id=%r's "
+                "own ranked_candidates (response_json changed or was never real)",
+                master_university_id,
                 ai_response_id,
             )
             return
@@ -197,57 +201,58 @@ async def sync_approved_recommendation(
             priority="low",
         )
 
-        for candidate in candidates:
-            master_university_id = candidate.get("master_university_id")
-            if not master_university_id:
-                continue
-            async with engine.connect() as conn:
-                uni_row = (
-                    await conn.execute(_SELECT_UNIVERSITY_NAME, {"id": master_university_id})
-                ).first()
-            if uni_row is None:
-                # a university referenced by this old response was deleted
-                # since -- skip just this one candidate, never the batch
-                continue
+        async with engine.connect() as conn:
+            uni_row = (
+                await conn.execute(_SELECT_UNIVERSITY_NAME, {"id": master_university_id})
+            ).first()
+        if uni_row is None:
+            # the approved university was deleted since -- nothing real to seed
+            logger.info(
+                "approved-corpus sync skipped: university=%r no longer exists for "
+                "ai_response_id=%r",
+                master_university_id,
+                ai_response_id,
+            )
+            return
 
-            corpus_id = f"apr-{uuid4().hex[:12]}"
-            embeddable_text = _build_embeddable_text(student, uni_row.university_name)
+        corpus_id = f"apr-{uuid4().hex[:12]}"
+        embeddable_text = _build_embeddable_text(student, uni_row.university_name)
 
-            pinecone_status = "synced"
-            try:
-                await asyncio.to_thread(
-                    _upsert_corpus_embedding_sync, settings, corpus_id, embeddable_text
-                )
-            except Exception as exc:
-                pinecone_status = "orphaned"
-                logger.warning(
-                    "approved-corpus embedding upsert failed for ai_response_id=%r, "
-                    "university=%r (%s: %s) -- row saved as orphaned, retried on next approve",
-                    ai_response_id,
-                    master_university_id,
-                    type(exc).__name__,
-                    exc,
-                )
+        pinecone_status = "synced"
+        try:
+            await asyncio.to_thread(
+                _upsert_corpus_embedding_sync, settings, corpus_id, embeddable_text
+            )
+        except Exception as exc:
+            pinecone_status = "orphaned"
+            logger.warning(
+                "approved-corpus embedding upsert failed for ai_response_id=%r, "
+                "university=%r (%s: %s) -- row saved as orphaned, retried on next approve",
+                ai_response_id,
+                master_university_id,
+                type(exc).__name__,
+                exc,
+            )
 
-            async with engine.begin() as conn:
-                await conn.execute(
-                    _UPSERT_APPROVED_RECOMMENDATION,
-                    {
-                        "id": corpus_id,
-                        "source_ai_response_id": ai_response_id,
-                        "submission_id": ai_row.submission_id,
-                        "master_university_id": master_university_id,
-                        "previous_major": sub_row.previous_major,
-                        "previous_degree_level": sub_row.previous_degree_level,
-                        "cgpa_percentage": cgpa_percentage,
-                        "grade_descriptor": sub_row.grade_descriptor,
-                        "english_test_type": sub_row.english_test_type,
-                        "english_test_score": sub_row.english_test_score,
-                        "nationality": sub_row.nationality,
-                        "current_residence_country": sub_row.current_residence_country,
-                        "pinecone_status": pinecone_status,
-                    },
-                )
+        async with engine.begin() as conn:
+            await conn.execute(
+                _UPSERT_APPROVED_RECOMMENDATION,
+                {
+                    "id": corpus_id,
+                    "source_ai_response_id": ai_response_id,
+                    "submission_id": ai_row.submission_id,
+                    "master_university_id": master_university_id,
+                    "previous_major": sub_row.previous_major,
+                    "previous_degree_level": sub_row.previous_degree_level,
+                    "cgpa_percentage": cgpa_percentage,
+                    "grade_descriptor": sub_row.grade_descriptor,
+                    "english_test_type": sub_row.english_test_type,
+                    "english_test_score": sub_row.english_test_score,
+                    "nationality": sub_row.nationality,
+                    "current_residence_country": sub_row.current_residence_country,
+                    "pinecone_status": pinecone_status,
+                },
+            )
     except Exception as exc:
         logger.warning(
             "approved-corpus sync failed entirely for ai_response_id=%r (%s: %s) -- "
@@ -259,41 +264,55 @@ async def sync_approved_recommendation(
 
 
 async def orphan_approved_recommendations_for_ai_response(
-    engine: AsyncEngine, ai_response_id: int
+    engine: AsyncEngine, ai_response_id: int, master_university_id: str
 ) -> None:
-    """Fired on Flag (admin_review_ai_response route) -- a real trust/safety
-    corollary of "flagged/unreviewed records never enter the corpus": if a
-    response that was PREVIOUSLY approved (and thus already synced into the
-    corpus) gets flagged later, its corpus rows must stop being searchable
-    too, or a now-disavowed recommendation would keep influencing future
-    matches. Soft-delete only (pinecone_status='orphaned'), same convention
-    as alumni's own orphan handling -- the real Pinecone vectors are left in
-    place (no delete-on-flag path exists for this tier, mirroring how an
-    orphaned alumni row's vector isn't deleted either), simply excluded at
-    read time by matching.py's own 'synced'-only hard-filter gate. A no-op,
-    not an error, when this ai_response_id was never approved (no corpus
-    rows exist for it) -- confirmed via a real row-count check, not assumed
-    from the UPDATE's own silence."""
+    """Fired on Flag (the per-candidate review route) -- a real trust/safety
+    corollary of "flagged/unreviewed candidates never enter the corpus": if
+    a candidate that was PREVIOUSLY approved (and thus already synced into
+    the corpus) gets flagged later, its corpus row must stop being
+    searchable too, or a now-disavowed recommendation would keep
+    influencing future matches. Soft-delete only (pinecone_status=
+    'orphaned'), same convention as alumni's own orphan handling -- the real
+    Pinecone vector is left in place (no delete-on-flag path exists for this
+    tier, mirroring how an orphaned alumni row's vector isn't deleted
+    either), simply excluded at read time by matching.py's own
+    'synced'-only hard-filter gate. 2026-08-16: scoped to this ONE
+    candidate (AND master_university_id) -- flagging one university in a
+    multi-candidate response must never orphan the OTHER, still-approved
+    candidates' corpus rows. A no-op, not an error, when this exact
+    (ai_response_id, master_university_id) pair was never approved (no
+    corpus row exists for it) -- confirmed via a real row-count check, not
+    assumed from the UPDATE's own silence."""
     try:
         async with engine.begin() as conn:
             existing = (
                 await conn.execute(
-                    _SELECT_CORPUS_IDS_FOR_AI_RESPONSE, {"ai_response_id": ai_response_id}
+                    _SELECT_CORPUS_IDS_FOR_AI_RESPONSE,
+                    {
+                        "ai_response_id": ai_response_id,
+                        "master_university_id": master_university_id,
+                    },
                 )
             ).all()
             if not existing:
                 return
-            await conn.execute(_MARK_ORPHANED_BY_AI_RESPONSE, {"ai_response_id": ai_response_id})
+            await conn.execute(
+                _MARK_ORPHANED_BY_AI_RESPONSE,
+                {"ai_response_id": ai_response_id, "master_university_id": master_university_id},
+            )
         logger.info(
-            "approved-corpus: %d row(s) orphaned for ai_response_id=%r (flagged after approval)",
+            "approved-corpus: %d row(s) orphaned for ai_response_id=%r university=%r "
+            "(flagged after approval)",
             len(existing),
             ai_response_id,
+            master_university_id,
         )
     except Exception as exc:
         logger.warning(
-            "approved-corpus orphan-on-flag failed for ai_response_id=%r (%s: %s) -- "
-            "the flag action itself was unaffected",
+            "approved-corpus orphan-on-flag failed for ai_response_id=%r university=%r "
+            "(%s: %s) -- the flag action itself was unaffected",
             ai_response_id,
+            master_university_id,
             type(exc).__name__,
             exc,
         )

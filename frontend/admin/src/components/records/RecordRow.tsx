@@ -24,9 +24,19 @@ export function RecordRow({
   isOpen: boolean;
   onToggle: () => void;
   onOpenProfile: () => void;
-  pendingId: number | null;
-  setPendingId: (id: number | null) => void;
-  onReviewed: (aiResponseId: number, reviewStatus: string, reviewStatusLabel: string) => void;
+  // Per-university approve/flag (2026-08-16): keyed by
+  // `${ai_response_id}:${master_university_id}`, not just ai_response_id --
+  // more than one candidate in the same (or a different) record can be
+  // independently reviewed, so a single pending id would incorrectly
+  // disable every other candidate's buttons while one is in flight.
+  pendingId: string | null;
+  setPendingId: (id: string | null) => void;
+  onReviewed: (
+    aiResponseId: number,
+    masterUniversityId: string,
+    reviewStatus: string,
+    reviewStatusLabel: string,
+  ) => void;
 }) {
   const st = statusInfo(record);
 
@@ -96,16 +106,78 @@ export function RecordRow({
 
             {record.ranked_candidates.length > 0 && (
               <div className="flex flex-col gap-2.5">
-                {record.ranked_candidates.map((c) => (
-                  <div key={c.rank} className="bg-white border border-[#E9EDF5] rounded-[9px] py-3.25 px-3.75">
-                    <div className="flex flex-wrap items-baseline gap-2.5">
-                      <span className="font-display text-[13.5px] font-semibold tracking-[-0.02em] text-ink-strong">{c.rank}. {c.university_name}</span>
-                      <span className={`ml-auto text-[11px] font-semibold ${c.meets_threshold ? "text-brand-tint" : "text-status-amber"}`}>{c.confidence_label}</span>
+                {record.ranked_candidates.map((c) => {
+                  const candidateKey = c.master_university_id
+                    ? `${record.ai_response_id}:${c.master_university_id}`
+                    : null;
+                  const isReviewed = c.review_status !== null;
+                  const isPending = candidateKey !== null && pendingId === candidateKey;
+                  const disabled = isReviewed || isPending;
+                  const candidateStatus = candidateKey === null ? null : (() => {
+                    if (c.review_status === "approved") return { label: c.review_status_label, colorClassName: "text-status-green" };
+                    if (c.review_status === "flagged") return { label: c.review_status_label, colorClassName: "text-[#C51739]" };
+                    return null;
+                  })();
+                  return (
+                    <div key={c.rank} className="bg-white border border-[#E9EDF5] rounded-[9px] py-3.25 px-3.75">
+                      <div className="flex flex-wrap items-baseline gap-2.5">
+                        <span className="font-display text-[13.5px] font-semibold tracking-[-0.02em] text-ink-strong">{c.rank}. {c.university_name}</span>
+                        <span className={`ml-auto text-[11px] font-semibold ${c.meets_threshold ? "text-brand-tint" : "text-status-amber"}`}>{c.confidence_label}</span>
+                      </div>
+                      <div className="mt-0.75 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-[#A7AEBC]">{c.source_label}</div>
+                      {c.justification && <p className="mt-2.25 mb-0 text-[12.5px] leading-[1.6] text-[#5A6577] text-pretty">{c.justification}</p>}
+                      {candidateKey && (
+                        <div className="mt-2.25 flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              setPendingId(candidateKey);
+                              try {
+                                const result = await api.reviewCandidate(record.ai_response_id, c.master_university_id!, "approved");
+                                onReviewed(record.ai_response_id, c.master_university_id!, result.review_status, result.review_status_label);
+                                toast.success(`${c.university_name} approved.`);
+                              } catch (exc) {
+                                toast.error(exc instanceof ApiError ? exc.message : String(exc));
+                              } finally {
+                                setPendingId(null);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.25 h-6.5 px-2.25 rounded-md border-0 bg-navy-deep text-white font-sans text-[11px] font-semibold hover:bg-[#17356E] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
+                          >
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              setPendingId(candidateKey);
+                              try {
+                                const result = await api.reviewCandidate(record.ai_response_id, c.master_university_id!, "flagged");
+                                onReviewed(record.ai_response_id, c.master_university_id!, result.review_status, result.review_status_label);
+                                toast.success(`${c.university_name} flagged.`);
+                              } catch (exc) {
+                                toast.error(exc instanceof ApiError ? exc.message : String(exc));
+                              } finally {
+                                setPendingId(null);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.25 h-6.5 px-2 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] font-sans text-[11px] font-semibold hover:bg-[#FBE3E8] hover:border-[#EFB9C4] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
+                          >
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z"></path><path d="M4 22v-7"></path></svg>
+                            Flag
+                          </button>
+                          {candidateStatus && (
+                            <span className={`text-[11px] font-semibold ${candidateStatus.colorClassName}`}>{candidateStatus.label}</span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div className="mt-0.75 text-[10.5px] font-semibold tracking-[0.08em] uppercase text-[#A7AEBC]">{c.source_label}</div>
-                    {c.justification && <p className="mt-2.25 mb-0 text-[12.5px] leading-[1.6] text-[#5A6577] text-pretty">{c.justification}</p>}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -119,58 +191,6 @@ export function RecordRow({
                 <p className="m-0 text-[13px] text-ink-muted">{record.improvement_advice}</p>
               </div>
             )}
-
-            <div className="flex flex-wrap gap-2 pt-0.5">
-              {(() => {
-                const isReviewed = record.review_status !== null;
-                const isPending = pendingId === record.ai_response_id;
-                const disabled = isReviewed || isPending;
-                return (
-                  <>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={async () => {
-                        setPendingId(record.ai_response_id);
-                        try {
-                          const result = await api.reviewAiResponse(record.ai_response_id, "approved");
-                          onReviewed(record.ai_response_id, result.review_status ?? "approved", result.review_status_label);
-                          toast.success(`Recommendation for ${record.name} approved.`);
-                        } catch (exc) {
-                          toast.error(exc instanceof ApiError ? exc.message : String(exc));
-                        } finally {
-                          setPendingId(null);
-                        }
-                      }}
-                      className={`inline-flex items-center gap-1.75 h-8.5 px-3.5 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[12.5px] font-semibold hover:bg-[#17356E] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={async () => {
-                        setPendingId(record.ai_response_id);
-                        try {
-                          const result = await api.reviewAiResponse(record.ai_response_id, "flagged");
-                          onReviewed(record.ai_response_id, result.review_status ?? "flagged", result.review_status_label);
-                          toast.success(`Recommendation for ${record.name} flagged.`);
-                        } catch (exc) {
-                          toast.error(exc instanceof ApiError ? exc.message : String(exc));
-                        } finally {
-                          setPendingId(null);
-                        }
-                      }}
-                      className={`inline-flex items-center gap-1.75 h-8.5 px-3.25 rounded-[7px] border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] font-sans text-[12.5px] font-semibold hover:bg-[#FBE3E8] hover:border-[#EFB9C4] ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer opacity-100"}`}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z"></path><path d="M4 22v-7"></path></svg>
-                      Flag
-                    </button>
-                  </>
-                );
-              })()}
-            </div>
           </div>
         </div>
       )}

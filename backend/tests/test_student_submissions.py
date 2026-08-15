@@ -7,10 +7,11 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
+    CandidateNotFoundError,
+    CandidateReviewResponse,
     DocumentNotFoundError,
     LeadListItem,
     RecordListItem,
-    ReviewAiResponseResponse,
     SubmissionDetail,
     SubmissionDocumentLocation,
     _parse_ranked_candidates,
@@ -501,11 +502,13 @@ def test_admin_list_leads_returns_real_data_shape(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.enforce_admin_auth
-def test_admin_review_ai_response_route_returns_401_without_login() -> None:
+def test_admin_review_candidate_route_returns_401_without_login() -> None:
     # 2026-08-03: moved off the shared secret entirely, onto the real
     # per-user RBAC system.
     with TestClient(app) as client:
-        response = client.patch("/admin/ai-responses/1/review", json={"review_status": "approved"})
+        response = client.patch(
+            "/admin/ai-responses/1/candidates/uni-x/review", json={"review_status": "approved"}
+        )
     assert response.status_code == 401
 
 
@@ -580,17 +583,18 @@ def test_admin_export_leads_rejects_invalid_priority() -> None:
     assert response.status_code == 422
 
 
-def test_admin_review_ai_response_approves_with_correct_secret(
+def test_admin_review_candidate_approves_with_correct_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_set_review_status(
-        engine: object, ai_response_id: int, review_status: str
-    ) -> ReviewAiResponseResponse:
+        engine: object, ai_response_id: int, master_university_id: str, review_status: str
+    ) -> CandidateReviewResponse:
         assert ai_response_id == 1
+        assert master_university_id == "uni-x"
         assert review_status == "approved"
-        return ReviewAiResponseResponse(
+        return CandidateReviewResponse(
             ai_response_id=1,
-            submission_id="sub-x",
+            master_university_id="uni-x",
             review_status="approved",
             review_status_label="Approved",
         )
@@ -598,50 +602,74 @@ def test_admin_review_ai_response_approves_with_correct_secret(
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submission_admin.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_candidate_review_status",
             fake_set_review_status,
         )
         response = client.patch(
-            "/admin/ai-responses/1/review",
+            "/admin/ai-responses/1/candidates/uni-x/review",
             json={"review_status": "approved"},
             headers={"X-Shared-Secret": "top-secret"},
         )
     assert response.status_code == 200
     assert response.json() == {
         "ai_response_id": 1,
-        "submission_id": "sub-x",
+        "master_university_id": "uni-x",
         "review_status": "approved",
         "review_status_label": "Approved",
     }
 
 
-def test_admin_review_ai_response_rejects_an_invalid_status(
+def test_admin_review_candidate_rejects_an_invalid_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         response = client.patch(
-            "/admin/ai-responses/1/review",
+            "/admin/ai-responses/1/candidates/uni-x/review",
             json={"review_status": "not-a-real-status"},
             headers={"X-Shared-Secret": "top-secret"},
         )
     assert response.status_code == 422
 
 
-def test_admin_review_ai_response_maps_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_admin_review_candidate_maps_ai_response_not_found_to_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def fake_set_review_status(
-        engine: object, ai_response_id: int, review_status: str
-    ) -> ReviewAiResponseResponse:
+        engine: object, ai_response_id: int, master_university_id: str, review_status: str
+    ) -> CandidateReviewResponse:
         raise AiResponseNotFoundError(ai_response_id)
 
     with TestClient(app) as client:
         monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
         monkeypatch.setattr(
-            "app.services.student_submission_admin.set_ai_response_review_status",
+            "app.services.student_submission_admin.set_candidate_review_status",
             fake_set_review_status,
         )
         response = client.patch(
-            "/admin/ai-responses/999/review",
+            "/admin/ai-responses/999/candidates/uni-x/review",
+            json={"review_status": "flagged"},
+            headers={"X-Shared-Secret": "top-secret"},
+        )
+    assert response.status_code == 404
+
+
+def test_admin_review_candidate_maps_candidate_not_found_to_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_set_review_status(
+        engine: object, ai_response_id: int, master_university_id: str, review_status: str
+    ) -> CandidateReviewResponse:
+        raise CandidateNotFoundError(ai_response_id, master_university_id)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        monkeypatch.setattr(
+            "app.services.student_submission_admin.set_candidate_review_status",
+            fake_set_review_status,
+        )
+        response = client.patch(
+            "/admin/ai-responses/1/candidates/uni-not-a-candidate/review",
             json={"review_status": "flagged"},
             headers={"X-Shared-Secret": "top-secret"},
         )

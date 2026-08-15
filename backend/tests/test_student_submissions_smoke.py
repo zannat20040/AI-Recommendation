@@ -27,6 +27,7 @@ from app.services.file_storage import get_file_storage
 from app.services.llm import LLMOutputError
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
+    CandidateNotFoundError,
     DocumentNotFoundError,
     export_leads_csv,
     get_submission,
@@ -35,7 +36,7 @@ from app.services.student_submission_admin import (
     list_records,
     list_submissions,
     persist_ai_response,
-    set_ai_response_review_status,
+    set_candidate_review_status,
     set_counsellor_verified,
 )
 from app.services.student_submission_contact import get_contact_email, update_contact_email
@@ -746,7 +747,21 @@ async def _list_records_and_review_scenario() -> None:
         '"reasoning_error": null, "message": null, "improvement_advice": null, '
         '"data_quality_note": null}'
     )
+    university_id = f"uni-smoke-record-{uuid4().hex[:8]}"
+    real_response_json = real_response_json.replace("uni-x", university_id)
     try:
+        # a real university_metadata row is required now -- the new
+        # ai_response_candidate_reviews table has a real FK on
+        # master_university_id (migration fb55dee2bac5), unlike the
+        # response_json blob it's derived from.
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO university_metadata (master_university_id, university_name, country) "
+                    "VALUES (:id, 'Uni X', 'United Kingdom')"
+                ),
+                {"id": university_id},
+            )
         await persist_chat_submission(engine, submission_id, profile)
         await persist_ai_response(engine, submission_id, real_response_json)
 
@@ -769,22 +784,33 @@ async def _list_records_and_review_scenario() -> None:
         assert this_record.ranked_candidates[0].meets_threshold is False
         assert this_record.ranked_candidates[0].confidence_label == "Other option to consider"
 
-        reviewed = await set_ai_response_review_status(
-            engine, this_record.ai_response_id, "approved"
+        reviewed = await set_candidate_review_status(
+            engine, this_record.ai_response_id, university_id, "approved"
         )
         assert reviewed.review_status == "approved"
         assert reviewed.review_status_label == "Approved"
-        assert reviewed.submission_id == submission_id
+        assert reviewed.master_university_id == university_id
 
         records_after = await list_records(engine)
         this_record_after = next(r for r in records_after if r.submission_id == submission_id)
         assert this_record_after.review_status == "approved"
         assert this_record_after.review_status_label == "Approved"
+        assert this_record_after.ranked_candidates[0].review_status == "approved"
+        assert this_record_after.ranked_candidates[0].review_status_label == "Approved"
+
+        with pytest.raises(CandidateNotFoundError):
+            await set_candidate_review_status(
+                engine, this_record.ai_response_id, "uni-not-a-real-candidate", "approved"
+            )
     finally:
         async with engine.begin() as conn:
             await conn.execute(
                 text("DELETE FROM student_submissions WHERE submission_id = :id"),
                 {"id": submission_id},
+            )
+            await conn.execute(
+                text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                {"id": university_id},
             )
         await engine.dispose()
 
@@ -932,7 +958,7 @@ async def _export_leads_csv_scenario() -> None:
         assert row_high["Grade Descriptor"] == "NA"  # genuinely never provided
         assert row_high["Recommended Universities"] == (
             "Greenwich (Based on matching the student's profile against "
-            "university data, Strong Match)"
+            "university data, Strong Match, Unreviewed)"
         )
         assert (
             row_high["Recommendation Justifications"]
@@ -980,18 +1006,18 @@ def test_export_leads_csv_real_postgres_round_trip() -> None:
     asyncio.run(_export_leads_csv_scenario())
 
 
-async def _set_ai_response_review_status_raises_for_unknown_id_scenario() -> None:
+async def _set_candidate_review_status_raises_for_unknown_id_scenario() -> None:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     try:
         with pytest.raises(AiResponseNotFoundError):
-            await set_ai_response_review_status(engine, 999_999_999, "approved")
+            await set_candidate_review_status(engine, 999_999_999, "uni-x", "approved")
     finally:
         await engine.dispose()
 
 
-def test_set_ai_response_review_status_raises_for_unknown_id() -> None:
-    asyncio.run(_set_ai_response_review_status_raises_for_unknown_id_scenario())
+def test_set_candidate_review_status_raises_for_unknown_id() -> None:
+    asyncio.run(_set_candidate_review_status_raises_for_unknown_id_scenario())
 
 
 # ── Phase 4 (CRM API): get_submission()'s new ai_responses field ──

@@ -481,16 +481,38 @@ CREATE TABLE student_submission_ai_responses (
     id             SERIAL PRIMARY KEY,
     submission_id  VARCHAR(50) NOT NULL REFERENCES student_submissions(submission_id) ON DELETE CASCADE,
     response_json  JSONB NOT NULL,
-    review_status  VARCHAR(20) DEFAULT NULL,  -- NULL (unreviewed) | approved | flagged --
-                                               -- migration 9f2a6e1d4b57, Phase 2 of the admin
-                                               -- lead-visibility plan: a counsellor decision on
-                                               -- THIS specific stored recommendation, distinct
-                                               -- from student_submissions.counsellor_verified
-                                               -- (which covers the whole lead, not one response)
+    review_status  VARCHAR(20) DEFAULT NULL,  -- DEPRECATED (migration fb55dee2bac5,
+                                               -- 2026-08-16): superseded by the real
+                                               -- per-university ai_response_candidate_reviews
+                                               -- table below. Kept in place, unused by any
+                                               -- current code, as a rollback path -- a later,
+                                               -- separate migration drops it once the new
+                                               -- table has been live and trusted. Was: NULL
+                                               -- (unreviewed) | approved | flagged, a single
+                                               -- counsellor decision covering the WHOLE
+                                               -- response (migration 9f2a6e1d4b57).
     created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX idx_student_submission_ai_responses_submission_id
     ON student_submission_ai_responses (submission_id);
+
+-- Per-university approve/flag (migration fb55dee2bac5, 2026-08-16), replacing
+-- the whole-response review_status above: a counsellor's decision on ONE
+-- specific university within ONE stored response. Composite-key shape
+-- mirrors approved_recommendations' own (source_ai_response_id,
+-- master_university_id) pattern. Absence of a row means "unreviewed" --
+-- same "a real column per state, created only when the state happens"
+-- convention as purge_failed_at/delete_initiated_at elsewhere, not a bare
+-- NULL-able column with no row at all. sync_approved_recommendation /
+-- orphan_approved_recommendations_for_ai_response (app/services/
+-- approved_corpus.py) now fire per-candidate from this same action.
+CREATE TABLE ai_response_candidate_reviews (
+    ai_response_id        INT NOT NULL REFERENCES student_submission_ai_responses(id) ON DELETE CASCADE,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    review_status         VARCHAR(20) NOT NULL,  -- approved | flagged only -- no row = unreviewed
+    reviewed_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ai_response_id, master_university_id)
+);
 
 -- Counsellor-facing PII, 1:1 with student_submissions
 CREATE TABLE student_submission_contacts (

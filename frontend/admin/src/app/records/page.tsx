@@ -11,6 +11,24 @@ type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
 const PER_PAGE = 10;
 
+// Same priority rule the backend applies (per-candidate approve/flag,
+// 2026-08-16): ANY flagged candidate -> the whole row reads "Flagged";
+// else, only when every real candidate is approved -> "Approved";
+// otherwise "Unreviewed". Mirrored here so an optimistic update after one
+// candidate's Approve/Flag doesn't have to wait on a full re-fetch to show
+// the row's own aggregate status changing.
+function derivePriorityStatus(candidates: { review_status: string | null }[]): string | null {
+  if (candidates.some((c) => c.review_status === "flagged")) return "flagged";
+  if (candidates.length > 0 && candidates.every((c) => c.review_status === "approved")) return "approved";
+  return null;
+}
+
+function statusLabel(status: string | null): string {
+  if (status === "approved") return "Approved";
+  if (status === "flagged") return "Flagged";
+  return "Unreviewed";
+}
+
 export default function RecordsPage() {
   const [records, setRecords] = useState<RecordListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +38,7 @@ export default function RecordsPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [narrow, setNarrow] = useState(false);
-  const [pendingId, setPendingId] = useState<number | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
 
   useEffect(() => {
     function sync() { setNarrow(window.innerWidth < 940); }
@@ -40,14 +58,29 @@ export default function RecordsPage() {
   useEffect(() => { load(); }, [load]);
 
   const handleReviewed = useCallback(
-    (aiResponseId: number, reviewStatus: string, reviewStatusLabel: string) => {
+    (
+      aiResponseId: number,
+      masterUniversityId: string,
+      reviewStatus: string,
+      reviewStatusLabel: string,
+    ) => {
       setRecords((prev) =>
         prev
-          ? prev.map((r) =>
-              r.ai_response_id === aiResponseId
-                ? { ...r, review_status: reviewStatus, review_status_label: reviewStatusLabel }
-                : r,
-            )
+          ? prev.map((r) => {
+              if (r.ai_response_id !== aiResponseId) return r;
+              const ranked_candidates = r.ranked_candidates.map((c) =>
+                c.master_university_id === masterUniversityId
+                  ? { ...c, review_status: reviewStatus, review_status_label: reviewStatusLabel }
+                  : c,
+              );
+              const derived = derivePriorityStatus(ranked_candidates);
+              return {
+                ...r,
+                ranked_candidates,
+                review_status: derived,
+                review_status_label: statusLabel(derived),
+              };
+            })
           : prev,
       );
     },
@@ -56,11 +89,14 @@ export default function RecordsPage() {
 
   const stats = useMemo(() => {
     const list = records ?? [];
+    // Tab COUNTS are per-recommendation (candidate), not per-row -- "All
+    // records" is the one exception, since it's counting rows, not options.
+    const allCandidates = list.flatMap((r) => r.ranked_candidates);
     return {
       total: list.length,
-      unreviewed: list.filter((r) => r.review_status === null).length,
-      approved: list.filter((r) => r.review_status === "approved").length,
-      flagged: list.filter((r) => r.review_status === "flagged").length,
+      unreviewed: allCandidates.filter((c) => c.review_status === null).length,
+      approved: allCandidates.filter((c) => c.review_status === "approved").length,
+      flagged: allCandidates.filter((c) => c.review_status === "flagged").length,
     };
   }, [records]);
 

@@ -66,6 +66,13 @@ export const RecordCandidateSummarySchema = z.object({
   // approved-corpus candidate from a plain fallback one anymore (both null).
   source: z.string(),
   source_label: z.string(),
+  // Per-university approve/flag (2026-08-16): master_university_id is what
+  // the review action is actually keyed on -- included here so a candidate
+  // can be reviewed without re-deriving it from elsewhere. review_status is
+  // null (Unreviewed) until a real review row exists for this candidate.
+  master_university_id: z.string().nullable(),
+  review_status: z.string().nullable(),
+  review_status_label: z.string(),
 });
 export type RecordCandidateSummary = z.infer<typeof RecordCandidateSummarySchema>;
 
@@ -111,13 +118,15 @@ export const LeadListItemSchema = z.object({
 });
 export type LeadListItem = z.infer<typeof LeadListItemSchema>;
 
-export const ReviewAiResponseResponseSchema = z.object({
+// Per-university approve/flag (2026-08-16), replacing the old whole-response
+// ReviewAiResponseResponse -- keyed on (ai_response_id, master_university_id).
+export const CandidateReviewResponseSchema = z.object({
   ai_response_id: z.number(),
-  submission_id: z.string(),
-  review_status: z.string().nullable(),
+  master_university_id: z.string(),
+  review_status: z.string(),
   review_status_label: z.string(),
 });
-export type ReviewAiResponseResponse = z.infer<typeof ReviewAiResponseResponseSchema>;
+export type CandidateReviewResponse = z.infer<typeof CandidateReviewResponseSchema>;
 
 export const recordsApi = {
   // student_submissions (2026-07-31): via this app's own proxy routes, not
@@ -132,11 +141,21 @@ export const recordsApi = {
   // Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01) --
   // same proxy-route reasoning as above.
   listRecords: () => requestLocal(z.array(RecordListItemSchema), "/api/records"),
-  reviewAiResponse: (aiResponseId: number, reviewStatus: "approved" | "flagged") =>
-    requestLocal(ReviewAiResponseResponseSchema, `/api/ai-responses/${aiResponseId}/review`, {
-      method: "PATCH",
-      body: JSON.stringify({ review_status: reviewStatus }),
-    }),
+  // Per-university approve/flag (2026-08-16) -- replaces the old whole-
+  // response reviewAiResponse.
+  reviewCandidate: (
+    aiResponseId: number,
+    masterUniversityId: string,
+    reviewStatus: "approved" | "flagged",
+  ) =>
+    requestLocal(
+      CandidateReviewResponseSchema,
+      `/api/ai-responses/${aiResponseId}/candidates/${encodeURIComponent(masterUniversityId)}/review`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ review_status: reviewStatus }),
+      },
+    ),
 
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
