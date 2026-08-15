@@ -36,7 +36,7 @@ class ChunkContent(BaseModel):
 _SELECT_CHUNKS_BY_IDS = text("""
     SELECT chunk_id, master_university_id, data_type, raw_chunked_data,
            COALESCE(detected_program_tags, '{}') AS detected_program_tags
-    FROM university_chunks WHERE chunk_id = ANY(:chunk_ids)
+    FROM university_chunks WHERE chunk_id = ANY(:chunk_ids) AND status = 'scraped'
     """)
 
 
