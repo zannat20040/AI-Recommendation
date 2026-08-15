@@ -7,6 +7,7 @@ from app.core.admin_auth import require_permission
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
 from app.services import alumni_intake as alumni_intake_service
+from app.services import retry_sync as retry_sync_service
 from app.services import upload_status as upload_status_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -28,6 +29,11 @@ from app.services.alumni import (
 )
 from app.services.alumni_intake import BulkUploadResult
 from app.services.alumni_story import StoryGenerationError
+from app.services.retry_sync import (
+    AlumniNotRetryableError,
+    AlumniProfileNotFoundError as AlumniRetryProfileNotFoundError,
+    AlumniRetrySyncReport,
+)
 from app.services.universities import UniversityNotFoundError
 
 router = APIRouter(prefix="/alumni", tags=["alumni"])
@@ -258,3 +264,22 @@ async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumn
     except PineconeDeleteError as exc:
         # the fetch-back confirmation failed — nothing was touched in Postgres
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+@router.post(
+    "/{alumni_id}/retry-sync", response_model=AlumniRetrySyncReport, dependencies=[_write]
+)
+async def retry_alumni_sync(request: Request, alumni_id: str) -> AlumniRetrySyncReport:
+    """Retry Pinecone Sync for one orphaned alumni profile -- re-embeds and
+    re-upserts its already-stored raw_success_story_text. Rejects anything
+    where delete_initiated_at is set (a delete_alumni_profile() call already
+    removed this row's real vector before its Postgres step failed --
+    retrying would resurrect a profile mid-deletion)."""
+    try:
+        return await retry_sync_service.retry_alumni_sync(
+            request.app.state.clients.engine, request.app.state.settings, alumni_id
+        )
+    except AlumniRetryProfileNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except AlumniNotRetryableError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

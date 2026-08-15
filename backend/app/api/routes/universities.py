@@ -11,6 +11,7 @@ from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
 from app.services import metadata_delta as metadata_delta_service
 from app.services import overview as overview_service
+from app.services import retry_sync as retry_sync_service
 from app.services import scrape_lock
 from app.services import scraping as scraping_service
 from app.services import universities as universities_service
@@ -39,6 +40,11 @@ from app.services.metadata_delta import (
     ResolvedField,
 )
 from app.services.overview import UniversitySummary
+from app.services.retry_sync import (
+    ChunkNotFoundError,
+    ChunkNotRetryableError,
+    ChunkRetrySyncReport,
+)
 from app.services.universities import (
     UniversityAlreadyExistsError,
     UniversityCreate,
@@ -567,3 +573,28 @@ async def remove_excel_data(request: Request, university_id: str) -> RemoveExcel
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except RemoveExcelCascadeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+@router.post(
+    "/{university_id}/chunks/{chunk_id}/retry-sync",
+    response_model=ChunkRetrySyncReport,
+    dependencies=[_write],
+)
+async def retry_chunk_sync(
+    request: Request, university_id: str, chunk_id: int
+) -> ChunkRetrySyncReport:
+    """Retry Pinecone Sync for one live, orphaned chunk -- re-embeds and
+    re-upserts its already-stored raw_chunked_data, no re-scrape. Rejects
+    anything other than status='scraped' AND pinecone_status='orphaned'
+    (staging/flagged rows already have a working remedy: re-scrape or Purge).
+    university_id is part of the URL for a predictable admin-panel route
+    shape; the row lookup itself is scoped by chunk_id alone, same as every
+    other chunk_id = ANY(...)-style query elsewhere in this codebase."""
+    try:
+        return await retry_sync_service.retry_chunk_sync(
+            request.app.state.clients.engine, request.app.state.settings, chunk_id
+        )
+    except ChunkNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except ChunkNotRetryableError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
