@@ -36,7 +36,8 @@ def _fixed_constraint_predicates(
 
     if student.preferred_countries:
         predicates.append(
-            f"LOWER(TRIM({alias}.country)) = ANY(CAST(:preferred_countries AS TEXT[]))"
+            f"({alias}.country IS NULL OR "
+            f"LOWER(TRIM({alias}.country)) = ANY(CAST(:preferred_countries AS TEXT[])))"
         )
         params["preferred_countries"] = [c.lower().strip() for c in student.preferred_countries]
 
