@@ -15,6 +15,7 @@ from app.services.pdf_sources import (
     PdfTooLargeError,
 )
 from app.services.universities import UniversityNotFoundError
+from app.services.whitelist import RemoveCascadeError
 
 # PDFs are a sub-resource of universities (same admin page manages both) --
 # folded into universities:read/write rather than a separate permission
@@ -60,13 +61,18 @@ async def upload_pdf(request: Request, university_id: str, file: UploadFile) -> 
 
 @router.post("/{pdf_id}/remove", response_model=PdfRemovedEntry, dependencies=[_write])
 async def remove_pdf(request: Request, university_id: str, pdf_id: str) -> PdfRemovedEntry:
-    """Flag a PDF as removed — never a hard delete; only Purge hard-deletes."""
+    """Flag a PDF as removed — never a hard delete; only Purge hard-deletes.
+    Its live chunks are flagged in Postgres + Pinecone in the same cascade,
+    mirroring whitelist URL removal exactly."""
     try:
+        clients = request.app.state.clients
         return await pdf_sources_service.flag_pdf_removed(
-            request.app.state.clients.engine, university_id, pdf_id
+            clients.engine, request.app.state.settings, clients.redis, university_id, pdf_id
         )
     except PdfNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except RemoveCascadeError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
 
 @router.post("/{pdf_id}/restore", response_model=PdfRestoredEntry, dependencies=[_write])

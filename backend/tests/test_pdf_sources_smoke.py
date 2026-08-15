@@ -9,11 +9,13 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services import pdf_sources, scraping
+from app.services import cutover, pdf_sources, scraping
+from app.services.pinecone_status_sync import _fetch_vector_statuses_sync
 
 pytestmark = pytest.mark.smoke
 
@@ -156,3 +158,76 @@ async def _upload_then_scrape_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_save_pdf_then_scrape_real_postgres_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(_upload_then_scrape_scenario(monkeypatch))
+
+
+async def _upload_scrape_cutover_remove_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Full real lifecycle, real Pinecone throughout: upload -> scrape ->
+    cutover (chunks go live) -> remove the PDF -> confirm its live chunks are
+    flagged in BOTH Postgres and Pinecone metadata. Regression test for a
+    real bug: flag_pdf_removed() used to only supersede staging chunks,
+    never touching live ('scraped') ones -- 6 real chunks in the dev DB were
+    found stuck live after their PDF was removed."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis = Redis.from_url(settings.redis_url, socket_connect_timeout=3, socket_timeout=3)
+    university_id = f"uni-remove-cascade-smoke-{uuid4().hex[:8]}"
+    pdf_bytes = _minimal_pdf(["Scholarships are available for MSc students up to 5,000 GBP."])
+    chunk_ids: list[int] = []
+    try:
+        await _seed_university(engine, university_id)
+        saved = await pdf_sources.save_pdf(engine, settings, university_id, "prospectus.pdf", pdf_bytes)
+
+        async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+            return []
+
+        monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+
+        pdf_sources_for_scrape = await scraping.get_pdf_sources_for_scrape(
+            engine, university_id, [saved.pdf_id]
+        )
+        staged, _superseded = await scraping.insert_staging_chunks(
+            engine, None, university_id, pdf_sources_for_scrape  # type: ignore[arg-type]
+        )
+        chunk_ids = [c.chunk_id for c in staged]
+        assert chunk_ids
+
+        # real embed + upsert, same as a real scrape does before cutover ever runs
+        await scraping.upsert_chunk_embeddings(settings, university_id, staged)
+
+        report = await cutover.run_cutover(engine, settings, redis, university_id)
+        assert report.success is True, report.error
+
+        async with engine.connect() as conn:
+            live_statuses = (
+                await conn.execute(
+                    text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
+                    {"ids": chunk_ids},
+                )
+            ).scalars().all()
+        assert all(s == "scraped" for s in live_statuses)  # cutover promoted them -- genuinely live
+
+        removed = await pdf_sources.flag_pdf_removed(
+            engine, settings, redis, university_id, saved.pdf_id
+        )
+        assert removed.chunks_flagged == len(chunk_ids)
+
+        async with engine.connect() as conn:
+            postgres_statuses = (
+                await conn.execute(
+                    text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
+                    {"ids": chunk_ids},
+                )
+            ).scalars().all()
+        assert all(s == "flagged" for s in postgres_statuses)
+
+        pinecone_statuses = _fetch_vector_statuses_sync(settings, chunk_ids)
+        assert all(pinecone_statuses[cid] == "flagged" for cid in chunk_ids)
+    finally:
+        await _cleanup_university(engine, university_id)
+        await redis.aclose()
+
+
+def test_remove_pdf_flags_live_chunks_real_postgres_and_pinecone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_upload_scrape_cutover_remove_scenario(monkeypatch))

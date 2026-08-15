@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import app
-from app.services import admin_actions, whitelist
+from app.services import admin_actions, pdf_sources, whitelist
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
     AlumniProfileNotFoundError,
@@ -26,7 +26,7 @@ from app.services.admin_actions import (
     purge_university,
 )
 from app.services.overview import ChunkCounts, UniversitySummary
-from app.services.pdf_sources import PdfNotFoundError, PdfRestoredEntry
+from app.services.pdf_sources import PdfNotFoundError, PdfRestoredEntry, flag_pdf_removed
 from app.services.universities import UniversityCreate, UniversityNotFoundError, UniversityRead
 from app.services.university_detail import UniversityDetail
 from app.services.whitelist import (
@@ -195,6 +195,101 @@ def test_remove_link_pinecone_failure_reverts_and_rolls_back(
     assert pinecone_calls == [{7: "flagged"}, {7: "scraped"}]  # flip, then revert
     assert engine.committed == [False]  # the whole removal rolled back
     # rolled back -- nothing live actually changed, so no invalidation either
+    assert invalidated == []
+
+
+# ── Remove PDF: the flag cascade (mirrors Remove Link exactly) ──
+# Regression coverage for a real bug: flag_pdf_removed() used to only
+# supersede staging chunks, never flagging LIVE ('scraped') chunks in
+# either Postgres or Pinecone -- 6 real chunks in the dev DB were found
+# stuck live after their PDF was removed.
+
+
+def _remove_pdf_engine(live_ids: list[int]) -> _FakeEngine:
+    return _FakeEngine(
+        {
+            pdf_sources._FLAG_PDF_REMOVED: _FakeResult(
+                rows=[SimpleNamespace(pdf_id="pdf-x", original_filename="fees.pdf", status="removed")]
+            ),
+            pdf_sources._SUPERSEDE_PDF_STAGING_CHUNKS: _FakeResult(rowcount=3),
+            pdf_sources._SELECT_LIVE_PDF_CHUNKS_FOR_UPDATE: _FakeResult(rows=live_ids),
+        }
+    )
+
+
+def _patch_pdf_invalidate(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    invalidated: list[str] = []
+
+    async def fake_invalidate(redis: object, master_university_id: str) -> None:
+        invalidated.append(master_university_id)
+
+    monkeypatch.setattr(
+        "app.services.pdf_sources.search_cache.invalidate_university", fake_invalidate
+    )
+    return invalidated
+
+
+def test_remove_pdf_flags_live_chunks_in_pg_and_pinecone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pinecone_calls: list[tuple[dict[int, str], bool]] = []
+
+    def fake_apply(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        pinecone_calls.append((statuses, confirm))
+
+    monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_pdf_invalidate(monkeypatch)
+    engine = _remove_pdf_engine(live_ids=[7, 9])
+
+    entry = asyncio.run(flag_pdf_removed(engine, _SETTINGS, None, "uni-x", "pdf-x"))  # type: ignore[arg-type]
+
+    assert entry.status == "removed"
+    assert entry.chunks_superseded == 3
+    assert entry.chunks_flagged == 2
+    assert pinecone_calls == [({7: "flagged", 9: "flagged"}, True)]
+    # the PG chunk flag ran inside the transaction, before the commit
+    executed = [stmt for stmt, _ in engine.log]
+    assert whitelist._FLAG_CHUNKS in executed  # reused directly, not reinvented
+    assert engine.committed == [True]
+    assert invalidated == ["uni-x"]
+
+
+def test_remove_pdf_without_live_chunks_never_calls_pinecone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_apply(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        raise AssertionError("no live chunks -> Pinecone must not be touched")
+
+    monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_pdf_invalidate(monkeypatch)
+    engine = _remove_pdf_engine(live_ids=[])
+
+    entry = asyncio.run(flag_pdf_removed(engine, _SETTINGS, None, "uni-x", "pdf-x"))  # type: ignore[arg-type]
+
+    assert entry.chunks_flagged == 0
+    assert engine.committed == [True]
+    assert invalidated == []
+
+
+def test_remove_pdf_pinecone_failure_reverts_and_rolls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pinecone_calls: list[dict[int, str]] = []
+
+    def fake_apply(settings: Settings, statuses: dict[int, str], confirm: bool) -> None:
+        pinecone_calls.append(statuses)
+        if len(pinecone_calls) == 1:
+            raise RuntimeError("pinecone down")  # the flip fails, the revert succeeds
+
+    monkeypatch.setattr("app.services.cutover.apply_vector_statuses_sync", fake_apply)
+    invalidated = _patch_pdf_invalidate(monkeypatch)
+    engine = _remove_pdf_engine(live_ids=[7])
+
+    with pytest.raises(RemoveCascadeError, match="retrying Remove is safe"):
+        asyncio.run(flag_pdf_removed(engine, _SETTINGS, None, "uni-x", "pdf-x"))  # type: ignore[arg-type]
+
+    assert pinecone_calls == [{7: "flagged"}, {7: "scraped"}]  # flip, then revert
+    assert engine.committed == [False]  # the whole removal rolled back
     assert invalidated == []
 
 

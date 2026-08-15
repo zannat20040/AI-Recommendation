@@ -98,7 +98,9 @@ def test_upload_pdf_too_large_returns_413(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_remove_pdf_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_flag(engine: object, university_id: str, pdf_id: str) -> PdfRemovedEntry:
+    async def fake_flag(
+        engine: object, settings: object, redis: object, university_id: str, pdf_id: str
+    ) -> PdfRemovedEntry:
         return PdfRemovedEntry(pdf_id=pdf_id, original_filename="prospectus.pdf", status="removed")
 
     monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag)
@@ -111,7 +113,9 @@ def test_remove_pdf_flags_not_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_remove_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_flag(engine: object, university_id: str, pdf_id: str) -> PdfRemovedEntry:
+    async def fake_flag(
+        engine: object, settings: object, redis: object, university_id: str, pdf_id: str
+    ) -> PdfRemovedEntry:
         raise PdfNotFoundError(pdf_id)
 
     monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag)
@@ -120,6 +124,22 @@ def test_remove_unknown_pdf_returns_404(monkeypatch: pytest.MonkeyPatch) -> None
         response = client.post("/universities/uni-x/pdfs/pdf-missing/remove")
 
     assert response.status_code == 404
+
+
+def test_remove_pdf_cascade_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.whitelist import RemoveCascadeError
+
+    async def fake_flag(
+        engine: object, settings: object, redis: object, university_id: str, pdf_id: str
+    ) -> PdfRemovedEntry:
+        raise RemoveCascadeError("flagging live chunks in Pinecone failed; retrying Remove is safe")
+
+    monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/pdfs/pdf-abc123/remove")
+
+    assert response.status_code == 502
 
 
 # ── auth gating: every route on this router shares the real per-user RBAC

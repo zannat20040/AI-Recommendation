@@ -298,8 +298,11 @@ async def _removed_pdf_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         pdf_a_chunks = [c.chunk_id for c in staged if c.pdf_id == pdf_a]
 
-        removed = await pdf_sources.flag_pdf_removed(engine, university_id, pdf_a)
+        removed = await pdf_sources.flag_pdf_removed(
+            engine, settings, None, university_id, pdf_a  # type: ignore[arg-type]
+        )
         assert removed.chunks_superseded == len(pdf_a_chunks)
+        assert removed.chunks_flagged == 0  # still staging-only at this point, nothing live yet
 
         report = await _run_cutover_with_fake_pinecone(monkeypatch, engine, settings, university_id)
 

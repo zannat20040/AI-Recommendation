@@ -25,12 +25,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import universities
+from app.services import cutover, search_cache, universities
 from app.services.pdf_section_splitting import extract_pdf_text
+from app.services.whitelist import _FLAG_CHUNKS, RemoveCascadeError
 
 MAX_PDF_BYTES = 25 * 1024 * 1024
 _PDF_MAGIC = b"%PDF-"
@@ -66,6 +68,7 @@ class PdfRemovedEntry(BaseModel):
     original_filename: str
     status: str
     chunks_superseded: int = 0  # still-staging chunks retired with the PDF
+    chunks_flagged: int = 0  # live 'scraped' chunks flagged immediately (the flag cascade)
 
 
 class PdfRestoredEntry(BaseModel):
@@ -106,6 +109,18 @@ _RESTORE_PDF = text("""
 _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
     UPDATE university_chunks SET superseded_at = CURRENT_TIMESTAMP
     WHERE pdf_id = :pdf_id AND status = 'staging' AND superseded_at IS NULL
+    """)
+
+# the flag cascade: a removed PDF's LIVE chunks stop serving immediately --
+# flagged in Postgres and in the Pinecone vector metadata (confirmed) before
+# the transaction commits, same safety order as the cutover flip and
+# whitelist.py's own flag_url_removed (this mirrors it exactly)
+_SELECT_LIVE_PDF_CHUNKS_FOR_UPDATE = text("""
+    SELECT chunk_id FROM university_chunks
+    WHERE master_university_id = :master_university_id
+      AND source_type = 'pdf' AND pdf_id = :pdf_id AND status = 'scraped'
+    ORDER BY chunk_id
+    FOR UPDATE
     """)
 
 
@@ -183,8 +198,19 @@ async def get_active_pdf(
 
 
 async def flag_pdf_removed(
-    engine: AsyncEngine, master_university_id: str, pdf_id: str
+    engine: AsyncEngine, settings: Settings, redis: Redis, master_university_id: str, pdf_id: str
 ) -> PdfRemovedEntry:
+    """Remove PDF — the flag cascade, all in one transaction, mirroring
+    whitelist.py's flag_url_removed exactly:
+
+    - the PDF source row is flagged 'removed' (never deleted)
+    - its still-staging chunks are superseded (can never be promoted)
+    - its LIVE chunks are flagged in Postgres AND in Pinecone (confirmed
+      before commit) so the content stops serving immediately
+
+    A Pinecone failure reverts the vector flip and rolls the whole removal
+    back — the PDF stays active rather than half-removed.
+    """
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -197,11 +223,50 @@ async def flag_pdf_removed(
         superseded = (
             await conn.execute(_SUPERSEDE_PDF_STAGING_CHUNKS, {"pdf_id": pdf_id})
         ).rowcount
+        live_ids = list(
+            (
+                await conn.execute(
+                    _SELECT_LIVE_PDF_CHUNKS_FOR_UPDATE,
+                    {"master_university_id": master_university_id, "pdf_id": pdf_id},
+                )
+            ).scalars()
+        )
+        if live_ids:
+            await conn.execute(_FLAG_CHUNKS, {"chunk_ids": live_ids})
+            statuses = {chunk_id: "flagged" for chunk_id in live_ids}
+            try:
+                await asyncio.to_thread(
+                    cutover.apply_vector_statuses_sync, settings, statuses, True
+                )
+            except Exception as exc:
+                # best-effort revert, then propagate: the transaction rolls
+                # back so Postgres never disagrees with Pinecone
+                revert = {chunk_id: "scraped" for chunk_id in live_ids}
+                try:
+                    await asyncio.to_thread(
+                        cutover.apply_vector_statuses_sync, settings, revert, True
+                    )
+                    detail = "the Pinecone flip was reverted"
+                except Exception as revert_exc:
+                    detail = (
+                        f"AND the Pinecone revert failed ({revert_exc}) — the next "
+                        "cutover's consistency scan will heal the drift"
+                    )
+                raise RemoveCascadeError(
+                    f"flagging live chunks in Pinecone failed ({exc}); the removal "
+                    f"was rolled back and {detail} — retrying Remove is safe"
+                ) from exc
+        # commit here — Pinecone confirmed first
+    if live_ids:
+        # only when live content actually changed -- a PDF with no live
+        # chunks yet (still staging-only) has nothing stale to invalidate
+        await search_cache.invalidate_university(redis, master_university_id)
     return PdfRemovedEntry(
         pdf_id=row.pdf_id,
         original_filename=row.original_filename,
         status=row.status,
         chunks_superseded=superseded,
+        chunks_flagged=len(live_ids),
     )
 
 
