@@ -661,6 +661,18 @@ def test_delete_alumni_profile_pg_failure_marks_the_row_orphaned(
     assert orphan_calls == [{"alumni_id": "alm-x"}]
 
 
+def test_mark_alumni_profile_orphaned_also_stamps_delete_initiated_at() -> None:
+    """Regression: the mid-delete safety guard (migration 2a3b3518eb8f) is
+    only real if THIS statement -- the delete-failure path, distinct from
+    alumni.py's own _MARK_ALUMNI_ORPHANED for a failed initial embed -- sets
+    delete_initiated_at in the SAME UPDATE that sets pinecone_status='orphaned'.
+    A retry-sync action checks this column to avoid resurrecting a profile
+    that's actually mid-deletion (see app.services.retry_sync)."""
+    sql_text = str(admin_actions._MARK_ALUMNI_PROFILE_ORPHANED)
+    assert "delete_initiated_at" in sql_text
+    assert "pinecone_status" in sql_text
+
+
 def test_delete_alumni_profile_reports_when_the_orphan_marker_itself_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -349,8 +349,23 @@ CREATE TABLE alumni_profiles (
     raw_success_story_text         TEXT NOT NULL,   -- AI-written from the CONFIRMED anonymized
                                                     -- profile, never from raw documents
     status                         VARCHAR(20) DEFAULT 'active',  -- active | flagged
-    pinecone_status                VARCHAR(20) DEFAULT 'synced',  -- synced | orphaned: the story
-                                                    -- embedding upsert failed and needs a retry
+    pinecone_status                VARCHAR(20) DEFAULT 'synced',  -- synced | orphaned: EITHER the
+                                                    -- story embedding upsert failed (safe to
+                                                    -- retry) OR delete_alumni_profile()'s Postgres
+                                                    -- step failed after Pinecone succeeded (NOT
+                                                    -- safe to retry-sync -- see
+                                                    -- delete_initiated_at below, the only thing
+                                                    -- distinguishing the two)
+    delete_initiated_at            TIMESTAMP DEFAULT NULL,  -- non-NULL = a delete_alumni_profile()
+                                                    -- call already removed this row's real
+                                                    -- Pinecone vector before its Postgres step
+                                                    -- failed; set ONLY by admin_actions.py's
+                                                    -- _MARK_ALUMNI_PROFILE_ORPHANED, never by
+                                                    -- alumni.py's _MARK_ALUMNI_ORPHANED (failed-
+                                                    -- embed path) -- a retry-sync action must
+                                                    -- exclude any row where this is set, or it
+                                                    -- would resurrect a profile mid-deletion
+                                                    -- (migration 2a3b3518eb8f)
     created_at                     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

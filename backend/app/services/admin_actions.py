@@ -20,7 +20,12 @@ is its own separate thing and is untouched by this action). This backs a
 right-to-erasure request for personal data, so there is no flag-then-purge
 staging period — same Pinecone-first-then-Postgres order, same fetch-back
 confirmation, but the Postgres step runs unconditionally in the very same
-call, not on a later Purge.
+call, not on a later Purge. If that Postgres step fails, the row is marked
+pinecone_status='orphaned' AND delete_initiated_at (this module's
+_MARK_ALUMNI_PROFILE_ORPHANED, distinct from alumni.py's own
+_MARK_ALUMNI_ORPHANED for a failed initial embed) -- app.services.retry_sync's
+retry_alumni_sync() checks this column so it never re-syncs a profile that's
+actually mid-deletion.
 """
 
 import asyncio
@@ -185,8 +190,14 @@ _DELETE_ALUMNI_PROFILE = text("""
     DELETE FROM alumni_profiles WHERE alumni_id = :alumni_id
     """)
 
+# delete_initiated_at is the durable signal that this row's real Pinecone
+# vector was already removed by this call -- a retry-sync action must never
+# treat this orphaned row as "safe to re-embed" the way a failed-initial-
+# embed orphan is (that path, alumni.py's _MARK_ALUMNI_ORPHANED, never sets
+# this column).
 _MARK_ALUMNI_PROFILE_ORPHANED = text("""
-    UPDATE alumni_profiles SET pinecone_status = 'orphaned' WHERE alumni_id = :alumni_id
+    UPDATE alumni_profiles SET pinecone_status = 'orphaned', delete_initiated_at = CURRENT_TIMESTAMP
+    WHERE alumni_id = :alumni_id
     """)
 
 
