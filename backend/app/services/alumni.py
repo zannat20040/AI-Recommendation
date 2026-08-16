@@ -39,8 +39,7 @@ from app.core.config import Settings
 from app.services import universities
 from app.services.alumni_extraction import ExtractedAlumniProfile
 from app.services.alumni_merge import FieldSource, MergedProfile, empty_field_sources
-from app.services.alumni_story import _upsert_story_embedding_sync, generate_success_story
-from app.services.llm import get_structured_llm
+from app.services.alumni_story import _upsert_story_embedding_sync, build_alumni_story_text
 from app.services.pii import scan_pii
 
 logger = logging.getLogger(__name__)
@@ -282,6 +281,16 @@ _SAVE_REVIEW = text("""
     WHERE batch_id = :batch_id AND review_status <> 'stored'
     RETURNING batch_id
     """)
+
+# 2026-08-16: replaces a bare university_exists() boolean check in
+# map_outcome() -- the real name is needed for build_alumni_story_text(),
+# not just a yes/no. Real bug this fixes: map_outcome previously never
+# fetched the name, so the story text fell back to the raw
+# master_university_id (confirmed leaking into 2 of 5 real stories).
+_SELECT_UNIVERSITY_NAME_FOR_OUTCOME = text(
+    "SELECT university_name FROM university_metadata "
+    "WHERE master_university_id = :master_university_id"
+)
 
 _SELECT_ALUMNI_OUTCOME = text("""
     SELECT master_university_id, enrolled_course, intake, degree_level
@@ -644,7 +653,14 @@ async def map_outcome(
         raise AlreadyStoredError(batch_id, batch.alumni_id)
     if batch.confirmed_profile is None:
         raise NotReviewedError(batch_id)
-    if not await universities.university_exists(engine, outcome.master_university_id):
+    async with engine.connect() as conn:
+        university_row = (
+            await conn.execute(
+                _SELECT_UNIVERSITY_NAME_FOR_OUTCOME,
+                {"master_university_id": outcome.master_university_id},
+            )
+        ).first()
+    if university_row is None:
         raise universities.UniversityNotFoundError(outcome.master_university_id)
 
     profile = ConfirmedProfile(**batch.confirmed_profile)
@@ -653,8 +669,16 @@ async def map_outcome(
     missing = _missing_required_fields(profile)
     if missing:
         raise MissingRequiredFieldsError(missing)
-    llm = get_structured_llm(settings)
-    story = await generate_success_story(llm, profile, outcome)
+    story = build_alumni_story_text(profile, outcome, university_row.university_name)
+    # enrolled_course/intake are raw admin-typed free text, never
+    # independently PII-scanned before reaching the story (unlike every
+    # ConfirmedProfile field, already scanned in save_review) -- this is
+    # the same defensive scan the old LLM-generated story always ran on
+    # its own output, kept here now that the story is built from
+    # already-scanned fields plus these two unscanned ones.
+    findings = scan_pii(story)
+    if findings:
+        raise PiiInInputError("the generated story", findings)
 
     is_amend = batch.alumni_id is not None
     alumni_id = batch.alumni_id if is_amend else f"alm-{uuid4().hex[:12]}"

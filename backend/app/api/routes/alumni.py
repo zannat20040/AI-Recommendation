@@ -30,11 +30,12 @@ from app.services.alumni import (
     StoredAlumni,
 )
 from app.services.alumni_intake import BulkUploadResult
-from app.services.alumni_story import StoryGenerationError
 from app.services.retry_sync import (
     AlumniNotRetryableError,
-    AlumniProfileNotFoundError as AlumniRetryProfileNotFoundError,
     AlumniRetrySyncReport,
+)
+from app.services.retry_sync import (
+    AlumniProfileNotFoundError as AlumniRetryProfileNotFoundError,
 )
 from app.services.universities import UniversityNotFoundError
 
@@ -259,8 +260,6 @@ async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> S
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except PiiInInputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    except StoryGenerationError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
 
 @router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport, dependencies=[_write])

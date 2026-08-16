@@ -66,10 +66,6 @@ async def _fake_merge_documents(llm: object, documents: list) -> MergedProfile:
     )
 
 
-async def _fake_generate_success_story(llm: object, profile: object, outcome: object) -> str:
-    return "A real (stubbed) success story for the purge smoke test."
-
-
 async def _seed_university(engine: AsyncEngine, university_id: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(
@@ -103,7 +99,9 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
         monkeypatch.setattr(alumni_intake, "extract_profile", _fake_extract_profile)
         monkeypatch.setattr(alumni_intake, "merge_documents", _fake_merge_documents)
-        monkeypatch.setattr(alumni, "generate_success_story", _fake_generate_success_story)
+        # generate_success_story is gone (2026-08-16, replaced by a real,
+        # deterministic, no-LLM template) -- nothing to stub here anymore,
+        # map_outcome's real build_alumni_story_text() just runs for real.
 
         # 1 -- store a real batch (real alumni_profiles row + real Pinecone vector)
         result = await alumni_intake.bulk_upload(

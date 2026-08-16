@@ -43,7 +43,7 @@ from app.services.alumni_merge import (
     _SourcedInt,
     _SourcedString,
 )
-from app.services.alumni_story import STORY_SYSTEM_PROMPT, GeneratedStory
+from app.services.alumni_story import build_alumni_story_text
 from app.services.llm import LLMRateLimitError
 from app.services.pii_llm import MAX_NAME_DETECTION_CHARS, DetectedNames
 from tests.conftest import ADMIN_AUTH_HEADERS
@@ -182,11 +182,9 @@ class _FakeLLM:
 
     def __init__(
         self,
-        story: str = "The student, a Computer Science graduate, succeeded.",
         merge_result: _AiMergeResult | None = None,
         detected_names_by_call: list[list[str]] | None = None,
     ) -> None:
-        self.story = story
         self.merge_result = merge_result or _DEFAULT_MERGE_RESULT
         self.calls: list[dict[str, Any]] = []
         self.extraction_raises: Exception | None = None
@@ -207,8 +205,6 @@ class _FakeLLM:
                 alumni_english_test_score=6.5,
                 alumni_work_experience_years=2,
             )
-        if schema is GeneratedStory:
-            return GeneratedStory(story=self.story)
         if schema is _AiMergeResult:
             if self.merge_raises is not None:
                 raise self.merge_raises
@@ -1582,85 +1578,76 @@ class _FakeAlumniPinecone:
         _FakeAlumniPinecone.upserts.extend(vectors)
 
 
-def _outcome_engine(row: SimpleNamespace) -> _FakeEngine:
-    return _FakeEngine({alumni._SELECT_BATCH_STATUS: _FakeResult(rows=[row])})
+def _outcome_engine(row: SimpleNamespace, university_name: str = "Test University") -> _FakeEngine:
+    return _FakeEngine(
+        {
+            alumni._SELECT_BATCH_STATUS: _FakeResult(rows=[row]),
+            alumni._SELECT_UNIVERSITY_NAME_FOR_OUTCOME: _FakeResult(
+                rows=[SimpleNamespace(university_name=university_name)]
+            ),
+        }
+    )
 
 
-def _patch_outcome(monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, exists: bool = True) -> None:
-    _patch_llm(monkeypatch, llm, module="app.services.alumni")
-
-    async def fake_exists(engine: object, university_id: str) -> bool:
-        return exists
-
-    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+def _patch_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No LLM to fake anymore -- build_alumni_story_text() is a
+    deterministic template, not a call (2026-08-16). Only the Pinecone
+    embed/upsert side still needs faking."""
     _FakeAlumniPinecone.upserts = []
     _FakeAlumniPinecone.embed_inputs = []
     monkeypatch.setattr("app.services.alumni_story.Pinecone", _FakeAlumniPinecone)
 
 
-def test_story_system_prompt_states_nationality_is_neutral_not_a_challenge() -> None:
-    lowered = STORY_SYSTEM_PROMPT.lower()
-    assert "nationality" in lowered
-    assert "neutral" in lowered
-    assert "never" in lowered and (
-        "challenge" in lowered or "obstacle" in lowered or "barrier" in lowered
-    )
-
-
 def test_outcome_story_comes_from_confirmed_profile_never_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     engine = _outcome_engine(_batch_row(confirmed=CONFIRMED.model_dump()))
 
     stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
 
-    story_call = next(c for c in llm.calls if c["schema"] == "GeneratedStory")
-    # the prompt is built ONLY from the confirmed profile + outcome...
-    assert "Computer Science" in story_call["user"]
-    assert "MSc Data Science" in story_call["user"]
-    assert '"alumni_cgpa": 3.6' in story_call["user"]
-    # ...and never from document text (redacted or otherwise)
-    assert "Anonymized application documents" not in story_call["user"]
-    assert "redacted_text" not in story_call["user"]
-    assert stored.success_story == llm.story
+    expected = build_alumni_story_text(CONFIRMED, OUTCOME, "Test University")
+    # the story is built ONLY from the confirmed profile + outcome...
+    assert "Computer Science" in expected
+    assert "MSc Data Science" in expected
+    assert "3.6" in expected
+    # ...and never from document text (redacted or otherwise) -- there is
+    # no document-text input to this function at all, by construction
+    assert stored.success_story == expected
 
 
 def test_outcome_story_prompt_includes_nationality_when_confirmed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     confirmed = CONFIRMED.model_copy(update={"alumni_nationality": "Bangladeshi"})
     engine = _outcome_engine(_batch_row(confirmed=confirmed.model_dump()))
 
-    asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+    stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
 
-    story_call = next(c for c in llm.calls if c["schema"] == "GeneratedStory")
-    assert '"alumni_nationality": "Bangladeshi"' in story_call["user"]
+    assert "Bangladeshi" in stored.success_story
 
 
 def test_outcome_storage_split_vector_metadata_is_alumni_id_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     engine = _outcome_engine(_batch_row(confirmed=CONFIRMED.model_dump()))
 
     stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
 
+    expected_story = build_alumni_story_text(CONFIRMED, OUTCOME, "Test University")
     # full row to Postgres, fresh insert (no prior alumni_id on this batch)
     insert = next(p for stmt, p in engine.log if stmt is alumni._INSERT_ALUMNI)
     assert insert["alumni_cgpa"] == 3.6
     assert insert["alumni_grade_descriptor"] == "First Class"
-    assert insert["raw_success_story_text"] == llm.story
+    assert insert["raw_success_story_text"] == expected_story
     assert not any(stmt is alumni._UPDATE_ALUMNI for stmt, _ in engine.log)
     # only alumni_id + the story embedding to Pinecone — nothing else, ever
     [vector] = _FakeAlumniPinecone.upserts
     assert vector["id"] == stored.alumni_id
     assert vector["metadata"] == {"alumni_id": stored.alumni_id}
-    assert _FakeAlumniPinecone.embed_inputs == [llm.story]
+    assert _FakeAlumniPinecone.embed_inputs == [expected_story]
     assert stored.embedding_synced is True
     # the batch is marked stored in the same transaction as the insert
     marked = next(p for stmt, p in engine.log if stmt is alumni._MARK_BATCH_STORED)
@@ -1679,8 +1666,7 @@ def test_outcome_blocks_an_entirely_empty_confirmed_profile(
     alumni_previous_major/alumni_cgpa's DB-level nullability changes here
     (that stays nullable, see migration 9d3e6a1c4f77) -- this blocks at the
     application layer before storage is ever attempted."""
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     empty_profile = ConfirmedProfile()
     engine = _outcome_engine(_batch_row(confirmed=empty_profile.model_dump()))
 
@@ -1698,8 +1684,7 @@ def test_outcome_blocks_an_entirely_empty_confirmed_profile(
 
 
 def test_outcome_persists_previous_degree_level(monkeypatch: pytest.MonkeyPatch) -> None:
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     confirmed = CONFIRMED.model_copy(update={"alumni_previous_degree_level": "masters"})
     engine = _outcome_engine(_batch_row(confirmed=confirmed.model_dump()))
 
@@ -1714,8 +1699,7 @@ def test_outcome_persists_a_free_text_degree_level_not_in_the_original_three(
 ) -> None:
     """The field is free text, not a closed bachelors/masters/phd enum --
     confirm a real-world level like this round-trips into storage."""
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     confirmed = CONFIRMED.model_copy(
         update={"alumni_previous_degree_level": "Postgraduate Certificate"}
     )
@@ -1733,8 +1717,7 @@ def test_outcome_amends_the_existing_alumni_profile_instead_of_duplicating(
     """A document added after storage reopens the batch to 'reviewed'
     (add_documents' job) but keeps alumni_id -- outcome mapping must then
     UPDATE the existing row, not create a second one."""
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
     engine = _outcome_engine(
         _batch_row(
             review_status="reviewed", confirmed=CONFIRMED.model_dump(), alumni_id="alm-existing"
@@ -1756,8 +1739,7 @@ def test_outcome_amends_the_existing_alumni_profile_instead_of_duplicating(
 def test_outcome_upsert_failure_marks_the_row_orphaned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    llm = _FakeLLM()
-    _patch_outcome(monkeypatch, llm)
+    _patch_outcome(monkeypatch)
 
     def broken_upsert(settings: Settings, alumni_id: str, story: str) -> None:
         raise RuntimeError("pinecone down")
@@ -1774,19 +1756,27 @@ def test_outcome_upsert_failure_marks_the_row_orphaned(
 
 
 def test_outcome_refuses_a_story_with_pii(monkeypatch: pytest.MonkeyPatch) -> None:
-    llm = _FakeLLM(story="Contact the student at leaked.address@example.com for details.")
-    _patch_outcome(monkeypatch, llm)
+    """enrolled_course/intake are raw admin-typed free text -- unlike every
+    ConfirmedProfile field (already PII-scanned in save_review), these two
+    are never independently scanned before reaching the story, so the
+    defensive scan_pii() call on the final built text (map_outcome's own,
+    not build_alumni_story_text's) is the only thing that can catch PII
+    injected through them."""
+    _patch_outcome(monkeypatch)
+    leaky_outcome = OUTCOME.model_copy(
+        update={"enrolled_course": "Contact the student at leaked.address@example.com for details"}
+    )
     engine = _outcome_engine(_batch_row(confirmed=CONFIRMED.model_dump()))
 
     with pytest.raises(PiiInInputError, match="generated story"):
-        asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]
+        asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", leaky_outcome))  # type: ignore[arg-type]
 
     assert not any(stmt is alumni._INSERT_ALUMNI for stmt, _ in engine.log)  # nothing stored
     assert _FakeAlumniPinecone.upserts == []
 
 
 def test_outcome_requires_a_reviewed_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_outcome(monkeypatch, _FakeLLM())
+    _patch_outcome(monkeypatch)
     engine = _outcome_engine(_batch_row(review_status="pending_review", confirmed=None))
 
     with pytest.raises(NotReviewedError):
@@ -1796,7 +1786,7 @@ def test_outcome_requires_a_reviewed_profile(monkeypatch: pytest.MonkeyPatch) ->
 def test_outcome_is_not_repeatable_without_a_new_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch_outcome(monkeypatch, _FakeLLM())
+    _patch_outcome(monkeypatch)
     engine = _outcome_engine(
         _batch_row(
             review_status="stored", confirmed=CONFIRMED.model_dump(), alumni_id="alm-existing"
