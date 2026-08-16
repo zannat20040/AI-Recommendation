@@ -84,12 +84,6 @@ export const StagedBatchSchema = z.object({
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 
-export const BulkUploadResultSchema = z.object({
-  batch_id: z.string(),
-  documents: z.array(BatchDocumentStatusSchema),
-});
-export type BulkUploadResult = z.infer<typeof BulkUploadResultSchema>;
-
 // One zip entry that couldn't be read at all (encrypted, corrupted,
 // unsupported compression method) -- never became a document row, since
 // there was no real byte content to stage. Distinct from an unsupported
@@ -177,15 +171,6 @@ export const alumniApi = {
   // It only lets checkUploadStatus look up THIS specific attempt if the
   // connection drops before this synchronous call's response arrives --
   // see app/services/upload_status.py. Omit it to skip tracking entirely.
-  alumniBulkUpload: (files: File[], attemptId?: string): Promise<BulkUploadResult> => {
-    const form = new FormData();
-    for (const file of files) form.append("files", file);
-    if (attemptId) form.append("attempt_id", attemptId);
-    return request(BulkUploadResultSchema, "/alumni/bulk-upload", {
-      method: "POST",
-      body: form, // browser sets the multipart boundary
-    });
-  },
   // One ZIP = one student's full document folder = one new batch -- same
   // real pipeline as alumniBulkUpload above, just unzipped server-side
   // first. Uploading N zips means N separate calls to this (mirrored by

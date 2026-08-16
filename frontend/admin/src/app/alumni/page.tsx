@@ -27,7 +27,6 @@ export default function AlumniPage() {
   const [recentlyStored, setRecentlyStored] = useState<StagedBatch[] | null>(null);
   const [message, setMessage] = useState<{ title: string; detail?: string; hasFailures: boolean } | null>(null);
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
-  const [uploading, setUploading] = useState(false);
   const [uploadingZips, setUploadingZips] = useState(false);
   const [addingBatchIds, setAddingBatchIds] = useState<Set<string>>(new Set());
   const [resumeNotice, setResumeNotice] = useState<{ type: "success" | "error" | "pending"; title: string; detail?: string } | null>(null);
@@ -116,39 +115,12 @@ export default function AlumniPage() {
     return () => { cancelled = true; clearTimeout(t); };
   }, [refresh]);
 
-  const upload = useCallback(
-    async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      setUploading(true);
-      const files = Array.from(fileList);
-      const attemptId = crypto.randomUUID();
-      recordAttemptStart({ attemptId, filenames: files.map((f) => f.name), kind: "bulk", startedAt: Date.now() });
-      try {
-        const result = await api.alumniBulkUpload(files, attemptId);
-        recordAttemptSettled(attemptId);
-        setMessage({
-          title: `${result.documents.length} documents uploaded`,
-          detail: `${result.documents.filter((d) => d.extraction_error).length} had extraction issues`,
-          hasFailures: result.documents.some((d) => d.extraction_error),
-        });
-        await refresh();
-      } catch (exc) {
-        const detail = exc instanceof Error ? exc.message : String(exc);
-        setError({ title: "Upload failed", detail });
-      } finally {
-        setUploading(false);
-      }
-    },
-    [refresh],
-  );
-
   const uploadZips = useCallback(
     async (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
       const files = Array.from(fileList);
       setUploadingZips(true);
-      // one attemptId PER ZIP -- each is its own independent request/batch,
-      // unlike upload() above where one attemptId covers one request
+      // one attemptId PER ZIP -- each is its own independent request/batch
       const attemptIds = files.map(() => crypto.randomUUID());
       files.forEach((file, i) =>
         recordAttemptStart({
@@ -422,20 +394,9 @@ export default function AlumniPage() {
         </div>
       </div>
 
-      {/* Drop zone */}
-      <UploadDropzone uploading={uploading} onFilesSelected={(fileList) => void upload(fileList)} />
-
-      {/* ZIP drop zone -- one ZIP per student's full document folder, each
-          ZIP becomes its own batch (mirrors the multi-PDF upload's own
-          Promise.allSettled pattern, one independent request per file) */}
-      <UploadDropzone
-        uploading={uploadingZips}
-        onFilesSelected={(fileList) => void uploadZips(fileList)}
-        accept=".zip"
-        label="Or drop one ZIP per student here (each ZIP becomes its own batch), or"
-        uploadingLabel="Uploading and unzipping…"
-        hint="zip"
-      />
+      {/* Drop zone -- ZIP upload is the only path: one ZIP per student's
+          full document folder, each ZIP becomes its own batch */}
+      <UploadDropzone uploading={uploadingZips} onFilesSelected={(fileList) => void uploadZips(fileList)} />
 
       {/* Banners */}
       {resumeNotice && (

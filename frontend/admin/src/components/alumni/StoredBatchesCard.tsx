@@ -26,7 +26,7 @@ export function StoredBatchesCard({
     <div className="min-w-0 bg-white border border-line rounded-xl">
       <div className="pt-3.75 px-5 pb-3.25 border-b border-[#EEF0F5]">
         <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">Recently stored</div>
-        <div className="mt-1 text-[12.5px] text-ink-faint max-w-[76ch] text-pretty">A document found after storage can be added to its batch — that reopens it for review and amends the existing record instead of creating a duplicate. If the profile was deleted, confirming an outcome creates a new record.</div>
+        <div className="mt-1 text-[12.5px] text-ink-faint max-w-[76ch] text-pretty">A document found after storage can be added to its batch — that reopens it for review and updates the existing record instead of creating a duplicate. If the profile was deleted, confirming an outcome creates a new record.</div>
       </div>
       {loading ? (
         <ul>

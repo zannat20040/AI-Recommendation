@@ -111,7 +111,7 @@ export function BatchRow({
       if (!input.files) return;
       if (batch.review_status === "stored") {
         confirmAction({
-          description: "Adding documents reopens this batch for review and amends the existing record instead of creating a duplicate.",
+          description: "Adding documents reopens this batch for review and updates the existing record instead of creating a duplicate.",
           confirmLabel: "Add files",
           onConfirm: () => onAddDocuments(input.files),
         });
@@ -259,7 +259,7 @@ export function BatchRow({
                 <div key={doc.upload_id} className="flex items-center gap-2.5 py-2 border-b border-[#F6F8FB]">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#C0C6D2" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="flex-none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path><path d="M14 2v6h6"></path></svg>
                   <span className="flex-1 min-w-0 font-mono text-[11.5px] text-ink-nav whitespace-nowrap overflow-hidden text-ellipsis">{doc.original_filename}</span>
-                  {isNewDoc && <span className="text-[11px] text-status-amber font-medium">amended</span>}
+                  {isNewDoc && <span className="text-[11px] text-status-amber font-medium">new</span>}
                   {doc.extraction_error && <span className="text-[11px] text-status-red">{friendlyExtractionError(doc.extraction_error)}</span>}
                 </div>
               );
