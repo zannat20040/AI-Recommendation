@@ -58,7 +58,7 @@ from app.services.pii import (
     redact_filename,
     redact_pii,
 )
-from app.services.pii_llm import MAX_NAME_DETECTION_CHARS, detect_names_llm
+from app.services.pii_llm import detect_names_llm
 
 logger = logging.getLogger(__name__)
 
@@ -222,16 +222,6 @@ async def _stage_documents(
         if raw_text is None:
             continue
         detected_names.extend(detect_names(raw_text))
-        if len(raw_text) > MAX_NAME_DETECTION_CHARS:
-            logger.warning(
-                "raw text for %r in batch %r is %d chars, truncated to %d before LLM "
-                "name detection; a name stated only past the cutoff will not be caught "
-                "by this pass",
-                filename,
-                batch_id,
-                len(raw_text),
-                MAX_NAME_DETECTION_CHARS,
-            )
         try:
             detected_names.extend(await detect_names_llm(llm, raw_text))
         except Exception as exc:

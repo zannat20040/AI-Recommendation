@@ -45,7 +45,7 @@ from app.services.alumni_merge import (
 )
 from app.services.alumni_story import build_alumni_story_text
 from app.services.llm import LLMRateLimitError
-from app.services.pii_llm import MAX_NAME_DETECTION_CHARS, DetectedNames
+from app.services.pii_llm import CHUNK_SIZE, DetectedNames
 from tests.conftest import ADMIN_AUTH_HEADERS
 
 _SETTINGS = Settings(pinecone_api_key="pc-test", gemini_api_key="g-test")
@@ -589,37 +589,101 @@ def test_bulk_upload_falls_back_to_regex_when_llm_name_detection_fails(
     assert any("LLM name detection failed" in record.message for record in caplog.records)
 
 
-def test_bulk_upload_logs_a_warning_when_raw_text_is_truncated_for_name_detection(
+def test_bulk_upload_chunks_name_detection_to_catch_a_name_beyond_the_old_cutoff(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A document whose raw text exceeds MAX_NAME_DETECTION_CHARS is
-    silently truncated before the LLM call -- any name stated only past the
-    cutoff is unreachable by this pass. That must at least be visibly
-    logged, not swallowed, and detect_names_llm() must still run on the
-    truncated text rather than being skipped entirely."""
-    llm = _FakeLLM()
+    """2026-08-16: chunking replaced a single call truncated at 25,000
+    chars, which silently never saw a name stated only past that cutoff.
+    Places a real name at ~char 31,200 -- within the SECOND chunk given
+    CHUNK_SIZE=20_000/CHUNK_OVERLAP=500 (chunk 0 = [0, 20_000), chunk 1 =
+    [19_500, 39_500)) -- scripts the fake LLM to only "detect" it on that
+    specific call (chunk 0 and chunk 2 find nothing), and confirms it
+    still reaches real redaction: proving a later chunk's results are
+    used, not just the first chunk's."""
+    llm = _FakeLLM(detected_names_by_call=[[], ["Fatima Rahman"], []])
     _patch_llm(monkeypatch, llm)
     engine = _new_engine()
 
-    filler = b"Shab Noor\n\n" + b"Lorem ipsum filler text. " * 2000
-    assert len(filler) > MAX_NAME_DETECTION_CHARS
+    filler_before = b"Lorem ipsum filler text. " * 1200  # ~31,200 chars
+    filler_after = b"Lorem ipsum filler text. " * 1000  # ~26,000 chars
+    doc = (
+        filler_before
+        + b"This letter refers to Fatima Rahman's employment history. "
+        + filler_after
+    )
+    assert len(doc) > CHUNK_SIZE * 2  # spans at least 3 chunks
 
-    with caplog.at_level(logging.WARNING, logger="app.services.alumni_intake"):
+    result = asyncio.run(
+        bulk_upload(engine, _SETTINGS, [("long_doc.txt", doc)])  # type: ignore[arg-type]
+    )
+
+    assert result.batch_id is not None
+    names_calls = [c for c in llm.calls if c["schema"] == "DetectedNames"]
+    assert len(names_calls) >= 3  # multiple chunks, not one truncated call
+
+    insert = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
+    redacted = insert["redacted_text"]
+    assert "Fatima Rahman" not in redacted
+    assert "[NAME]" in redacted
+
+
+def test_bulk_upload_keeps_partial_name_detection_when_one_chunk_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A single chunk's LLM call failing must not discard every other
+    chunk's real, already-detected names -- only that one chunk's span is
+    unreached. Chunk 0 and chunk 2 (of 3) succeed with real names; chunk 1
+    raises. Both real names must still reach redaction, and the failure
+    must be visibly logged (chunk index + char range), never silently
+    swallowed."""
+
+    class _PartiallyFailingLLM:
+        model = "fake-model"
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+            self.calls.append({"system": system, "user": user, "schema": schema.__name__})
+            call_index = len(self.calls) - 1
+            if call_index == 1:
+                raise RuntimeError("llm provider unavailable for this chunk")
+            if call_index == 0:
+                return DetectedNames(names=["Aisha Karim"])
+            return DetectedNames(names=["Tanvir Hossain"])
+
+    llm = _PartiallyFailingLLM()
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    # real-verified boundaries (CHUNK_SIZE=20_000/CHUNK_OVERLAP=500): chunk 0
+    # = [0, 20_000), chunk 1 = [19_500, 39_500) (the one that fails), chunk 2
+    # = [39_000, end) -- "Aisha Karim" sits at char 23 (chunk 0 only),
+    # "Tanvir Hossain" at char ~42,568 (chunk 2 only, past chunk 1's range)
+    filler_before = b"Lorem ipsum filler text. " * 1700
+    doc = (
+        b"This document mentions Aisha Karim early on. "
+        + filler_before
+        + b"This document mentions Tanvir Hossain later on. "
+        + b"Lorem ipsum filler text. " * 500
+    )
+    assert len(doc) > CHUNK_SIZE * 2  # spans at least 3 chunks
+
+    with caplog.at_level(logging.WARNING, logger="app.services.pii_llm"):
         result = asyncio.run(
-            bulk_upload(engine, _SETTINGS, [("long_doc.txt", filler)])  # type: ignore[arg-type]
+            bulk_upload(engine, _SETTINGS, [("long_doc.txt", doc)])  # type: ignore[arg-type]
         )
 
     assert result.batch_id is not None
-    warning = next(record for record in caplog.records if "truncated" in record.message)
-    assert "long_doc.txt" in warning.message
-    assert result.batch_id in warning.message
-    assert str(len(filler)) in warning.message
-    assert str(MAX_NAME_DETECTION_CHARS) in warning.message
+    warning = next(record for record in caplog.records if "chunk" in record.message.lower())
+    assert "2/3" in warning.message  # chunk index 1 (0-based), logged 1-based
 
-    # the cap truncates the input, it does not skip the call
-    names_call = next(c for c in llm.calls if c["schema"] == "DetectedNames")
-    assert len(names_call["user"]) == MAX_NAME_DETECTION_CHARS
+    insert = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
+    redacted = insert["redacted_text"]
+    # both successfully-detected names (chunks 0 and 2) still reached redaction
+    assert "Aisha Karim" not in redacted
+    assert "Tanvir Hossain" not in redacted
 
 
 def test_bulk_upload_shares_an_llm_detected_name_to_an_unanchored_sibling(
