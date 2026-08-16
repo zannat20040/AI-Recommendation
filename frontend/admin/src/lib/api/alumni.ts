@@ -90,6 +90,24 @@ export const BulkUploadResultSchema = z.object({
 });
 export type BulkUploadResult = z.infer<typeof BulkUploadResultSchema>;
 
+// One zip entry that couldn't be read at all (encrypted, corrupted,
+// unsupported compression method) -- never became a document row, since
+// there was no real byte content to stage. Distinct from an unsupported
+// file TYPE (.jpg/.png/etc.), which IS a real row already visible in
+// `documents` with its own extraction_error.
+export const SkippedZipEntrySchema = z.object({
+  filename: z.string(),
+  reason: z.string(),
+});
+export type SkippedZipEntry = z.infer<typeof SkippedZipEntrySchema>;
+
+export const BulkUploadZipResultSchema = z.object({
+  batch_id: z.string(),
+  documents: z.array(BatchDocumentStatusSchema),
+  skipped_entries: z.array(SkippedZipEntrySchema),
+});
+export type BulkUploadZipResult = z.infer<typeof BulkUploadZipResultSchema>;
+
 export const DiscardedBatchSchema = z.object({
   batch_id: z.string(),
   documents_deleted: z.number(),
@@ -172,11 +190,14 @@ export const alumniApi = {
   // real pipeline as alumniBulkUpload above, just unzipped server-side
   // first. Uploading N zips means N separate calls to this (mirrored by
   // the caller's own Promise.allSettled), never N zips in one request.
-  alumniBulkUploadZip: (file: File, attemptId?: string): Promise<BulkUploadResult> => {
+  // skipped_entries: zip entries that couldn't be read at all (encrypted,
+  // corrupted, unsupported compression) -- distinct from an unsupported
+  // file type, which is already a normal row in `documents`.
+  alumniBulkUploadZip: (file: File, attemptId?: string): Promise<BulkUploadZipResult> => {
     const form = new FormData();
     form.append("file", file);
     if (attemptId) form.append("attempt_id", attemptId);
-    return request(BulkUploadResultSchema, "/alumni/bulk-upload-zip", {
+    return request(BulkUploadZipResultSchema, "/alumni/bulk-upload-zip", {
       method: "POST",
       body: form,
     });

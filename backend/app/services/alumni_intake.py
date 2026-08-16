@@ -52,7 +52,7 @@ from app.services.alumni import (
 from app.services.alumni_extraction import DocumentExtraction, extract_profile
 from app.services.alumni_merge import DocumentProfile, merge_documents
 from app.services.document_text import extract_document_text
-from app.services.llm import LLMRateLimitError, get_structured_llm
+from app.services.llm import get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
     dedupe_names,
@@ -114,6 +114,12 @@ class ZipContentTooLargeError(ZipValidationError):
         )
 
 
+class NoReadableZipEntriesError(ZipValidationError):
+    def __init__(self, skipped: list[tuple[str, str]]) -> None:
+        reasons = "; ".join(f"{name}: {reason}" for name, reason in skipped)
+        super().__init__(f"every file in this zip failed to read -- {reasons}")
+
+
 def _is_safe_zip_entry_name(name: str) -> bool:
     """Zip entry names use forward slashes per spec -- a name containing a
     backslash, an absolute path, or any path-traversal segment is rejected
@@ -132,11 +138,29 @@ def _is_safe_zip_entry_name(name: str) -> bool:
     )
 
 
-def _extract_zip_entries(zip_filename: str, zip_bytes: bytes) -> list[tuple[str, bytes]]:
+def _extract_zip_entries(
+    zip_filename: str, zip_bytes: bytes
+) -> tuple[list[tuple[str, bytes]], list[tuple[str, str]]]:
     """Validates BEFORE decompressing anything: entry names, total declared
     uncompressed size, and entry count are all checked from the zip's own
     central directory metadata first. Only once every check passes does
-    this read a single entry's actual bytes."""
+    this read a single entry's actual bytes.
+
+    Returns (entries, skipped). skipped is (basename, reason) pairs for any
+    entry that couldn't actually be READ at all -- encrypted, a corrupted
+    DEFLATE stream, an unsupported compression method (2026-08-16, real bug
+    fix: archive.read() previously ran with no try/except here, so any one
+    such entry crashed the WHOLE request with a raw, unhandled exception,
+    even though every other entry -- and every entry the shared
+    bulk_upload()/_stage_documents() pipeline itself ever sees -- is
+    isolated per-item). This is a genuinely different category from an
+    unsupported file TYPE (.jpg/.png/etc.): that case has real, readable
+    bytes, just an extension extract_document_text() doesn't parse, and
+    already becomes a normal per-document extraction_error row via
+    _stage_documents()'s own existing handling -- unaffected by this fix.
+    An entry that can't be read at all never has bytes to stage in the
+    first place, so it's reported here instead, never reaching
+    bulk_upload()."""
     if len(zip_bytes) > MAX_ZIP_BYTES:
         raise ZipTooLargeError(len(zip_bytes))
     try:
@@ -160,15 +184,41 @@ def _extract_zip_entries(zip_filename: str, zip_bytes: bytes) -> list[tuple[str,
     # new schema/column needed.
     zip_label = redact_filename(zip_filename)
     entries: list[tuple[str, bytes]] = []
+    skipped: list[tuple[str, str]] = []
     for info in file_infos:
         basename = posixpath.basename(info.filename)
-        entries.append((f"[{zip_label}] {basename}", archive.read(info)))
-    return entries
+        try:
+            data = archive.read(info)
+        except Exception as exc:
+            skipped.append((basename, str(exc)))
+            continue
+        entries.append((f"[{zip_label}] {basename}", data))
+
+    if not entries and skipped:
+        raise NoReadableZipEntriesError(skipped)
+    return entries, skipped
 
 
 class BulkUploadResult(BaseModel):
     batch_id: str
     documents: list[BatchDocumentStatus]
+
+
+class SkippedZipEntry(BaseModel):
+    """One zip entry that couldn't be read at all -- never reached
+    bulk_upload(), so it has no staging row of its own; see
+    _extract_zip_entries()'s own docstring for why this is a distinct
+    category from an unsupported file TYPE (which IS a real row, with a
+    normal extraction_error)."""
+
+    filename: str
+    reason: str
+
+
+class BulkUploadZipResult(BaseModel):
+    batch_id: str
+    documents: list[BatchDocumentStatus]
+    skipped_entries: list[SkippedZipEntry]
 
 
 _INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
@@ -354,10 +404,24 @@ async def _stage_documents(
             redacted_text, pii_redactions = redaction.text, redaction.redactions
             # PASS 2 — structured extraction over the redacted text. A
             # failure is recorded on the row; review can proceed from a
-            # blank/partial merge.
+            # blank/partial merge. Broad except (2026-08-16, real bug fix):
+            # this used to catch ONLY LLMRateLimitError, so any OTHER real
+            # failure -- a non-rate-limit genai_errors.APIError (re-raised
+            # as-is by llm.py), LLMOutputError (schema-conformance
+            # failure), or anything else -- propagated straight out of
+            # this loop and crashed the REST of the batch, even though
+            # earlier documents in the same call had already committed
+            # their own independent per-document transaction (each
+            # iteration's `async with engine.begin()` below commits on
+            # its own, it is not one all-or-nothing transaction for the
+            # whole batch). Matches Stage 1/Stage 2's own existing broad
+            # `except Exception` in this same function -- this module's
+            # own docstring's invariant ("EVERY outcome... produces
+            # exactly one row; nothing is silently dropped") must hold
+            # for every real exception type, not just rate limits.
             try:
                 extracted = await extract_profile(llm, redacted_text)
-            except LLMRateLimitError as exc:
+            except Exception as exc:
                 extraction_error = str(exc)
 
         key = extract_email_key(filename)
@@ -423,14 +487,27 @@ async def bulk_upload(
 
 async def bulk_upload_zip(
     engine: AsyncEngine, settings: Settings, zip_filename: str, zip_bytes: bytes
-) -> BulkUploadResult:
+) -> BulkUploadZipResult:
     """One ZIP = one student's full document folder = one new batch.
     Unzips server-side (_extract_zip_entries, real safety checks before
     any decompression), then feeds the exact same (filename, bytes) list
     bulk_upload() already takes -- zero new logic downstream of
-    extraction; review/merge/store are completely untouched."""
-    files = _extract_zip_entries(zip_filename, zip_bytes)
-    return await bulk_upload(engine, settings, files)
+    extraction; review/merge/store are completely untouched.
+
+    skipped_entries (2026-08-16) surfaces any zip entry _extract_zip_entries
+    couldn't read at all (encrypted, corrupted, unsupported compression) --
+    distinct from an unsupported file type, which already appears as a
+    normal per-document extraction_error in `documents` via bulk_upload()'s
+    own existing handling."""
+    entries, skipped = _extract_zip_entries(zip_filename, zip_bytes)
+    result = await bulk_upload(engine, settings, entries)
+    return BulkUploadZipResult(
+        batch_id=result.batch_id,
+        documents=result.documents,
+        skipped_entries=[
+            SkippedZipEntry(filename=name, reason=reason) for name, reason in skipped
+        ],
+    )
 
 
 async def add_documents(

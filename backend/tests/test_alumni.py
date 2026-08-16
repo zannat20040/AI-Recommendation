@@ -45,7 +45,7 @@ from app.services.alumni_merge import (
     _SourcedString,
 )
 from app.services.alumni_story import build_alumni_story_text
-from app.services.llm import LLMRateLimitError
+from app.services.llm import LLMOutputError, LLMRateLimitError
 from app.services.pii_llm import CHUNK_SIZE, DetectedNames
 from tests.conftest import ADMIN_AUTH_HEADERS
 
@@ -538,6 +538,352 @@ def test_bulk_upload_zip_rejects_an_oversized_zip_file() -> None:
         )
 
     assert engine.log == []
+
+
+# ── Bug 1 (2026-08-16): archive.read() failures inside _extract_zip_entries
+# -- encrypted/corrupted/unsupported-compression entries -- must be
+# isolated per-entry, never crash the whole request. zipfile.ZipFile.read
+# is monkeypatched per-entry to raise the REAL exception types confirmed
+# during investigation (RuntimeError for encrypted, BadZipFile for a CRC
+# mismatch, NotImplementedError for an unsupported compression method) --
+# these are genuine zipfile behaviors, not invented for the test. ──
+
+
+def _patch_zip_read_to_fail_for(
+    monkeypatch: pytest.MonkeyPatch, failures: dict[str, Exception]
+) -> None:
+    real_read = zipfile.ZipFile.read
+
+    def fake_read(self: zipfile.ZipFile, name: object, *args: object, **kwargs: object) -> bytes:
+        info = name if isinstance(name, zipfile.ZipInfo) else self.getinfo(name)  # type: ignore[arg-type]
+        if info.filename in failures:
+            raise failures[info.filename]
+        return real_read(self, name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", fake_read)
+
+
+def test_bulk_upload_zip_isolates_an_encrypted_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A password-protected entry raises RuntimeError from
+    zipfile.ZipFile.read() (real-confirmed during investigation, not
+    guessed) -- must be skipped, not crash the request."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_zip({"cv.txt": b"Computer Science graduate.", "locked.pdf": b"placeholder"})
+    _patch_zip_read_to_fail_for(
+        monkeypatch,
+        {
+            "locked.pdf": RuntimeError(
+                "File 'locked.pdf' is encrypted, password required for extraction"
+            )
+        },
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(engine, _SETTINGS, "batch.zip", zip_bytes)  # type: ignore[arg-type]
+    )
+
+    assert len(result.documents) == 1
+    assert result.documents[0].original_filename == "[batch.zip] cv.txt"
+    assert len(result.skipped_entries) == 1
+    assert result.skipped_entries[0].filename == "locked.pdf"
+    assert "encrypted" in result.skipped_entries[0].reason.lower()
+
+
+def test_bulk_upload_zip_isolates_a_corrupted_deflate_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CRC-32 mismatch (corrupted compressed data) raises
+    zipfile.BadZipFile from .read() -- a real, distinct zipfile behavior
+    from the archive-open-time BadZipFile this module already catches
+    elsewhere; this one fires per-entry, mid-read."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_zip({"cv.txt": b"Computer Science graduate.", "corrupt.pdf": b"placeholder"})
+    _patch_zip_read_to_fail_for(
+        monkeypatch, {"corrupt.pdf": zipfile.BadZipFile("Bad CRC-32 for file 'corrupt.pdf'")}
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(engine, _SETTINGS, "batch.zip", zip_bytes)  # type: ignore[arg-type]
+    )
+
+    assert len(result.documents) == 1
+    assert len(result.skipped_entries) == 1
+    assert result.skipped_entries[0].filename == "corrupt.pdf"
+    assert "CRC" in result.skipped_entries[0].reason
+
+
+def test_bulk_upload_zip_isolates_an_unsupported_compression_method_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry using a compression method zipfile doesn't implement (e.g.
+    AES/method 99, or a codec not built into the stdlib) raises
+    NotImplementedError from .read()."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_zip({"cv.txt": b"Computer Science graduate.", "weird.pdf": b"placeholder"})
+    _patch_zip_read_to_fail_for(
+        monkeypatch, {"weird.pdf": NotImplementedError("compression type 99")}
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(engine, _SETTINGS, "batch.zip", zip_bytes)  # type: ignore[arg-type]
+    )
+
+    assert len(result.documents) == 1
+    assert len(result.skipped_entries) == 1
+    assert result.skipped_entries[0].filename == "weird.pdf"
+    assert "compression type 99" in result.skipped_entries[0].reason
+
+
+def test_bulk_upload_zip_rejects_when_every_entry_fails_to_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing real to stage -- a dedicated error, never a silently empty
+    batch; confirmed via engine.log == [] that no batch/staging row is
+    ever created."""
+    engine = _new_engine()
+    zip_bytes = _make_zip({"locked1.pdf": b"a", "locked2.pdf": b"b"})
+    _patch_zip_read_to_fail_for(
+        monkeypatch,
+        {
+            "locked1.pdf": RuntimeError("encrypted, password required"),
+            "locked2.pdf": RuntimeError("encrypted, password required"),
+        },
+    )
+
+    with pytest.raises(alumni_intake.NoReadableZipEntriesError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(engine, _SETTINGS, "all-bad.zip", zip_bytes)  # type: ignore[arg-type]
+        )
+
+    assert engine.log == []
+
+
+def test_bulk_upload_zip_mix_of_readable_and_unreadable_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real, multi-entry mix: readable entries process normally, each
+    unreadable one appears in the skip summary with its own filename and
+    reason -- neither category disturbs the other."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_zip(
+        {
+            "cv.txt": b"Computer Science graduate.",
+            "certificate.txt": b"Awarded to a student in good standing.",
+            "locked.pdf": b"placeholder",
+            "corrupt.pdf": b"placeholder",
+        }
+    )
+    _patch_zip_read_to_fail_for(
+        monkeypatch,
+        {
+            "locked.pdf": RuntimeError("encrypted, password required"),
+            "corrupt.pdf": zipfile.BadZipFile("Bad CRC-32 for file 'corrupt.pdf'"),
+        },
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(engine, _SETTINGS, "mixed.zip", zip_bytes)  # type: ignore[arg-type]
+    )
+
+    assert len(result.documents) == 2
+    filenames = {doc.original_filename for doc in result.documents}
+    assert filenames == {"[mixed.zip] cv.txt", "[mixed.zip] certificate.txt"}
+    skipped_names = {entry.filename for entry in result.skipped_entries}
+    assert skipped_names == {"locked.pdf", "corrupt.pdf"}
+
+
+# ── Bug 2 (2026-08-16): Stage 3's extract_profile() catch used to only
+# catch LLMRateLimitError -- any OTHER real exception crashed the rest of
+# the batch, even though earlier documents' rows had already committed
+# independently. Each test below simulates ONE document (out of three)
+# failing in a different real way, confirming its siblings (before AND
+# after it in processing order) are unaffected. ──
+
+
+class _FailOnceExtractionLLM:
+    """Raises `exc` for the ONE extract_profile() call whose input
+    contains `fail_marker`; every other DocumentExtraction call succeeds
+    normally -- isolates exactly one document's failure within a
+    multi-document batch, regardless of its position."""
+
+    model = "fake-model"
+
+    def __init__(self, fail_marker: str, exc: Exception) -> None:
+        self._fail_marker = fail_marker
+        self._exc = exc
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        self.calls.append({"system": system, "user": user, "schema": schema.__name__})
+        if schema is DocumentExtraction:
+            if self._fail_marker in user:
+                raise self._exc
+            return DocumentExtraction(document_type="cv", alumni_previous_major="Computer Science")
+        if schema is DetectedNames:
+            return DetectedNames(names=[])
+        if schema is _AiMergeResult:
+            return _DEFAULT_MERGE_RESULT
+        raise AssertionError(f"unexpected schema {schema}")
+
+
+def _three_document_files() -> list[tuple[str, bytes]]:
+    return [
+        ("first.txt", b"FIRST_MARKER Computer Science graduate, first in the batch."),
+        ("middle.txt", b"MIDDLE_MARKER Business Administration graduate, the one that fails."),
+        ("last.txt", b"LAST_MARKER Physics graduate, last in the batch."),
+    ]
+
+
+def test_bulk_upload_isolates_llm_rate_limit_error_mid_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Existing behavior -- confirmed still working after broadening the
+    except clause."""
+    llm = _FailOnceExtractionLLM(
+        "MIDDLE_MARKER", LLMRateLimitError("gemini rate limited (429): quota exceeded")
+    )
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    result = asyncio.run(bulk_upload(engine, _SETTINGS, _three_document_files()))  # type: ignore[arg-type]
+
+    assert len(result.documents) == 3
+    assert result.documents[0].extraction_error is None  # before the failure
+    assert result.documents[1].extraction_error is not None
+    assert "429" in result.documents[1].extraction_error
+    assert result.documents[2].extraction_error is None  # after the failure
+
+
+def test_bulk_upload_isolates_a_non_rate_limit_api_error_mid_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real gap this fix closes: a non-rate-limit genai_errors.APIError
+    is re-raised as-is by llm.py (confirmed during investigation) -- a
+    plain exception stands in for it here since only its NOT being
+    LLMRateLimitError matters for this test."""
+    llm = _FailOnceExtractionLLM(
+        "MIDDLE_MARKER", RuntimeError("gemini call failed (500 INTERNAL): simulated server error")
+    )
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    result = asyncio.run(bulk_upload(engine, _SETTINGS, _three_document_files()))  # type: ignore[arg-type]
+
+    assert len(result.documents) == 3
+    assert result.documents[0].extraction_error is None
+    assert result.documents[1].extraction_error is not None
+    assert "500 INTERNAL" in result.documents[1].extraction_error
+    assert result.documents[2].extraction_error is None
+
+
+def test_bulk_upload_isolates_llm_output_error_mid_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LLMOutputError (schema-conformance failure) -- explicitly documented
+    in llm.py as "not transient... must surface immediately", distinct
+    from LLMRateLimitError, and previously uncaught by Stage 3."""
+    llm = _FailOnceExtractionLLM(
+        "MIDDLE_MARKER", LLMOutputError("gemini returned no parsed DocumentExtraction output")
+    )
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+
+    result = asyncio.run(bulk_upload(engine, _SETTINGS, _three_document_files()))  # type: ignore[arg-type]
+
+    assert len(result.documents) == 3
+    assert result.documents[0].extraction_error is None
+    assert result.documents[1].extraction_error is not None
+    assert "no parsed" in result.documents[1].extraction_error
+    assert result.documents[2].extraction_error is None
+
+
+# ── Combined + concurrency scenarios: both real bugs at once, and the
+# real Promise.allSettled-shaped concurrent multi-ZIP upload pattern ──
+
+
+def test_bulk_upload_zip_combined_unreadable_entry_and_extraction_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One ZIP, both bugs' failure modes AND normal successes, all
+    together -- confirms the final result correctly reflects every
+    category with zero crash anywhere in the combined path."""
+    llm = _FailOnceExtractionLLM(
+        "FAILING_DOC_MARKER", RuntimeError("gemini call failed (503): simulated overload")
+    )
+    _patch_llm(monkeypatch, llm)
+    engine = _new_engine()
+    zip_bytes = _make_zip(
+        {
+            "good1.txt": b"GOOD_ONE Computer Science graduate.",
+            "failing.txt": b"FAILING_DOC_MARKER Business Administration graduate.",
+            "good2.txt": b"GOOD_TWO Physics graduate.",
+            "unreadable.pdf": b"placeholder",
+        }
+    )
+    _patch_zip_read_to_fail_for(
+        monkeypatch, {"unreadable.pdf": RuntimeError("encrypted, password required")}
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(engine, _SETTINGS, "combined.zip", zip_bytes)  # type: ignore[arg-type]
+    )
+
+    assert len(result.documents) == 3  # unreadable.pdf never reaches here at all
+    by_name = {d.original_filename: d for d in result.documents}
+    assert by_name["[combined.zip] good1.txt"].extraction_error is None
+    assert by_name["[combined.zip] good2.txt"].extraction_error is None
+    failing_doc = by_name["[combined.zip] failing.txt"]
+    assert failing_doc.extraction_error is not None and "503" in failing_doc.extraction_error
+
+    assert len(result.skipped_entries) == 1
+    assert result.skipped_entries[0].filename == "unreadable.pdf"
+
+
+def test_bulk_upload_zip_concurrent_uploads_each_resolve_independently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mirrors the real frontend exactly: several bulk_upload_zip() calls
+    fire concurrently (Promise.allSettled's real concurrency shape, not
+    simulated) -- one clean ZIP, one hitting Bug 2's failure mode, one
+    hitting Bug 1's -- confirms each resolves correctly, independently of
+    the others."""
+    llm = _FailOnceExtractionLLM(
+        "BUG2_MARKER", RuntimeError("gemini call failed (500): simulated")
+    )
+    _patch_llm(monkeypatch, llm)
+    _patch_zip_read_to_fail_for(
+        monkeypatch, {"unreadable.pdf": RuntimeError("encrypted, password required")}
+    )
+
+    clean_zip = _make_zip({"cv.txt": b"A clean student, Computer Science."})
+    bug2_zip = _make_zip({"cv.txt": b"BUG2_MARKER A business student."})
+    bug1_zip = _make_zip({"cv.txt": b"Another clean student.", "unreadable.pdf": b"x"})
+
+    async def run_all() -> tuple[Any, Any, Any]:
+        engines = [_new_engine(), _new_engine(), _new_engine()]
+        return await asyncio.gather(
+            alumni_intake.bulk_upload_zip(engines[0], _SETTINGS, "clean.zip", clean_zip),
+            alumni_intake.bulk_upload_zip(engines[1], _SETTINGS, "bug2.zip", bug2_zip),
+            alumni_intake.bulk_upload_zip(engines[2], _SETTINGS, "bug1.zip", bug1_zip),
+        )
+
+    clean_result, bug2_result, bug1_result = asyncio.run(run_all())  # type: ignore[arg-type]
+
+    assert len(clean_result.documents) == 1
+    assert clean_result.documents[0].extraction_error is None
+    assert clean_result.skipped_entries == []
+
+    assert len(bug2_result.documents) == 1
+    assert bug2_result.documents[0].extraction_error is not None
+    assert "500" in bug2_result.documents[0].extraction_error
+    assert bug2_result.skipped_entries == []
+
+    assert len(bug1_result.documents) == 1
+    assert bug1_result.documents[0].extraction_error is None
+    assert len(bug1_result.skipped_entries) == 1
+    assert bug1_result.skipped_entries[0].filename == "unreadable.pdf"
 
 
 def test_bulk_upload_docx_gets_the_same_pii_strip_as_txt(

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
-  type BulkUploadResult,
+  type BulkUploadZipResult,
   type StagedBatch,
   type StoredAlumni,
   type UniversitySummary,
@@ -164,7 +164,7 @@ export default function AlumniPage() {
         );
         attemptIds.forEach((id) => recordAttemptSettled(id));
 
-        const succeeded: BulkUploadResult[] = [];
+        const succeeded: BulkUploadZipResult[] = [];
         const failures: { file: File; raw: string }[] = [];
         settled.forEach((outcome, i) => {
           if (outcome.status === "fulfilled") {
@@ -176,9 +176,25 @@ export default function AlumniPage() {
         });
 
         if (failures.length === 0) {
+          // skipped_entries: zip entries that couldn't be read at all
+          // (encrypted, corrupted, unsupported compression) -- distinct
+          // from an unsupported file type, which is already a normal row
+          // counted in `documents` with its own extraction_error, so it
+          // needs no separate mention here.
+          const totalDocs = succeeded.reduce((sum, r) => sum + r.documents.length, 0);
+          const skippedEntries = succeeded.flatMap((r) => r.skipped_entries);
           setMessage({
-            title: `${succeeded.length} batch${succeeded.length === 1 ? "" : "es"} created from ${succeeded.length} ZIP${succeeded.length === 1 ? "" : "s"}`,
-            hasFailures: false,
+            title:
+              `${succeeded.length} batch${succeeded.length === 1 ? "" : "es"} created from ` +
+              `${succeeded.length} ZIP${succeeded.length === 1 ? "" : "s"} — ` +
+              `${totalDocs} document${totalDocs === 1 ? "" : "s"} staged`,
+            detail:
+              skippedEntries.length > 0
+                ? `${skippedEntries.length} zip entr${skippedEntries.length === 1 ? "y" : "ies"} skipped ` +
+                  `(couldn't be read): ` +
+                  skippedEntries.map((s) => `${s.filename} (${s.reason})`).join("; ")
+                : undefined,
+            hasFailures: skippedEntries.length > 0,
           });
         } else if (succeeded.length === 0) {
           setError({

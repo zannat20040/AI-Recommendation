@@ -29,7 +29,7 @@ from app.services.alumni import (
     StagedBatch,
     StoredAlumni,
 )
-from app.services.alumni_intake import BulkUploadResult, ZipValidationError
+from app.services.alumni_intake import BulkUploadResult, BulkUploadZipResult, ZipValidationError
 from app.services.retry_sync import (
     AlumniNotRetryableError,
     AlumniRetrySyncReport,
@@ -95,7 +95,7 @@ async def bulk_upload(
 
 @router.post(
     "/bulk-upload-zip",
-    response_model=BulkUploadResult,
+    response_model=BulkUploadZipResult,
     status_code=status.HTTP_201_CREATED,
     dependencies=[_write],
 )
@@ -103,13 +103,19 @@ async def bulk_upload_zip(
     request: Request,
     file: UploadFile,
     attempt_id: str | None = Form(None),
-) -> BulkUploadResult:
+) -> BulkUploadZipResult:
     """One ZIP = one student's full document folder = one new batch --
     same real pipeline as /bulk-upload (this just unzips server-side
     first, see alumni_intake.bulk_upload_zip's own docstring), so uploading
     5 ZIPs means 5 separate calls to this route, each its own batch --
     mirroring /bulk-upload's own "one call = one new batch" contract
     rather than accepting N zips in one request.
+
+    skipped_entries (2026-08-16) lists any zip entry that couldn't be read
+    at all (encrypted, corrupted, unsupported compression method) -- a
+    genuinely different, unstaged category from an unsupported file type,
+    which already appears as a normal per-document extraction_error in
+    `documents`.
 
     Same attempt_id/upload-status polling mechanism as /bulk-upload."""
     redis = request.app.state.clients.redis
