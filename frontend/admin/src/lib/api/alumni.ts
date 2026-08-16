@@ -168,6 +168,19 @@ export const alumniApi = {
       body: form, // browser sets the multipart boundary
     });
   },
+  // One ZIP = one student's full document folder = one new batch -- same
+  // real pipeline as alumniBulkUpload above, just unzipped server-side
+  // first. Uploading N zips means N separate calls to this (mirrored by
+  // the caller's own Promise.allSettled), never N zips in one request.
+  alumniBulkUploadZip: (file: File, attemptId?: string): Promise<BulkUploadResult> => {
+    const form = new FormData();
+    form.append("file", file);
+    if (attemptId) form.append("attempt_id", attemptId);
+    return request(BulkUploadResultSchema, "/alumni/bulk-upload-zip", {
+      method: "POST",
+      body: form,
+    });
+  },
   // add_documents already knows batch_id before its slow work starts, so it
   // tracks status under attemptId = batchId itself -- no separate token
   // needed here, just poll checkUploadStatus(batchId) if this is interrupted.

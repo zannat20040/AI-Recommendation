@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import logging
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -420,6 +421,123 @@ def test_bulk_upload_oversized_file_gets_a_row_too(monkeypatch: pytest.MonkeyPat
     assert doc.extracted_profile is None
     insert_params = next(p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING)
     assert insert_params["redacted_text"] is None
+
+
+# ── ZIP-based bulk upload (2026-08-16): one ZIP = one student's full
+# document folder = one new batch, unzipped server-side into the exact
+# same (filename, bytes) list bulk_upload() already takes ──
+
+
+def _make_zip(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_bulk_upload_zip_creates_one_batch_with_prefixed_filenames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real multi-file ZIP: one new batch, every entry staged as its own
+    real row, with the zip's own name folded into each document's
+    filename so staff can tell which batch came from which zip."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_zip(
+        {
+            "cv.txt": b"Computer Science graduate, CGPA 3.6.",
+            "certificate.txt": b"Awarded to a student in good standing.",
+        }
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            engine, _SETTINGS, "Rahim_Chowdhury.zip", zip_bytes
+        )
+    )
+
+    assert result.batch_id is not None
+    assert len(result.documents) == 2
+    filenames = {doc.original_filename for doc in result.documents}
+    assert filenames == {
+        "[Rahim_Chowdhury.zip] cv.txt",
+        "[Rahim_Chowdhury.zip] certificate.txt",
+    }
+    # bulk_upload()/_stage_documents() ran completely unchanged -- both
+    # files staged as real INSERT_STAGING rows in the same one batch,
+    # exactly like any other bulk_upload() call
+    insert_calls = [p for stmt, p in engine.log if stmt is alumni_intake._INSERT_STAGING]
+    assert len(insert_calls) == 2
+    assert len({p["batch_id"] for p in insert_calls}) == 1
+
+
+def test_bulk_upload_zip_rejects_a_declared_zip_bomb_before_decompression() -> None:
+    """A real, highly-compressible entry declaring 150MB uncompressed
+    (compresses to ~150KB actual bytes on disk -- a genuine zip-bomb
+    shape, not simulated) must be rejected from its DECLARED size alone,
+    read from the zip's own central directory metadata, before any
+    decompression is ever attempted."""
+    zip_bytes = _make_zip({"bomb.txt": b"A" * 150_000_000})
+    assert len(zip_bytes) < alumni_intake.MAX_ZIP_BYTES  # the zip file itself is small
+
+    engine = _new_engine()
+    with pytest.raises(alumni_intake.ZipContentTooLargeError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(engine, _SETTINGS, "bomb.zip", zip_bytes)  # type: ignore[arg-type]
+        )
+
+    assert engine.log == []  # rejected before ever touching the database
+
+
+def test_bulk_upload_zip_rejects_a_path_traversal_entry_name() -> None:
+    zip_bytes = _make_zip({"../../etc/passwd": b"malicious"})
+
+    engine = _new_engine()
+    with pytest.raises(alumni_intake.UnsafeZipEntryError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(engine, _SETTINGS, "evil.zip", zip_bytes)  # type: ignore[arg-type]
+        )
+
+    assert engine.log == []
+
+
+def test_bulk_upload_zip_rejects_a_corrupt_zip_file() -> None:
+    engine = _new_engine()
+    with pytest.raises(alumni_intake.InvalidZipError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+                engine, _SETTINGS, "corrupt.zip", b"not a real zip file"
+            )
+        )
+
+    assert engine.log == []
+
+
+def test_bulk_upload_zip_rejects_too_many_entries() -> None:
+    zip_bytes = _make_zip(
+        {f"file{i}.txt": b"x" for i in range(alumni_intake.MAX_FILES_PER_ZIP + 1)}
+    )
+
+    engine = _new_engine()
+    with pytest.raises(alumni_intake.TooManyZipEntriesError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(engine, _SETTINGS, "many.zip", zip_bytes)  # type: ignore[arg-type]
+        )
+
+    assert engine.log == []
+
+
+def test_bulk_upload_zip_rejects_an_oversized_zip_file() -> None:
+    engine = _new_engine()
+    with pytest.raises(alumni_intake.ZipTooLargeError):
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+                engine, _SETTINGS, "huge.zip", b"x" * (alumni_intake.MAX_ZIP_BYTES + 1)
+            )
+        )
+
+    assert engine.log == []
 
 
 def test_bulk_upload_docx_gets_the_same_pii_strip_as_txt(

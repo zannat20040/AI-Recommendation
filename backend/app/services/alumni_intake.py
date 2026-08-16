@@ -30,7 +30,10 @@ here) and the review/outcome side of the pipeline.
 
 import asyncio
 import hashlib
+import io
 import logging
+import posixpath
+import zipfile
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -63,6 +66,104 @@ from app.services.pii_llm import detect_names_llm
 logger = logging.getLogger(__name__)
 
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
+
+# ZIP-based bulk upload (2026-08-16): one ZIP = one student's full document
+# folder = one new batch, unzipped server-side into the exact same
+# (filename, bytes) list bulk_upload() already takes -- zero new logic
+# downstream of extraction.
+MAX_ZIP_BYTES = 40 * 1024 * 1024  # the uploaded zip file's own (compressed) size
+# The real zip-bomb guard: summed from each entry's own file_size in the
+# zip's central directory metadata, readable via .infolist() WITHOUT
+# decompressing a single byte -- checked before any .read() call, so a
+# declared bomb is rejected before any decompression happens.
+MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_FILES_PER_ZIP = 30
+
+
+class ZipValidationError(Exception):
+    """Base for every zip-rejection reason below -- lets the route map all
+    of them to one clean validation error without five separate except
+    clauses."""
+
+
+class ZipTooLargeError(ZipValidationError):
+    def __init__(self, size: int) -> None:
+        super().__init__(f"zip file is {size} bytes; the limit is {MAX_ZIP_BYTES}")
+
+
+class InvalidZipError(ZipValidationError):
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"could not open zip file: {detail}")
+
+
+class UnsafeZipEntryError(ZipValidationError):
+    def __init__(self, entry_name: str) -> None:
+        super().__init__(f"zip entry {entry_name!r} has an unsafe path and was rejected")
+
+
+class TooManyZipEntriesError(ZipValidationError):
+    def __init__(self, count: int) -> None:
+        super().__init__(f"zip contains {count} files; the limit is {MAX_FILES_PER_ZIP}")
+
+
+class ZipContentTooLargeError(ZipValidationError):
+    def __init__(self, total_size: int) -> None:
+        super().__init__(
+            f"zip's uncompressed content is {total_size} bytes; the limit is "
+            f"{MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES}"
+        )
+
+
+def _is_safe_zip_entry_name(name: str) -> bool:
+    """Zip entry names use forward slashes per spec -- a name containing a
+    backslash, an absolute path, or any path-traversal segment is rejected
+    outright. The entry name becomes original_filename (stored, displayed),
+    so it's never trusted as-is, even though the classic zip-slip exploit
+    (extractall() writing outside the target directory) doesn't literally
+    apply here: entries are only ever read into memory via ZipFile.read(),
+    never extracted to a real filesystem path."""
+    if not name or "\\" in name or name.startswith("/"):
+        return False
+    normalized = posixpath.normpath(name)
+    return (
+        normalized != ".."
+        and not normalized.startswith("../")
+        and not posixpath.isabs(normalized)
+    )
+
+
+def _extract_zip_entries(zip_filename: str, zip_bytes: bytes) -> list[tuple[str, bytes]]:
+    """Validates BEFORE decompressing anything: entry names, total declared
+    uncompressed size, and entry count are all checked from the zip's own
+    central directory metadata first. Only once every check passes does
+    this read a single entry's actual bytes."""
+    if len(zip_bytes) > MAX_ZIP_BYTES:
+        raise ZipTooLargeError(len(zip_bytes))
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise InvalidZipError(str(exc)) from exc
+
+    file_infos = [info for info in archive.infolist() if not info.is_dir()]
+    for info in file_infos:
+        if not _is_safe_zip_entry_name(info.filename):
+            raise UnsafeZipEntryError(info.filename)
+    if len(file_infos) > MAX_FILES_PER_ZIP:
+        raise TooManyZipEntriesError(len(file_infos))
+    total_uncompressed = sum(info.file_size for info in file_infos)
+    if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES:
+        raise ZipContentTooLargeError(total_uncompressed)
+
+    # folds the zip's own (PII-redacted, same as any other filename) name
+    # into each extracted document's filename -- lets staff tell which
+    # batch came from which zip in the existing per-document list, with no
+    # new schema/column needed.
+    zip_label = redact_filename(zip_filename)
+    entries: list[tuple[str, bytes]] = []
+    for info in file_infos:
+        basename = posixpath.basename(info.filename)
+        entries.append((f"[{zip_label}] {basename}", archive.read(info)))
+    return entries
 
 
 class BulkUploadResult(BaseModel):
@@ -318,6 +419,18 @@ async def bulk_upload(
             )
     await _run_and_persist_merge(engine, settings, batch_id)
     return BulkUploadResult(batch_id=batch_id, documents=documents)
+
+
+async def bulk_upload_zip(
+    engine: AsyncEngine, settings: Settings, zip_filename: str, zip_bytes: bytes
+) -> BulkUploadResult:
+    """One ZIP = one student's full document folder = one new batch.
+    Unzips server-side (_extract_zip_entries, real safety checks before
+    any decompression), then feeds the exact same (filename, bytes) list
+    bulk_upload() already takes -- zero new logic downstream of
+    extraction; review/merge/store are completely untouched."""
+    files = _extract_zip_entries(zip_filename, zip_bytes)
+    return await bulk_upload(engine, settings, files)
 
 
 async def add_documents(

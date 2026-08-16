@@ -29,7 +29,7 @@ from app.services.alumni import (
     StagedBatch,
     StoredAlumni,
 )
-from app.services.alumni_intake import BulkUploadResult
+from app.services.alumni_intake import BulkUploadResult, ZipValidationError
 from app.services.retry_sync import (
     AlumniNotRetryableError,
     AlumniRetrySyncReport,
@@ -84,6 +84,49 @@ async def bulk_upload(
         result = await alumni_intake_service.bulk_upload(
             request.app.state.clients.engine, request.app.state.settings, payload
         )
+    except Exception as exc:
+        if attempt_id is not None:
+            await upload_status_service.set_failed(redis, attempt_id, str(exc))
+        raise
+    if attempt_id is not None:
+        await upload_status_service.set_done(redis, attempt_id, result.batch_id)
+    return result
+
+
+@router.post(
+    "/bulk-upload-zip",
+    response_model=BulkUploadResult,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_write],
+)
+async def bulk_upload_zip(
+    request: Request,
+    file: UploadFile,
+    attempt_id: str | None = Form(None),
+) -> BulkUploadResult:
+    """One ZIP = one student's full document folder = one new batch --
+    same real pipeline as /bulk-upload (this just unzips server-side
+    first, see alumni_intake.bulk_upload_zip's own docstring), so uploading
+    5 ZIPs means 5 separate calls to this route, each its own batch --
+    mirroring /bulk-upload's own "one call = one new batch" contract
+    rather than accepting N zips in one request.
+
+    Same attempt_id/upload-status polling mechanism as /bulk-upload."""
+    redis = request.app.state.clients.redis
+    if attempt_id is not None:
+        await upload_status_service.set_processing(redis, attempt_id)
+    zip_bytes = await file.read()
+    try:
+        result = await alumni_intake_service.bulk_upload_zip(
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            file.filename or "upload.zip",
+            zip_bytes,
+        )
+    except ZipValidationError as exc:
+        if attempt_id is not None:
+            await upload_status_service.set_failed(redis, attempt_id, str(exc))
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except Exception as exc:
         if attempt_id is not None:
             await upload_status_service.set_failed(redis, attempt_id, str(exc))

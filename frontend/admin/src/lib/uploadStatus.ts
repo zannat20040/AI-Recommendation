@@ -44,7 +44,7 @@ export async function resumeUploadStatus(
 export type PendingUploadAttempt = {
   attemptId: string;
   filenames: string[];
-  kind: "bulk" | "add";
+  kind: "bulk" | "bulk-zip" | "add";
   // Date.now() at the moment the request was fired -- display-only (e.g. a
   // future "started 3 min ago"), never compared against the server's TTL
   // clock, so no correctness risk if the two clocks disagree.

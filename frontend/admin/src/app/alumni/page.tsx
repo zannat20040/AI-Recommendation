@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  type BulkUploadResult,
   type StagedBatch,
   type StoredAlumni,
   type UniversitySummary,
@@ -27,6 +28,7 @@ export default function AlumniPage() {
   const [message, setMessage] = useState<{ title: string; detail?: string; hasFailures: boolean } | null>(null);
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadingZips, setUploadingZips] = useState(false);
   const [addingBatchIds, setAddingBatchIds] = useState<Set<string>>(new Set());
   const [resumeNotice, setResumeNotice] = useState<{ type: "success" | "error" | "pending"; title: string; detail?: string } | null>(null);
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
@@ -135,6 +137,70 @@ export default function AlumniPage() {
         setError({ title: "Upload failed", detail });
       } finally {
         setUploading(false);
+      }
+    },
+    [refresh],
+  );
+
+  const uploadZips = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      const files = Array.from(fileList);
+      setUploadingZips(true);
+      // one attemptId PER ZIP -- each is its own independent request/batch,
+      // unlike upload() above where one attemptId covers one request
+      const attemptIds = files.map(() => crypto.randomUUID());
+      files.forEach((file, i) =>
+        recordAttemptStart({
+          attemptId: attemptIds[i],
+          filenames: [file.name],
+          kind: "bulk-zip",
+          startedAt: Date.now(),
+        }),
+      );
+      try {
+        const settled = await Promise.allSettled(
+          files.map((file, i) => api.alumniBulkUploadZip(file, attemptIds[i])),
+        );
+        attemptIds.forEach((id) => recordAttemptSettled(id));
+
+        const succeeded: BulkUploadResult[] = [];
+        const failures: { file: File; raw: string }[] = [];
+        settled.forEach((outcome, i) => {
+          if (outcome.status === "fulfilled") {
+            succeeded.push(outcome.value);
+          } else {
+            const raw = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            failures.push({ file: files[i], raw });
+          }
+        });
+
+        if (failures.length === 0) {
+          setMessage({
+            title: `${succeeded.length} batch${succeeded.length === 1 ? "" : "es"} created from ${succeeded.length} ZIP${succeeded.length === 1 ? "" : "s"}`,
+            hasFailures: false,
+          });
+        } else if (succeeded.length === 0) {
+          setError({
+            title: "ZIP upload failed",
+            detail:
+              files.length === 1
+                ? failures[0].raw
+                : `All ${files.length} ZIPs failed: ` +
+                  failures.map(({ file, raw }) => `${file.name}: ${raw}`).join("; "),
+          });
+        } else {
+          setMessage({
+            title: `${succeeded.length} of ${files.length} ZIPs processed`,
+            detail:
+              `${failures.length} failed: ` +
+              failures.map(({ file, raw }) => `${file.name}: ${raw}`).join("; "),
+            hasFailures: true,
+          });
+        }
+        await refresh();
+      } finally {
+        setUploadingZips(false);
       }
     },
     [refresh],
@@ -342,6 +408,18 @@ export default function AlumniPage() {
 
       {/* Drop zone */}
       <UploadDropzone uploading={uploading} onFilesSelected={(fileList) => void upload(fileList)} />
+
+      {/* ZIP drop zone -- one ZIP per student's full document folder, each
+          ZIP becomes its own batch (mirrors the multi-PDF upload's own
+          Promise.allSettled pattern, one independent request per file) */}
+      <UploadDropzone
+        uploading={uploadingZips}
+        onFilesSelected={(fileList) => void uploadZips(fileList)}
+        accept=".zip"
+        label="Or drop one ZIP per student here (each ZIP becomes its own batch), or"
+        uploadingLabel="Uploading and unzipping…"
+        hint="zip"
+      />
 
       {/* Banners */}
       {resumeNotice && (
