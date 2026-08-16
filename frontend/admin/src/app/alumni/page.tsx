@@ -371,7 +371,7 @@ export default function AlumniPage() {
               <span className="rounded-full py-0.75 px-2.25 text-[11px] font-semibold text-status-red bg-status-red/12 whitespace-nowrap">embedding failed — orphaned, retry later</span>
             )}
           </div>
-          <p className="text-[13px] font-semibold text-brand-tint m-0">{stored.enrolled_course}, {stored.intake} — full profile in Postgres; only the id + story embedding went to Pinecone.</p>
+          <p className="text-[13px] font-semibold text-brand-tint m-0">{stored.enrolled_course}, {stored.intake}</p>
           <p className="mt-2 text-[13px] italic text-ink-muted">{stored.success_story}</p>
         </div>
       )}
