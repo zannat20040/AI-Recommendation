@@ -97,7 +97,12 @@ export function PdfsCard({
                   )}
                   <div className="flex-[1_1_260px] min-w-0">
                     <div className="flex flex-wrap items-center gap-2.25">
-                      <span className="text-[13px] font-semibold text-ink-strong text-pretty">
+                      <span
+                        className={`text-[13px] font-semibold text-pretty ${
+                          pdf.already_scraped ? "text-status-green" : "text-ink-strong"
+                        }`}
+                        title={pdf.already_scraped ? "Already scraped" : "Not scraped yet"}
+                      >
                         {pdf.original_filename}
                       </span>
                       <span className="font-mono text-[11px] text-ink-subtle">{pdf.pdf_id}</span>

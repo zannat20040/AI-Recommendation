@@ -43,6 +43,7 @@ export const PdfRowSchema = z.object({
   original_filename: z.string(),
   status: z.string(),
   uploaded_at: z.string(),
+  already_scraped: z.boolean(),
 });
 export type PdfRow = z.infer<typeof PdfRowSchema>;
 

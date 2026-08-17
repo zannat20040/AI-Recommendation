@@ -49,6 +49,10 @@ class PdfRow(BaseModel):
     original_filename: str
     status: str
     uploaded_at: datetime
+    # True once at least one non-flagged (staging/scraped) chunk exists for
+    # this pdf_id -- i.e. it's already been through a scrape, live or
+    # awaiting cutover. Drives the admin UI's "already scraped" indicator.
+    already_scraped: bool
 
 
 class RetryableChunkRow(BaseModel):
@@ -104,10 +108,15 @@ _SELECT_WHITELIST_ROWS = text("""
     """)
 
 _SELECT_PDF_ROWS = text("""
-    SELECT pdf_id, original_filename, status, uploaded_at
-    FROM university_pdf_sources
-    WHERE master_university_id = :master_university_id
-    ORDER BY uploaded_at DESC
+    SELECT
+        p.pdf_id, p.original_filename, p.status, p.uploaded_at,
+        EXISTS (
+            SELECT 1 FROM university_chunks c
+            WHERE c.pdf_id = p.pdf_id AND c.status IN ('staging', 'scraped')
+        ) AS already_scraped
+    FROM university_pdf_sources p
+    WHERE p.master_university_id = :master_university_id
+    ORDER BY p.uploaded_at DESC
     """)
 
 _SELECT_RETRYABLE_CHUNKS = text("""
@@ -186,6 +195,7 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
                 original_filename=row.original_filename,
                 status=row.status,
                 uploaded_at=row.uploaded_at,
+                already_scraped=row.already_scraped,
             )
             for row in pdf_rows
         ],
