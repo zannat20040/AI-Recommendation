@@ -373,6 +373,9 @@ export function CourseEntryForm({
               placeholder="MBA"
               className={inputClass}
             />
+            {errors["course_details.degree_level"] && (
+              <span className={errorClass}>{errors["course_details.degree_level"]}</span>
+            )}
           </label>
           <label className={labelClass}>
             <span className={labelTextClass}>Duration</span>
@@ -382,6 +385,9 @@ export function CourseEntryForm({
               placeholder="1 year full-time"
               className={inputClass}
             />
+            {errors["course_details.duration"] && (
+              <span className={errorClass}>{errors["course_details.duration"]}</span>
+            )}
           </label>
           <label className={labelClass}>
             <span className={labelTextClass}>Study mode</span>
@@ -391,6 +397,9 @@ export function CourseEntryForm({
               placeholder="Full-time"
               className={inputClass}
             />
+            {errors["course_details.study_mode"] && (
+              <span className={errorClass}>{errors["course_details.study_mode"]}</span>
+            )}
           </label>
           <label className={labelClass}>
             <span className={labelTextClass}>Campus</span>
@@ -400,6 +409,9 @@ export function CourseEntryForm({
               placeholder="Uxbridge Campus, London"
               className={inputClass}
             />
+            {errors["course_details.campus"] && (
+              <span className={errorClass}>{errors["course_details.campus"]}</span>
+            )}
           </label>
           <label className={labelClass}>
             <span className={labelTextClass}>Intakes (comma-separated)</span>
