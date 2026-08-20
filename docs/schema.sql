@@ -79,6 +79,28 @@ CREATE TABLE university_pdf_sources (
     uploaded_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Course-wise PDF data sheet tool: the data team fills a structured form
+-- per course; a PDF is generated fresh, in-memory, only at download time
+-- (course_pdf.py) -- never a rendered/stored PDF. Feeds no chunk/Pinecone
+-- pipeline at all (a course "data sheet", not an uploaded document), so
+-- deliberately NO status column -- delete here is a real hard delete, not
+-- the flag-don't-delete convention university_pdf_sources/
+-- university_whitelist_urls use (those flag because their content cascades
+-- into chunks that need retiring; this table has no such cascade).
+-- `fields` holds everything but course_name/degree_level as one JSONB blob
+-- (CourseEntryFields), same shape as extracted_profile/confirmed_profile/
+-- ai_merged_profile elsewhere in this schema; course_name/degree_level are
+-- pulled out as real columns for list display, search, and the PDF filename.
+CREATE TABLE university_pdf_course_entries (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    course_name           TEXT NOT NULL,
+    degree_level          VARCHAR(100) NOT NULL,
+    fields                JSONB NOT NULL,
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ─────────────────────────────────────────────
 -- Chunks — source-agnostic (URL or PDF)
 -- ─────────────────────────────────────────────

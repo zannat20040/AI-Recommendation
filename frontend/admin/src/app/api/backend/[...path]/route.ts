@@ -43,9 +43,17 @@ async function proxy(request: Request, path: string[]): Promise<NextResponse> {
   // ArrayBuffer. Every backend delete endpoint until now returned a small
   // 200 report body instead of a bare 204, so this never came up.
   const isNullBodyStatus = [204, 205, 304].includes(response.status);
+  const contentDisposition = response.headers.get("content-disposition");
   return new NextResponse(isNullBodyStatus ? null : body, {
     status: response.status,
-    headers: { "Content-Type": response.headers.get("content-type") ?? "application/json" },
+    headers: {
+      "Content-Type": response.headers.get("content-type") ?? "application/json",
+      // Course-PDF download endpoints set this for the real filename (course
+      // name/intake, university name) -- everything else this proxy serves
+      // is JSON with no meaningful Content-Disposition, so passing it
+      // through unconditionally is safe.
+      ...(contentDisposition ? { "Content-Disposition": contentDisposition } : {}),
+    },
   });
 }
 

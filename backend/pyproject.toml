@@ -36,6 +36,13 @@ dependencies = [
     # certifi/typing-extensions/urllib3 already installed for other reasons),
     # a real measured 15.23MB reduction.
     "minio>=7.2",
+    # Course-PDF data sheets: pure-Python, no native libs. WeasyPrint was
+    # tried first (real installability check, 2026-08-20) and confirmed
+    # unusable on Windows dev machines without a system-level GTK3/Pango/
+    # Cairo runtime; xhtml2pdf rendered a real PDF immediately with the
+    # same pip install, and this feature's fixed table/section layout
+    # doesn't need WeasyPrint's stronger CSS engine.
+    "xhtml2pdf>=0.2.17",
 ]
 
 [project.optional-dependencies]
@@ -78,6 +85,8 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fa
 # embeds an inline-styled HTML email template -- hard-wrapping mid-attribute
 # would only hurt readability, same reasoning as the migrations exemption above
 "app/services/email_render.py" = ["E501"]
+# embeds the course-PDF's HTML/CSS template -- same reasoning as email_render.py above
+"app/services/course_pdf.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -25,6 +25,7 @@ import {
 import { useBreadcrumb } from "@/components/TopBar";
 import { RequirementsCard } from "@/components/universities/RequirementsCard";
 import { ChunksCard } from "@/components/universities/ChunksCard";
+import { CourseEntriesCard } from "@/components/universities/CourseEntriesCard";
 import { DeltaCard } from "@/components/universities/DeltaCard";
 import { LinksCard } from "@/components/universities/LinksCard";
 import { PdfsCard } from "@/components/universities/PdfsCard";
@@ -489,6 +490,7 @@ export default function UniversityDetailPage() {
             selected={selectedPdfIds}
             onToggle={(pdfId) => setSelectedPdfIds((prev) => toggleIn(prev, pdfId))}
           />
+          <CourseEntriesCard id={id} />
         </>
       )}
     </div>

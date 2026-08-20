@@ -1,0 +1,122 @@
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+
+from app.core.admin_auth import require_permission
+from app.services import course_entries as course_entries_service
+from app.services import course_pdf
+from app.services.course_entries import (
+    CourseEntry,
+    CourseEntryFields,
+    CourseEntryNotFoundError,
+)
+from app.services.course_pdf import TooManyCoursesForZipError
+from app.services.universities import UniversityNotFoundError
+
+# Course entries are a sub-resource of universities (same admin detail
+# page manages them) -- folded into universities:read/write rather than
+# a separate permission category, same reasoning as pdfs.py's own router.
+router = APIRouter(prefix="/universities/{university_id}/course-entries", tags=["course-entries"])
+
+_read = Depends(require_permission("universities:read"))
+_write = Depends(require_permission("universities:write"))
+
+
+def _content_disposition(filename: str) -> str:
+    """Plain filename= alone breaks (UnicodeEncodeError from Starlette's
+    latin-1 header encoding) the moment a university/course name has a
+    non-Latin-1 character -- university_name is unrestricted free text,
+    so both an ASCII fallback and the RFC 5987 filename* form are set."""
+    ascii_fallback = filename.encode("ascii", "replace").decode("ascii").replace('"', "'")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
+
+
+@router.get("", response_model=list[CourseEntry], dependencies=[_read])
+async def list_course_entries(request: Request, university_id: str) -> list[CourseEntry]:
+    return await course_entries_service.list_course_entries(
+        request.app.state.clients.engine, university_id
+    )
+
+
+@router.post(
+    "", response_model=CourseEntry, status_code=status.HTTP_201_CREATED, dependencies=[_write]
+)
+async def create_course_entry(
+    request: Request, university_id: str, fields: CourseEntryFields
+) -> CourseEntry:
+    try:
+        return await course_entries_service.create_course_entry(
+            request.app.state.clients.engine, university_id, fields
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.put("/{entry_id}", response_model=CourseEntry, dependencies=[_write])
+async def update_course_entry(
+    request: Request, university_id: str, entry_id: int, fields: CourseEntryFields
+) -> CourseEntry:
+    try:
+        return await course_entries_service.update_course_entry(
+            request.app.state.clients.engine, university_id, entry_id, fields
+        )
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_write])
+async def delete_course_entry(request: Request, university_id: str, entry_id: int) -> None:
+    """Hard delete -- confirmed design: no chunk/Pinecone involvement at
+    all for this table, so a soft-delete flag would be unused ceremony."""
+    try:
+        await course_entries_service.delete_course_entry(
+            request.app.state.clients.engine, university_id, entry_id
+        )
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.get("/{entry_id}/pdf", dependencies=[_read])
+async def download_course_pdf(request: Request, university_id: str, entry_id: int) -> Response:
+    """Always rendered fresh from the current row -- never cached or
+    stored, so an edit is reflected on the very next download."""
+    engine = request.app.state.clients.engine
+    try:
+        entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
+        university_name = await course_entries_service.get_university_name(engine, university_id)
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
+    filename = course_pdf.build_course_pdf_filename(entry)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": _content_disposition(filename)},
+    )
+
+
+@router.get("/zip", dependencies=[_read])
+async def download_courses_zip(request: Request, university_id: str) -> Response:
+    """All of a university's courses, bundled flat (no sub-folders) into
+    one in-memory ZIP, every PDF rendered fresh from current data."""
+    engine = request.app.state.clients.engine
+    try:
+        entries = await course_entries_service.list_course_entries(engine, university_id)
+        university_name = await course_entries_service.get_university_name(engine, university_id)
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    try:
+        zip_bytes = course_pdf.render_courses_zip(entries, university_name)
+    except TooManyCoursesForZipError as exc:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
+
+    filename = course_pdf.build_course_zip_filename(university_name)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": _content_disposition(filename)},
+    )

@@ -4,12 +4,14 @@ export * from "./alumni";
 export * from "./records";
 export * from "./admin-management";
 export * from "./auth";
+export * from "./courseEntries";
 
 import { universitiesApi } from "./universities";
 import { alumniApi } from "./alumni";
 import { recordsApi } from "./records";
 import { adminManagementApi } from "./admin-management";
 import { authApi } from "./auth";
+import { courseEntriesApi } from "./courseEntries";
 
 export const api = {
   ...universitiesApi,
@@ -17,4 +19,5 @@ export const api = {
   ...recordsApi,
   ...adminManagementApi,
   ...authApi,
+  ...courseEntriesApi,
 };

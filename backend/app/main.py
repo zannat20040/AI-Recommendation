@@ -9,6 +9,7 @@ from app.api.routes import (
     admin_management,
     admin_roles,
     alumni,
+    course_entries,
     files,
     health,
     matching,
@@ -47,6 +48,7 @@ app.include_router(admin_roles.router)
 app.include_router(tasks.router)
 app.include_router(universities.router)
 app.include_router(pdfs.router)
+app.include_router(course_entries.router)
 app.include_router(alumni.router)
 app.include_router(widget.router)
 app.include_router(matching.router)
