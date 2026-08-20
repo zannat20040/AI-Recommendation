@@ -74,6 +74,16 @@ export const CourseEntrySchema = z.object({
 });
 export type CourseEntry = z.infer<typeof CourseEntrySchema>;
 
+// Minimal id+name pair for the standalone /course-entries picker page --
+// deliberately not UniversitySummarySchema (gated on universities:read,
+// carries chunk/pending-field counts a course-entries-only role shouldn't
+// need or see).
+export const UniversityOptionSchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+});
+export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
+
 function parseFilenameFromContentDisposition(header: string | null, fallback: string): string {
   if (!header) return fallback;
   const starMatch = header.match(/filename\*=UTF-8''([^;]+)/i);
@@ -113,6 +123,8 @@ async function downloadFile(
 }
 
 export const courseEntriesApi = {
+  listUniversitiesForCourseEntries: () =>
+    request(z.array(UniversityOptionSchema), `/course-entries`),
   listCourseEntries: (id: string) =>
     request(z.array(CourseEntrySchema), `/universities/${id}/course-entries`),
   createCourseEntry: (id: string, fields: CourseEntryFields) =>

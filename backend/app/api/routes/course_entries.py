@@ -1,6 +1,7 @@
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
 from app.services import course_entries as course_entries_service
@@ -13,13 +14,38 @@ from app.services.course_entries import (
 from app.services.course_pdf import TooManyCoursesForZipError
 from app.services.universities import UniversityNotFoundError
 
-# Course entries are a sub-resource of universities (same admin detail
-# page manages them) -- folded into universities:read/write rather than
-# a separate permission category, same reasoning as pdfs.py's own router.
+# Course entries have their OWN permission keys (course_entries:read/write),
+# deliberately separate from universities:read/write -- the whole point of
+# the standalone /course-entries admin page is to let a future narrow
+# data-entry-only role manage course data sheets WITHOUT also getting
+# scrape/PDF-upload/delete/purge access that universities:write carries.
 router = APIRouter(prefix="/universities/{university_id}/course-entries", tags=["course-entries"])
 
-_read = Depends(require_permission("universities:read"))
-_write = Depends(require_permission("universities:write"))
+_read = Depends(require_permission("course_entries:read"))
+_write = Depends(require_permission("course_entries:write"))
+
+# A second, separate router (no {university_id} in its prefix) for the
+# standalone page's own university picker -- kept in this same module since
+# it's still squarely "course entries" concerns, just not scoped to one
+# university. Registered independently in main.py.
+picker_router = APIRouter(prefix="/course-entries", tags=["course-entries"])
+
+
+class UniversityOption(BaseModel):
+    master_university_id: str
+    university_name: str
+
+
+@picker_router.get("", response_model=list[UniversityOption], dependencies=[_read])
+async def list_universities_for_picker(request: Request) -> list[UniversityOption]:
+    """Deliberately NOT listUniversities()/overview.list_universities --
+    that call requires universities:read and returns per-university chunk
+    counts, pending-field counts, etc. a course-entries-only role has no
+    business seeing. This is the minimal id+name a picker needs."""
+    rows = await course_entries_service.list_universities_for_picker(
+        request.app.state.clients.engine
+    )
+    return [UniversityOption(**row) for row in rows]
 
 
 def _content_disposition(filename: str) -> str:

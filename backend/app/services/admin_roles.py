@@ -41,6 +41,11 @@ ALL_PERMISSION_KEYS = [
     # stays on require_shared_secret elsewhere). New key, not reused from
     # universities:write/alumni:write, since this isn't scoped to either
     # resource -- migration 54b86bdbec58 grants it to 'admin'.
+    "course_entries:read",  # course_entries.py's own routes + picker --
+    "course_entries:write",  # deliberately separate from universities:*
+    # so a future narrow data-entry role can manage course PDF data
+    # sheets WITHOUT scrape/PDF-upload/delete/purge access. Migration
+    # e9ad27ed7bcb grants both to 'admin' only.
 ]
 
 

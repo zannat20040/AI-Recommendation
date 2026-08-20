@@ -5,8 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
+import { getRequiredPermission } from "@/lib/route-permissions";
 import {
   IconDatabase,
+  IconFileText,
   IconGraduationCap,
   IconLock,
   IconLogout,
@@ -37,6 +39,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: "/", label: "Universities", icon: IconGraduationCap },
       { href: "/alumni", label: "Alumni", icon: IconUsers },
+      { href: "/course-entries", label: "Course Entries", icon: IconFileText },
     ],
   },
   {
@@ -120,6 +123,21 @@ export function Sidebar() {
     return null;
   }
 
+  // permissionKeys === null means the one /admin-auth/me fetch is still in
+  // flight (same convention the COUNT_SOURCES effect above already uses) --
+  // show every item until it resolves rather than flash an empty/wrong
+  // sidebar, matching RouteGuard's own "don't conflate loading with denied"
+  // precedent. Once resolved, a role missing a section's every item drops
+  // the whole heading rather than rendering it over nothing.
+  const visibleSections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => {
+      if (permissionKeys === null) return true;
+      const required = getRequiredPermission(item.href);
+      return required === null || permissionKeys.includes(required);
+    }),
+  })).filter((section) => section.items.length > 0);
+
   async function logOut() {
     await fetch("/api/logout", { method: "POST" }).catch(() => undefined);
     router.push("/login");
@@ -147,7 +165,7 @@ export function Sidebar() {
       </div>
 
       <nav className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
-        {NAV_SECTIONS.map((section) => (
+        {visibleSections.map((section) => (
           <div key={section.heading} className="flex flex-col gap-0.5">
             {!narrow && (
               <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.11em] text-ink-subtle">

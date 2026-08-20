@@ -143,6 +143,12 @@ _SELECT_UNIVERSITY_NAME = text("""
     WHERE master_university_id = :master_university_id
     """)
 
+_SELECT_UNIVERSITIES_FOR_PICKER = text("""
+    SELECT master_university_id, university_name
+    FROM university_metadata
+    ORDER BY university_name
+    """)
+
 
 def _parse_fields(raw: Any) -> CourseEntryFields:
     parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
@@ -251,3 +257,16 @@ async def get_university_name(engine: AsyncEngine, master_university_id: str) ->
     if row is None:
         raise universities.UniversityNotFoundError(master_university_id)
     return row.university_name
+
+
+async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, str]]:
+    """Minimal id+name list for the standalone /course-entries page's own
+    university picker -- deliberately not overview.list_universities()
+    (requires universities:read, returns far more than a course-entries-
+    only role should see)."""
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SELECT_UNIVERSITIES_FOR_PICKER)).all()
+    return [
+        {"master_university_id": row.master_university_id, "university_name": row.university_name}
+        for row in rows
+    ]

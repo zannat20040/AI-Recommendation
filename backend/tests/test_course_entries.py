@@ -1,10 +1,17 @@
 """Route tests for the course-PDF CRUD endpoints — services mocked."""
 
+import asyncio
 from datetime import datetime
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.core.admin_auth import create_session, hash_password
+from app.core.config import get_settings
 from app.main import app
 from app.services.course_entries import (
     CourseEntry,
@@ -255,3 +262,138 @@ def test_delete_course_entry_returns_401_without_login() -> None:
     with TestClient(app) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
     assert response.status_code == 401
+
+
+# ── the university picker (GET /course-entries, no {university_id}) ──
+
+
+def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_list(engine: object) -> list[dict]:
+        return [
+            {"master_university_id": "uni-a", "university_name": "A University"},
+            {"master_university_id": "uni-b", "university_name": "B University"},
+        ]
+
+    monkeypatch.setattr("app.services.course_entries.list_universities_for_picker", fake_list)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/course-entries")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"master_university_id": "uni-a", "university_name": "A University"},
+        {"master_university_id": "uni-b", "university_name": "B University"},
+    ]
+
+
+@pytest.mark.enforce_admin_auth
+def test_picker_returns_401_without_login() -> None:
+    with TestClient(app) as client:
+        response = client.get("/course-entries")
+    assert response.status_code == 401
+
+
+# ── real permission isolation: universities:read/write alone must NOT be
+# enough to reach course_entries.py's routes anymore -- this is the whole
+# point of splitting course_entries:read/write off as its own key. ──
+
+
+def _create_restricted_role_session(role_id: str, grants: list[str]) -> tuple[str, str]:
+    """Real role + real user + real session (create_session, same as
+    test_files.py's own test_upload_rejects_a_role_without_files_write) --
+    proves require_permission's actual DB lookup, not just a mocked
+    dependency override."""
+    email = f"{role_id}-{uuid4().hex[:8]}@example.com"
+
+    async def setup() -> str:
+        engine = create_async_engine(get_settings().database_url)
+        redis = Redis.from_url(get_settings().redis_url)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("INSERT INTO admin_roles (role_id, display_name) VALUES (:r, :r)"),
+                    {"r": role_id},
+                )
+                for grant in grants:
+                    await conn.execute(
+                        text(
+                            "INSERT INTO admin_role_permissions (role_id, permission_key) "
+                            "VALUES (:r, :g)"
+                        ),
+                        {"r": role_id, "g": grant},
+                    )
+                user_id = f"usr-{uuid4().hex[:12]}"
+                await conn.execute(
+                    text(
+                        "INSERT INTO admin_users (user_id, email, password_hash, role_id) "
+                        "VALUES (:uid, :email, :hash, :role)"
+                    ),
+                    {
+                        "uid": user_id,
+                        "email": email,
+                        "hash": hash_password("a-real-password-123"),
+                        "role": role_id,
+                    },
+                )
+            return await create_session(redis, user_id)
+        finally:
+            await engine.dispose()
+            await redis.aclose()
+
+    return asyncio.run(setup()), email
+
+
+def _cleanup_restricted_role(role_id: str, email: str) -> None:
+    async def cleanup() -> None:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("DELETE FROM admin_users WHERE email = :e"), {"e": email})
+                await conn.execute(
+                    text("DELETE FROM admin_role_permissions WHERE role_id = :r"), {"r": role_id}
+                )
+                await conn.execute(
+                    text("DELETE FROM admin_roles WHERE role_id = :r"), {"r": role_id}
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(cleanup())
+
+
+@pytest.mark.enforce_admin_auth
+def test_universities_read_write_alone_cannot_reach_course_entries_routes() -> None:
+    """The real isolation proof: a role with the OLD universities:read/
+    write grants (what course_entries.py used before the split) but
+    neither course_entries:read nor course_entries:write must now get a
+    real 403 -- confirms the permission split actually took effect, not
+    just that some permission is required."""
+    role_id = f"unis-only-{uuid4().hex[:8]}"
+    token, email = _create_restricted_role_session(
+        role_id, ["universities:read", "universities:write"]
+    )
+    try:
+        with TestClient(app) as client:
+            list_response = client.get(
+                "/universities/uni-x/course-entries", headers={"X-Admin-Session": token}
+            )
+            picker_response = client.get("/course-entries", headers={"X-Admin-Session": token})
+        assert list_response.status_code == 403
+        assert picker_response.status_code == 403
+    finally:
+        _cleanup_restricted_role(role_id, email)
+
+
+@pytest.mark.enforce_admin_auth
+def test_course_entries_read_grants_access_without_universities_read() -> None:
+    """The other half of the same proof: course_entries:read ALONE (no
+    universities:read/write at all) is sufficient -- a future narrow
+    data-entry role genuinely doesn't need broader university access."""
+    role_id = f"course-entries-only-{uuid4().hex[:8]}"
+    token, email = _create_restricted_role_session(role_id, ["course_entries:read"])
+    try:
+        with TestClient(app) as client:
+            response = client.get("/course-entries", headers={"X-Admin-Session": token})
+        assert response.status_code == 200
+    finally:
+        _cleanup_restricted_role(role_id, email)

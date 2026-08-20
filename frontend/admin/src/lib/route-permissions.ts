@@ -13,6 +13,11 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   { prefix: "/alumni", permission: "alumni:read" },
   { prefix: "/records", permission: "records:read" },
   { prefix: "/leads", permission: "leads:read" },
+  // Its own permission key, deliberately separate from universities:read --
+  // a standalone route (not nested under /universities) specifically so a
+  // future narrow data-entry role can be granted course_entries:* WITHOUT
+  // also getting university management/scrape/PDF-upload/delete access.
+  { prefix: "/course-entries", permission: "course_entries:read" },
   { prefix: "/universities", permission: "universities:read" },
 ];
 

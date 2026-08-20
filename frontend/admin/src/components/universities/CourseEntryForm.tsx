@@ -1,7 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CourseEntry, CourseEntryFields } from "@/lib/api";
 import { CourseEntryFieldsSchema } from "@/lib/api";
-import { IconX } from "@/components/icons";
+import {
+  clearDraft,
+  formatRelativeTime,
+  readDraft,
+  saveDraft,
+  type CourseEntryDraftEntryId,
+} from "@/lib/courseEntryDraft";
 
 type ScholarshipForm = { name: string; eligibility: string; amount: string; deadline: string };
 
@@ -114,7 +120,9 @@ function orNull(value: string): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-function buildFields(form: FormState): { fields: CourseEntryFields } | { errors: Record<string, string> } {
+function buildFields(
+  form: FormState,
+): { fields: CourseEntryFields } | { errors: Record<string, string> } {
   const errors: Record<string, string> = {};
 
   const tuition = Number(form.tuition_annual_gbp);
@@ -211,20 +219,59 @@ const sectionTitleClass =
   "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-subtle mt-1 first:mt-0";
 const gridClass = "grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3";
 
+const AUTOSAVE_DEBOUNCE_MS = 600;
+
 export function CourseEntryForm({
+  universityId,
   editingEntry,
   onSubmit,
   onCancel,
 }: {
+  universityId: string;
   editingEntry: CourseEntry | null;
   onSubmit: (fields: CourseEntryFields) => Promise<void>;
   onCancel: () => void;
 }) {
+  const draftEntryId: CourseEntryDraftEntryId = editingEntry ? editingEntry.id : "new";
+  const initialDraft = readDraft<FormState>(universityId, draftEntryId);
+
   const [form, setForm] = useState<FormState>(() =>
-    editingEntry ? formFromEntry(editingEntry) : emptyForm(),
+    initialDraft ? initialDraft.form : editingEntry ? formFromEntry(editingEntry) : emptyForm(),
+  );
+  const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<number | null>(
+    initialDraft?.savedAt ?? null,
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  // Skip the very first autosave effect run -- otherwise a freshly-opened
+  // edit form (no real change yet) would immediately write an identical
+  // "draft" of the pristine server state, and the NEXT mount would show a
+  // misleading "restored an unsaved draft" banner for a draft that was
+  // never actually edited.
+  const isFirstRender = useRef(true);
+
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    const timeout = setTimeout(() => {
+      saveDraft(universityId, draftEntryId, form);
+    }, AUTOSAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- universityId/draftEntryId are stable for this form instance's lifetime (a new entry/university means a new CourseEntryForm mount, via React's own key)
+  }, [form]);
+
+  const isStaleDraft =
+    restoredDraftSavedAt !== null &&
+    editingEntry !== null &&
+    new Date(editingEntry.updated_at).getTime() > restoredDraftSavedAt;
+
+  function handleDiscardDraft() {
+    clearDraft(universityId, draftEntryId);
+    setRestoredDraftSavedAt(null);
+    setForm(editingEntry ? formFromEntry(editingEntry) : emptyForm());
+  }
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -259,382 +306,401 @@ export function CourseEntryForm({
     setSaving(true);
     try {
       await onSubmit(result.fields);
+      clearDraft(universityId, draftEntryId);
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-6">
-      <div onClick={onCancel} className="absolute inset-0 bg-[rgba(10,22,48,.42)] backdrop-blur-[2px]" />
-      <form
-        onSubmit={submit}
-        noValidate
-        className="relative w-[min(720px,100%)] max-h-[88vh] bg-surface rounded-[14px] shadow-[0_26px_60px_rgba(12,23,48,.24)] flex flex-col overflow-hidden"
-      >
-        <div className="pt-5 px-5.5 pb-3.5 border-b border-[#EEF0F5] flex items-start gap-3.5">
-          <div className="flex-1 min-w-0">
-            <div className="font-display text-[17px] font-bold tracking-[-0.025em] text-ink-strong text-pretty">
-              {editingEntry ? "Edit course" : "Add course"}
-            </div>
-            <div className="mt-1 text-[12px] text-[#8A93A3]">
-              A PDF is generated fresh from this data every time it's downloaded.
-            </div>
+    <form
+      onSubmit={submit}
+      noValidate
+      className="bg-surface rounded-[14px] border border-line flex flex-col overflow-hidden"
+    >
+      <div className="pt-5 px-5.5 pb-3.5 border-b border-[#EEF0F5]">
+        <div className="font-display text-[17px] font-bold tracking-[-0.025em] text-ink-strong text-pretty">
+          {editingEntry ? "Edit course" : "Add course"}
+        </div>
+        <div className="mt-1 text-[12px] text-[#8A93A3]">
+          A PDF is generated fresh from this data every time it's downloaded.
+        </div>
+      </div>
+
+      {restoredDraftSavedAt !== null && (
+        <div className="mx-5.5 mt-4 flex items-start justify-between gap-3 rounded-lg border border-status-amber/30 bg-health-amber/10 px-3.5 py-2.5">
+          <div className="text-[12.5px] text-status-amber">
+            <p className="font-semibold">
+              Restored an unsaved draft from {formatRelativeTime(restoredDraftSavedAt, Date.now())}.
+            </p>
+            {isStaleDraft && (
+              <p className="mt-1">
+                This course may have been edited by someone else since this draft was saved — review
+                carefully before saving.
+              </p>
+            )}
           </div>
           <button
             type="button"
-            onClick={onCancel}
-            aria-label="Close"
-            className="grid place-items-center w-7.5 h-7.5 flex-none rounded-md border border-line bg-surface text-ink-faint cursor-pointer hover:bg-hover-subtle hover:text-ink"
+            onClick={handleDiscardDraft}
+            className="shrink-0 cursor-pointer bg-transparent border-0 text-[11.5px] font-semibold text-status-amber underline"
           >
-            <IconX className="h-3.5 w-3.5" />
+            Discard draft
           </button>
         </div>
+      )}
 
-        <div className="overflow-y-auto px-5.5 py-4.5 flex flex-col gap-4">
-          <div className={sectionTitleClass}>Course Details</div>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Course name</span>
-              <input
-                value={form.course_name}
-                onChange={(e) => set("course_name", e.target.value)}
-                placeholder="MBA"
-                className={inputClass}
-              />
-              {errors["course_details.course_name"] && (
-                <span className={errorClass}>{errors["course_details.course_name"]}</span>
-              )}
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Degree level</span>
-              <input
-                value={form.degree_level}
-                onChange={(e) => set("degree_level", e.target.value)}
-                placeholder="MBA"
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Duration</span>
-              <input
-                value={form.duration}
-                onChange={(e) => set("duration", e.target.value)}
-                placeholder="1 year full-time"
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Study mode</span>
-              <input
-                value={form.study_mode}
-                onChange={(e) => set("study_mode", e.target.value)}
-                placeholder="Full-time"
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Campus</span>
-              <input
-                value={form.campus}
-                onChange={(e) => set("campus", e.target.value)}
-                placeholder="Uxbridge Campus, London"
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Intakes (comma-separated)</span>
-              <input
-                value={form.intakes}
-                onChange={(e) => set("intakes", e.target.value)}
-                placeholder="September 2026, January 2027"
-                className={inputClass}
-              />
-              {errors["course_details.intakes"] && (
-                <span className={errorClass}>{errors["course_details.intakes"]}</span>
-              )}
-            </label>
-          </div>
-
-          <div className={sectionTitleClass}>Entry Requirements</div>
+      <div className="px-5.5 py-4.5 flex flex-col gap-4">
+        <div className={sectionTitleClass}>Course Details</div>
+        <div className={gridClass}>
           <label className={labelClass}>
-            <span className={labelTextClass}>Academic requirement</span>
-            <textarea
-              value={form.academic}
-              onChange={(e) => set("academic", e.target.value)}
-              placeholder="Enter as percentage or UK classification, e.g. '60%' or '2:1' — not a raw GPA number."
-              rows={2}
-              className={textareaClass}
+            <span className={labelTextClass}>Course name</span>
+            <input
+              value={form.course_name}
+              onChange={(e) => set("course_name", e.target.value)}
+              placeholder="MBA"
+              className={inputClass}
             />
-            {errors["entry_requirements.academic"] && (
-              <span className={errorClass}>{errors["entry_requirements.academic"]}</span>
+            {errors["course_details.course_name"] && (
+              <span className={errorClass}>{errors["course_details.course_name"]}</span>
             )}
           </label>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>English test type</span>
-              <input
-                value={form.english_test_type}
-                onChange={(e) => set("english_test_type", e.target.value)}
-                placeholder="IELTS"
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>English minimum score</span>
-              <input
-                value={form.english_min_score}
-                onChange={(e) => set("english_min_score", e.target.value)}
-                placeholder="6.5"
-                className={inputClass}
-              />
-              {errors.english_min_score && <span className={errorClass}>{errors.english_min_score}</span>}
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>English notes</span>
-              <input
-                value={form.english_notes}
-                onChange={(e) => set("english_notes", e.target.value)}
-                placeholder="no component below 5.5"
-                className={inputClass}
-              />
-            </label>
-          </div>
           <label className={labelClass}>
-            <span className={labelTextClass}>Country-specific requirement</span>
-            <textarea
-              value={form.country_specific_requirements}
-              onChange={(e) => set("country_specific_requirements", e.target.value)}
-              rows={2}
-              className={textareaClass}
-            />
-          </label>
-          <label className={labelClass}>
-            <span className={labelTextClass}>Required documents (comma-separated)</span>
+            <span className={labelTextClass}>Degree level</span>
             <input
-              value={form.required_documents}
-              onChange={(e) => set("required_documents", e.target.value)}
-              placeholder="Degree certificate, Transcript, Passport"
+              value={form.degree_level}
+              onChange={(e) => set("degree_level", e.target.value)}
+              placeholder="MBA"
               className={inputClass}
             />
           </label>
           <label className={labelClass}>
-            <span className={labelTextClass}>Additional requirement</span>
+            <span className={labelTextClass}>Duration</span>
+            <input
+              value={form.duration}
+              onChange={(e) => set("duration", e.target.value)}
+              placeholder="1 year full-time"
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Study mode</span>
+            <input
+              value={form.study_mode}
+              onChange={(e) => set("study_mode", e.target.value)}
+              placeholder="Full-time"
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Campus</span>
+            <input
+              value={form.campus}
+              onChange={(e) => set("campus", e.target.value)}
+              placeholder="Uxbridge Campus, London"
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Intakes (comma-separated)</span>
+            <input
+              value={form.intakes}
+              onChange={(e) => set("intakes", e.target.value)}
+              placeholder="September 2026, January 2027"
+              className={inputClass}
+            />
+            {errors["course_details.intakes"] && (
+              <span className={errorClass}>{errors["course_details.intakes"]}</span>
+            )}
+          </label>
+        </div>
+
+        <div className={sectionTitleClass}>Entry Requirements</div>
+        <label className={labelClass}>
+          <span className={labelTextClass}>Academic requirement</span>
+          <textarea
+            value={form.academic}
+            onChange={(e) => set("academic", e.target.value)}
+            placeholder="Enter as percentage or UK classification, e.g. '60%' or '2:1' — not a raw GPA number."
+            rows={2}
+            className={textareaClass}
+          />
+          {errors["entry_requirements.academic"] && (
+            <span className={errorClass}>{errors["entry_requirements.academic"]}</span>
+          )}
+        </label>
+        <div className={gridClass}>
+          <label className={labelClass}>
+            <span className={labelTextClass}>English test type</span>
+            <input
+              value={form.english_test_type}
+              onChange={(e) => set("english_test_type", e.target.value)}
+              placeholder="IELTS"
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>English minimum score</span>
+            <input
+              value={form.english_min_score}
+              onChange={(e) => set("english_min_score", e.target.value)}
+              placeholder="6.5"
+              className={inputClass}
+            />
+            {errors.english_min_score && (
+              <span className={errorClass}>{errors.english_min_score}</span>
+            )}
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>English notes</span>
+            <input
+              value={form.english_notes}
+              onChange={(e) => set("english_notes", e.target.value)}
+              placeholder="no component below 5.5"
+              className={inputClass}
+            />
+          </label>
+        </div>
+        <label className={labelClass}>
+          <span className={labelTextClass}>Country-specific requirement</span>
+          <textarea
+            value={form.country_specific_requirements}
+            onChange={(e) => set("country_specific_requirements", e.target.value)}
+            rows={2}
+            className={textareaClass}
+          />
+        </label>
+        <label className={labelClass}>
+          <span className={labelTextClass}>Required documents (comma-separated)</span>
+          <input
+            value={form.required_documents}
+            onChange={(e) => set("required_documents", e.target.value)}
+            placeholder="Degree certificate, Transcript, Passport"
+            className={inputClass}
+          />
+        </label>
+        <label className={labelClass}>
+          <span className={labelTextClass}>Additional requirement</span>
+          <textarea
+            value={form.additional_requirements}
+            onChange={(e) => set("additional_requirements", e.target.value)}
+            rows={2}
+            className={textareaClass}
+          />
+        </label>
+
+        <div className={sectionTitleClass}>Fees</div>
+        <div className={gridClass}>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Annual tuition fee (GBP)</span>
+            <input
+              value={form.tuition_annual_gbp}
+              onChange={(e) => set("tuition_annual_gbp", e.target.value)}
+              placeholder="24500"
+              className={inputClass}
+            />
+            {errors.tuition_annual_gbp && (
+              <span className={errorClass}>{errors.tuition_annual_gbp}</span>
+            )}
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Deposit amount (GBP)</span>
+            <input
+              value={form.deposit_amount_gbp}
+              onChange={(e) => set("deposit_amount_gbp", e.target.value)}
+              placeholder="4000"
+              className={inputClass}
+            />
+            {errors.deposit_amount_gbp && (
+              <span className={errorClass}>{errors.deposit_amount_gbp}</span>
+            )}
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Deposit notes</span>
+            <input
+              value={form.deposit_notes}
+              onChange={(e) => set("deposit_notes", e.target.value)}
+              placeholder="non-refundable"
+              className={inputClass}
+            />
+          </label>
+        </div>
+
+        <div className={sectionTitleClass}>Scholarships</div>
+        {errors.scholarships && <span className={errorClass}>{errors.scholarships}</span>}
+        <div className="flex flex-col gap-3">
+          {form.scholarships.map((s, i) => (
+            <div key={i} className="rounded-md border border-line p-3 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11.5px] font-semibold text-ink-muted">
+                  Scholarship {i + 1}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeScholarship(i)}
+                  className="text-[11.5px] font-semibold text-status-red cursor-pointer bg-transparent border-0"
+                >
+                  Remove
+                </button>
+              </div>
+              <div className={gridClass}>
+                <label className={labelClass}>
+                  <span className={labelTextClass}>Name</span>
+                  <input
+                    value={s.name}
+                    onChange={(e) => setScholarship(i, { name: e.target.value })}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span className={labelTextClass}>Amount</span>
+                  <input
+                    value={s.amount}
+                    onChange={(e) => setScholarship(i, { amount: e.target.value })}
+                    placeholder="Up to 50% tuition fee waiver"
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span className={labelTextClass}>Deadline</span>
+                  <input
+                    type="date"
+                    value={s.deadline}
+                    onChange={(e) => setScholarship(i, { deadline: e.target.value })}
+                    className={inputClass}
+                  />
+                </label>
+              </div>
+              <label className={labelClass}>
+                <span className={labelTextClass}>Eligibility</span>
+                <textarea
+                  value={s.eligibility}
+                  onChange={(e) => setScholarship(i, { eligibility: e.target.value })}
+                  rows={2}
+                  className={textareaClass}
+                />
+              </label>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={addScholarship}
+            className="self-start text-[12px] font-semibold text-primary cursor-pointer bg-transparent border-0"
+          >
+            + Add scholarship
+          </button>
+        </div>
+
+        <div className={sectionTitleClass}>Accommodation</div>
+        <div className={gridClass}>
+          <label className={labelClass}>
+            <span className={labelTextClass}>University accommodation</span>
             <textarea
-              value={form.additional_requirements}
-              onChange={(e) => set("additional_requirements", e.target.value)}
+              value={form.university_accommodation}
+              onChange={(e) => set("university_accommodation", e.target.value)}
               rows={2}
               className={textareaClass}
             />
           </label>
-
-          <div className={sectionTitleClass}>Fees</div>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Annual tuition fee (GBP)</span>
-              <input
-                value={form.tuition_annual_gbp}
-                onChange={(e) => set("tuition_annual_gbp", e.target.value)}
-                placeholder="24500"
-                className={inputClass}
-              />
-              {errors.tuition_annual_gbp && <span className={errorClass}>{errors.tuition_annual_gbp}</span>}
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Deposit amount (GBP)</span>
-              <input
-                value={form.deposit_amount_gbp}
-                onChange={(e) => set("deposit_amount_gbp", e.target.value)}
-                placeholder="4000"
-                className={inputClass}
-              />
-              {errors.deposit_amount_gbp && <span className={errorClass}>{errors.deposit_amount_gbp}</span>}
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Deposit notes</span>
-              <input
-                value={form.deposit_notes}
-                onChange={(e) => set("deposit_notes", e.target.value)}
-                placeholder="non-refundable"
-                className={inputClass}
-              />
-            </label>
-          </div>
-
-          <div className={sectionTitleClass}>Scholarships</div>
-          {errors.scholarships && <span className={errorClass}>{errors.scholarships}</span>}
-          <div className="flex flex-col gap-3">
-            {form.scholarships.map((s, i) => (
-              <div key={i} className="rounded-md border border-line p-3 flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-semibold text-ink-muted">Scholarship {i + 1}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeScholarship(i)}
-                    className="text-[11.5px] font-semibold text-status-red cursor-pointer bg-transparent border-0"
-                  >
-                    Remove
-                  </button>
-                </div>
-                <div className={gridClass}>
-                  <label className={labelClass}>
-                    <span className={labelTextClass}>Name</span>
-                    <input
-                      value={s.name}
-                      onChange={(e) => setScholarship(i, { name: e.target.value })}
-                      className={inputClass}
-                    />
-                  </label>
-                  <label className={labelClass}>
-                    <span className={labelTextClass}>Amount</span>
-                    <input
-                      value={s.amount}
-                      onChange={(e) => setScholarship(i, { amount: e.target.value })}
-                      placeholder="Up to 50% tuition fee waiver"
-                      className={inputClass}
-                    />
-                  </label>
-                  <label className={labelClass}>
-                    <span className={labelTextClass}>Deadline</span>
-                    <input
-                      type="date"
-                      value={s.deadline}
-                      onChange={(e) => setScholarship(i, { deadline: e.target.value })}
-                      className={inputClass}
-                    />
-                  </label>
-                </div>
-                <label className={labelClass}>
-                  <span className={labelTextClass}>Eligibility</span>
-                  <textarea
-                    value={s.eligibility}
-                    onChange={(e) => setScholarship(i, { eligibility: e.target.value })}
-                    rows={2}
-                    className={textareaClass}
-                  />
-                </label>
-              </div>
-            ))}
-            <button
-              type="button"
-              onClick={addScholarship}
-              className="self-start text-[12px] font-semibold text-primary cursor-pointer bg-transparent border-0"
-            >
-              + Add scholarship
-            </button>
-          </div>
-
-          <div className={sectionTitleClass}>Accommodation</div>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>University accommodation</span>
-              <textarea
-                value={form.university_accommodation}
-                onChange={(e) => set("university_accommodation", e.target.value)}
-                rows={2}
-                className={textareaClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Private accommodation</span>
-              <textarea
-                value={form.private_accommodation}
-                onChange={(e) => set("private_accommodation", e.target.value)}
-                rows={2}
-                className={textareaClass}
-              />
-            </label>
-          </div>
-
-          <div className={sectionTitleClass}>Important Dates</div>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Application deadline</span>
-              <input
-                type="date"
-                value={form.application_deadline}
-                onChange={(e) => set("application_deadline", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Scholarship deadline</span>
-              <input
-                type="date"
-                value={form.scholarship_deadline}
-                onChange={(e) => set("scholarship_deadline", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Deposit deadline</span>
-              <input
-                type="date"
-                value={form.deposit_deadline}
-                onChange={(e) => set("deposit_deadline", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>CAS deadline</span>
-              <input
-                type="date"
-                value={form.cas_deadline}
-                onChange={(e) => set("cas_deadline", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-          </div>
-
-          <div className={sectionTitleClass}>Enrolment</div>
-          <div className={gridClass}>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Induction date</span>
-              <input
-                type="date"
-                value={form.induction_date}
-                onChange={(e) => set("induction_date", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Course start date</span>
-              <input
-                type="date"
-                value={form.course_start_date}
-                onChange={(e) => set("course_start_date", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-            <label className={labelClass}>
-              <span className={labelTextClass}>Latest arrival date</span>
-              <input
-                type="date"
-                value={form.latest_arrival_date}
-                onChange={(e) => set("latest_arrival_date", e.target.value)}
-                className={inputClass}
-              />
-            </label>
-          </div>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Private accommodation</span>
+            <textarea
+              value={form.private_accommodation}
+              onChange={(e) => set("private_accommodation", e.target.value)}
+              rows={2}
+              className={textareaClass}
+            />
+          </label>
         </div>
 
-        <div className="flex justify-end gap-2 px-5.5 py-4 border-t border-[#EEF0F5]">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="h-9 px-3.5 rounded-[7px] border border-line bg-surface font-sans text-[13px] font-semibold text-ink-nav cursor-pointer hover:bg-hover-subtle"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className={`h-9 px-4 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[13px] font-semibold cursor-pointer hover:bg-primary ${saving ? "opacity-50" : "opacity-100"}`}
-          >
-            {saving ? "Saving…" : editingEntry ? "Save changes" : "Add course"}
-          </button>
+        <div className={sectionTitleClass}>Important Dates</div>
+        <div className={gridClass}>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Application deadline</span>
+            <input
+              type="date"
+              value={form.application_deadline}
+              onChange={(e) => set("application_deadline", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Scholarship deadline</span>
+            <input
+              type="date"
+              value={form.scholarship_deadline}
+              onChange={(e) => set("scholarship_deadline", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Deposit deadline</span>
+            <input
+              type="date"
+              value={form.deposit_deadline}
+              onChange={(e) => set("deposit_deadline", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>CAS deadline</span>
+            <input
+              type="date"
+              value={form.cas_deadline}
+              onChange={(e) => set("cas_deadline", e.target.value)}
+              className={inputClass}
+            />
+          </label>
         </div>
-      </form>
-    </div>
+
+        <div className={sectionTitleClass}>Enrolment</div>
+        <div className={gridClass}>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Induction date</span>
+            <input
+              type="date"
+              value={form.induction_date}
+              onChange={(e) => set("induction_date", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Course start date</span>
+            <input
+              type="date"
+              value={form.course_start_date}
+              onChange={(e) => set("course_start_date", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Latest arrival date</span>
+            <input
+              type="date"
+              value={form.latest_arrival_date}
+              onChange={(e) => set("latest_arrival_date", e.target.value)}
+              className={inputClass}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-2 px-5.5 py-4 border-t border-[#EEF0F5]">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="h-9 px-3.5 rounded-[7px] border border-line bg-surface font-sans text-[13px] font-semibold text-ink-nav cursor-pointer hover:bg-hover-subtle"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={saving}
+          className={`h-9 px-4 rounded-[7px] border-0 bg-navy-deep text-white font-sans text-[13px] font-semibold cursor-pointer hover:bg-primary ${saving ? "opacity-50" : "opacity-100"}`}
+        >
+          {saving ? "Saving…" : editingEntry ? "Save changes" : "Add course"}
+        </button>
+      </div>
+    </form>
   );
 }

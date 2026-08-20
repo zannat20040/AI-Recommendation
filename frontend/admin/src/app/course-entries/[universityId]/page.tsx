@@ -1,0 +1,335 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { ApiError, api, type CourseEntry, type CourseEntryFields } from "@/lib/api";
+import { confirmAction } from "@/lib/confirmAction";
+import { useBreadcrumb } from "@/components/TopBar";
+import {
+  IconArrowLeft,
+  IconChevronLeft,
+  IconChevronRight,
+  IconPlus,
+  IconSearch,
+} from "@/components/icons";
+import { SmallButton } from "@/components/universities/SmallButton";
+import { CourseEntryForm } from "@/components/universities/CourseEntryForm";
+
+const PER_PAGE = 10;
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function errorMessage(exc: unknown): string {
+  return exc instanceof ApiError ? exc.message : exc instanceof Error ? exc.message : String(exc);
+}
+
+// The standalone /course-entries/{universityId} page -- deliberately its
+// own top-level route (see the picker page's own comment), with an
+// in-flow add/edit section (no modal/overlay) so minimizing the tab or
+// switching away never risks losing focus/state the way a floating
+// overlay could, and so a future course_entries-only role can reach a
+// specific university's course data without ever needing universities:read.
+export default function CourseEntriesForUniversityPage() {
+  const params = useParams<{ universityId: string }>();
+  const universityId = params.universityId;
+  const { setCrumb } = useBreadcrumb();
+
+  const [universityName, setUniversityName] = useState<string | null>(null);
+  const [entries, setEntries] = useState<CourseEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<CourseEntry | null>(null);
+
+  async function refresh() {
+    try {
+      const list = await api.listCourseEntries(universityId);
+      setEntries(list);
+    } catch (exc) {
+      toast.error(`Couldn't load courses: ${errorMessage(exc)}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+    // The picker list is the only course_entries-gated source of a
+    // university's name (UniversitySummary/getUniversity both require
+    // universities:read) -- reused here rather than adding a second
+    // single-university endpoint just for a page title.
+    api
+      .listUniversitiesForCourseEntries()
+      .then((list) => {
+        const match = list.find((u) => u.master_university_id === universityId);
+        if (match) {
+          setUniversityName(match.university_name);
+          setCrumb(match.university_name);
+        }
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setCrumb is stable (context setter); only universityId should re-trigger this
+  }, [universityId]);
+
+  const filtered = entries.filter((entry) => {
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return (entry.course_name + " " + entry.degree_level).toLowerCase().includes(q);
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+  const pageFrom = filtered.length === 0 ? 0 : (currentPage - 1) * PER_PAGE + 1;
+  const pageTo = Math.min(currentPage * PER_PAGE, filtered.length);
+
+  async function handleSubmit(fields: CourseEntryFields) {
+    if (editingEntry) {
+      await api.updateCourseEntry(universityId, editingEntry.id, fields);
+      toast.success(`${fields.course_details.course_name} updated.`);
+    } else {
+      await api.createCourseEntry(universityId, fields);
+      toast.success(`${fields.course_details.course_name} added.`);
+    }
+    setFormOpen(false);
+    setEditingEntry(null);
+    await refresh();
+  }
+
+  async function handleDelete(entry: CourseEntry) {
+    setBusy(true);
+    try {
+      await api.deleteCourseEntry(universityId, entry.id);
+      toast.success(`${entry.course_name} deleted.`);
+      await refresh();
+    } catch (exc) {
+      toast.error(errorMessage(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDownloadPdf(entry: CourseEntry) {
+    setBusy(true);
+    try {
+      const { blob, filename } = await api.downloadCoursePdf(universityId, entry.id);
+      triggerDownload(blob, filename);
+    } catch (exc) {
+      toast.error(`Couldn't generate the PDF: ${errorMessage(exc)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDownloadZip() {
+    setBusy(true);
+    try {
+      const { blob, filename } = await api.downloadCoursesZip(universityId);
+      triggerDownload(blob, filename);
+    } catch (exc) {
+      toast.error(`Couldn't generate the ZIP: ${errorMessage(exc)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openAddForm() {
+    setEditingEntry(null);
+    setFormOpen(true);
+  }
+
+  function openEditForm(entry: CourseEntry) {
+    setEditingEntry(entry);
+    setFormOpen(true);
+  }
+
+  function closeForm() {
+    setFormOpen(false);
+    setEditingEntry(null);
+  }
+
+  return (
+    <div className="w-full max-w-5xl mx-auto pt-[clamp(18px,2.5vw,30px)] px-[clamp(16px,3vw,32px)] pb-18 flex flex-col gap-4.5">
+      <Link
+        href="/course-entries"
+        className="self-start inline-flex items-center gap-1.75 bg-transparent border-0 p-0 font-sans text-[12.5px] font-semibold text-primary no-underline hover:text-[#0E2450]"
+      >
+        <IconArrowLeft className="h-[14px] w-[14px]" />
+        Back to Course Entries
+      </Link>
+
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+            {universityName ?? universityId}
+          </h1>
+          <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
+            Course-wise PDF data sheets — a PDF is generated fresh, from current data, every
+            download.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {entries.length > 0 && (
+            <SmallButton
+              label="Download all as ZIP"
+              onClick={handleDownloadZip}
+              disabled={busy}
+              className="bg-white text-ink-nav border border-line"
+            />
+          )}
+          {formOpen && !editingEntry ? (
+            <SmallButton
+              label="Cancel"
+              onClick={closeForm}
+              disabled={busy}
+              className="bg-white text-ink-nav border border-line"
+            />
+          ) : (
+            <SmallButton
+              label="Add course"
+              icon={<IconPlus className="h-3 w-3" />}
+              onClick={openAddForm}
+              disabled={busy}
+              className="bg-navy-deep text-white border border-transparent"
+            />
+          )}
+        </div>
+      </div>
+
+      {formOpen && (
+        <CourseEntryForm
+          universityId={universityId}
+          editingEntry={editingEntry}
+          onSubmit={handleSubmit}
+          onCancel={closeForm}
+        />
+      )}
+
+      <section className="bg-white border border-line rounded-xl overflow-hidden">
+        {loading ? (
+          <p className="p-5 text-[13px] text-ink-muted">Loading…</p>
+        ) : entries.length === 0 ? (
+          <p className="p-5 text-[13px] text-ink-muted">No courses added yet.</p>
+        ) : (
+          <>
+            <div className="py-3 px-5 border-b border-[#EEF0F5]">
+              <label className="relative block min-w-0">
+                <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-ink-placeholder" />
+                <input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search by course name or degree level…"
+                  aria-label="Search courses"
+                  className="h-11 w-full rounded-xl border border-line bg-surface pl-11 pr-4 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+                />
+              </label>
+            </div>
+
+            {filtered.length === 0 ? (
+              <p className="p-5 text-[13px] text-ink-muted">No courses match &quot;{search}&quot;.</p>
+            ) : (
+              <div className="flex flex-col">
+                {paginated.map((entry, pi) => (
+                  <div
+                    key={entry.id}
+                    className={`flex flex-wrap items-center gap-3 py-3 px-5 ${pi < paginated.length - 1 ? "border-b border-[#F2F4F8]" : ""}`}
+                  >
+                    <div className="flex-[1_1_260px] min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.25">
+                        <span className="text-[13px] font-semibold text-ink-strong text-pretty">
+                          {entry.course_name}
+                        </span>
+                        <span className="font-mono text-[11px] text-ink-subtle">
+                          {entry.degree_level}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-ink-faint">
+                        £{entry.fields.fees.tuition_annual_gbp.toLocaleString()}/year ·{" "}
+                        {entry.fields.course_details.campus}
+                      </div>
+                    </div>
+                    <SmallButton
+                      label="Download PDF"
+                      onClick={() => handleDownloadPdf(entry)}
+                      disabled={busy}
+                      className="bg-white text-ink-nav border border-line"
+                    />
+                    <SmallButton
+                      label="Edit"
+                      onClick={() => openEditForm(entry)}
+                      disabled={busy}
+                      className="bg-white text-ink-nav border border-line"
+                    />
+                    <SmallButton
+                      label="Delete"
+                      onClick={() =>
+                        confirmAction({
+                          description: `Permanently delete ${entry.course_name}? This can't be undone.`,
+                          confirmLabel: "Delete",
+                          onConfirm: () => handleDelete(entry),
+                        })
+                      }
+                      disabled={busy}
+                      className="bg-white text-status-red border border-status-red-line"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {filtered.length > 0 && (
+              <div className="border-t border-line px-5 min-h-14 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-[12.5px] text-ink-faint whitespace-nowrap py-2">
+                  Showing{" "}
+                  <span className="font-mono font-semibold text-ink">
+                    {pageFrom}–{pageTo}
+                  </span>{" "}
+                  of <span className="font-mono font-semibold text-ink">{filtered.length}</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage <= 1}
+                    className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
+                  >
+                    <IconChevronLeft className="h-3.25 w-3.25" />
+                    Previous
+                  </button>
+                  <span className="font-mono text-xs font-semibold text-ink-nav px-1">
+                    {currentPage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={currentPage >= totalPages}
+                    className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
+                  >
+                    Next
+                    <IconChevronRight className="h-3.25 w-3.25" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

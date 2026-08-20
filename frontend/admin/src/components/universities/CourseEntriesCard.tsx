@@ -1,8 +1,9 @@
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, type CourseEntry, type CourseEntryFields } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
-import { IconChevronLeft, IconChevronRight, IconPlus, IconSearch } from "@/components/icons";
+import { IconChevronLeft, IconChevronRight, IconSearch } from "@/components/icons";
 import { SmallButton } from "./SmallButton";
 import { CourseEntryForm } from "./CourseEntryForm";
 
@@ -134,16 +135,12 @@ export function CourseEntriesCard({ id }: { id: string }) {
               className="bg-white text-ink-nav border border-line"
             />
           )}
-          <SmallButton
-            label="Add course"
-            icon={<IconPlus className="h-3 w-3" />}
-            onClick={() => {
-              setEditingEntry(null);
-              setFormOpen(true);
-            }}
-            disabled={busy}
-            className="bg-navy-deep text-white border border-transparent"
-          />
+          <Link
+            href={`/course-entries/${id}`}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11.5px] font-semibold font-sans bg-navy-deep text-white no-underline hover:bg-primary"
+          >
+            Add course
+          </Link>
         </div>
       </div>
 
@@ -260,6 +257,7 @@ export function CourseEntriesCard({ id }: { id: string }) {
 
       {formOpen && (
         <CourseEntryForm
+          universityId={id}
           editingEntry={editingEntry}
           onSubmit={handleSubmit}
           onCancel={() => {
