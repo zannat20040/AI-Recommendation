@@ -125,14 +125,21 @@ function buildFields(
 ): { fields: CourseEntryFields } | { errors: Record<string, string> } {
   const errors: Record<string, string> = {};
 
+  // Keyed as "fees.xxx" (matching Zod's own issue.path.join(".") format for
+  // these same two fields) so the manual pre-check here and the .min(0)
+  // check in CourseEntryFieldsSchema.safeParse below both ever write to
+  // the SAME error key -- a real bug (2026-08-20) had the manual check use
+  // a bare, unprefixed key while a negative value (which passes this
+  // check, since it's a valid finite number) fell through to Zod's own
+  // prefixed key instead, rendering nowhere and silently blocking submit.
   const tuition = Number(form.tuition_annual_gbp);
   if (form.tuition_annual_gbp.trim() === "" || !Number.isFinite(tuition)) {
-    errors.tuition_annual_gbp = "Annual tuition fee is required (a number)";
+    errors["fees.tuition_annual_gbp"] = "Annual tuition fee is required (a number)";
   }
   let deposit: number | null = null;
   if (form.deposit_amount_gbp.trim() !== "") {
     deposit = Number(form.deposit_amount_gbp);
-    if (!Number.isFinite(deposit)) errors.deposit_amount_gbp = "Must be a number";
+    if (!Number.isFinite(deposit)) errors["fees.deposit_amount_gbp"] = "Must be a number";
   }
   let englishScore: number | null = null;
   if (form.english_test_type.trim() !== "") {
@@ -511,8 +518,8 @@ export function CourseEntryForm({
               placeholder="24500"
               className={inputClass}
             />
-            {errors.tuition_annual_gbp && (
-              <span className={errorClass}>{errors.tuition_annual_gbp}</span>
+            {errors["fees.tuition_annual_gbp"] && (
+              <span className={errorClass}>{errors["fees.tuition_annual_gbp"]}</span>
             )}
           </label>
           <label className={labelClass}>
@@ -523,8 +530,8 @@ export function CourseEntryForm({
               placeholder="4000"
               className={inputClass}
             />
-            {errors.deposit_amount_gbp && (
-              <span className={errorClass}>{errors.deposit_amount_gbp}</span>
+            {errors["fees.deposit_amount_gbp"] && (
+              <span className={errorClass}>{errors["fees.deposit_amount_gbp"]}</span>
             )}
           </label>
           <label className={labelClass}>

@@ -23,7 +23,7 @@ export const EntryRequirementsSchema = z.object({
 
 export const FeesSchema = z.object({
   tuition_annual_gbp: z.number().int().min(0, "Tuition fee can't be negative"),
-  deposit_amount_gbp: z.number().int().min(0).nullable(),
+  deposit_amount_gbp: z.number().int().min(0, "Deposit amount can't be negative").nullable(),
   deposit_notes: z.string().max(500).nullable(),
 });
 
