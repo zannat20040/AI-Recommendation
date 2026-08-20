@@ -157,11 +157,18 @@ def _entry_requirements_sentences(entry: CourseEntry) -> list[str]:
 
 
 def _fees_sentences(entry: CourseEntry) -> list[str]:
+    # Plain "GBP" text, not the £ symbol -- matches the real reference
+    # PDFs (Glasgow/Northfield samples) exactly, both of which already
+    # used "GBP 26,460"-style plain text, never a currency symbol. Also
+    # sidesteps a real, confirmed xhtml2pdf 0.2.17 bug where ANY non-ASCII
+    # character renders as two mismatched glyphs regardless of font
+    # (embedding a Unicode TTF font was tried and confirmed NOT to fix
+    # it -- see git history for the investigation).
     f = entry.fields.fees
-    sentences = [f"Annual tuition fee: £{f.tuition_annual_gbp:,}."]
+    sentences = [f"Annual tuition fee: GBP {f.tuition_annual_gbp:,}."]
     if f.deposit_amount_gbp is not None:
         notes = f", {f.deposit_notes}" if f.deposit_notes else ""
-        sentences.append(f"A deposit of £{f.deposit_amount_gbp:,} is required{notes}.")
+        sentences.append(f"A deposit of GBP {f.deposit_amount_gbp:,} is required{notes}.")
     else:
         sentences.append("No deposit is required to secure a place.")
     return sentences
@@ -287,13 +294,24 @@ def render_course_pdf(entry: CourseEntry, university_name: str) -> bytes:
     """Always computed fresh from the CourseEntry passed in -- callers
     read the row immediately before calling this, nothing is cached.
 
-    The HTML MUST be passed as UTF-8 bytes, not a str -- real, verified
-    bug (2026-08-20): xhtml2pdf.CreatePDF(str) silently mangles any
-    non-ASCII character (confirmed with '£' -> '�' in the actual
-    PDF content stream, not just a terminal-display artifact) regardless
-    of an `encoding=` kwarg or a <meta charset> tag; encoding the source
-    to bytes before the call is the only combination that renders '£'
-    correctly, tested directly against pypdf-extracted output."""
+    The HTML is passed as UTF-8 bytes, not a str -- xhtml2pdf.
+    CreatePDF(str) silently mangles any non-ASCII character in the raw
+    PDF content stream (confirmed 2026-08-20). Passing bytes fixes the
+    text-extraction/copy-paste layer (pypdf, search) for whatever free
+    text an admin happens to type into the form's own fields.
+
+    It does NOT fully fix VISUAL glyph rendering, though: a real,
+    reproducible xhtml2pdf 0.2.17 bug renders any non-ASCII character
+    as two mismatched glyphs on the page itself (confirmed with '£',
+    both with the base-14 font and with a correctly embedded Unicode
+    TTF font -- font choice isn't the cause). This is why every
+    template sentence this file itself generates uses plain ASCII
+    ("GBP", not "£") -- matching the real reference PDFs anyway, which
+    already used plain "GBP" text. Free-text fields the data team
+    types (country requirements, scholarship eligibility, etc.) are
+    outside this file's control and could still contain non-ASCII text
+    that renders incorrectly on the page -- a known, accepted gap, not
+    solved here."""
     html = build_course_html(entry, university_name)
     buffer = io.BytesIO()
     result = pisa.CreatePDF(html.encode("utf-8"), dest=buffer, encoding="utf-8")

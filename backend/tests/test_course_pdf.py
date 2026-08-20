@@ -119,6 +119,18 @@ def test_scholarship_sentence_includes_deadline_when_set() -> None:
     assert "30 June 2026" in sentence
 
 
+def test_fees_use_plain_gbp_text_not_currency_symbol() -> None:
+    """Matches the real reference PDFs exactly (plain "GBP 26,460"-style
+    text, never a £ symbol) -- also sidesteps a real, confirmed
+    xhtml2pdf 0.2.17 bug where any non-ASCII character (£ included)
+    renders as two mismatched glyphs regardless of font, even a
+    correctly embedded Unicode TTF font."""
+    entry = _entry()
+    sentences = course_pdf._fees_sentences(entry)
+    assert "Annual tuition fee: GBP 24,500." in sentences
+    assert not any("£" in s for s in sentences)
+
+
 def test_fees_absence_sentence_when_no_deposit() -> None:
     entry = _entry()
     sentences = course_pdf._fees_sentences(entry)
