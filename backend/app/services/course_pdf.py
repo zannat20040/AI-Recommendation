@@ -39,10 +39,13 @@ MAX_COURSES_PER_ZIP = 600
 _MAX_FILENAME_LENGTH = 200
 _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
-_INDIGO = "#696cff"
-_INK = "#1c2321"
-_INK_MUTED = "#6b7280"
+# Plain, minimal style matching a real university document's conventions
+# (2026-08-20): pure white/black, no color/border/box/bullet anywhere --
+# only two font sizes (heading vs. body, same weight) distinguish
+# university/course name and section titles from the sentence text.
 _FONT_STACK = "Helvetica, Arial, sans-serif"
+_HEADING_SIZE = "14pt"
+_BODY_SIZE = "11pt"
 
 
 class TooManyCoursesForZipError(Exception):
@@ -241,14 +244,17 @@ def _sections(entry: CourseEntry) -> list[tuple[str, list[str]]]:
 def build_course_html(entry: CourseEntry, university_name: str) -> str:
     """Builds the HTML/CSS xhtml2pdf renders -- hand-written f-strings,
     no templating engine (same convention as email_render.py, the only
-    other place this codebase builds HTML server-side)."""
+    other place this codebase builds HTML server-side).
+
+    Every fact is its own plain paragraph, never a bulleted <li> -- a
+    real university document reads as sentences, not a list."""
     section_html = ""
     for title, sentences in _sections(entry):
-        items = "".join(f"<li>{escape(s)}</li>" for s in sentences)
+        paragraphs = "".join(f"<p>{escape(s)}</p>" for s in sentences)
         section_html += f"""
             <div class="section">
-              <div class="section-title">{escape(title)}</div>
-              <ul>{items}</ul>
+              <div class="heading">{escape(title)}</div>
+              {paragraphs}
             </div>"""
 
     return f"""\
@@ -256,30 +262,22 @@ def build_course_html(entry: CourseEntry, university_name: str) -> str:
 <html>
   <head>
     <style>
-      @page {{ size: A4; margin: 2cm; }}
-      body {{ font-family: {_FONT_STACK}; color: {_INK}; font-size: 11pt; }}
-      .header {{ background-color: {_INDIGO}; color: #ffffff; padding: 14px 18px; margin-bottom: 16px; }}
-      .header .university {{ font-size: 12pt; font-weight: bold; }}
-      .header .course {{ font-size: 16pt; font-weight: bold; margin-top: 4px; }}
-      .header .degree {{ font-size: 10pt; margin-top: 2px; }}
-      .section {{ margin-bottom: 14px; }}
-      .section-title {{
-        font-size: 12pt; font-weight: bold; color: {_INDIGO};
-        border-bottom: 1px solid {_INDIGO}; padding-bottom: 3px; margin-bottom: 6px;
+      @page {{ size: A4; margin: 1in; }}
+      body {{
+        font-family: {_FONT_STACK}; font-size: {_BODY_SIZE}; font-weight: normal;
+        color: #000000; background-color: #ffffff;
       }}
-      ul {{ margin: 0; padding-left: 18px; }}
-      li {{ margin-bottom: 4px; line-height: 1.4; }}
-      .footer {{ margin-top: 18px; font-size: 8pt; color: {_INK_MUTED}; }}
+      .heading {{ font-size: {_HEADING_SIZE}; font-weight: normal; margin: 0 0 6px 0; }}
+      .section {{ margin: 0 0 16px 0; }}
+      p {{ margin: 0 0 6px 0; line-height: 1.4; text-align: left; }}
     </style>
   </head>
   <body>
-    <div class="header">
-      <div class="university">{escape(university_name)}</div>
-      <div class="course">{escape(entry.course_name)}</div>
-      <div class="degree">{escape(entry.degree_level)}</div>
-    </div>
+    <div class="heading">{escape(university_name)}</div>
+    <div class="heading">{escape(entry.course_name)}</div>
+    <p>{escape(entry.degree_level)}</p>
     {section_html}
-    <div class="footer">Generated from the current stored data for this course.</div>
+    <p>Generated from the current stored data for this course.</p>
   </body>
 </html>
 """
