@@ -18,6 +18,7 @@ type FormState = {
   intakes: string; // comma-separated
   study_mode: string;
   campus: string;
+  programme_period: string;
   academic: string;
   english_test_type: string;
   english_min_score: string;
@@ -48,6 +49,7 @@ function emptyForm(): FormState {
     intakes: "",
     study_mode: "",
     campus: "",
+    programme_period: "",
     academic: "",
     english_test_type: "",
     english_min_score: "",
@@ -80,6 +82,7 @@ function formFromEntry(entry: CourseEntry): FormState {
     intakes: f.course_details.intakes.join(", "),
     study_mode: f.course_details.study_mode,
     campus: f.course_details.campus,
+    programme_period: f.course_details.programme_period,
     academic: f.entry_requirements.academic,
     english_test_type: f.entry_requirements.english_test_type ?? "",
     english_min_score: f.entry_requirements.english_min_score?.toString() ?? "",
@@ -166,6 +169,7 @@ function buildFields(
       intakes: splitList(form.intakes),
       study_mode: form.study_mode.trim(),
       campus: form.campus.trim(),
+      programme_period: form.programme_period.trim(),
     },
     entry_requirements: {
       academic: form.academic.trim(),
@@ -418,6 +422,18 @@ export function CourseEntryForm({
             />
             {errors["course_details.campus"] && (
               <span className={errorClass}>{errors["course_details.campus"]}</span>
+            )}
+          </label>
+          <label className={labelClass}>
+            <span className={labelTextClass}>Programme period</span>
+            <input
+              value={form.programme_period}
+              onChange={(e) => set("programme_period", e.target.value)}
+              placeholder="Undergraduate Programmes 2026-27"
+              className={inputClass}
+            />
+            {errors["course_details.programme_period"] && (
+              <span className={errorClass}>{errors["course_details.programme_period"]}</span>
             )}
           </label>
           <label className={labelClass}>

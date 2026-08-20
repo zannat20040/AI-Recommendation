@@ -254,15 +254,29 @@ def build_course_html(entry: CourseEntry, university_name: str) -> str:
     other place this codebase builds HTML server-side).
 
     Every fact is its own plain paragraph, never a bulleted <li> -- a
-    real university document reads as sentences, not a list."""
+    real university document reads as sentences, not a list.
+
+    Heading structure (2026-08-21, matches the real reference PDFs
+    exactly, replacing the old university/course/degree-on-separate-
+    unconnected-lines layout): ONE top heading, "{University Name} --
+    {programme_period}" -- then EVERY section repeats its own heading,
+    "{Course Name} {Degree Level} {Section Name}" (e.g. "Architecture
+    BA (Hons) Course Details"), not just a bare section name -- so a
+    reader still knows which course/degree a page belongs to if pages
+    get separated or printed individually."""
+    course_and_degree = f"{entry.course_name} {entry.degree_level}"
     section_html = ""
     for title, sentences in _sections(entry):
         paragraphs = "".join(f"<p>{escape(s)}</p>" for s in sentences)
+        section_heading = f"{course_and_degree} {title}"
         section_html += f"""
             <div class="section">
-              <div class="heading">{escape(title)}</div>
+              <div class="heading">{escape(section_heading)}</div>
               {paragraphs}
             </div>"""
+
+    programme_period = entry.fields.course_details.programme_period
+    top_heading = f"{university_name} -- {programme_period}" if programme_period else university_name
 
     return f"""\
 <!doctype html>
@@ -280,9 +294,7 @@ def build_course_html(entry: CourseEntry, university_name: str) -> str:
     </style>
   </head>
   <body>
-    <div class="heading">{escape(university_name)}</div>
-    <div class="heading">{escape(entry.course_name)}</div>
-    <p>{escape(entry.degree_level)}</p>
+    <div class="heading">{escape(top_heading)}</div>
     {section_html}
     <p>Generated from the current stored data for this course.</p>
   </body>

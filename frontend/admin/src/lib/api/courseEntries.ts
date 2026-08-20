@@ -9,6 +9,12 @@ export const CourseDetailsSchema = z.object({
   intakes: z.array(z.string().trim().min(1)).min(1, "At least one intake is required"),
   study_mode: z.string().trim().min(1, "Study mode is required").max(100),
   campus: z.string().trim().min(1, "Campus is required").max(255),
+  // Not required (unlike the other CourseDetails fields) -- two real
+  // course entries already existed before this field was added, with no
+  // value for it at all; requiring it here would block editing them
+  // until someone backfills a value neither the reference format nor
+  // this schema actually demands.
+  programme_period: z.string().trim().max(255),
 });
 
 export const EntryRequirementsSchema = z.object({

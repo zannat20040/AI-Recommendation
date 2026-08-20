@@ -26,6 +26,7 @@ def _fields() -> course_entries.CourseEntryFields:
             intakes=["September 2026", "January 2027"],
             study_mode="Full-time",
             campus="Uxbridge Campus, London",
+            programme_period="Undergraduate Programmes 2026-27",
         ),
         entry_requirements=course_entries.EntryRequirements(
             academic="2:2",
@@ -96,6 +97,7 @@ async def _crud_and_pdf_scenario() -> None:
         created = await course_entries.create_course_entry(engine, university_id, _fields())
         assert created.id is not None
         assert created.course_name == "BSc (Hons) Business Information Technology"
+        assert created.fields.course_details.programme_period == "Undergraduate Programmes 2026-27"
 
         listed = await course_entries.list_course_entries(engine, university_id)
         assert len(listed) == 1

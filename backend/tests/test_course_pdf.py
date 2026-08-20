@@ -23,11 +23,12 @@ def _entry(**overrides) -> CourseEntry:
     fields = CourseEntryFields(
         course_details=CourseDetails(
             course_name=overrides.get("course_name", "MBA"),
-            degree_level="MBA",
+            degree_level=overrides.get("degree_level", "MBA"),
             duration="1 year full-time",
             intakes=overrides.get("intakes", ["September 2026"]),
             study_mode="Full-time",
             campus="Uxbridge Campus, London",
+            programme_period=overrides.get("programme_period", ""),
         ),
         entry_requirements=overrides.get(
             "entry_requirements",
@@ -190,6 +191,40 @@ def test_zip_filename_pattern() -> None:
 
 def test_zip_filename_sanitized() -> None:
     assert course_pdf.build_course_zip_filename('Uni: "Best"?') == "Uni- -Best--.zip"
+
+
+# ── heading structure ──
+
+
+def test_top_heading_joins_university_name_and_programme_period() -> None:
+    entry = _entry(programme_period="Postgraduate Programmes 2026-27")
+    html = course_pdf.build_course_html(entry, "Brunel University London")
+    assert "Brunel University London -- Postgraduate Programmes 2026-27" in html
+
+
+def test_top_heading_omits_dangling_separator_when_programme_period_unset() -> None:
+    """Real, pre-existing course entries created before this field existed
+    have no programme_period value -- the heading must show the bare
+    university name, never a trailing "-- "."""
+    entry = _entry(programme_period="")
+    html = course_pdf.build_course_html(entry, "Aarhus University")
+    assert "Aarhus University" in html
+    assert "--" not in html
+
+
+def test_every_section_repeats_course_and_degree_in_its_own_heading() -> None:
+    entry = _entry(course_name="Architecture", degree_level="BA (Hons)")
+    html = course_pdf.build_course_html(entry, "Aarhus University")
+    for title in (
+        "Course Details",
+        "Entry Requirements",
+        "Fees",
+        "Scholarships",
+        "Accommodation",
+        "Important Dates",
+        "Enrolment",
+    ):
+        assert f"Architecture BA (Hons) {title}" in html
 
 
 # ── real PDF/ZIP generation (xhtml2pdf, in-memory, no disk writes) ──

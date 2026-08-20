@@ -90,6 +90,56 @@ def test_create_course_entry_returns_201(monkeypatch: pytest.MonkeyPatch) -> Non
     assert captured["university_id"] == "uni-x"
 
 
+def test_create_course_entry_accepts_programme_period(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_create(
+        engine: object, university_id: str, fields: CourseEntryFields
+    ) -> CourseEntry:
+        captured["fields"] = fields
+        return _entry()
+
+    monkeypatch.setattr("app.services.course_entries.create_course_entry", fake_create)
+
+    payload = _fields_payload()
+    payload["course_details"]["programme_period"] = "Postgraduate Programmes 2026-27"
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/course-entries", json=payload)
+
+    assert response.status_code == 201
+    fields = captured["fields"]
+    assert isinstance(fields, CourseEntryFields)
+    assert fields.course_details.programme_period == "Postgraduate Programmes 2026-27"
+
+
+def test_create_course_entry_defaults_programme_period_when_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real course entries created before this field existed send no
+    programme_period at all -- must not 422, must default to ""."""
+    captured: dict[str, object] = {}
+
+    async def fake_create(
+        engine: object, university_id: str, fields: CourseEntryFields
+    ) -> CourseEntry:
+        captured["fields"] = fields
+        return _entry()
+
+    monkeypatch.setattr("app.services.course_entries.create_course_entry", fake_create)
+
+    payload = _fields_payload()
+    assert "programme_period" not in payload["course_details"]
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/course-entries", json=payload)
+
+    assert response.status_code == 201
+    fields = captured["fields"]
+    assert isinstance(fields, CourseEntryFields)
+    assert fields.course_details.programme_period == ""
+
+
 def test_create_course_entry_unknown_university_returns_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

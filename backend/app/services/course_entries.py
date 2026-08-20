@@ -29,6 +29,14 @@ class CourseDetails(BaseModel):
     intakes: list[str] = Field(min_length=1)
     study_mode: str = Field(max_length=100)
     campus: str = Field(max_length=255)
+    # Free text, e.g. "Undergraduate Programmes 2026-27" -- forms the PDF's
+    # top heading alongside the university name. Defaults to "" (not
+    # required) so real, existing course entries created before this field
+    # existed still parse correctly -- no migration/backfill needed since
+    # this whole object is one JSONB blob (see course_pdf.py's own heading
+    # logic for how an empty value is handled: the university name is
+    # shown alone rather than with a trailing "-- ").
+    programme_period: str = Field(default="", max_length=255)
 
 
 class EntryRequirements(BaseModel):
