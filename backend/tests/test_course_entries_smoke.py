@@ -188,3 +188,118 @@ async def _cascade_delete_scenario() -> None:
 
 def test_deleting_university_cascades_to_course_entries() -> None:
     asyncio.run(_cascade_delete_scenario())
+
+
+async def _completed_downloaded_status_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-course-status-smoke-{uuid4().hex[:8]}"
+    try:
+        await _seed_university(engine, university_id)
+
+        status = await course_entries.set_completed(engine, university_id, True)
+        assert status == course_entries.CoursePdfStatus(completed=True, downloaded=False)
+
+        status = await course_entries.set_downloaded(engine, university_id, True)
+        assert status == course_entries.CoursePdfStatus(completed=True, downloaded=True)
+
+        status = await course_entries.set_completed(engine, university_id, False)
+        assert status == course_entries.CoursePdfStatus(completed=False, downloaded=True)
+
+        picker_rows = await course_entries.list_universities_for_picker(engine)
+        row = next(r for r in picker_rows if r["master_university_id"] == university_id)
+        assert row["course_pdf_completed"] is False
+        assert row["course_pdf_downloaded"] is True
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_completed_downloaded_status_round_trip() -> None:
+    asyncio.run(_completed_downloaded_status_scenario())
+
+
+async def _set_completed_unknown_university_scenario() -> None:
+    engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    try:
+        with pytest.raises(course_entries.universities.UniversityNotFoundError):
+            await course_entries.set_completed(engine, "uni-does-not-exist-smoke", True)
+    finally:
+        await engine.dispose()
+
+
+def test_set_completed_unknown_university_raises() -> None:
+    asyncio.run(_set_completed_unknown_university_scenario())
+
+
+async def _reset_on_mutation_scenario() -> None:
+    """A "Completed"/"Downloaded" status that survives changed course
+    data would actively mislead staff -- create/update/delete must all
+    reset both flags atomically, in the same transaction as the
+    mutation, against a REAL Postgres transaction (not a mock)."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-course-reset-smoke-{uuid4().hex[:8]}"
+    try:
+        await _seed_university(engine, university_id)
+
+        entry = await course_entries.create_course_entry(engine, university_id, _fields())
+        await course_entries.set_completed(engine, university_id, True)
+        await course_entries.set_downloaded(engine, university_id, True)
+
+        # create resets both
+        second_entry = await course_entries.create_course_entry(engine, university_id, _fields())
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT course_pdf_completed, course_pdf_downloaded FROM university_metadata "
+                        "WHERE master_university_id = :id"
+                    ),
+                    {"id": university_id},
+                )
+            ).one()
+        assert row.course_pdf_completed is False
+        assert row.course_pdf_downloaded is False
+
+        # update resets both
+        await course_entries.set_completed(engine, university_id, True)
+        await course_entries.set_downloaded(engine, university_id, True)
+        updated_fields = entry.fields.model_copy(deep=True)
+        updated_fields.fees.tuition_annual_gbp = 19000
+        await course_entries.update_course_entry(engine, university_id, entry.id, updated_fields)
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT course_pdf_completed, course_pdf_downloaded FROM university_metadata "
+                        "WHERE master_university_id = :id"
+                    ),
+                    {"id": university_id},
+                )
+            ).one()
+        assert row.course_pdf_completed is False
+        assert row.course_pdf_downloaded is False
+
+        # delete resets both too -- a removed course changes the ZIP's
+        # contents exactly like an edit does
+        await course_entries.set_completed(engine, university_id, True)
+        await course_entries.set_downloaded(engine, university_id, True)
+        await course_entries.delete_course_entry(engine, university_id, second_entry.id)
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT course_pdf_completed, course_pdf_downloaded FROM university_metadata "
+                        "WHERE master_university_id = :id"
+                    ),
+                    {"id": university_id},
+                )
+            ).one()
+        assert row.course_pdf_completed is False
+        assert row.course_pdf_downloaded is False
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_course_entry_mutation_resets_completed_and_downloaded() -> None:
+    asyncio.run(_reset_on_mutation_scenario())

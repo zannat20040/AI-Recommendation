@@ -42,6 +42,26 @@ CREATE TABLE university_metadata (
                                                     -- Excel-imported row instead of creating a duplicate.
     apply_url                               TEXT,  -- nullable; staff-entered, surfaced as an
                                                     -- "Apply now" link on a ranked match when present.
+    course_pdf_completed                     BOOLEAN NOT NULL DEFAULT FALSE,  -- data team marks a
+                                                    -- university's course-PDF data sheets done and
+                                                    -- ready for ZIP download. Deliberately NOT NULL
+                                                    -- DEFAULT FALSE, unlike moi_allowed/
+                                                    -- ielts_equivalent_allowed/scholarship_available
+                                                    -- above (DEFAULT NULL = "unconfirmed, don't filter
+                                                    -- on it") -- this is pure staff-workflow state where
+                                                    -- FALSE is a real, known value, never "unknown".
+                                                    -- Reset to FALSE by app.services.course_entries on
+                                                    -- every create/update/delete of a course entry for
+                                                    -- this university (same transaction as the
+                                                    -- mutation), so a stale "Completed" status never
+                                                    -- survives changed course data.
+    course_pdf_downloaded                    BOOLEAN NOT NULL DEFAULT FALSE,  -- whoever downloads the
+                                                    -- course-PDF ZIP checks this off; shared across all
+                                                    -- staff, not per-user. Same NOT NULL DEFAULT FALSE
+                                                    -- reasoning and the same course-entry-mutation
+                                                    -- auto-reset as course_pdf_completed above (a
+                                                    -- previously-downloaded ZIP is stale the moment the
+                                                    -- underlying course data changes).
     last_updated                            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

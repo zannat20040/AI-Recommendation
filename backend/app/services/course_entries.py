@@ -106,6 +106,15 @@ class CourseEntry(BaseModel):
     updated_at: datetime
 
 
+class CoursePdfStatus(BaseModel):
+    """Shared, university-level tracking markers for the course-PDF
+    picker page -- not per-user (see university_metadata.
+    course_pdf_completed/course_pdf_downloaded in docs/schema.sql)."""
+
+    completed: bool
+    downloaded: bool
+
+
 class CourseEntryNotFoundError(Exception):
     def __init__(self, entry_id: int) -> None:
         super().__init__(f"course entry {entry_id!r} does not exist for this university")
@@ -152,9 +161,29 @@ _SELECT_UNIVERSITY_NAME = text("""
     """)
 
 _SELECT_UNIVERSITIES_FOR_PICKER = text("""
-    SELECT master_university_id, university_name
+    SELECT master_university_id, university_name, course_pdf_completed, course_pdf_downloaded
     FROM university_metadata
     ORDER BY university_name
+    """)
+
+_RESET_COURSE_PDF_STATUS = text("""
+    UPDATE university_metadata
+    SET course_pdf_completed = FALSE, course_pdf_downloaded = FALSE
+    WHERE master_university_id = :master_university_id
+    """)
+
+_SET_COURSE_PDF_COMPLETED = text("""
+    UPDATE university_metadata
+    SET course_pdf_completed = :completed
+    WHERE master_university_id = :master_university_id
+    RETURNING course_pdf_completed, course_pdf_downloaded
+    """)
+
+_SET_COURSE_PDF_DOWNLOADED = text("""
+    UPDATE university_metadata
+    SET course_pdf_downloaded = :downloaded
+    WHERE master_university_id = :master_university_id
+    RETURNING course_pdf_completed, course_pdf_downloaded
     """)
 
 
@@ -192,6 +221,10 @@ async def create_course_entry(
                 },
             )
         ).one()
+        # A new course entry means "Completed"/"Downloaded" no longer
+        # reflect the current data -- reset atomically with the insert
+        # rather than as a separate step that could be skipped.
+        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
     return _row_to_entry(row)
 
 
@@ -236,8 +269,11 @@ async def update_course_entry(
                 },
             )
         ).first()
-    if row is None:
-        raise CourseEntryNotFoundError(entry_id)
+        if row is None:
+            raise CourseEntryNotFoundError(entry_id)
+        # Same reasoning as create_course_entry: an edit invalidates
+        # whatever "Completed"/"Downloaded" previously claimed.
+        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
     return _row_to_entry(row)
 
 
@@ -251,8 +287,11 @@ async def delete_course_entry(
                 {"id": entry_id, "master_university_id": master_university_id},
             )
         ).first()
-    if row is None:
-        raise CourseEntryNotFoundError(entry_id)
+        if row is None:
+            raise CourseEntryNotFoundError(entry_id)
+        # A deleted course entry changes the ZIP's contents exactly like
+        # an edit does -- same reset, same reasoning.
+        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
 
 
 async def get_university_name(engine: AsyncEngine, master_university_id: str) -> str:
@@ -267,14 +306,49 @@ async def get_university_name(engine: AsyncEngine, master_university_id: str) ->
     return row.university_name
 
 
-async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, str]]:
-    """Minimal id+name list for the standalone /course-entries page's own
-    university picker -- deliberately not overview.list_universities()
-    (requires universities:read, returns far more than a course-entries-
-    only role should see)."""
+async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, Any]]:
+    """Minimal id+name(+status) list for the standalone /course-entries
+    page's own university picker -- deliberately not
+    overview.list_universities() (requires universities:read, returns
+    far more than a course-entries-only role should see)."""
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_UNIVERSITIES_FOR_PICKER)).all()
     return [
-        {"master_university_id": row.master_university_id, "university_name": row.university_name}
+        {
+            "master_university_id": row.master_university_id,
+            "university_name": row.university_name,
+            "course_pdf_completed": row.course_pdf_completed,
+            "course_pdf_downloaded": row.course_pdf_downloaded,
+        }
         for row in rows
     ]
+
+
+async def set_completed(
+    engine: AsyncEngine, master_university_id: str, completed: bool
+) -> CoursePdfStatus:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _SET_COURSE_PDF_COMPLETED,
+                {"master_university_id": master_university_id, "completed": completed},
+            )
+        ).first()
+    if row is None:
+        raise universities.UniversityNotFoundError(master_university_id)
+    return CoursePdfStatus(completed=row.course_pdf_completed, downloaded=row.course_pdf_downloaded)
+
+
+async def set_downloaded(
+    engine: AsyncEngine, master_university_id: str, downloaded: bool
+) -> CoursePdfStatus:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _SET_COURSE_PDF_DOWNLOADED,
+                {"master_university_id": master_university_id, "downloaded": downloaded},
+            )
+        ).first()
+    if row is None:
+        raise universities.UniversityNotFoundError(master_university_id)
+    return CoursePdfStatus(completed=row.course_pdf_completed, downloaded=row.course_pdf_downloaded)

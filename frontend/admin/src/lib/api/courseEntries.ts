@@ -87,8 +87,20 @@ export type CourseEntry = z.infer<typeof CourseEntrySchema>;
 export const UniversityOptionSchema = z.object({
   master_university_id: z.string(),
   university_name: z.string(),
+  course_pdf_completed: z.boolean(),
+  course_pdf_downloaded: z.boolean(),
 });
 export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
+
+// Shared, university-level tracking markers -- not per-user. Both are
+// reset to false server-side whenever a course entry for that
+// university is created/updated/deleted, so a stale status never
+// survives changed course data.
+export const CoursePdfStatusSchema = z.object({
+  completed: z.boolean(),
+  downloaded: z.boolean(),
+});
+export type CoursePdfStatus = z.infer<typeof CoursePdfStatusSchema>;
 
 function parseFilenameFromContentDisposition(header: string | null, fallback: string): string {
   if (!header) return fallback;
@@ -151,4 +163,14 @@ export const courseEntriesApi = {
     downloadFile(`/universities/${id}/course-entries/${entryId}/pdf`, "course.pdf"),
   downloadCoursesZip: (id: string) =>
     downloadFile(`/universities/${id}/course-entries/zip`, "courses.zip"),
+  setCourseEntriesCompleted: (id: string, completed: boolean) =>
+    request(CoursePdfStatusSchema, `/universities/${id}/course-entries/completed`, {
+      method: "PATCH",
+      body: JSON.stringify({ completed }),
+    }),
+  setCourseEntriesDownloaded: (id: string, downloaded: boolean) =>
+    request(CoursePdfStatusSchema, `/universities/${id}/course-entries/downloaded`, {
+      method: "PATCH",
+      body: JSON.stringify({ downloaded }),
+    }),
 };

@@ -17,6 +17,7 @@ from app.services.course_entries import (
     CourseEntry,
     CourseEntryFields,
     CourseEntryNotFoundError,
+    CoursePdfStatus,
 )
 from app.services.universities import UniversityNotFoundError
 from tests.conftest import ADMIN_AUTH_HEADERS
@@ -320,8 +321,18 @@ def test_delete_course_entry_returns_401_without_login() -> None:
 def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_list(engine: object) -> list[dict]:
         return [
-            {"master_university_id": "uni-a", "university_name": "A University"},
-            {"master_university_id": "uni-b", "university_name": "B University"},
+            {
+                "master_university_id": "uni-a",
+                "university_name": "A University",
+                "course_pdf_completed": False,
+                "course_pdf_downloaded": False,
+            },
+            {
+                "master_university_id": "uni-b",
+                "university_name": "B University",
+                "course_pdf_completed": True,
+                "course_pdf_downloaded": True,
+            },
         ]
 
     monkeypatch.setattr("app.services.course_entries.list_universities_for_picker", fake_list)
@@ -331,9 +342,87 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 200
     assert response.json() == [
-        {"master_university_id": "uni-a", "university_name": "A University"},
-        {"master_university_id": "uni-b", "university_name": "B University"},
+        {
+            "master_university_id": "uni-a",
+            "university_name": "A University",
+            "course_pdf_completed": False,
+            "course_pdf_downloaded": False,
+        },
+        {
+            "master_university_id": "uni-b",
+            "university_name": "B University",
+            "course_pdf_completed": True,
+            "course_pdf_downloaded": True,
+        },
     ]
+
+
+# ── Completed/Downloaded tracking markers ──
+
+
+def test_set_completed_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_completed(engine: object, university_id: str, completed: bool) -> CoursePdfStatus:
+        assert university_id == "uni-x"
+        assert completed is True
+        return CoursePdfStatus(completed=True, downloaded=False)
+
+    monkeypatch.setattr("app.services.course_entries.set_completed", fake_set_completed)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch("/universities/uni-x/course-entries/completed", json={"completed": True})
+
+    assert response.status_code == 200
+    assert response.json() == {"completed": True, "downloaded": False}
+
+
+def test_set_completed_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_completed(*args: object) -> CoursePdfStatus:
+        raise UniversityNotFoundError("uni-missing")
+
+    monkeypatch.setattr("app.services.course_entries.set_completed", fake_set_completed)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch(
+            "/universities/uni-missing/course-entries/completed", json={"completed": True}
+        )
+
+    assert response.status_code == 404
+
+
+def test_set_downloaded_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_downloaded(engine: object, university_id: str, downloaded: bool) -> CoursePdfStatus:
+        assert university_id == "uni-x"
+        assert downloaded is True
+        return CoursePdfStatus(completed=True, downloaded=True)
+
+    monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch("/universities/uni-x/course-entries/downloaded", json={"downloaded": True})
+
+    assert response.status_code == 200
+    assert response.json() == {"completed": True, "downloaded": True}
+
+
+def test_set_downloaded_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_downloaded(*args: object) -> CoursePdfStatus:
+        raise UniversityNotFoundError("uni-missing")
+
+    monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch(
+            "/universities/uni-missing/course-entries/downloaded", json={"downloaded": True}
+        )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.enforce_admin_auth
+def test_set_completed_returns_401_without_login() -> None:
+    with TestClient(app) as client:
+        response = client.patch("/universities/uni-x/course-entries/completed", json={"completed": True})
+    assert response.status_code == 401
 
 
 @pytest.mark.enforce_admin_auth

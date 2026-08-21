@@ -10,6 +10,7 @@ from app.services.course_entries import (
     CourseEntry,
     CourseEntryFields,
     CourseEntryNotFoundError,
+    CoursePdfStatus,
 )
 from app.services.course_pdf import TooManyCoursesForZipError
 from app.services.universities import UniversityNotFoundError
@@ -34,6 +35,8 @@ picker_router = APIRouter(prefix="/course-entries", tags=["course-entries"])
 class UniversityOption(BaseModel):
     master_university_id: str
     university_name: str
+    course_pdf_completed: bool
+    course_pdf_downloaded: bool
 
 
 @picker_router.get("", response_model=list[UniversityOption], dependencies=[_read])
@@ -87,6 +90,44 @@ async def update_course_entry(
             request.app.state.clients.engine, university_id, entry_id, fields
         )
     except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+class CompletedPatch(BaseModel):
+    completed: bool
+
+
+class DownloadedPatch(BaseModel):
+    downloaded: bool
+
+
+@router.patch("/completed", response_model=CoursePdfStatus, dependencies=[_write])
+async def set_completed(
+    request: Request, university_id: str, payload: CompletedPatch
+) -> CoursePdfStatus:
+    """Shared, university-level marker -- not per-user. Auto-reset to
+    False by create/update/delete_course_entry whenever the underlying
+    course data changes, so a stale "Completed" never survives it."""
+    try:
+        return await course_entries_service.set_completed(
+            request.app.state.clients.engine, university_id, payload.completed
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.patch("/downloaded", response_model=CoursePdfStatus, dependencies=[_write])
+async def set_downloaded(
+    request: Request, university_id: str, payload: DownloadedPatch
+) -> CoursePdfStatus:
+    """Shared, university-level marker -- not per-user. Same auto-reset
+    as set_completed above (a previously-downloaded ZIP is stale the
+    moment the underlying course data changes)."""
+    try:
+        return await course_entries_service.set_downloaded(
+            request.app.state.clients.engine, university_id, payload.downloaded
+        )
+    except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
