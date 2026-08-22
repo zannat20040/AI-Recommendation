@@ -37,6 +37,7 @@ class UniversityOption(BaseModel):
     university_name: str
     course_pdf_completed: bool
     course_pdf_downloaded: bool
+    course_entry_count: int
 
 
 @picker_router.get("", response_model=list[UniversityOption], dependencies=[_read])

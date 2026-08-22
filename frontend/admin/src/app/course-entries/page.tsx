@@ -19,6 +19,7 @@ export default function CourseEntriesPickerPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "in_progress">("all");
 
   useEffect(() => {
     let cancelled = false;
@@ -40,13 +41,24 @@ export default function CourseEntriesPickerPage() {
   const filtered = useMemo(() => {
     if (!universities) return [];
     const query = search.trim().toLowerCase();
-    if (!query) return universities;
-    return universities.filter(
-      (u) =>
+    return universities.filter((u) => {
+      if (statusFilter === "completed" && !u.course_pdf_completed) return false;
+      if (statusFilter === "in_progress" && u.course_pdf_completed) return false;
+      if (!query) return true;
+      return (
         u.university_name.toLowerCase().includes(query) ||
-        u.master_university_id.toLowerCase().includes(query),
-    );
-  }, [universities, search]);
+        u.master_university_id.toLowerCase().includes(query)
+      );
+    });
+  }, [universities, search, statusFilter]);
+
+  // Counted off the full, unfiltered list -- so switching tabs doesn't
+  // move the goalposts on what each tab's own count means.
+  const statusCounts = useMemo(() => {
+    if (!universities) return { all: 0, completed: 0, in_progress: 0 };
+    const completed = universities.filter((u) => u.course_pdf_completed).length;
+    return { all: universities.length, completed, in_progress: universities.length - completed };
+  }, [universities]);
 
   // Optimistic update, reverted on failure -- shared, university-level
   // markers (not per-user), so what's on screen should track the
@@ -161,6 +173,36 @@ export default function CourseEntriesPickerPage() {
         />
       </label>
 
+      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter by status">
+        {(
+          [
+            { key: "all", label: "All" },
+            { key: "completed", label: "Completed" },
+            { key: "in_progress", label: "In Progress" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === tab.key}
+            onClick={() => setStatusFilter(tab.key)}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12.5px] font-semibold outline-none transition focus-visible:ring-2 focus-visible:ring-primary ${
+              statusFilter === tab.key
+                ? "bg-navy-deep text-white"
+                : "bg-surface text-ink-nav border border-line hover:bg-hover-subtle"
+            }`}
+          >
+            {tab.label}
+            <span
+              className={`font-mono text-[11px] ${statusFilter === tab.key ? "text-white/70" : "text-ink-subtle"}`}
+            >
+              {statusCounts[tab.key]}
+            </span>
+          </button>
+        ))}
+      </div>
+
       {actionError && (
         <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3.5 text-[13px] font-semibold text-status-red-tint">
           {actionError}
@@ -185,7 +227,7 @@ export default function CourseEntriesPickerPage() {
       ) : filtered.length === 0 ? (
         <div className="rounded-xl border border-dashed border-primary-border bg-surface px-6 py-11 text-center">
           <div className="font-display text-base font-semibold text-ink-strong">
-            No universities match that search
+            No universities match the current search/filter
           </div>
         </div>
       ) : (
@@ -214,6 +256,13 @@ export default function CourseEntriesPickerPage() {
                     </div>
                   </div>
                 </Link>
+
+                <span
+                  className="inline-flex flex-none items-center gap-1 rounded-full border border-line bg-surface px-2.25 py-0.75 font-mono text-[11px] font-semibold text-ink-nav"
+                  title={`${u.course_entry_count} course${u.course_entry_count === 1 ? "" : "s"} added`}
+                >
+                  {u.course_entry_count}
+                </span>
 
                 <button
                   type="button"

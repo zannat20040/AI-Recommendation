@@ -161,9 +161,16 @@ _SELECT_UNIVERSITY_NAME = text("""
     """)
 
 _SELECT_UNIVERSITIES_FOR_PICKER = text("""
-    SELECT master_university_id, university_name, course_pdf_completed, course_pdf_downloaded
-    FROM university_metadata
-    ORDER BY university_name
+    SELECT
+        um.master_university_id,
+        um.university_name,
+        um.course_pdf_completed,
+        um.course_pdf_downloaded,
+        COUNT(ce.id) AS course_entry_count
+    FROM university_metadata um
+    LEFT JOIN university_pdf_course_entries ce ON ce.master_university_id = um.master_university_id
+    GROUP BY um.master_university_id, um.university_name, um.course_pdf_completed, um.course_pdf_downloaded
+    ORDER BY um.university_name
     """)
 
 _RESET_COURSE_PDF_STATUS = text("""
@@ -319,6 +326,7 @@ async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, An
             "university_name": row.university_name,
             "course_pdf_completed": row.course_pdf_completed,
             "course_pdf_downloaded": row.course_pdf_downloaded,
+            "course_entry_count": row.course_entry_count,
         }
         for row in rows
     ]

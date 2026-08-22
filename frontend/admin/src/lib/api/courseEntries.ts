@@ -89,6 +89,7 @@ export const UniversityOptionSchema = z.object({
   university_name: z.string(),
   course_pdf_completed: z.boolean(),
   course_pdf_downloaded: z.boolean(),
+  course_entry_count: z.number().int(),
 });
 export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
 

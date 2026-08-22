@@ -210,6 +210,7 @@ async def _completed_downloaded_status_scenario() -> None:
         row = next(r for r in picker_rows if r["master_university_id"] == university_id)
         assert row["course_pdf_completed"] is False
         assert row["course_pdf_downloaded"] is True
+        assert row["course_entry_count"] == 0
     finally:
         await _cleanup_university(engine, university_id)
 
@@ -303,3 +304,35 @@ async def _reset_on_mutation_scenario() -> None:
 
 def test_course_entry_mutation_resets_completed_and_downloaded() -> None:
     asyncio.run(_reset_on_mutation_scenario())
+
+
+async def _picker_course_entry_count_scenario() -> None:
+    """The picker's course_entry_count must track real rows in
+    university_pdf_course_entries -- not a cached/derived value -- across
+    create and delete, against real Postgres."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-course-count-smoke-{uuid4().hex[:8]}"
+
+    async def count_for(uid: str) -> int:
+        rows = await course_entries.list_universities_for_picker(engine)
+        return next(r["course_entry_count"] for r in rows if r["master_university_id"] == uid)
+
+    try:
+        await _seed_university(engine, university_id)
+        assert await count_for(university_id) == 0
+
+        first = await course_entries.create_course_entry(engine, university_id, _fields())
+        assert await count_for(university_id) == 1
+
+        await course_entries.create_course_entry(engine, university_id, _fields())
+        assert await count_for(university_id) == 2
+
+        await course_entries.delete_course_entry(engine, university_id, first.id)
+        assert await count_for(university_id) == 1
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_picker_course_entry_count_tracks_real_rows() -> None:
+    asyncio.run(_picker_course_entry_count_scenario())

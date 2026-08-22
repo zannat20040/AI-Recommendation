@@ -326,12 +326,14 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
                 "university_name": "A University",
                 "course_pdf_completed": False,
                 "course_pdf_downloaded": False,
+                "course_entry_count": 0,
             },
             {
                 "master_university_id": "uni-b",
                 "university_name": "B University",
                 "course_pdf_completed": True,
                 "course_pdf_downloaded": True,
+                "course_entry_count": 4,
             },
         ]
 
@@ -347,12 +349,14 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             "university_name": "A University",
             "course_pdf_completed": False,
             "course_pdf_downloaded": False,
+            "course_entry_count": 0,
         },
         {
             "master_university_id": "uni-b",
             "university_name": "B University",
             "course_pdf_completed": True,
             "course_pdf_downloaded": True,
+            "course_entry_count": 4,
         },
     ]
 
