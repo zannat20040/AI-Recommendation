@@ -83,17 +83,15 @@ const COUNT_SOURCES: Record<string, { permission: string; fetch: () => Promise<n
     permission: "admin:manage_users",
     fetch: () => api.listAdminUsers().then((l) => l.length),
   },
-  // Pending-work count (universities not yet marked Completed), not a raw
-  // total -- unlike Leads/Records (naturally global lists where a total is
-  // itself meaningful), a raw course-entry/university count here wouldn't
-  // tell staff anything actionable. 0 is shown explicitly ("all caught up"
-  // is itself a meaningful signal, same as UniversityRow's nothingToCleanUp
-  // reasoning) -- the badge's own !== undefined check below already renders
-  // a real 0, no separate hide-at-zero logic needed.
+  // Total PDF count across every university (sum of each university's
+  // course_entry_count), not a count of universities -- a raw university
+  // count doesn't reflect how much course data actually exists.
   "/course-entries": {
     permission: "course_entries:read",
     fetch: () =>
-      api.listUniversitiesForCourseEntries().then((l) => l.filter((u) => !u.course_pdf_completed).length),
+      api
+        .listUniversitiesForCourseEntries()
+        .then((l) => l.reduce((sum, u) => sum + u.course_entry_count, 0)),
   },
 };
 
