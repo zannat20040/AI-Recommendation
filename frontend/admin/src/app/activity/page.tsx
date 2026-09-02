@@ -7,12 +7,25 @@ import { IconChevronDown } from "@/components/icons";
 
 const LIVE_POLL_MS = 15_000;
 
+// "—" for genuinely zero activity (never opened the app that day) is a
+// real, distinct state from "< 1m" (opened it briefly) -- collapsing
+// both into "< 1m" reads as "was here for a moment" for someone who
+// wasn't here at all.
 function formatDuration(totalSeconds: number): string {
+  if (totalSeconds === 0) return "—";
   if (totalSeconds < 60) return "< 1m";
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   if (hours === 0) return `${minutes}m`;
   return `${hours}h ${minutes}m`;
+}
+
+function formatTime12h(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
 }
 
 function formatSince(iso: string): string {
@@ -227,10 +240,7 @@ export default function TeamActivityPage() {
                           {actionLog.map((entry) => (
                             <div key={entry.id} className="flex items-center gap-2.5 text-[12.5px]">
                               <span className="font-mono text-[11px] text-ink-subtle whitespace-nowrap">
-                                {new Date(entry.created_at).toLocaleTimeString([], {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })}
+                                {formatTime12h(entry.created_at)}
                               </span>
                               <span className="font-semibold text-ink-nav">
                                 {formatActionLabel(entry.action)}
