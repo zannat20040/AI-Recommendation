@@ -106,6 +106,14 @@ export function PdfsCard({
                         {pdf.original_filename}
                       </span>
                       <span className="font-mono text-[11px] text-ink-subtle">{pdf.pdf_id}</span>
+                      {pdf.orphaned_staging_count > 0 && (
+                        <span
+                          className="inline-flex items-center rounded-full border border-status-red-line bg-status-red-bg px-2 py-0.5 text-[10.5px] font-semibold text-status-red-tint"
+                          title="These staged chunks have no Pinecone vector — this is what's blocking Publish"
+                        >
+                          {pdf.orphaned_staging_count} orphaned
+                        </span>
+                      )}
                     </div>
                   </div>
                   <StatusPill status={pdf.status} />

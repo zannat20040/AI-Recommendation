@@ -53,6 +53,11 @@ class PdfRow(BaseModel):
     # this pdf_id -- i.e. it's already been through a scrape, live or
     # awaiting cutover. Drives the admin UI's "already scraped" indicator.
     already_scraped: bool
+    # Count of this pdf_id's chunks in the CURRENT (non-superseded) staging
+    # batch with no Pinecone vector -- lets staff find which specific PDF is
+    # the one blocking Publish's "N staging chunks orphaned" check, instead
+    # of guessing across every uploaded PDF.
+    orphaned_staging_count: int
 
 
 class RetryableChunkRow(BaseModel):
@@ -113,7 +118,12 @@ _SELECT_PDF_ROWS = text("""
         EXISTS (
             SELECT 1 FROM university_chunks c
             WHERE c.pdf_id = p.pdf_id AND c.status IN ('staging', 'scraped')
-        ) AS already_scraped
+        ) AS already_scraped,
+        (
+            SELECT COUNT(*) FROM university_chunks c
+            WHERE c.pdf_id = p.pdf_id AND c.status = 'staging'
+              AND c.superseded_at IS NULL AND c.pinecone_status = 'orphaned'
+        ) AS orphaned_staging_count
     FROM university_pdf_sources p
     WHERE p.master_university_id = :master_university_id
     ORDER BY p.uploaded_at DESC
@@ -196,6 +206,7 @@ async def get_university_detail(engine: AsyncEngine, master_university_id: str) 
                 status=row.status,
                 uploaded_at=row.uploaded_at,
                 already_scraped=row.already_scraped,
+                orphaned_staging_count=row.orphaned_staging_count,
             )
             for row in pdf_rows
         ],

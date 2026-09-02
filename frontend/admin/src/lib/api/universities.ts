@@ -44,6 +44,10 @@ export const PdfRowSchema = z.object({
   status: z.string(),
   uploaded_at: z.string(),
   already_scraped: z.boolean(),
+  // Chunks from THIS pdf currently sitting in the staging batch with no
+  // Pinecone vector -- lets staff find which PDF is blocking Publish's
+  // "N staging chunks orphaned" check without guessing.
+  orphaned_staging_count: z.number(),
 });
 export type PdfRow = z.infer<typeof PdfRowSchema>;
 
