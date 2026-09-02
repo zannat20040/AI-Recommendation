@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
 import { getRequiredPermission } from "@/lib/route-permissions";
 import {
+  IconActivity,
   IconDatabase,
   IconFileText,
   IconGraduationCap,
@@ -16,6 +17,12 @@ import {
   IconTrendUp,
   IconUsers,
 } from "@/components/icons";
+
+// How often the sidebar pings its own presence while this admin has any
+// page open -- see the heartbeat effect below. Kept well under the
+// backend's PRESENCE_TTL_SECONDS (90s) so one missed tick never flickers
+// someone offline on the Team Activity page.
+const HEARTBEAT_INTERVAL_MS = 30_000;
 
 type NavItem = { href: string; label: string; icon: typeof IconGraduationCap };
 type NavSection = { heading: string; items: NavItem[] };
@@ -52,6 +59,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     heading: "System",
     items: [
+      { href: "/activity", label: "Team Activity", icon: IconActivity },
       { href: "/settings/user-management", label: "User management", icon: IconSettings },
       { href: "/settings/access-control", label: "Access control", icon: IconLock },
     ],
@@ -115,6 +123,27 @@ export function Sidebar() {
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
   }, []);
+
+  // Reports this admin's own presence + current page -- needs no
+  // permission (see activity.py's router docstring), so this runs
+  // whenever anyone is logged in, independent of the permissionKeys gate
+  // the badge-count effect below waits on. Only pings while the tab is
+  // actually visible, so a forgotten background tab doesn't count as
+  // "active" on the Team Activity page.
+  useEffect(() => {
+    if (pathname === "/login" || pathname === "/reset-password") return;
+    function ping() {
+      if (document.visibilityState !== "visible") return;
+      api.sendHeartbeat(pathname ?? "/").catch(() => undefined);
+    }
+    ping();
+    const interval = setInterval(ping, HEARTBEAT_INTERVAL_MS);
+    document.addEventListener("visibilitychange", ping);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", ping);
+    };
+  }, [pathname]);
 
   useEffect(() => {
     if (pathname === "/login" || pathname === "/reset-password" || !permissionKeys) return;

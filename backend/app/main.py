@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import (
+    activity,
     admin_auth,
     admin_management,
     admin_roles,
@@ -57,3 +58,4 @@ app.include_router(student_submissions.crm_router)
 app.include_router(student_submissions.submissions_router)
 app.include_router(student_submissions.admin_submissions_router)
 app.include_router(files.router)
+app.include_router(activity.router)

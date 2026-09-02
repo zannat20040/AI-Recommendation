@@ -3,7 +3,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
-from app.core.admin_auth import require_permission
+from app.core.admin_auth import AdminUser, require_permission
+from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
 from app.services import course_pdf
 from app.services.course_entries import (
@@ -68,30 +69,53 @@ async def list_course_entries(request: Request, university_id: str) -> list[Cour
     )
 
 
-@router.post(
-    "", response_model=CourseEntry, status_code=status.HTTP_201_CREATED, dependencies=[_write]
-)
+@router.post("", response_model=CourseEntry, status_code=status.HTTP_201_CREATED)
 async def create_course_entry(
-    request: Request, university_id: str, fields: CourseEntryFields
+    request: Request,
+    university_id: str,
+    fields: CourseEntryFields,
+    user: AdminUser = Depends(require_permission("course_entries:write")),
 ) -> CourseEntry:
     try:
-        return await course_entries_service.create_course_entry(
+        entry = await course_entries_service.create_course_entry(
             request.app.state.clients.engine, university_id, fields
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "course_entry_created",
+        entity_type="university",
+        entity_id=university_id,
+        detail=entry.course_name,
+    )
+    return entry
 
 
-@router.put("/{entry_id}", response_model=CourseEntry, dependencies=[_write])
+@router.put("/{entry_id}", response_model=CourseEntry)
 async def update_course_entry(
-    request: Request, university_id: str, entry_id: int, fields: CourseEntryFields
+    request: Request,
+    university_id: str,
+    entry_id: int,
+    fields: CourseEntryFields,
+    user: AdminUser = Depends(require_permission("course_entries:write")),
 ) -> CourseEntry:
     try:
-        return await course_entries_service.update_course_entry(
+        entry = await course_entries_service.update_course_entry(
             request.app.state.clients.engine, university_id, entry_id, fields
         )
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "course_entry_updated",
+        entity_type="university",
+        entity_id=university_id,
+        detail=entry.course_name,
+    )
+    return entry
 
 
 class CompletedPatch(BaseModel):
@@ -132,16 +156,31 @@ async def set_downloaded(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_write])
-async def delete_course_entry(request: Request, university_id: str, entry_id: int) -> None:
+@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_course_entry(
+    request: Request,
+    university_id: str,
+    entry_id: int,
+    user: AdminUser = Depends(require_permission("course_entries:write")),
+) -> None:
     """Hard delete -- confirmed design: no chunk/Pinecone involvement at
     all for this table, so a soft-delete flag would be unused ceremony."""
+    engine = request.app.state.clients.engine
     try:
-        await course_entries_service.delete_course_entry(
-            request.app.state.clients.engine, university_id, entry_id
-        )
+        # fetched only so the activity log can name the deleted course --
+        # delete_course_entry itself doesn't return the row it removed
+        entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
+        await course_entries_service.delete_course_entry(engine, university_id, entry_id)
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_entry_deleted",
+        entity_type="university",
+        entity_id=university_id,
+        detail=entry.course_name,
+    )
 
 
 @router.get("/{entry_id}/pdf", dependencies=[_read])

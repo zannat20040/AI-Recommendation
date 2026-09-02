@@ -165,6 +165,52 @@ def test_create_course_entry_rejects_invalid_fields() -> None:
     assert response.status_code == 422
 
 
+def test_create_course_entry_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    logged: dict[str, object] = {}
+
+    async def fake_create(
+        engine: object, university_id: str, fields: CourseEntryFields
+    ) -> CourseEntry:
+        return _entry(university_id=university_id)
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["user_id"] = user_id
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.course_entries.create_course_entry", fake_create)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/course-entries", json=_fields_payload())
+
+    assert response.status_code == 201
+    assert logged["action"] == "course_entry_created"
+    assert logged["entity_id"] == "uni-x"
+    assert logged["detail"] == "MBA"  # _entry()'s course_name
+
+
+def test_create_course_entry_failure_does_not_log_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logged = {"called": False}
+
+    async def fake_create(*args: object) -> CourseEntry:
+        raise UniversityNotFoundError("uni-missing")
+
+    async def fake_log_action(*args: object, **kwargs: object) -> None:
+        logged["called"] = True
+
+    monkeypatch.setattr("app.services.course_entries.create_course_entry", fake_create)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-missing/course-entries", json=_fields_payload())
+
+    assert response.status_code == 404
+    assert logged["called"] is False
+
+
 def test_list_course_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_list(engine: object, university_id: str) -> list[CourseEntry]:
         return [_entry(1), _entry(2)]
@@ -193,6 +239,30 @@ def test_update_course_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.status_code == 200
 
 
+def test_update_course_entry_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    logged: dict[str, object] = {}
+
+    async def fake_update(
+        engine: object, university_id: str, entry_id: int, fields: CourseEntryFields
+    ) -> CourseEntry:
+        return _entry(entry_id, university_id)
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+    assert logged["action"] == "course_entry_updated"
+    assert logged["entity_id"] == "uni-x"
+    assert logged["detail"] == "MBA"
+
+
 def test_update_unknown_course_entry_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_update(*args: object) -> CourseEntry:
         raise CourseEntryNotFoundError(99)
@@ -210,9 +280,13 @@ def test_delete_course_entry_is_a_real_hard_delete(monkeypatch: pytest.MonkeyPat
     the row, confirmed design (no Pinecone/chunk involvement to flag)."""
     called = {}
 
+    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
+        return _entry(entry_id=entry_id, university_id=university_id)
+
     async def fake_delete(engine: object, university_id: str, entry_id: int) -> None:
         called["entry_id"] = entry_id
 
+    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
     monkeypatch.setattr("app.services.course_entries.delete_course_entry", fake_delete)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
@@ -220,6 +294,35 @@ def test_delete_course_entry_is_a_real_hard_delete(monkeypatch: pytest.MonkeyPat
 
     assert response.status_code == 204
     assert called["entry_id"] == 1
+
+
+def test_delete_course_entry_logs_activity_with_course_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Delete doesn't return the deleted row, so the route must fetch the
+    name BEFORE deleting -- confirms that fetch actually feeds the log."""
+    logged: dict[str, object] = {}
+
+    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
+        return _entry(entry_id=entry_id, university_id=university_id)
+
+    async def fake_delete(engine: object, university_id: str, entry_id: int) -> None:
+        pass
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
+    monkeypatch.setattr("app.services.course_entries.delete_course_entry", fake_delete)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/universities/uni-x/course-entries/1")
+
+    assert response.status_code == 204
+    assert logged["action"] == "course_entry_deleted"
+    assert logged["detail"] == "MBA"  # the fetched entry's course_name
 
 
 def test_delete_unknown_course_entry_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:

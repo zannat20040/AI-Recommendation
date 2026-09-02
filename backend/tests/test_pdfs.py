@@ -60,6 +60,57 @@ def test_upload_pdf_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
 
+def test_upload_pdf_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    logged: dict[str, object] = {}
+
+    async def fake_save(
+        engine: object, settings: object, university_id: str, filename: str, data: bytes
+    ) -> PdfSourceRead:
+        return PdfSourceRead(
+            pdf_id="pdf-abc123",
+            master_university_id=university_id,
+            original_filename=filename,
+            status="active",
+            uploaded_at=datetime(2026, 7, 15),
+        )
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = _upload(client)
+
+    assert response.status_code == 201
+    assert logged["action"] == "pdf_uploaded"
+    assert logged["entity_id"] == "uni-x"
+    assert logged["detail"] == "prospectus.pdf"
+
+
+def test_upload_pdf_failure_does_not_log_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rejected upload (bad file, university not found, etc) must never
+    show up in the activity log as if it succeeded."""
+    logged = {"called": False}
+
+    async def fake_save(*args: object) -> PdfSourceRead:
+        raise InvalidPdfError("file does not start with %PDF-")
+
+    async def fake_log_action(*args: object, **kwargs: object) -> None:
+        logged["called"] = True
+
+    monkeypatch.setattr("app.services.pdf_sources.save_pdf", fake_save)
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = _upload(client)
+
+    assert response.status_code == 422
+    assert logged["called"] is False
+
+
 def test_upload_pdf_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_save(*args: object) -> PdfSourceRead:
         raise UniversityNotFoundError("uni-missing")

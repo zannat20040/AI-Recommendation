@@ -46,6 +46,10 @@ ALL_PERMISSION_KEYS = [
     # so a future narrow data-entry role can manage course PDF data
     # sheets WITHOUT scrape/PDF-upload/delete/purge access. Migration
     # e9ad27ed7bcb grants both to 'admin' only.
+    "activity:read",  # app/api/routes/activity.py's live/daily/log endpoints
+    # (heartbeat itself needs no permission -- any logged-in admin can
+    # report their own presence). Migration fe1a42d9531f grants 'admin'
+    # only -- staff activity data is sensitive, not a default-on grant.
 ]
 
 

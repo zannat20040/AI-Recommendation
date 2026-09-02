@@ -3,7 +3,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from sqlalchemy.exc import DBAPIError
 
-from app.core.admin_auth import require_permission
+from app.core.admin_auth import AdminUser, require_permission
+from app.services import activity as activity_service
 from app.services import pdf_sources as pdf_sources_service
 from app.services.pdf_section_splitting import PdfExtractionError
 from app.services.pdf_sources import (
@@ -27,17 +28,21 @@ logger = logging.getLogger(__name__)
 _write = Depends(require_permission("universities:write"))
 
 
-@router.post(
-    "", response_model=PdfSourceRead, status_code=status.HTTP_201_CREATED, dependencies=[_write]
-)
-async def upload_pdf(request: Request, university_id: str, file: UploadFile) -> PdfSourceRead:
+@router.post("", response_model=PdfSourceRead, status_code=status.HTTP_201_CREATED)
+async def upload_pdf(
+    request: Request,
+    university_id: str,
+    file: UploadFile,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> PdfSourceRead:
     data = await file.read()
+    filename = file.filename or "upload.pdf"
     try:
-        return await pdf_sources_service.save_pdf(
+        result = await pdf_sources_service.save_pdf(
             request.app.state.clients.engine,
             request.app.state.settings,
             university_id,
-            file.filename or "upload.pdf",
+            filename,
             data,
         )
     except UniversityNotFoundError as exc:
@@ -57,6 +62,15 @@ async def upload_pdf(request: Request, university_id: str, file: UploadFile) -> 
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "upload failed, please try again or contact support",
         ) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "pdf_uploaded",
+        entity_type="university",
+        entity_id=university_id,
+        detail=filename,
+    )
+    return result
 
 
 @router.post("/{pdf_id}/remove", response_model=PdfRemovedEntry, dependencies=[_write])

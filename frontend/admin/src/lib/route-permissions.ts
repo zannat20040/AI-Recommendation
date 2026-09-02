@@ -10,6 +10,7 @@
 // prefix rather than listed individually.
 const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   { prefix: "/settings", permission: "admin:manage_users" },
+  { prefix: "/activity", permission: "activity:read" },
   { prefix: "/alumni", permission: "alumni:read" },
   { prefix: "/records", permission: "records:read" },
   { prefix: "/leads", permission: "leads:read" },
