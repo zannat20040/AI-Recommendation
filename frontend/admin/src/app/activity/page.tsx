@@ -134,22 +134,27 @@ export default function TeamActivityPage() {
             {live.map((u, i) => (
               <div
                 key={u.user_id}
-                className={`flex flex-wrap items-center gap-3 py-3 px-5 ${
+                className={`flex flex-col gap-1.5 py-3 px-5 ${
                   i < live.length - 1 ? "border-b border-[#F2F4F8]" : ""
                 }`}
               >
-                <span className="h-2 w-2 flex-none rounded-full bg-status-green-dot" />
-                <div className="flex-[1_1_220px] min-w-0">
-                  <div className="text-[13px] font-semibold text-ink-strong truncate">
-                    {u.email}
+                {/* Identity + "active Xm" always share one line (two simple
+                    flex items); the current-page line gets its own row
+                    below so a long path never squeezes the timestamp. */}
+                <div className="flex items-center gap-3">
+                  <span className="h-2 w-2 flex-none rounded-full bg-status-green-dot" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13px] font-semibold text-ink-strong truncate">
+                      {u.email}
+                    </div>
+                    <div className="font-mono text-[11px] text-ink-subtle">{u.role_id}</div>
                   </div>
-                  <div className="font-mono text-[11px] text-ink-subtle">{u.role_id}</div>
+                  <div className="flex-none text-[11.5px] text-ink-faint whitespace-nowrap">
+                    active {formatSince(u.active_since)}
+                  </div>
                 </div>
-                <div className="flex-[1_1_200px] min-w-0 text-[12.5px] text-ink-muted truncate">
+                <div className="pl-5 min-w-0 text-[12.5px] text-ink-muted truncate">
                   On <span className="font-mono text-ink-nav">{u.path}</span>
-                </div>
-                <div className="flex-none text-[11.5px] text-ink-faint">
-                  active {formatSince(u.active_since)}
                 </div>
               </div>
             ))}
@@ -196,36 +201,43 @@ export default function TeamActivityPage() {
                   <button
                     type="button"
                     onClick={() => toggleUser(u.user_id)}
-                    className="w-full flex flex-wrap items-center gap-3 py-3 px-5 text-left hover:bg-hover-subtle outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="w-full flex flex-col gap-2 py-3 px-5 text-left hover:bg-hover-subtle outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
-                    <div className="flex-[1_1_220px] min-w-0">
-                      <div className="text-[13px] font-semibold text-ink-strong truncate">
-                        {u.email}
+                    {/* Row 1: identity + duration + chevron always share one
+                        line, three simple flex items -- never a squeeze
+                        point. Badges get their own full-width line below
+                        instead of fighting this row for space, so they can
+                        always wrap freely regardless of viewport width. */}
+                    <div className="flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-semibold text-ink-strong truncate">
+                          {u.email}
+                        </div>
+                        <div className="font-mono text-[11px] text-ink-subtle">{u.role_id}</div>
                       </div>
-                      <div className="font-mono text-[11px] text-ink-subtle">{u.role_id}</div>
+                      <div className="flex-none font-mono text-[12.5px] text-ink-nav whitespace-nowrap">
+                        {formatDuration(u.active_seconds)}
+                      </div>
+                      <IconChevronDown
+                        className={`h-3.5 w-3.5 flex-none text-ink-faint transition-transform ${
+                          isExpanded ? "rotate-180" : ""
+                        }`}
+                      />
                     </div>
-                    <div className="flex-none w-24 font-mono text-[12.5px] text-ink-nav">
-                      {formatDuration(u.active_seconds)}
-                    </div>
-                    <div className="flex-1 min-w-0 flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
                       {totalActions === 0 ? (
                         <span className="text-[12px] text-ink-faint">No actions logged</span>
                       ) : (
                         Object.entries(u.action_counts).map(([action, count]) => (
                           <span
                             key={action}
-                            className="inline-flex items-center rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-nav"
+                            className="inline-flex items-center rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-nav whitespace-nowrap"
                           >
                             {count} {formatActionLabel(action)}
                           </span>
                         ))
                       )}
                     </div>
-                    <IconChevronDown
-                      className={`h-3.5 w-3.5 flex-none text-ink-faint transition-transform ${
-                        isExpanded ? "rotate-180" : ""
-                      }`}
-                    />
                   </button>
                   {isExpanded && (
                     <div className="bg-surface px-5 py-3 border-t border-[#F2F4F8]">
