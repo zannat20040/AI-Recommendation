@@ -200,6 +200,7 @@ def test_run_scrape_marks_chunks_orphaned_when_pinecone_fails(
 
     # the staged chunks survive; they're flagged for re-sync, not deleted
     assert report.pinecone_upserted is False
+    assert report.pinecone_error == "pinecone down"
     assert report.chunks_created == 2
     assert calls["orphaned"] == [1, 2]
 

@@ -214,6 +214,7 @@ export const ScrapeReportSchema = z.object({
   chunks_created: z.number(),
   chunk_ids: z.array(z.number()),
   pinecone_upserted: z.boolean(),
+  pinecone_error: z.string().nullable().optional(),
   delta_fields: z.array(z.string()),
   staged_delta_ids: z.array(z.number()),
   delta_check_error: z.string().nullable(),

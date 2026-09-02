@@ -17,7 +17,8 @@ export function formatScrapeResult(raw: unknown): FormattedResult {
     return { tier: "error", message: "Scrape finished, but the result couldn't be read." };
   }
   const r = parsed.data;
-  const tier = r.pages_failed === 0 && !r.delta_check_error ? "success" : "error";
+  const tier =
+    r.pages_failed === 0 && !r.delta_check_error && r.pinecone_upserted ? "success" : "error";
 
   // A real, honest "nothing changed" beats a bare "0 pages scraped" -- that
   // phrasing reads as failure for a PDF-only university (pages_scraped is
@@ -42,6 +43,13 @@ export function formatScrapeResult(raw: unknown): FormattedResult {
   }
   if (r.pages_failed > 0) {
     parts.push(`${r.pages_failed} page${r.pages_failed === 1 ? "" : "s"} failed`);
+  }
+  if (!r.pinecone_upserted) {
+    parts.push(
+      r.pinecone_error
+        ? `vector sync failed, chunks orphaned: ${r.pinecone_error}`
+        : "vector sync failed, chunks orphaned",
+    );
   }
   if (r.delta_check_error) {
     parts.push(`fact-check failed: ${r.delta_check_error}`);

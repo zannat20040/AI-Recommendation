@@ -15,6 +15,7 @@ Write rules (see CLAUDE.md):
 """
 
 import asyncio
+import logging
 from typing import Any, Literal
 
 import httpx
@@ -29,6 +30,8 @@ from app.services.chunk_tagging import classify_chunk_programs_or_empty
 from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
+
+logger = logging.getLogger(__name__)
 
 FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
 FIRECRAWL_TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504}
@@ -94,6 +97,10 @@ class ScrapeReport(BaseModel):
     # non-empty = delta check failed after retries; staged_delta_ids then holds
     # the single row id recording the failure (field_name IS NULL on that row)
     delta_check_error: str | None = None
+    # non-null = the Pinecone embed/upsert call raised; pinecone_upserted is
+    # then False and every chunk in chunk_ids was marked orphaned. This is a
+    # raw (truncated) exception message, not a curated user-facing string.
+    pinecone_error: str | None = None
 
 
 _SELECT_ACTIVE_WHITELIST = text("""
@@ -583,10 +590,17 @@ async def run_scrape(
     )
 
     pinecone_upserted = True
+    pinecone_error: str | None = None
     try:
         await upsert_chunk_embeddings(settings, master_university_id, chunks)
-    except Exception:  # a Pinecone failure must not lose the staged chunks
+    except Exception as exc:  # a Pinecone failure must not lose the staged chunks
         pinecone_upserted = False
+        pinecone_error = str(exc)[:500]
+        logger.exception(
+            "Pinecone embed/upsert failed for %s (%d chunks orphaned)",
+            master_university_id,
+            len(chunks),
+        )
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
 
     # same URL-noise strip as chunking: more real content fits under the LLM char cap;
@@ -621,6 +635,7 @@ async def run_scrape(
         chunks_created=len(chunks),
         chunk_ids=[chunk.chunk_id for chunk in chunks],
         pinecone_upserted=pinecone_upserted,
+        pinecone_error=pinecone_error,
         delta_fields=sorted(delta),
         staged_delta_ids=staged_delta_ids,
         delta_check_error=delta_check_error,
