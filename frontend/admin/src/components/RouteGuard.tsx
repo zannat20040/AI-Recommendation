@@ -75,8 +75,8 @@ export function RouteGuard({ children }: { children: React.ReactNode }) {
   // their own container (matching the reference design's full-viewport-width
   // layout with their own max-w+padding), distinct from the standard page
   // container used by every other gated page.
-  if (pathname?.match(/^\/universities\/[^/]+$/) || pathname === "/" || pathname?.startsWith("/alumni") || pathname?.startsWith("/records") || pathname?.startsWith("/leads") || pathname?.startsWith("/settings") || pathname?.startsWith("/course-entries")) {
+  if (pathname?.match(/^\/universities\/[^/]+$/) || pathname === "/" || pathname?.startsWith("/alumni") || pathname?.startsWith("/records") || pathname?.startsWith("/leads") || pathname?.startsWith("/settings") || pathname?.startsWith("/course-entries") || pathname?.startsWith("/activity")) {
     return <>{children}</>;
   }
-  return <div className="mx-auto max-w-6xl px-6 py-8 sm:px-8">{children}</div>;
+  return <div className="mx-auto max-w-7xl px-6 py-8 sm:px-8">{children}</div>;
 }
