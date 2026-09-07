@@ -655,3 +655,32 @@ CREATE TABLE admin_users (
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     last_login_at   TIMESTAMP
 );
+
+-- Team Activity feature (migration 4f718707f014). One row per (user, day),
+-- active_seconds accumulated via a single atomic UPSERT per heartbeat --
+-- never one row per heartbeat/request, so growth is bounded by users x
+-- days, not request volume. Real-time "who's online now, on what page" is
+-- Redis-only (short-TTL key), never persisted here.
+CREATE TABLE admin_daily_activity (
+    user_id         VARCHAR(50) NOT NULL REFERENCES admin_users(user_id) ON DELETE CASCADE,
+    activity_date   DATE NOT NULL,
+    active_seconds  INTEGER NOT NULL DEFAULT 0,
+    last_seen_at    TIMESTAMP NOT NULL,
+    PRIMARY KEY (user_id, activity_date)
+);
+
+-- One row per real write action (course entry added/edited/deleted, PDF
+-- uploaded, etc) -- deliberately NOT page views/reads, so this stays small
+-- and high-signal. Survives deletion of the entity it describes (e.g. a
+-- deleted course entry), since the log row is independent of that row's
+-- own lifecycle.
+CREATE TABLE admin_action_log (
+    id            SERIAL PRIMARY KEY,
+    user_id       VARCHAR(50) NOT NULL REFERENCES admin_users(user_id) ON DELETE CASCADE,
+    action        VARCHAR(50) NOT NULL,
+    entity_type   VARCHAR(50),
+    entity_id     TEXT,
+    detail        TEXT,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_admin_action_log_user_created ON admin_action_log (user_id, created_at);
