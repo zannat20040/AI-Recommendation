@@ -618,6 +618,76 @@ def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -
     assert lock_calls["released"] is None  # the worker releases, not the endpoint
 
 
+def test_scrape_logs_activity_as_full_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        return SimpleNamespace(id=task_id)
+
+    logged: dict[str, object] = {}
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+    _patch_scrape_lock(monkeypatch, acquired=True)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/scrape")
+
+    assert response.status_code == 202
+    assert logged["action"] == "scrape_started"
+    assert logged["entity_id"] == "uni-x"
+    assert logged["detail"] == "full scrape"
+
+
+def test_selective_scrape_logs_activity_with_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_find_missing(
+        engine: object, university_id: str, url_ids: object, pdf_ids: object
+    ) -> tuple[list[int], list[str]]:
+        return [], []
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        return SimpleNamespace(id=task_id)
+
+    logged: dict[str, object] = {}
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: object) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr(
+        "app.services.scraping.find_missing_source_ids", fake_find_missing
+    )
+    monkeypatch.setattr(
+        "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
+    )
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+    _patch_scrape_lock(monkeypatch, acquired=True)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/universities/uni-x/scrape", json={"url_ids": [1, 2], "pdf_ids": None}
+        )
+
+    assert response.status_code == 202
+    assert logged["detail"] == "selective: 2 url(s), 0 pdf(s)"
+
+
 def test_scrape_takes_over_a_stale_lock_of_a_dead_task(monkeypatch: pytest.MonkeyPatch) -> None:
     """Real fix (2026-08-05): before this, enqueue_scrape used a plain
     acquire() with no stale-takeover -- a scrape lock orphaned by a killed

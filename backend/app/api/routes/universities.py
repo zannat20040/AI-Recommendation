@@ -5,7 +5,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.admin_auth import require_permission
+from app.core.admin_auth import AdminUser, require_permission
+from app.services import activity as activity_service
 from app.services import admin_actions as admin_actions_service
 from app.services import excel_removal as excel_removal_service
 from app.services import link_discovery as link_discovery_service
@@ -205,8 +206,12 @@ async def _release_both_locks(request: Request, university_id: str, task_id: str
     await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
 
 
-@router.delete("/{university_id}", response_model=DeleteEntityReport, dependencies=[_write])
-async def delete_university(request: Request, university_id: str) -> DeleteEntityReport:
+@router.delete("/{university_id}", response_model=DeleteEntityReport)
+async def delete_university(
+    request: Request,
+    university_id: str,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> DeleteEntityReport:
     """Delete Entity — Pinecone-first cascade; blocked while alumni still reference it."""
     clients = request.app.state.clients
     if not await universities_service.university_exists(clients.engine, university_id):
@@ -216,7 +221,7 @@ async def delete_university(request: Request, university_id: str) -> DeleteEntit
     task_id = uuid4().hex
     await _acquire_both_locks_or_409(request, university_id, task_id, "delete")
     try:
-        return await admin_actions_service.delete_university(
+        report = await admin_actions_service.delete_university(
             clients.engine, request.app.state.settings, university_id
         )
     except UniversityHasAlumniError as exc:
@@ -228,10 +233,19 @@ async def delete_university(request: Request, university_id: str) -> DeleteEntit
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     finally:
         await _release_both_locks(request, university_id, task_id)
+    await activity_service.log_action(
+        clients.engine, user.user_id, "university_deleted", entity_type="university",
+        entity_id=university_id,
+    )
+    return report
 
 
-@router.post("/{university_id}/purge", response_model=PurgeReport, dependencies=[_write])
-async def purge_university(request: Request, university_id: str) -> PurgeReport:
+@router.post("/{university_id}/purge", response_model=PurgeReport)
+async def purge_university(
+    request: Request,
+    university_id: str,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> PurgeReport:
     """Clean Up / Purge — hard-delete retired content (flagged/superseded chunks,
     removed rows), Pinecone-first, with orphan tracking on partial failure."""
     clients = request.app.state.clients
@@ -242,76 +256,108 @@ async def purge_university(request: Request, university_id: str) -> PurgeReport:
     task_id = uuid4().hex
     await _acquire_both_locks_or_409(request, university_id, task_id, "purge")
     try:
-        return await admin_actions_service.purge_university(
+        report = await admin_actions_service.purge_university(
             clients.engine, request.app.state.settings, clients.redis, university_id
         )
     except AdminActionNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     finally:
         await _release_both_locks(request, university_id, task_id)
+    await activity_service.log_action(
+        clients.engine, user.user_id, "university_purged", entity_type="university",
+        entity_id=university_id,
+    )
+    return report
 
 
-@router.post(
-    "", response_model=UniversityRead, status_code=status.HTTP_201_CREATED, dependencies=[_write]
-)
-async def create_university(request: Request, payload: UniversityCreate) -> UniversityRead:
+@router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)
+async def create_university(
+    request: Request,
+    payload: UniversityCreate,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> UniversityRead:
     try:
-        return await universities_service.create_university(
+        result = await universities_service.create_university(
             request.app.state.clients.engine, payload
         )
     except UniversityAlreadyExistsError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except InvalidCountryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "university_created",
+        entity_type="university", entity_id=result.master_university_id,
+        detail=result.university_name,
+    )
+    return result
 
 
-@router.patch("/{university_id}/requirements", response_model=UniversityRead, dependencies=[_write])
+@router.patch("/{university_id}/requirements", response_model=UniversityRead)
 async def update_requirements(
-    request: Request, university_id: str, payload: UniversityRequirementsPatch
+    request: Request,
+    university_id: str,
+    payload: UniversityRequirementsPatch,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> UniversityRead:
     """Manual admin correction of the 12 admission-requirement/cost/array fields
     (2 of the 12 -- available_intakes/available_degrees -- are manual-only, not
     yet confirmable by scrape/delta), distinct from the automatic scrape/delta-
     review path -- see update_requirements in app.services.universities for the
     provenance-audit rationale."""
+    clients = request.app.state.clients
     try:
-        clients = request.app.state.clients
-        return await universities_service.update_requirements(
+        result = await universities_service.update_requirements(
             clients.engine, clients.redis, university_id, payload
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        clients.engine, user.user_id, "university_requirements_updated",
+        entity_type="university", entity_id=university_id,
+    )
+    return result
 
 
 @router.post(
     "/{university_id}/whitelist",
     response_model=WhitelistResult,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_write],
 )
 async def add_whitelist_urls(
-    request: Request, university_id: str, payload: WhitelistRequest
+    request: Request,
+    university_id: str,
+    payload: WhitelistRequest,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> WhitelistResult:
     try:
-        return await whitelist_service.add_urls(
+        result = await whitelist_service.add_urls(
             request.app.state.clients.engine, university_id, payload.urls
         )
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if result.added:
+        await activity_service.log_action(
+            request.app.state.clients.engine, user.user_id, "whitelist_urls_added",
+            entity_type="university", entity_id=university_id,
+            detail=f"{len(result.added)} url(s)",
+        )
+    return result
 
 
 @router.post(
     "/{university_id}/whitelist/{url_id}/remove",
     response_model=WhitelistRemovedEntry,
-    dependencies=[_write],
 )
 async def remove_whitelist_url(
-    request: Request, university_id: str, url_id: int
+    request: Request,
+    university_id: str,
+    url_id: int,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> WhitelistRemovedEntry:
     """Flag a whitelist URL as removed (the flag cascade: staging chunks superseded,
     live chunks flagged in PG + Pinecone) — never a hard delete; only Purge hard-deletes."""
     try:
-        return await whitelist_service.flag_url_removed(
+        result = await whitelist_service.flag_url_removed(
             request.app.state.clients.engine,
             request.app.state.settings,
             request.app.state.clients.redis,
@@ -322,33 +368,47 @@ async def remove_whitelist_url(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except RemoveCascadeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "whitelist_url_removed",
+        entity_type="university", entity_id=university_id, detail=result.url,
+    )
+    return result
 
 
 @router.post(
     "/{university_id}/whitelist/{url_id}/restore",
     response_model=WhitelistRestoredEntry,
-    dependencies=[_write],
 )
 async def restore_whitelist_url(
-    request: Request, university_id: str, url_id: int
+    request: Request,
+    university_id: str,
+    url_id: int,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> WhitelistRestoredEntry:
     """Restore (un-flag) a removed URL; content returns after the next scrape + cutover."""
     try:
-        return await whitelist_service.restore_url(
+        result = await whitelist_service.restore_url(
             request.app.state.clients.engine, university_id, url_id
         )
     except WhitelistUrlNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "whitelist_url_restored",
+        entity_type="university", entity_id=university_id, detail=result.url,
+    )
+    return result
 
 
 @router.post(
     "/{university_id}/scrape",
     response_model=ScrapeEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[_write],
 )
 async def enqueue_scrape(
-    request: Request, university_id: str, payload: ScrapeRequest | None = None
+    request: Request,
+    university_id: str,
+    payload: ScrapeRequest | None = None,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> ScrapeEnqueueResponse:
     """Enqueue the scrape_university Celery task; the task id is returned immediately.
 
@@ -412,6 +472,15 @@ async def enqueue_scrape(
     except Exception:
         await scrape_lock.release(clients.redis, university_id, task_id)
         raise
+    detail = (
+        f"selective: {len(url_ids or [])} url(s), {len(pdf_ids or [])} pdf(s)"
+        if url_ids or pdf_ids
+        else "full scrape"
+    )
+    await activity_service.log_action(
+        clients.engine, user.user_id, "scrape_started", entity_type="university",
+        entity_id=university_id, detail=detail,
+    )
     return ScrapeEnqueueResponse(
         task_id=task_id, master_university_id=university_id, stale_lock_takeover=stale_takeover
     )
@@ -421,9 +490,12 @@ async def enqueue_scrape(
     "/{university_id}/cutover",
     response_model=CutoverEnqueueResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[_write],
 )
-async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueueResponse:
+async def enqueue_cutover(
+    request: Request,
+    university_id: str,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> CutoverEnqueueResponse:
     """Enqueue the cutover_university Celery task; the task id is returned immediately.
 
     Two locks are taken before enqueueing: the cutover lock blocks concurrent
@@ -478,6 +550,10 @@ async def enqueue_cutover(request: Request, university_id: str) -> CutoverEnqueu
         await scrape_lock.release(clients.redis, university_id, task_id, kind="cutover")
         await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
         raise
+    await activity_service.log_action(
+        clients.engine, user.user_id, "university_published", entity_type="university",
+        entity_id=university_id,
+    )
     return CutoverEnqueueResponse(
         task_id=task_id,
         master_university_id=university_id,
@@ -498,17 +574,20 @@ class ResolveFieldRequest(BaseModel):
     "/{university_id}/delta/{field_id}/review",
     response_model=ResolvedField,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_write],
 )
 async def review_delta(
-    request: Request, university_id: str, field_id: int, payload: ResolveFieldRequest
+    request: Request,
+    university_id: str,
+    field_id: int,
+    payload: ResolveFieldRequest,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> ResolvedField:
     """Resolve one pending metadata field-row -- keep, accept, or edit -- live
     right away, not deferred to a future cutover. See
     metadata_delta.resolve_pending_field for the per-action semantics.
     """
     try:
-        return await metadata_delta_service.resolve_pending_field(
+        result = await metadata_delta_service.resolve_pending_field(
             request.app.state.clients.engine,
             university_id,
             field_id,
@@ -521,6 +600,12 @@ async def review_delta(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except DeltaReviewValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "delta_field_reviewed",
+        entity_type="university", entity_id=university_id,
+        detail=f"{payload.action}: {result.field_name}",
+    )
+    return result
 
 
 @router.post(
@@ -554,16 +639,19 @@ async def discover_links(
 @router.post(
     "/{university_id}/remove-excel-data",
     response_model=RemoveExcelDataReport,
-    dependencies=[_write],
 )
-async def remove_excel_data(request: Request, university_id: str) -> RemoveExcelDataReport:
+async def remove_excel_data(
+    request: Request,
+    university_id: str,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> RemoveExcelDataReport:
     """Manually flag every live source_type='excel' chunk for this university
     (PG + Pinecone, confirmed) and flip data_source back to 'scraped' -- a
     completely separate, manually-triggered action, not wired into cutover.
     Never a hard delete; the existing Purge action hard-deletes the
     now-flagged chunks like any other retired content."""
     try:
-        return await excel_removal_service.remove_excel_data(
+        result = await excel_removal_service.remove_excel_data(
             request.app.state.clients.engine,
             request.app.state.settings,
             request.app.state.clients.redis,
@@ -573,15 +661,22 @@ async def remove_excel_data(request: Request, university_id: str) -> RemoveExcel
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except RemoveExcelCascadeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "excel_data_removed",
+        entity_type="university", entity_id=university_id,
+    )
+    return result
 
 
 @router.post(
     "/{university_id}/chunks/{chunk_id}/retry-sync",
     response_model=ChunkRetrySyncReport,
-    dependencies=[_write],
 )
 async def retry_chunk_sync(
-    request: Request, university_id: str, chunk_id: int
+    request: Request,
+    university_id: str,
+    chunk_id: int,
+    user: AdminUser = Depends(require_permission("universities:write")),
 ) -> ChunkRetrySyncReport:
     """Retry Pinecone Sync for one live, orphaned chunk -- re-embeds and
     re-upserts its already-stored raw_chunked_data, no re-scrape. Rejects
@@ -591,10 +686,15 @@ async def retry_chunk_sync(
     shape; the row lookup itself is scoped by chunk_id alone, same as every
     other chunk_id = ANY(...)-style query elsewhere in this codebase."""
     try:
-        return await retry_sync_service.retry_chunk_sync(
+        result = await retry_sync_service.retry_chunk_sync(
             request.app.state.clients.engine, request.app.state.settings, chunk_id
         )
     except ChunkNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except ChunkNotRetryableError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine, user.user_id, "chunk_retry_synced",
+        entity_type="university", entity_id=university_id, detail=f"chunk {chunk_id}",
+    )
+    return result

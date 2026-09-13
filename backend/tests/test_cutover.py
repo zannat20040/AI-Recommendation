@@ -891,6 +891,33 @@ def test_enqueue_cutover_takes_both_locks_and_returns_202(
     assert calls["released"] == []  # the worker releases, not the endpoint
 
 
+def test_enqueue_cutover_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_cutover_locks(monkeypatch)
+
+    def fake_apply_async(
+        args: list[str], task_id: str, kwargs: dict[str, Any] | None = None
+    ) -> SimpleNamespace:
+        return SimpleNamespace(id=task_id)
+
+    logged: dict[str, Any] = {}
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kwargs: Any) -> None:
+        logged["action"] = action
+        logged.update(kwargs)
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.cutover_university.apply_async", fake_apply_async
+    )
+    monkeypatch.setattr("app.services.activity.log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/cutover")
+
+    assert response.status_code == 202
+    assert logged["action"] == "university_published"
+    assert logged["entity_id"] == "uni-x"
+
+
 def test_enqueue_cutover_409_when_cutover_already_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
