@@ -245,7 +245,7 @@ export default function CourseEntriesPickerPage() {
 
                 {u.new_course_count > 0 && (
                   <span
-                    className="inline-flex flex-none items-center rounded-full border border-status-amber-bg bg-status-amber-bg px-2.25 py-0.75 text-[11px] font-semibold text-status-amber"
+                    className="inline-flex flex-none items-center rounded-full bg-status-green-bg px-2.25 py-0.75 text-[11px] font-semibold text-status-green"
                     title={`${u.new_course_count} new course${u.new_course_count === 1 ? "" : "s"} added since last download`}
                   >
                     {u.new_course_count} new
