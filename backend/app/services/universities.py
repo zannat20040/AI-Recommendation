@@ -330,3 +330,68 @@ async def update_requirements(
         )
     await search_cache.invalidate_university(redis, master_university_id)
     return UniversityRead(**dict(row))
+
+
+class UniversityRenamePatch(BaseModel):
+    university_name: str = Field(min_length=1, max_length=255)
+
+
+_RENAME_UNIVERSITY = text("""
+    UPDATE university_metadata
+    SET university_name = :university_name, last_updated = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
+    RETURNING university_name
+    """)
+
+
+async def rename_university(
+    engine: AsyncEngine, redis: Redis, master_university_id: str, new_name: str
+) -> UniversityRead:
+    """Name-only edit (2026-09-26): production already has campus-suffixed
+    duplicate university rows from the old CRM course-CSV era (e.g.
+    "Strathclyde -- Glasgow" / "Strathclyde -- London" as separate
+    university_metadata rows), and mapping a real CRM university onto the
+    right one of those confused the data team without a way to clean up
+    the name first. Deliberately does NOT merge/combine two university
+    rows into one -- explicit product decision to skip that entirely; a
+    genuine duplicate-university cleanup stays a manual data-team task,
+    this only renames a single row in place. Uses the same direct-write +
+    audit-row + search_cache-invalidate pattern as update_requirements
+    above, since this is exactly as live/direct a write as those."""
+    async with engine.begin() as conn:
+        current = (
+            await conn.execute(
+                text(
+                    "SELECT university_name FROM university_metadata "
+                    "WHERE master_university_id = :master_university_id"
+                ),
+                {"master_university_id": master_university_id},
+            )
+        ).first()
+        if current is None:
+            raise UniversityNotFoundError(master_university_id)
+        await conn.execute(
+            _RENAME_UNIVERSITY,
+            {"master_university_id": master_university_id, "university_name": new_name},
+        )
+        await conn.execute(
+            _INSERT_MANUAL_EDIT_AUDIT,
+            {
+                "master_university_id": master_university_id,
+                "field_name": "university_name",
+                "proposed_changes": json.dumps(
+                    {"current": current.university_name, "proposed": new_name}
+                ),
+            },
+        )
+        row = (
+            (
+                await conn.execute(
+                    _SELECT_FULL_METADATA_ROW, {"master_university_id": master_university_id}
+                )
+            )
+            .mappings()
+            .one()
+        )
+    await search_cache.invalidate_university(redis, master_university_id)
+    return UniversityRead(**dict(row))

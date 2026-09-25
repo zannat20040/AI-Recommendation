@@ -42,26 +42,30 @@ CREATE TABLE university_metadata (
                                                     -- Excel-imported row instead of creating a duplicate.
     apply_url                               TEXT,  -- nullable; staff-entered, surfaced as an
                                                     -- "Apply now" link on a ranked match when present.
-    course_pdf_completed                     BOOLEAN NOT NULL DEFAULT FALSE,  -- data team marks a
-                                                    -- university's course-PDF data sheets done and
-                                                    -- ready for ZIP download. Deliberately NOT NULL
-                                                    -- DEFAULT FALSE, unlike moi_allowed/
-                                                    -- ielts_equivalent_allowed/scholarship_available
-                                                    -- above (DEFAULT NULL = "unconfirmed, don't filter
-                                                    -- on it") -- this is pure staff-workflow state where
-                                                    -- FALSE is a real, known value, never "unknown".
-                                                    -- Reset to FALSE by app.services.course_entries on
-                                                    -- every create/update/delete of a course entry for
-                                                    -- this university (same transaction as the
-                                                    -- mutation), so a stale "Completed" status never
-                                                    -- survives changed course data.
+    course_pdf_status                       VARCHAR(20) NOT NULL DEFAULT 'pending',  -- pending |
+                                                    -- partially_complete | complete -- migration
+                                                    -- 9fc5c57fc33c, replacing the old course_pdf_completed
+                                                    -- boolean. Fully COMPUTED, never manually forced to a
+                                                    -- state the data doesn't support: 'pending' = at least
+                                                    -- one course entry has zero of its counted fields
+                                                    -- filled; 'partially_complete' = every course has SOME
+                                                    -- data but not all are 100%; 'complete' = every
+                                                    -- course's every counted field is filled -- the only
+                                                    -- way to reach it, no override exists. Recomputed by
+                                                    -- app.services.course_entries on every course
+                                                    -- create/update/delete (same transaction as the
+                                                    -- mutation), so a stale status never survives changed
+                                                    -- course data.
     course_pdf_downloaded                    BOOLEAN NOT NULL DEFAULT FALSE,  -- whoever downloads the
                                                     -- course-PDF ZIP checks this off; shared across all
-                                                    -- staff, not per-user. Same NOT NULL DEFAULT FALSE
-                                                    -- reasoning and the same course-entry-mutation
-                                                    -- auto-reset as course_pdf_completed above (a
-                                                    -- previously-downloaded ZIP is stale the moment the
-                                                    -- underlying course data changes).
+                                                    -- staff, not per-user. A separate, coarser concept
+                                                    -- from the per-course last_downloaded_at ("New"/
+                                                    -- "Updated" badges, migration 8b35c5b180c3) -- this is
+                                                    -- "has the whole-university ZIP ever been grabbed",
+                                                    -- not per-course. Same course-entry-mutation auto-reset
+                                                    -- as course_pdf_status above (a previously-downloaded
+                                                    -- ZIP is stale the moment the underlying course data
+                                                    -- changes).
     last_updated                            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -101,12 +105,13 @@ CREATE TABLE university_pdf_sources (
 
 -- Course-wise PDF data sheet tool: the data team fills a structured form
 -- per course; a PDF is generated fresh, in-memory, only at download time
--- (course_pdf.py) -- never a rendered/stored PDF. Feeds no chunk/Pinecone
--- pipeline at all (a course "data sheet", not an uploaded document), so
--- deliberately NO status column -- delete here is a real hard delete, not
--- the flag-don't-delete convention university_pdf_sources/
--- university_whitelist_urls use (those flag because their content cascades
--- into chunks that need retiring; this table has no such cascade).
+-- (course_pdf.py) -- never a rendered/stored PDF. This row itself is still
+-- deliberately hard-delete only (no lifecycle status column for the row's
+-- own fields) -- but as of pushed_pdf_source_id below, a row CAN now
+-- indirectly reach the chunk/Pinecone pipeline via a pushed PDF, so
+-- deleting a row with one set must also flag that university_pdf_sources
+-- row (app/services/course_entries.py::delete_course_entry) -- the
+-- fields/JSONB data has no cascade of its own, but a pushed PDF does.
 -- `fields` holds everything but course_name/degree_level as one JSONB blob
 -- (CourseEntryFields), same shape as extracted_profile/confirmed_profile/
 -- ai_merged_profile elsewhere in this schema; course_name/degree_level are
@@ -118,7 +123,62 @@ CREATE TABLE university_pdf_course_entries (
     degree_level          VARCHAR(100) NOT NULL,
     fields                JSONB NOT NULL,
     created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- CRM-sync pipeline additions (migration 82f4502070c3). 'manual' = built
+    -- one at a time via CourseEntryForm, permanently outside the
+    -- removal-detection flow below no matter what a later sync does or
+    -- doesn't see. 'crm' = created by course_entry_import.py (CSV backfill
+    -- or a future CRM sync) -- only these are eligible for pending_removal.
+    source                VARCHAR(20) NOT NULL DEFAULT 'manual',  -- manual | crm
+    crm_last_seen_at      TIMESTAMP,       -- last sync that still listed this row; only meaningful for source='crm'
+    pending_removal       BOOLEAN NOT NULL DEFAULT FALSE,  -- a sync no longer saw this CRM row -- flagged for a
+                                                            -- human to confirm/dismiss, NEVER auto-deleted
+    -- Scrape/chunk-pipeline push tracking: which university_pdf_sources row
+    -- (if any) this course's generated PDF was last pushed into. Lets a
+    -- re-push auto-supersede the exact right old source (flag_pdf_removed)
+    -- instead of a human hunting it down or a stale duplicate surviving.
+    pushed_pdf_source_id  VARCHAR(50) REFERENCES university_pdf_sources(pdf_id) ON DELETE SET NULL,
+    pushed_at             TIMESTAMP,
+    -- Real-CRM-sync additions (migration 8b35c5b180c3), replacing the
+    -- earlier name-based matching design entirely:
+    crm_course_id         INTEGER,   -- the CRM's OWN stable per-record id (GET /course-detail's
+                                      -- own `id`). Matching/update/removal-detection keys on THIS,
+                                      -- never on (course_name, degree_level) text -- real CRM data
+                                      -- confirmed the same course name can legitimately repeat for
+                                      -- one university with different fees (verified: University of
+                                      -- Strathclyde alone had 9 course rows under one university_id).
+                                      -- NULL for source='manual' rows and any legacy CSV-imported ones.
+    last_downloaded_at    TIMESTAMP  -- per-course "New"/"Updated" badge tracking. NULL = never
+                                      -- downloaded ("New"). Non-NULL and older than updated_at =
+                                      -- "Updated" (changed since the last download). Set by both the
+                                      -- single-course PDF endpoint and the whole-university ZIP
+                                      -- endpoint (either one hands the data team a fresh copy).
+);
+CREATE INDEX ix_course_entries_crm_course_id
+    ON university_pdf_course_entries (crm_course_id) WHERE crm_course_id IS NOT NULL;
+
+-- Persistent CRM university.id -> master_university_id mapping decisions
+-- for the bulk course-import pipeline (app/services/course_entry_import.py)
+-- -- migration 3b71a5aeebdb, re-keyed by f7c59e85796b (2026-09-26). A
+-- manual mapping decision must survive forever, independent of any one
+-- sync run, so a repeat sync never re-asks an admin a question they
+-- already answered. source_key is the CRM's OWN numeric university.id,
+-- stringified -- NOT a name/campus string: real CRM data confirmed
+-- university.address is free text too inconsistent to group by (mix of
+-- real addresses, bare city names, URLs, "TBA", "Address not provided"),
+-- and multi-campus universities are NOT modelled as separate CRM ids
+-- (verified: 9 different-fee courses for University of Strathclyde all
+-- share one university_id) -- campus-level detail belongs on the course
+-- entry itself (CourseDetails.campus), filled in by the data team, not
+-- derived from CRM. master_university_id is ON DELETE SET NULL (not
+-- CASCADE): if the mapped university is ever deleted, this row survives
+-- as "unmapped again" rather than silently vanishing.
+CREATE TABLE course_import_university_mapping (
+    source_key            TEXT PRIMARY KEY,
+    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE SET NULL,
+    university_name       TEXT,
+    skipped                BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ─────────────────────────────────────────────

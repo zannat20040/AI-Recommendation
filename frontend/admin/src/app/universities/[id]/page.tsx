@@ -17,6 +17,7 @@ import {
   IconArrowLeft,
   IconCheck,
   IconCleanUp,
+  IconEdit,
   IconPublish,
   IconRefresh,
   IconTrash,
@@ -104,6 +105,9 @@ export default function UniversityDetailPage() {
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
   const [selectedPdfIds, setSelectedPdfIds] = useState<Set<string>>(new Set());
   const selectedCount = selectedUrlIds.size + selectedPdfIds.size;
+  const [renaming, setRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const { setCrumb } = useBreadcrumb();
 
@@ -155,6 +159,33 @@ export default function UniversityDetailPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  function openRename() {
+    setNameDraft(detail?.metadata.university_name ?? "");
+    setRenaming(true);
+  }
+
+  async function handleRename() {
+    const name = nameDraft.trim();
+    if (!name || name === detail?.metadata.university_name) {
+      setRenaming(false);
+      return;
+    }
+    setRenameBusy(true);
+    try {
+      await api.renameUniversity(id, name);
+      setRenaming(false);
+      await refresh();
+    } catch (exc) {
+      setBanner({
+        type: "error",
+        title: "Couldn't rename this university",
+        detail: exc instanceof Error ? exc.message : String(exc),
+      });
+    } finally {
+      setRenameBusy(false);
+    }
+  }
 
   async function run(
     label: string,
@@ -291,9 +322,55 @@ export default function UniversityDetailPage() {
               {initialsOf(detail.metadata.university_name)}
             </span>
             <div className="min-w-0">
-              <h1 className="m-0 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
-                {detail.metadata.university_name}
-              </h1>
+              {renaming ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleRename();
+                      if (e.key === "Escape") setRenaming(false);
+                    }}
+                    disabled={renameBusy}
+                    maxLength={255}
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 font-display text-[18px] font-bold text-ink-strong outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleRename()}
+                    disabled={renameBusy}
+                    aria-label="Save name"
+                    className="flex h-8 w-8 flex-none items-center justify-center rounded-lg text-status-green hover:bg-status-green-bg disabled:opacity-50"
+                  >
+                    <IconCheck className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenaming(false)}
+                    disabled={renameBusy}
+                    aria-label="Cancel rename"
+                    className="flex h-8 w-8 flex-none items-center justify-center rounded-lg text-ink-muted hover:bg-hover-subtle disabled:opacity-50"
+                  >
+                    <IconX className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <h1 className="m-0 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+                    {detail.metadata.university_name}
+                  </h1>
+                  <button
+                    type="button"
+                    onClick={openRename}
+                    aria-label="Rename university"
+                    title="Rename (name only, no merging of duplicate university rows)"
+                    className="flex h-7 w-7 flex-none items-center justify-center rounded-lg text-ink-subtle hover:bg-hover-subtle hover:text-ink-nav"
+                  >
+                    <IconEdit className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2.25 mt-1.5">
                 <span className="font-mono text-[11.5px] text-ink-subtle">
                   {id}

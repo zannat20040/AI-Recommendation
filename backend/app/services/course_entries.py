@@ -3,19 +3,27 @@ team maintains directly (full CRUD), never a rendered/stored PDF. See
 course_pdf.py for turning these fields into a downloadable PDF, always
 computed fresh from the current row at request time.
 
-Deliberately hard-delete only, no status column: unlike
-university_whitelist_urls/university_pdf_sources, a course entry feeds
-no chunk/Pinecone pipeline at all -- there's nothing to flag or cascade,
-so a soft-delete flag would be unused ceremony borrowed from a
-different problem shape (CONFIRMED design decision, not the default
-flag-don't-delete convention those two tables use).
+Deliberately hard-delete only, no lifecycle status column for the row's
+own fields: unlike university_whitelist_urls/university_pdf_sources, a
+course entry's own JSONB data feeds no chunk/Pinecone pipeline, so a
+soft-delete flag there would be unused ceremony (CONFIRMED design
+decision). As of pushed_pdf_source_id below, a row CAN now indirectly
+reach that pipeline via a pushed PDF -- deleting a row with one set must
+also flag that university_pdf_sources row (the caller's job: this module
+returns the pdf_source_id so app/api/routes/course_entries.py can do it).
+
+source/crm_last_seen_at/pending_removal support the CRM-sync pipeline
+(bulk-imported/synced rows, app/services/course_entry_import.py): only
+source='crm' rows are ever eligible for pending_removal -- a
+source='manual' row (built one at a time via CourseEntryForm) is
+permanently outside that flow no matter what any sync sees or doesn't see.
 """
 
 import json
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -104,15 +112,120 @@ class CourseEntry(BaseModel):
     fields: CourseEntryFields
     created_at: datetime
     updated_at: datetime
+    # CRM-sync pipeline fields (migration 82f4502070c3) -- default to the
+    # pre-CRM-sync shape (a lone manually-created row, never pushed
+    # anywhere) so every existing caller/test constructing a CourseEntry
+    # without them keeps working unchanged.
+    source: str = "manual"
+    crm_last_seen_at: datetime | None = None
+    pending_removal: bool = False
+    pushed_pdf_source_id: str | None = None
+    pushed_at: datetime | None = None
+    # Real-CRM-sync identity fields (migration 8b35c5b180c3). crm_course_id
+    # is the CRM's own stable per-row id -- ONLY set on rows created/matched
+    # via a CRM sync, None for manually-created rows. last_downloaded_at
+    # drives the New/Updated badge (see `badge` below): None until this
+    # specific course's PDF (or the whole-university ZIP) has been
+    # downloaded at least once.
+    crm_course_id: int | None = None
+    last_downloaded_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def badge(self) -> Literal["new", "updated"] | None:
+        """Never downloaded -> "new". Downloaded once, then edited again
+        since -> "updated". Downloaded and unchanged since -> None. Purely
+        a live comparison of two real timestamps, never a separate stored
+        flag that could drift out of sync with them."""
+        if self.last_downloaded_at is None:
+            return "new"
+        if self.updated_at > self.last_downloaded_at:
+            return "updated"
+        return None
 
 
-class CoursePdfStatus(BaseModel):
-    """Shared, university-level tracking markers for the course-PDF
-    picker page -- not per-user (see university_metadata.
-    course_pdf_completed/course_pdf_downloaded in docs/schema.sql)."""
+CourseFillStatus = Literal["not_filled", "partial", "complete"]
+UniversityCoursePdfStatus = Literal["pending", "partially_complete", "complete"]
 
-    completed: bool
-    downloaded: bool
+# The "counted" fields for course-level fill-status (module docstring's
+# fully-automatic status design, finalized 2026-09-26): course_name/
+# degree_level are deliberately EXCLUDED -- they're identity fields
+# required just to create the row at all (Pydantic-enforced non-blank),
+# so counting them would mean a freshly-created course with nothing else
+# filled in could never actually read as 0% ("not_filled"), which is
+# exactly the state a brand-new synced-but-empty course must reach for
+# the university-level `pending` status to trigger correctly. Genuinely
+# optional fields (scholarships, deposit, accommodation, every deadline/
+# date field, country-specific requirements, required documents,
+# additional requirements) are likewise excluded, never treated as
+# "missing" at all.
+_COUNTED_FIELD_COUNT = 10
+
+
+def _course_details_filled(cd: CourseDetails) -> int:
+    filled = 0
+    if cd.duration.strip():
+        filled += 1
+    if cd.intakes and cd.intakes != ["Not specified"]:
+        filled += 1
+    if cd.study_mode.strip():
+        filled += 1
+    if cd.campus.strip():
+        filled += 1
+    if cd.programme_period.strip():
+        filled += 1
+    return filled
+
+
+def _entry_requirements_filled(er: EntryRequirements) -> int:
+    filled = 0
+    if er.academic.strip():
+        filled += 1
+    if er.english_test_type:
+        filled += 1
+    if er.english_min_score is not None:
+        filled += 1
+    if er.english_notes:
+        filled += 1
+    return filled
+
+
+def compute_course_fill_percentage(fields: CourseEntryFields) -> int:
+    filled = _course_details_filled(fields.course_details)
+    filled += _entry_requirements_filled(fields.entry_requirements)
+    # tuition_annual_gbp: 0 is build_fields'/merge's own "no data" sentinel
+    # (see course_entry_import.py), never a real fact, so only a real
+    # positive amount counts as filled.
+    if fields.fees.tuition_annual_gbp > 0:
+        filled += 1
+    return round(100 * filled / _COUNTED_FIELD_COUNT)
+
+
+def compute_course_fill_status(fields: CourseEntryFields) -> CourseFillStatus:
+    pct = compute_course_fill_percentage(fields)
+    if pct <= 0:
+        return "not_filled"
+    if pct >= 100:
+        return "complete"
+    return "partial"
+
+
+def compute_university_course_pdf_status(entries: list["CourseEntry"]) -> UniversityCoursePdfStatus:
+    """Fully automatic, never manually overridden (final 2026-09-26
+    design): `pending` if any course is entirely unfilled (or there are no
+    courses at all), `complete` only when EVERY course's EVERY counted
+    field is filled, `partially_complete` otherwise. Adding/removing a
+    course naturally reverts this downward on its own (a new 0%-course
+    forces `pending`) since this is always recomputed from the CURRENT
+    full set of entries, never patched incrementally."""
+    if not entries:
+        return "pending"
+    statuses = [compute_course_fill_status(e.fields) for e in entries]
+    if any(s == "not_filled" for s in statuses):
+        return "pending"
+    if all(s == "complete" for s in statuses):
+        return "complete"
+    return "partially_complete"
 
 
 class CourseEntryNotFoundError(Exception):
@@ -121,38 +234,95 @@ class CourseEntryNotFoundError(Exception):
         self.entry_id = entry_id
 
 
-_INSERT_COURSE_ENTRY = text("""
+def dedup_key(course_name: str, degree_level: str) -> tuple[str, str]:
+    """The canonical "is this the same course" identity -- normalized
+    (whitespace-collapsed, lowercased) course_name + degree_level. Single
+    definition shared by course_entry_import.py's duplicate/update
+    detection and sync_crm_seen's removal detection below; never
+    reimplemented per-caller, so the two can never quietly drift apart on
+    what "the same course" means."""
+    return (" ".join(course_name.strip().lower().split()), degree_level.strip().lower())
+
+
+_COURSE_ENTRY_COLUMNS = """
+    id, master_university_id, course_name, degree_level, fields, created_at, updated_at,
+    source, crm_last_seen_at, pending_removal, pushed_pdf_source_id, pushed_at,
+    crm_course_id, last_downloaded_at
+    """
+
+_INSERT_COURSE_ENTRY = text(f"""
     INSERT INTO university_pdf_course_entries
-        (master_university_id, course_name, degree_level, fields)
-    VALUES (:master_university_id, :course_name, :degree_level, CAST(:fields AS JSONB))
-    RETURNING id, master_university_id, course_name, degree_level, fields, created_at, updated_at
+        (master_university_id, course_name, degree_level, fields, source, crm_course_id)
+    VALUES
+        (:master_university_id, :course_name, :degree_level, CAST(:fields AS JSONB), :source,
+         :crm_course_id)
+    RETURNING {_COURSE_ENTRY_COLUMNS}
     """)
 
-_SELECT_COURSE_ENTRIES = text("""
-    SELECT id, master_university_id, course_name, degree_level, fields, created_at, updated_at
+_SELECT_COURSE_ENTRIES = text(f"""
+    SELECT {_COURSE_ENTRY_COLUMNS}
     FROM university_pdf_course_entries
     WHERE master_university_id = :master_university_id
     ORDER BY course_name, id
     """)
 
-_SELECT_ONE_COURSE_ENTRY = text("""
-    SELECT id, master_university_id, course_name, degree_level, fields, created_at, updated_at
+_SELECT_ONE_COURSE_ENTRY = text(f"""
+    SELECT {_COURSE_ENTRY_COLUMNS}
     FROM university_pdf_course_entries
     WHERE id = :id AND master_university_id = :master_university_id
     """)
 
-_UPDATE_COURSE_ENTRY = text("""
+_UPDATE_COURSE_ENTRY = text(f"""
     UPDATE university_pdf_course_entries
     SET course_name = :course_name, degree_level = :degree_level, fields = CAST(:fields AS JSONB),
-        updated_at = CURRENT_TIMESTAMP
+        updated_at = CURRENT_TIMESTAMP,
+        crm_course_id = COALESCE(:crm_course_id, crm_course_id)
     WHERE id = :id AND master_university_id = :master_university_id
-    RETURNING id, master_university_id, course_name, degree_level, fields, created_at, updated_at
+    RETURNING {_COURSE_ENTRY_COLUMNS}
+    """)
+
+_MARK_DOWNLOADED = text("""
+    UPDATE university_pdf_course_entries
+    SET last_downloaded_at = CURRENT_TIMESTAMP
+    WHERE id = :id AND master_university_id = :master_university_id
+    """)
+
+_MARK_DOWNLOADED_BULK = text("""
+    UPDATE university_pdf_course_entries
+    SET last_downloaded_at = CURRENT_TIMESTAMP
+    WHERE master_university_id = :master_university_id
     """)
 
 _DELETE_COURSE_ENTRY = text("""
     DELETE FROM university_pdf_course_entries
     WHERE id = :id AND master_university_id = :master_university_id
-    RETURNING id
+    RETURNING id, pushed_pdf_source_id
+    """)
+
+_SET_PUSHED_PDF_SOURCE = text(f"""
+    UPDATE university_pdf_course_entries
+    SET pushed_pdf_source_id = :pdf_source_id, pushed_at = CURRENT_TIMESTAMP
+    WHERE id = :id AND master_university_id = :master_university_id
+    RETURNING {_COURSE_ENTRY_COLUMNS}
+    """)
+
+_DISMISS_PENDING_REMOVAL = text(f"""
+    UPDATE university_pdf_course_entries
+    SET pending_removal = FALSE
+    WHERE id = :id AND master_university_id = :master_university_id
+    RETURNING {_COURSE_ENTRY_COLUMNS}
+    """)
+
+_MARK_CRM_SEEN = text("""
+    UPDATE university_pdf_course_entries
+    SET crm_last_seen_at = CURRENT_TIMESTAMP, pending_removal = FALSE
+    WHERE id = :id
+    """)
+
+_MARK_CRM_MISSING = text("""
+    UPDATE university_pdf_course_entries
+    SET pending_removal = TRUE
+    WHERE id = :id
     """)
 
 _SELECT_UNIVERSITY_NAME = text("""
@@ -164,33 +334,29 @@ _SELECT_UNIVERSITIES_FOR_PICKER = text("""
     SELECT
         um.master_university_id,
         um.university_name,
-        um.course_pdf_completed,
+        um.course_pdf_status,
         um.course_pdf_downloaded,
-        COUNT(ce.id) AS course_entry_count
+        COUNT(ce.id) AS course_entry_count,
+        COUNT(ce.id) FILTER (WHERE ce.last_downloaded_at IS NULL) AS new_course_count
     FROM university_metadata um
-    LEFT JOIN university_pdf_course_entries ce ON ce.master_university_id = um.master_university_id
-    GROUP BY um.master_university_id, um.university_name, um.course_pdf_completed, um.course_pdf_downloaded
+    LEFT JOIN university_pdf_course_entries ce
+        ON ce.master_university_id = um.master_university_id
+    GROUP BY
+        um.master_university_id, um.university_name, um.course_pdf_status, um.course_pdf_downloaded
     ORDER BY um.university_name
     """)
 
-_RESET_COURSE_PDF_STATUS = text("""
+_UPDATE_COURSE_PDF_STATUS = text("""
     UPDATE university_metadata
-    SET course_pdf_completed = FALSE, course_pdf_downloaded = FALSE
+    SET course_pdf_status = :status
     WHERE master_university_id = :master_university_id
-    """)
-
-_SET_COURSE_PDF_COMPLETED = text("""
-    UPDATE university_metadata
-    SET course_pdf_completed = :completed
-    WHERE master_university_id = :master_university_id
-    RETURNING course_pdf_completed, course_pdf_downloaded
     """)
 
 _SET_COURSE_PDF_DOWNLOADED = text("""
     UPDATE university_metadata
     SET course_pdf_downloaded = :downloaded
     WHERE master_university_id = :master_university_id
-    RETURNING course_pdf_completed, course_pdf_downloaded
+    RETURNING course_pdf_status, course_pdf_downloaded
     """)
 
 
@@ -208,11 +374,38 @@ def _row_to_entry(row: Any) -> CourseEntry:
         fields=_parse_fields(row.fields),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        source=row.source,
+        crm_last_seen_at=row.crm_last_seen_at,
+        pending_removal=row.pending_removal,
+        pushed_pdf_source_id=row.pushed_pdf_source_id,
+        pushed_at=row.pushed_at,
+        crm_course_id=row.crm_course_id,
+        last_downloaded_at=row.last_downloaded_at,
+    )
+
+
+async def _recompute_course_pdf_status(conn: Any, master_university_id: str) -> None:
+    """Recomputes university_metadata.course_pdf_status from the CURRENT
+    full set of course entries -- called inside the same transaction as
+    every create/update/delete, so the stored status can never drift from
+    the data it describes (no separate "mark stale" step to forget)."""
+    rows = (
+        await conn.execute(_SELECT_COURSE_ENTRIES, {"master_university_id": master_university_id})
+    ).all()
+    entries = [_row_to_entry(row) for row in rows]
+    new_status = compute_university_course_pdf_status(entries)
+    await conn.execute(
+        _UPDATE_COURSE_PDF_STATUS,
+        {"master_university_id": master_university_id, "status": new_status},
     )
 
 
 async def create_course_entry(
-    engine: AsyncEngine, master_university_id: str, fields: CourseEntryFields
+    engine: AsyncEngine,
+    master_university_id: str,
+    fields: CourseEntryFields,
+    source: str = "manual",
+    crm_course_id: int | None = None,
 ) -> CourseEntry:
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
@@ -225,13 +418,15 @@ async def create_course_entry(
                     "course_name": fields.course_details.course_name,
                     "degree_level": fields.course_details.degree_level,
                     "fields": fields.model_dump_json(),
+                    "source": source,
+                    "crm_course_id": crm_course_id,
                 },
             )
         ).one()
-        # A new course entry means "Completed"/"Downloaded" no longer
-        # reflect the current data -- reset atomically with the insert
-        # rather than as a separate step that could be skipped.
-        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
+        # A new course changes the fill-status picture -- recompute
+        # atomically with the insert rather than as a separate step that
+        # could be skipped.
+        await _recompute_course_pdf_status(conn, master_university_id)
     return _row_to_entry(row)
 
 
@@ -261,7 +456,11 @@ async def get_course_entry(
 
 
 async def update_course_entry(
-    engine: AsyncEngine, master_university_id: str, entry_id: int, fields: CourseEntryFields
+    engine: AsyncEngine,
+    master_university_id: str,
+    entry_id: int,
+    fields: CourseEntryFields,
+    crm_course_id: int | None = None,
 ) -> CourseEntry:
     async with engine.begin() as conn:
         row = (
@@ -273,20 +472,31 @@ async def update_course_entry(
                     "course_name": fields.course_details.course_name,
                     "degree_level": fields.course_details.degree_level,
                     "fields": fields.model_dump_json(),
+                    "crm_course_id": crm_course_id,
                 },
             )
         ).first()
         if row is None:
             raise CourseEntryNotFoundError(entry_id)
-        # Same reasoning as create_course_entry: an edit invalidates
-        # whatever "Completed"/"Downloaded" previously claimed.
-        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
+        # Same reasoning as create_course_entry: an edit changes the
+        # fill-status picture (note: this alone never forces status
+        # DOWNWARD by itself beyond what the new field values actually
+        # imply -- it's a pure recompute, not a reset-then-hope-it's-
+        # refilled step).
+        await _recompute_course_pdf_status(conn, master_university_id)
     return _row_to_entry(row)
 
 
 async def delete_course_entry(
     engine: AsyncEngine, master_university_id: str, entry_id: int
-) -> None:
+) -> str | None:
+    """Returns the deleted row's pushed_pdf_source_id (or None) -- the
+    caller (course_entries route) still owns flagging that
+    university_pdf_sources row via pdf_sources.flag_pdf_removed, since that
+    needs Pinecone/settings this module deliberately doesn't depend on. A
+    deleted course whose PDF was already pushed to the scrape pipeline and
+    is left un-flagged would leave stale, now-nonexistent-course content
+    live in Pinecone forever."""
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -297,8 +507,95 @@ async def delete_course_entry(
         if row is None:
             raise CourseEntryNotFoundError(entry_id)
         # A deleted course entry changes the ZIP's contents exactly like
-        # an edit does -- same reset, same reasoning.
-        await conn.execute(_RESET_COURSE_PDF_STATUS, {"master_university_id": master_university_id})
+        # an edit does -- same recompute, same reasoning.
+        await _recompute_course_pdf_status(conn, master_university_id)
+    return row.pushed_pdf_source_id
+
+
+async def set_pushed_pdf_source(
+    engine: AsyncEngine, master_university_id: str, entry_id: int, pdf_source_id: str
+) -> CourseEntry:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _SET_PUSHED_PDF_SOURCE,
+                {
+                    "id": entry_id,
+                    "master_university_id": master_university_id,
+                    "pdf_source_id": pdf_source_id,
+                },
+            )
+        ).first()
+    if row is None:
+        raise CourseEntryNotFoundError(entry_id)
+    return _row_to_entry(row)
+
+
+async def dismiss_pending_removal(
+    engine: AsyncEngine, master_university_id: str, entry_id: int
+) -> CourseEntry:
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _DISMISS_PENDING_REMOVAL,
+                {"id": entry_id, "master_university_id": master_university_id},
+            )
+        ).first()
+    if row is None:
+        raise CourseEntryNotFoundError(entry_id)
+    return _row_to_entry(row)
+
+
+async def list_pending_removal(engine: AsyncEngine, master_university_id: str) -> list[CourseEntry]:
+    entries = await list_course_entries(engine, master_university_id)
+    return [e for e in entries if e.pending_removal]
+
+
+async def sync_crm_seen(
+    engine: AsyncEngine, master_university_id: str, seen_crm_ids: set[int]
+) -> None:
+    """For the CRM-sync removal-detection flow: given the set of real CRM
+    course-detail record ids a sync just saw for this university, mark
+    every source='crm' row whose crm_course_id is in that set as freshly
+    seen (clearing any earlier pending_removal -- CRM listing it again
+    means whatever removed it before was transient), and flag every
+    source='crm' row that did NOT show up this time as pending_removal
+    (never auto-deleted -- a human confirms via delete_course_entry, or
+    dismisses via dismiss_pending_removal). Keyed on crm_course_id, NOT
+    dedup_key(course_name, degree_level): real CRM data confirmed the same
+    course name can legitimately repeat for one university with different
+    fees, so name-based matching would misidentify which row a sync
+    result actually corresponds to. A source='crm' row with no
+    crm_course_id (pre-real-CRM legacy data) is left untouched either way
+    -- there's nothing in seen_crm_ids that could ever correctly match it.
+    Never touches source='manual' rows."""
+    entries = await list_course_entries(engine, master_university_id)
+    async with engine.begin() as conn:
+        for entry in entries:
+            if entry.source != "crm" or entry.crm_course_id is None:
+                continue
+            if entry.crm_course_id in seen_crm_ids:
+                await conn.execute(_MARK_CRM_SEEN, {"id": entry.id})
+            else:
+                await conn.execute(_MARK_CRM_MISSING, {"id": entry.id})
+
+
+async def mark_course_downloaded(
+    engine: AsyncEngine, master_university_id: str, entry_id: int
+) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            _MARK_DOWNLOADED, {"id": entry_id, "master_university_id": master_university_id}
+        )
+
+
+async def mark_courses_downloaded_bulk(engine: AsyncEngine, master_university_id: str) -> None:
+    """Whole-university ZIP download -- clears the New/Updated badge on
+    every course entry it bundled (all of them; the ZIP has no
+    per-course selection), same as downloading each one individually
+    would, in a single statement."""
+    async with engine.begin() as conn:
+        await conn.execute(_MARK_DOWNLOADED_BULK, {"master_university_id": master_university_id})
 
 
 async def get_university_name(engine: AsyncEngine, master_university_id: str) -> str:
@@ -324,32 +621,29 @@ async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, An
         {
             "master_university_id": row.master_university_id,
             "university_name": row.university_name,
-            "course_pdf_completed": row.course_pdf_completed,
+            "course_pdf_status": row.course_pdf_status,
             "course_pdf_downloaded": row.course_pdf_downloaded,
             "course_entry_count": row.course_entry_count,
+            "new_course_count": row.new_course_count,
         }
         for row in rows
     ]
 
 
-async def set_completed(
-    engine: AsyncEngine, master_university_id: str, completed: bool
-) -> CoursePdfStatus:
-    async with engine.begin() as conn:
-        row = (
-            await conn.execute(
-                _SET_COURSE_PDF_COMPLETED,
-                {"master_university_id": master_university_id, "completed": completed},
-            )
-        ).first()
-    if row is None:
-        raise universities.UniversityNotFoundError(master_university_id)
-    return CoursePdfStatus(completed=row.course_pdf_completed, downloaded=row.course_pdf_downloaded)
+class CoursePdfSummary(BaseModel):
+    """Shared, university-level tracking markers for the course-PDF
+    picker page -- not per-user. `status` is fully computed (see
+    compute_university_course_pdf_status), never manually settable;
+    `downloaded` (whole-ZIP-ever-downloaded) is a separate, coarser flag
+    from the per-course last_downloaded_at badge system."""
+
+    status: UniversityCoursePdfStatus
+    downloaded: bool
 
 
 async def set_downloaded(
     engine: AsyncEngine, master_university_id: str, downloaded: bool
-) -> CoursePdfStatus:
+) -> CoursePdfSummary:
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -359,4 +653,4 @@ async def set_downloaded(
         ).first()
     if row is None:
         raise universities.UniversityNotFoundError(master_university_id)
-    return CoursePdfStatus(completed=row.course_pdf_completed, downloaded=row.course_pdf_downloaded)
+    return CoursePdfSummary(status=row.course_pdf_status, downloaded=row.course_pdf_downloaded)

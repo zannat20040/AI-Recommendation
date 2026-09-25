@@ -15,6 +15,15 @@ class Settings(BaseSettings):
     environment: Literal["development", "production"] = "development"
     database_url: str = "postgresql+asyncpg://ai_recom:ai_recom@localhost:5432/ai_recom"
     redis_url: str = "redis://localhost:6379/0"
+    # Real CRM course-export API (app.shabujglobal.com), confirmed live
+    # 2026-09-26. Sanctum bearer-token auth: POST {base}/login with
+    # email+password returns a token with NO expiry -- login.py caches it in
+    # Redis indefinitely and only re-logs-in on a real 401, rather than
+    # re-authenticating every sync. Credentials are real, so they live ONLY
+    # in .env (gitignored), never in code, never logged.
+    crm_api_base_url: str = "https://app.shabujglobal.com/api"
+    crm_api_email: str = ""
+    crm_api_password: str = ""
     mongo_url: str = "mongodb://localhost:27017"
     mongo_db: str = "ai_recom_logs"
     pinecone_api_key: str = ""

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CourseEntry, CourseEntryFields } from "@/lib/api";
-import { CourseEntryFieldsSchema } from "@/lib/api";
+import { CourseEntryFieldsFormSchema } from "@/lib/api";
 import {
   clearDraft,
   formatRelativeTime,
@@ -130,7 +130,7 @@ function buildFields(
 
   // Keyed as "fees.xxx" (matching Zod's own issue.path.join(".") format for
   // these same two fields) so the manual pre-check here and the .min(0)
-  // check in CourseEntryFieldsSchema.safeParse below both ever write to
+  // check in CourseEntryFieldsFormSchema.safeParse below both ever write to
   // the SAME error key -- a real bug (2026-08-20) had the manual check use
   // a bare, unprefixed key while a negative value (which passes this
   // check, since it's a valid finite number) fell through to Zod's own
@@ -210,7 +210,7 @@ function buildFields(
 
   if (Object.keys(errors).length > 0) return { errors };
 
-  const parsed = CourseEntryFieldsSchema.safeParse(fieldsCandidate);
+  const parsed = CourseEntryFieldsFormSchema.safeParse(fieldsCandidate);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       errors[issue.path.join(".")] = issue.message;

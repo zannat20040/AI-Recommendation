@@ -1,6 +1,7 @@
 """Route tests for the course-PDF CRUD endpoints — services mocked."""
 
 import asyncio
+import copy
 from datetime import datetime
 from uuid import uuid4
 
@@ -17,7 +18,10 @@ from app.services.course_entries import (
     CourseEntry,
     CourseEntryFields,
     CourseEntryNotFoundError,
-    CoursePdfStatus,
+    CoursePdfSummary,
+    compute_course_fill_percentage,
+    compute_course_fill_status,
+    compute_university_course_pdf_status,
 )
 from app.services.universities import UniversityNotFoundError
 from tests.conftest import ADMIN_AUTH_HEADERS
@@ -59,16 +63,232 @@ def _fields_payload() -> dict:
     }
 
 
-def _entry(entry_id: int = 1, university_id: str = "uni-x") -> CourseEntry:
+def _entry(
+    entry_id: int = 1,
+    university_id: str = "uni-x",
+    fields: CourseEntryFields | None = None,
+) -> CourseEntry:
     return CourseEntry(
         id=entry_id,
         master_university_id=university_id,
         course_name="MBA",
         degree_level="MBA",
-        fields=CourseEntryFields.model_validate(_fields_payload()),
+        fields=fields or CourseEntryFields.model_validate(_fields_payload()),
         created_at=datetime(2026, 8, 20),
         updated_at=datetime(2026, 8, 20),
     )
+
+
+_BARE_MINIMUM_FIELDS = {
+    "course_details": {
+        "course_name": "MBA",
+        "degree_level": "Postgraduate",
+        "duration": "",
+        "intakes": ["Not specified"],
+        "study_mode": "",
+        "campus": "",
+        "programme_period": "",
+    },
+    "entry_requirements": {"academic": "", "required_documents": []},
+    "fees": {"tuition_annual_gbp": 0},
+    "scholarships": [],
+    "accommodation": {},
+    "important_dates": {},
+    "enrolment": {},
+}
+
+
+def _fields_with(**overrides: dict) -> CourseEntryFields:
+    """Starts from a bare-minimum (0%-filled) CourseEntryFields and
+    deep-merges the given section overrides -- e.g.
+    _fields_with(course_details={"duration": "1 year"})."""
+    payload = copy.deepcopy(_BARE_MINIMUM_FIELDS)
+    for section, values in overrides.items():
+        payload[section].update(values)
+    return CourseEntryFields.model_validate(payload)
+
+
+# ── Course-level fill percentage/status (compute_course_fill_percentage /
+# compute_course_fill_status) -- the fully-automatic status design,
+# 2026-09-26. course_name/degree_level are deliberately NOT part of the
+# 10 counted fields (identity, always present) -- see the module's own
+# comment for why. ──
+
+
+def test_compute_course_fill_percentage_bare_minimum_is_zero() -> None:
+    fields = CourseEntryFields.model_validate(_BARE_MINIMUM_FIELDS)
+    assert compute_course_fill_percentage(fields) == 0
+    assert compute_course_fill_status(fields) == "not_filled"
+
+
+def test_compute_course_fill_percentage_all_ten_counted_fields_is_complete() -> None:
+    fields = _fields_with(
+        course_details={
+            "duration": "1 year",
+            "intakes": ["September 2026"],
+            "study_mode": "Full-time",
+            "campus": "Main Campus",
+            "programme_period": "Postgraduate Programmes 2026-27",
+        },
+        entry_requirements={
+            "academic": "2:2 or above",
+            "english_test_type": "IELTS",
+            "english_min_score": 6.5,
+            "english_notes": "No band below 6.0",
+        },
+        fees={"tuition_annual_gbp": 24500},
+    )
+    assert compute_course_fill_percentage(fields) == 100
+    assert compute_course_fill_status(fields) == "complete"
+
+
+def test_compute_course_fill_percentage_partial_is_between() -> None:
+    fields = _fields_with(course_details={"duration": "1 year", "study_mode": "Full-time"})
+    pct = compute_course_fill_percentage(fields)
+    assert 0 < pct < 100
+    assert compute_course_fill_status(fields) == "partial"
+
+
+def test_compute_course_fill_percentage_ignores_genuinely_optional_fields() -> None:
+    """Scholarships, deposit, accommodation, every deadline/date field,
+    country-specific requirements, required documents and additional
+    requirements are excluded entirely -- filling ONLY those must still
+    read as 0%, never partial."""
+    payload = copy_bare_minimum_with_optionals_filled()
+    fields = CourseEntryFields.model_validate(payload)
+    assert compute_course_fill_percentage(fields) == 0
+    assert compute_course_fill_status(fields) == "not_filled"
+
+
+def copy_bare_minimum_with_optionals_filled() -> dict:
+    payload = copy.deepcopy(_BARE_MINIMUM_FIELDS)
+    payload["entry_requirements"]["country_specific_requirements"] = "Some requirement"
+    payload["entry_requirements"]["required_documents"] = ["Passport"]
+    payload["entry_requirements"]["additional_requirements"] = "Extra"
+    payload["fees"]["deposit_amount_gbp"] = 500
+    payload["fees"]["deposit_notes"] = "Refundable"
+    payload["scholarships"] = [{"name": "Merit", "eligibility": "Top 10%", "amount": "1000 GBP"}]
+    payload["accommodation"] = {
+        "university_accommodation": "Guaranteed",
+        "private_accommodation": "Available",
+    }
+    payload["important_dates"] = {"application_deadline": "2026-12-01"}
+    payload["enrolment"] = {"course_start_date": "2027-01-15"}
+    return payload
+
+
+def test_compute_course_fill_percentage_zero_tuition_is_unfilled() -> None:
+    """0 is build_fields'/merge's own "no data" sentinel, never a real
+    fact -- a course with a real fee of exactly 0 is indistinguishable
+    from one with no fee data at all, by design."""
+    fields = _fields_with(fees={"tuition_annual_gbp": 0})
+    assert compute_course_fill_percentage(fields) == 0
+
+
+# ── University-level status (compute_university_course_pdf_status) --
+# fully automatic, never a manual override. ──
+
+
+def test_compute_university_status_no_courses_is_pending() -> None:
+    assert compute_university_course_pdf_status([]) == "pending"
+
+
+def test_compute_university_status_any_unfilled_course_is_pending() -> None:
+    complete = _fields_with(
+        course_details={
+            "duration": "1 year",
+            "intakes": ["Sep 2026"],
+            "study_mode": "Full-time",
+            "campus": "Main",
+            "programme_period": "PG 2026-27",
+        },
+        entry_requirements={
+            "academic": "2:2",
+            "english_test_type": "IELTS",
+            "english_min_score": 6.5,
+            "english_notes": "n/a",
+        },
+        fees={"tuition_annual_gbp": 10000},
+    )
+    unfilled = CourseEntryFields.model_validate(_BARE_MINIMUM_FIELDS)
+    entries = [_entry(1, fields=complete), _entry(2, fields=unfilled)]
+    # Even with one course fully complete, a single 0%-course anywhere
+    # forces the whole university back to pending -- adding a new,
+    # not-yet-filled-in CRM course must always revert status downward.
+    assert compute_university_course_pdf_status(entries) == "pending"
+
+
+def test_compute_university_status_all_complete_is_complete() -> None:
+    complete = _fields_with(
+        course_details={
+            "duration": "1 year",
+            "intakes": ["Sep 2026"],
+            "study_mode": "Full-time",
+            "campus": "Main",
+            "programme_period": "PG 2026-27",
+        },
+        entry_requirements={
+            "academic": "2:2",
+            "english_test_type": "IELTS",
+            "english_min_score": 6.5,
+            "english_notes": "n/a",
+        },
+        fees={"tuition_annual_gbp": 10000},
+    )
+    entries = [_entry(1, fields=complete), _entry(2, fields=complete)]
+    assert compute_university_course_pdf_status(entries) == "complete"
+
+
+def test_compute_university_status_partial_but_no_zero_course_is_partially_complete() -> None:
+    partial = _fields_with(course_details={"duration": "1 year"})
+    entries = [_entry(1, fields=partial)]
+    assert compute_university_course_pdf_status(entries) == "partially_complete"
+
+
+# ── badge (New/Updated) -- computed live from last_downloaded_at vs
+# updated_at, never a separately stored flag. ──
+
+
+def test_badge_is_new_when_never_downloaded() -> None:
+    entry = CourseEntry(
+        id=1,
+        master_university_id="uni-x",
+        course_name="MBA",
+        degree_level="MBA",
+        fields=CourseEntryFields.model_validate(_fields_payload()),
+        created_at=datetime(2026, 8, 20),
+        updated_at=datetime(2026, 8, 20),
+        last_downloaded_at=None,
+    )
+    assert entry.badge == "new"
+
+
+def test_badge_is_updated_when_edited_after_download() -> None:
+    entry = CourseEntry(
+        id=1,
+        master_university_id="uni-x",
+        course_name="MBA",
+        degree_level="MBA",
+        fields=CourseEntryFields.model_validate(_fields_payload()),
+        created_at=datetime(2026, 8, 20),
+        updated_at=datetime(2026, 8, 25),
+        last_downloaded_at=datetime(2026, 8, 21),
+    )
+    assert entry.badge == "updated"
+
+
+def test_badge_is_none_when_downloaded_after_last_edit() -> None:
+    entry = CourseEntry(
+        id=1,
+        master_university_id="uni-x",
+        course_name="MBA",
+        degree_level="MBA",
+        fields=CourseEntryFields.model_validate(_fields_payload()),
+        created_at=datetime(2026, 8, 20),
+        updated_at=datetime(2026, 8, 20),
+        last_downloaded_at=datetime(2026, 8, 25),
+    )
+    assert entry.badge is None
 
 
 def test_create_course_entry_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,6 +516,90 @@ def test_delete_course_entry_is_a_real_hard_delete(monkeypatch: pytest.MonkeyPat
     assert called["entry_id"] == 1
 
 
+def test_delete_course_entry_flags_pushed_pdf_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A course entry whose PDF was pushed to the scrape pipeline
+    (pushed_pdf_source_id set) must have that university_pdf_sources row
+    flagged removed too -- otherwise a deleted course leaves stale content
+    live in Pinecone forever."""
+    flagged = {}
+
+    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
+        entry = _entry(entry_id=entry_id, university_id=university_id)
+        return entry.model_copy(update={"pushed_pdf_source_id": "pdf-abc123"})
+
+    async def fake_delete(engine: object, university_id: str, entry_id: int) -> str | None:
+        return "pdf-abc123"
+
+    async def fake_flag_removed(engine, settings, redis, university_id, pdf_id) -> None:
+        flagged["university_id"] = university_id
+        flagged["pdf_id"] = pdf_id
+
+    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
+    monkeypatch.setattr("app.services.course_entries.delete_course_entry", fake_delete)
+    monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag_removed)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/universities/uni-x/course-entries/1")
+
+    assert response.status_code == 204
+    assert flagged == {"university_id": "uni-x", "pdf_id": "pdf-abc123"}
+
+
+def test_delete_course_entry_without_pushed_pdf_skips_flag_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The common case (never pushed to the scrape pipeline) must not call
+    flag_pdf_removed at all -- confirms the cascade is conditional, not
+    unconditional."""
+    called = {"flag": False}
+
+    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
+        return _entry(entry_id=entry_id, university_id=university_id)
+
+    async def fake_delete(engine: object, university_id: str, entry_id: int) -> str | None:
+        return None
+
+    async def fake_flag_removed(*args, **kwargs) -> None:
+        called["flag"] = True
+
+    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
+    monkeypatch.setattr("app.services.course_entries.delete_course_entry", fake_delete)
+    monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag_removed)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/universities/uni-x/course-entries/1")
+
+    assert response.status_code == 204
+    assert called["flag"] is False
+
+
+def test_delete_course_entry_ignores_already_removed_pdf_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """flag_pdf_removed raising PdfNotFoundError (already removed some
+    other way) must not fail the course-entry delete itself."""
+    from app.services.pdf_sources import PdfNotFoundError
+
+    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
+        entry = _entry(entry_id=entry_id, university_id=university_id)
+        return entry.model_copy(update={"pushed_pdf_source_id": "pdf-already-gone"})
+
+    async def fake_delete(engine: object, university_id: str, entry_id: int) -> str | None:
+        return "pdf-already-gone"
+
+    async def fake_flag_removed(engine, settings, redis, university_id, pdf_id) -> None:
+        raise PdfNotFoundError(pdf_id)
+
+    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
+    monkeypatch.setattr("app.services.course_entries.delete_course_entry", fake_delete)
+    monkeypatch.setattr("app.services.pdf_sources.flag_pdf_removed", fake_flag_removed)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/universities/uni-x/course-entries/1")
+
+    assert response.status_code == 204
+
+
 def test_delete_course_entry_logs_activity_with_course_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -338,14 +642,21 @@ def test_delete_unknown_course_entry_returns_404(monkeypatch: pytest.MonkeyPatch
 
 
 def test_download_course_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    marked: dict[str, object] = {}
+
     async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
         return _entry(entry_id)
 
     async def fake_name(engine: object, university_id: str) -> str:
         return "Brunel University London"
 
+    async def fake_mark_downloaded(engine: object, university_id: str, entry_id: int) -> None:
+        marked["university_id"] = university_id
+        marked["entry_id"] = entry_id
+
     monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
     monkeypatch.setattr("app.services.course_entries.get_university_name", fake_name)
+    monkeypatch.setattr("app.services.course_entries.mark_course_downloaded", fake_mark_downloaded)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x/course-entries/1/pdf")
@@ -354,6 +665,8 @@ def test_download_course_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.headers["content-type"] == "application/pdf"
     assert response.content.startswith(b"%PDF")
     assert "MBA September 2026.pdf" in response.headers["content-disposition"]
+    # Downloading THIS course's PDF clears its own New/Updated badge.
+    assert marked == {"university_id": "uni-x", "entry_id": 1}
 
 
 def test_download_course_pdf_unknown_entry_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,14 +682,20 @@ def test_download_course_pdf_unknown_entry_returns_404(monkeypatch: pytest.Monke
 
 
 def test_download_courses_zip(monkeypatch: pytest.MonkeyPatch) -> None:
+    marked: dict[str, object] = {}
+
     async def fake_list(engine: object, university_id: str) -> list[CourseEntry]:
         return [_entry(1), _entry(2)]
 
     async def fake_name(engine: object, university_id: str) -> str:
         return "Brunel University London"
 
+    async def fake_mark_bulk(engine: object, university_id: str) -> None:
+        marked["university_id"] = university_id
+
     monkeypatch.setattr("app.services.course_entries.list_course_entries", fake_list)
     monkeypatch.setattr("app.services.course_entries.get_university_name", fake_name)
+    monkeypatch.setattr("app.services.course_entries.mark_courses_downloaded_bulk", fake_mark_bulk)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.get("/universities/uni-x/course-entries/zip")
@@ -385,6 +704,8 @@ def test_download_courses_zip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.headers["content-type"] == "application/zip"
     assert "Brunel University London.zip" in response.headers["content-disposition"]
     assert response.content[:2] == b"PK"  # real zip magic bytes
+    # Whole-ZIP download clears the badge on every course it bundled.
+    assert marked == {"university_id": "uni-x"}
 
 
 def test_download_courses_zip_unknown_university_returns_404(
@@ -427,16 +748,18 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             {
                 "master_university_id": "uni-a",
                 "university_name": "A University",
-                "course_pdf_completed": False,
+                "course_pdf_status": "pending",
                 "course_pdf_downloaded": False,
                 "course_entry_count": 0,
+                "new_course_count": 0,
             },
             {
                 "master_university_id": "uni-b",
                 "university_name": "B University",
-                "course_pdf_completed": True,
+                "course_pdf_status": "complete",
                 "course_pdf_downloaded": True,
                 "course_entry_count": 4,
+                "new_course_count": 1,
             },
         ]
 
@@ -450,69 +773,47 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
         {
             "master_university_id": "uni-a",
             "university_name": "A University",
-            "course_pdf_completed": False,
+            "course_pdf_status": "pending",
             "course_pdf_downloaded": False,
             "course_entry_count": 0,
+            "new_course_count": 0,
         },
         {
             "master_university_id": "uni-b",
             "university_name": "B University",
-            "course_pdf_completed": True,
+            "course_pdf_status": "complete",
             "course_pdf_downloaded": True,
             "course_entry_count": 4,
+            "new_course_count": 1,
         },
     ]
 
 
-# ── Completed/Downloaded tracking markers ──
-
-
-def test_set_completed_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_completed(engine: object, university_id: str, completed: bool) -> CoursePdfStatus:
-        assert university_id == "uni-x"
-        assert completed is True
-        return CoursePdfStatus(completed=True, downloaded=False)
-
-    monkeypatch.setattr("app.services.course_entries.set_completed", fake_set_completed)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.patch("/universities/uni-x/course-entries/completed", json={"completed": True})
-
-    assert response.status_code == 200
-    assert response.json() == {"completed": True, "downloaded": False}
-
-
-def test_set_completed_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_completed(*args: object) -> CoursePdfStatus:
-        raise UniversityNotFoundError("uni-missing")
-
-    monkeypatch.setattr("app.services.course_entries.set_completed", fake_set_completed)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.patch(
-            "/universities/uni-missing/course-entries/completed", json={"completed": True}
-        )
-
-    assert response.status_code == 404
+# ── Downloaded tracking marker (status itself is fully automatic now --
+# no manual "completed" override, see compute_university_course_pdf_status) ──
 
 
 def test_set_downloaded_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_downloaded(engine: object, university_id: str, downloaded: bool) -> CoursePdfStatus:
+    async def fake_set_downloaded(
+        engine: object, university_id: str, downloaded: bool
+    ) -> CoursePdfSummary:
         assert university_id == "uni-x"
         assert downloaded is True
-        return CoursePdfStatus(completed=True, downloaded=True)
+        return CoursePdfSummary(status="complete", downloaded=True)
 
     monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.patch("/universities/uni-x/course-entries/downloaded", json={"downloaded": True})
+        response = client.patch(
+            "/universities/uni-x/course-entries/downloaded", json={"downloaded": True}
+        )
 
     assert response.status_code == 200
-    assert response.json() == {"completed": True, "downloaded": True}
+    assert response.json() == {"status": "complete", "downloaded": True}
 
 
 def test_set_downloaded_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_downloaded(*args: object) -> CoursePdfStatus:
+    async def fake_set_downloaded(*args: object) -> CoursePdfSummary:
         raise UniversityNotFoundError("uni-missing")
 
     monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
@@ -523,13 +824,6 @@ def test_set_downloaded_unknown_university_returns_404(monkeypatch: pytest.Monke
         )
 
     assert response.status_code == 404
-
-
-@pytest.mark.enforce_admin_auth
-def test_set_completed_returns_401_without_login() -> None:
-    with TestClient(app) as client:
-        response = client.patch("/universities/uni-x/course-entries/completed", json={"completed": True})
-    assert response.status_code == 401
 
 
 @pytest.mark.enforce_admin_auth

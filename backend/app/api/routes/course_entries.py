@@ -7,11 +7,12 @@ from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
 from app.services import course_pdf
+from app.services import pdf_sources as pdf_sources_service
 from app.services.course_entries import (
     CourseEntry,
     CourseEntryFields,
     CourseEntryNotFoundError,
-    CoursePdfStatus,
+    CoursePdfSummary,
 )
 from app.services.course_pdf import TooManyCoursesForZipError
 from app.services.universities import UniversityNotFoundError
@@ -36,9 +37,10 @@ picker_router = APIRouter(prefix="/course-entries", tags=["course-entries"])
 class UniversityOption(BaseModel):
     master_university_id: str
     university_name: str
-    course_pdf_completed: bool
+    course_pdf_status: str
     course_pdf_downloaded: bool
     course_entry_count: int
+    new_course_count: int
 
 
 @picker_router.get("", response_model=list[UniversityOption], dependencies=[_read])
@@ -118,36 +120,19 @@ async def update_course_entry(
     return entry
 
 
-class CompletedPatch(BaseModel):
-    completed: bool
-
-
 class DownloadedPatch(BaseModel):
     downloaded: bool
 
 
-@router.patch("/completed", response_model=CoursePdfStatus, dependencies=[_write])
-async def set_completed(
-    request: Request, university_id: str, payload: CompletedPatch
-) -> CoursePdfStatus:
-    """Shared, university-level marker -- not per-user. Auto-reset to
-    False by create/update/delete_course_entry whenever the underlying
-    course data changes, so a stale "Completed" never survives it."""
-    try:
-        return await course_entries_service.set_completed(
-            request.app.state.clients.engine, university_id, payload.completed
-        )
-    except UniversityNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-
-@router.patch("/downloaded", response_model=CoursePdfStatus, dependencies=[_write])
+@router.patch("/downloaded", response_model=CoursePdfSummary, dependencies=[_write])
 async def set_downloaded(
     request: Request, university_id: str, payload: DownloadedPatch
-) -> CoursePdfStatus:
-    """Shared, university-level marker -- not per-user. Same auto-reset
-    as set_completed above (a previously-downloaded ZIP is stale the
-    moment the underlying course data changes)."""
+) -> CoursePdfSummary:
+    """Shared, university-level marker -- not per-user. `status` itself is
+    no longer settable here at all (fully-automatic design, 2026-09-26):
+    it's always course_entries_service.compute_university_course_pdf_status
+    over the CURRENT course data, recomputed on every create/update/delete,
+    never a manual override."""
     try:
         return await course_entries_service.set_downloaded(
             request.app.state.clients.engine, university_id, payload.downloaded
@@ -163,16 +148,33 @@ async def delete_course_entry(
     entry_id: int,
     user: AdminUser = Depends(require_permission("course_entries:write")),
 ) -> None:
-    """Hard delete -- confirmed design: no chunk/Pinecone involvement at
-    all for this table, so a soft-delete flag would be unused ceremony."""
+    """Hard delete for the row's own fields -- confirmed design. But if this
+    course's PDF was ever pushed to the scrape pipeline
+    (pushed_pdf_source_id), that university_pdf_sources row is flagged
+    removed too, so a deleted course never leaves stale content live in
+    Pinecone forever."""
     engine = request.app.state.clients.engine
     try:
-        # fetched only so the activity log can name the deleted course --
-        # delete_course_entry itself doesn't return the row it removed
+        # fetched first so the activity log can name the deleted course,
+        # and so pushed_pdf_source_id is available for the cascade below --
+        # delete_course_entry itself only returns that one id, not the row.
         entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
         await course_entries_service.delete_course_entry(engine, university_id, entry_id)
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if entry.pushed_pdf_source_id is not None:
+        try:
+            await pdf_sources_service.flag_pdf_removed(
+                engine,
+                request.app.state.settings,
+                request.app.state.clients.redis,
+                university_id,
+                entry.pushed_pdf_source_id,
+            )
+        except pdf_sources_service.PdfNotFoundError:
+            # Already removed some other way (e.g. an admin manually
+            # removed it) -- nothing left to cascade, not an error here.
+            pass
     await activity_service.log_action(
         engine,
         user.user_id,
@@ -198,11 +200,70 @@ async def download_course_pdf(request: Request, university_id: str, entry_id: in
 
     pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
     filename = course_pdf.build_course_pdf_filename(entry)
+    await course_entries_service.mark_course_downloaded(engine, university_id, entry_id)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": _content_disposition(filename)},
     )
+
+
+@router.post("/{entry_id}/push-to-scrape", response_model=CourseEntry, dependencies=[_write])
+async def push_course_to_scrape(request: Request, university_id: str, entry_id: int) -> CourseEntry:
+    """Renders this course's PDF fresh and pushes it straight into the
+    scrape/chunk pipeline (university_pdf_sources) -- no manual download +
+    re-upload round trip, which is exactly the workflow that made it easy
+    for a stale duplicate to silently coexist with an updated one. If this
+    course was already pushed before, that OLD pdf_source is auto-flagged
+    removed first (same cascade as the manual Remove action), so a re-push
+    always replaces rather than duplicates."""
+    engine = request.app.state.clients.engine
+    settings = request.app.state.settings
+    redis = request.app.state.clients.redis
+    try:
+        entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
+        university_name = await course_entries_service.get_university_name(engine, university_id)
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    if entry.pushed_pdf_source_id is not None:
+        try:
+            await pdf_sources_service.flag_pdf_removed(
+                engine, settings, redis, university_id, entry.pushed_pdf_source_id
+            )
+        except pdf_sources_service.PdfNotFoundError:
+            pass  # already removed some other way -- nothing to supersede
+
+    pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
+    filename = course_pdf.build_course_pdf_filename(entry)
+    new_source = await pdf_sources_service.save_pdf(
+        engine, settings, university_id, filename, pdf_bytes
+    )
+    return await course_entries_service.set_pushed_pdf_source(
+        engine, university_id, entry_id, new_source.pdf_id
+    )
+
+
+@router.get("/pending-removal", response_model=list[CourseEntry], dependencies=[_read])
+async def list_pending_removal(request: Request, university_id: str) -> list[CourseEntry]:
+    """CRM-sourced courses a sync no longer listed -- flagged for a human
+    to confirm (DELETE the entry, same as any other delete) or dismiss
+    (this course is still real, the sync/CRM was wrong)."""
+    return await course_entries_service.list_pending_removal(
+        request.app.state.clients.engine, university_id
+    )
+
+
+@router.post("/{entry_id}/dismiss-removal", response_model=CourseEntry, dependencies=[_write])
+async def dismiss_removal(request: Request, university_id: str, entry_id: int) -> CourseEntry:
+    try:
+        return await course_entries_service.dismiss_pending_removal(
+            request.app.state.clients.engine, university_id, entry_id
+        )
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
 @router.get("/zip", dependencies=[_read])
@@ -221,6 +282,7 @@ async def download_courses_zip(request: Request, university_id: str) -> Response
     except TooManyCoursesForZipError as exc:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
 
+    await course_entries_service.mark_courses_downloaded_bulk(engine, university_id)
     filename = course_pdf.build_course_zip_filename(university_name)
     return Response(
         content=zip_bytes,

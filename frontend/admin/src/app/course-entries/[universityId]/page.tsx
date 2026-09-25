@@ -127,6 +127,9 @@ export default function CourseEntriesForUniversityPage() {
     try {
       const { blob, filename } = await api.downloadCoursePdf(universityId, entry.id);
       triggerDownload(blob, filename);
+      // Backend clears this course's New/Updated badge on download --
+      // refresh so it disappears from the list immediately.
+      await refresh();
     } catch (exc) {
       toast.error(`Couldn't generate the PDF: ${errorMessage(exc)}`);
     } finally {
@@ -139,6 +142,8 @@ export default function CourseEntriesForUniversityPage() {
     try {
       const { blob, filename } = await api.downloadCoursesZip(universityId);
       triggerDownload(blob, filename);
+      // Whole-ZIP download clears the badge on every course it bundled.
+      await refresh();
     } catch (exc) {
       toast.error(`Couldn't generate the ZIP: ${errorMessage(exc)}`);
     } finally {
@@ -258,6 +263,22 @@ export default function CourseEntriesForUniversityPage() {
                         <span className="font-mono text-[11px] text-ink-subtle">
                           {entry.degree_level}
                         </span>
+                        {entry.badge && (
+                          <span
+                            className={`inline-flex items-center rounded-full px-1.75 py-px text-[10px] font-semibold ${
+                              entry.badge === "new"
+                                ? "text-status-green bg-status-green-bg"
+                                : "text-status-amber bg-status-amber-bg"
+                            }`}
+                            title={
+                              entry.badge === "new"
+                                ? "Never downloaded"
+                                : "Edited since it was last downloaded"
+                            }
+                          >
+                            {entry.badge === "new" ? "New" : "Updated"}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 text-[12px] text-ink-faint">
                         £{entry.fields.fees.tuition_annual_gbp.toLocaleString()}/year ·{" "}

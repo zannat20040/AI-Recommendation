@@ -1,0 +1,744 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import {
+  api,
+  type CommitStatus,
+  type ImportGroup,
+  type ImportMapping,
+  type ImportSession,
+  type MappingEntry,
+  type UniversityOption,
+  type ValidationReport,
+} from "@/lib/api";
+import { IconAlert, IconArrowLeft, IconCheck, IconRefresh, IconSearch } from "@/components/icons";
+
+type Step = "sync" | "mapping" | "review" | "committing" | "done";
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function errorMessage(exc: unknown): string {
+  return exc instanceof Error ? exc.message : String(exc);
+}
+
+// Bulk course-entry import from the CRM courses API -- see
+// app/services/course_entry_import.py for the full server-side design. This
+// page drives the same four-stage flow the manual admin form (CourseEntryForm)
+// has no reason to know about: sync from CRM -> map each (university, campus)
+// group to a real production university -> review a dry-run report -> commit.
+export default function CourseEntryImportPage() {
+  const [step, setStep] = useState<Step>("sync");
+  const [session, setSession] = useState<ImportSession | null>(null);
+  const [mapping, setMapping] = useState<ImportMapping>({});
+  const [universities, setUniversities] = useState<UniversityOption[] | null>(null);
+  const [universitiesError, setUniversitiesError] = useState<string | null>(null);
+
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [mappingError, setMappingError] = useState<string | null>(null);
+
+  const [report, setReport] = useState<ValidationReport | null>(null);
+  const [validating, setValidating] = useState(false);
+  const [validateError, setValidateError] = useState<string | null>(null);
+
+  const [commitStatus, setCommitStatus] = useState<CommitStatus | null>(null);
+  const [commitError, setCommitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .listUniversitiesForCourseEntries()
+      .then(setUniversities)
+      .catch((exc) => setUniversitiesError(errorMessage(exc)));
+  }, []);
+
+  const mappedCount = useMemo(
+    () => Object.values(mapping).filter((m) => m.master_university_id || m.skipped).length,
+    [mapping],
+  );
+
+  async function handleSync() {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const created = await api.createSessionFromCrm();
+      setSession(created);
+      // Global mapping, not session-scoped -- previously-decided
+      // universities (from this or any earlier session) resolve
+      // immediately, no re-asking.
+      const existingMapping = await api.getMapping();
+      setMapping(existingMapping);
+      setStep("mapping");
+    } catch (exc) {
+      setSyncError(errorMessage(exc));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function saveMappingEntry(groupKey: string, entry: MappingEntry) {
+    const previous = mapping[groupKey];
+    setMapping((prev) => ({ ...prev, [groupKey]: entry }));
+    try {
+      await api.updateMapping({ [groupKey]: entry });
+    } catch (exc) {
+      setMapping((prev) => {
+        const next = { ...prev };
+        if (previous) next[groupKey] = previous;
+        else delete next[groupKey];
+        return next;
+      });
+      setMappingError(errorMessage(exc));
+    }
+  }
+
+  async function runValidate() {
+    if (!session) return;
+    setValidating(true);
+    setValidateError(null);
+    try {
+      const r = await api.validateSession(session.session_id);
+      setReport(r);
+      setStep("review");
+    } catch (exc) {
+      setValidateError(errorMessage(exc));
+    } finally {
+      setValidating(false);
+    }
+  }
+
+  async function startCommit() {
+    if (!session) return;
+    setCommitError(null);
+    setCommitStatus({ status: "processing", processed: 0, total: report?.total_rows ?? 0, counts: {}, error: null });
+    setStep("committing");
+    try {
+      await api.commitSession(session.session_id);
+    } catch (exc) {
+      setCommitError(errorMessage(exc));
+    }
+  }
+
+  // Polls while committing -- server-side commit runs as a background task
+  // (see course_entry_import.py's commit_session docstring), so this is the
+  // only way the UI learns it finished.
+  useEffect(() => {
+    if (step !== "committing" || !session) return;
+    let cancelled = false;
+    const interval = setInterval(async () => {
+      try {
+        const status = await api.getCommitStatus(session.session_id);
+        if (cancelled) return;
+        setCommitStatus(status);
+        if (status.status === "done") {
+          setStep("done");
+        } else if (status.status === "failed") {
+          setCommitError(status.error ?? "Import failed");
+        }
+      } catch {
+        // transient poll failure -- next tick retries, no need to surface
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [step, session]);
+
+  return (
+    <div className="w-full max-w-5xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+      <div>
+        <Link
+          href="/course-entries"
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-muted hover:text-ink-strong"
+        >
+          <IconArrowLeft className="h-3.5 w-3.5" />
+          Back to Course Entries
+        </Link>
+        <h1 className="mt-2 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+          Bulk Import Course Entries
+        </h1>
+        <p className="mt-1.5 max-w-[65ch] text-[13.5px] text-ink-muted">
+          Sync courses from the CRM, map each (university, campus) group to a real university,
+          review what would change, then commit.
+        </p>
+      </div>
+
+      <StepIndicator step={step} />
+
+      {step === "sync" && (
+        <SyncStep syncing={syncing} error={syncError} onSync={handleSync} />
+      )}
+
+      {step === "mapping" && session && (
+        <MappingStep
+          session={session}
+          mapping={mapping}
+          mappedCount={mappedCount}
+          universities={universities}
+          universitiesError={universitiesError}
+          mappingError={mappingError}
+          onSave={saveMappingEntry}
+          onContinue={runValidate}
+          validating={validating}
+          validateError={validateError}
+        />
+      )}
+
+      {step === "review" && report && session && (
+        <ReviewStep
+          report={report}
+          session={session}
+          onBack={() => setStep("mapping")}
+          onCommit={startCommit}
+        />
+      )}
+
+      {step === "committing" && (
+        <CommittingStep status={commitStatus} error={commitError} onRetry={startCommit} />
+      )}
+
+      {step === "done" && commitStatus && <DoneStep status={commitStatus} />}
+    </div>
+  );
+}
+
+function StepIndicator({ step }: { step: Step }) {
+  const steps: { key: Step; label: string }[] = [
+    { key: "sync", label: "Sync from CRM" },
+    { key: "mapping", label: "Map universities" },
+    { key: "review", label: "Review" },
+    { key: "committing", label: "Import" },
+  ];
+  const activeIndex = steps.findIndex((s) => s.key === step || (step === "done" && s.key === "committing"));
+  return (
+    <div className="flex items-center gap-2">
+      {steps.map((s, i) => (
+        <div key={s.key} className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[12px] font-semibold ${
+              i < activeIndex
+                ? "bg-status-green-bg text-status-green"
+                : i === activeIndex
+                  ? "bg-navy-deep text-white"
+                  : "bg-surface text-ink-subtle border border-line"
+            }`}
+          >
+            {i < activeIndex && <IconCheck className="h-3 w-3" />}
+            {s.label}
+          </span>
+          {i < steps.length - 1 && <span className="h-px w-4 bg-line" />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SyncStep({
+  syncing,
+  error,
+  onSync,
+}: {
+  syncing: boolean;
+  error: string | null;
+  onSync: () => void;
+}) {
+  return (
+    <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
+      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+        <IconRefresh className="h-5 w-5" />
+      </span>
+      <div>
+        <div className="font-display text-base font-semibold text-ink-strong">
+          Sync courses from CRM
+        </div>
+        <p className="mt-1 max-w-[50ch] text-[13px] text-ink-muted">
+          Pulls every course currently in the CRM and starts a new import session — no file to
+          choose, this always reflects the CRM&apos;s current data.
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={syncing}
+        onClick={onSync}
+        className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
+      >
+        {syncing ? "Syncing…" : "Sync from CRM"}
+      </button>
+      {error && (
+        <div className="w-full rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MappingStep({
+  session,
+  mapping,
+  mappedCount,
+  universities,
+  universitiesError,
+  mappingError,
+  onSave,
+  onContinue,
+  validating,
+  validateError,
+}: {
+  session: ImportSession;
+  mapping: ImportMapping;
+  mappedCount: number;
+  universities: UniversityOption[] | null;
+  universitiesError: string | null;
+  mappingError: string | null;
+  onSave: (groupKey: string, entry: MappingEntry) => void;
+  onContinue: () => void;
+  validating: boolean;
+  validateError: string | null;
+}) {
+  const [search, setSearch] = useState("");
+  const [showUnmappedOnly, setShowUnmappedOnly] = useState(false);
+
+  const groups = session.groups.filter((g) => {
+    const entry = mapping[g.key];
+    if (showUnmappedOnly && (entry?.master_university_id || entry?.skipped)) return false;
+    if (!search.trim()) return true;
+    return g.university.toLowerCase().includes(search.trim().toLowerCase());
+  });
+
+  return (
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+        <div className="text-[13px] font-semibold text-ink-strong">
+          {mappedCount} of {session.groups.length} groups mapped
+          <span className="ml-2 font-mono text-[11px] font-normal text-ink-subtle">
+            {session.total_rows} total course rows from this sync
+          </span>
+        </div>
+        <label className="flex items-center gap-1.5 text-[12px] font-medium text-ink-muted cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showUnmappedOnly}
+            onChange={(e) => setShowUnmappedOnly(e.target.checked)}
+            className="h-3.5 w-3.5 accent-primary"
+          />
+          Show unmapped only
+        </label>
+      </div>
+
+      <label className="relative block min-w-0">
+        <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-placeholder" />
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Filter groups by university name…"
+          className="h-10 w-full rounded-xl border border-line bg-surface pl-10 pr-4 text-[13.5px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary"
+        />
+      </label>
+
+      {universitiesError && (
+        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {universitiesError}
+        </div>
+      )}
+      {mappingError && (
+        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {mappingError}
+        </div>
+      )}
+
+      <div className="max-h-[52vh] overflow-y-auto rounded-xl border border-line bg-white divide-y divide-[#F2F4F8]">
+        {groups.length === 0 ? (
+          <div className="px-4 py-8 text-center text-[13px] text-ink-muted">
+            No groups match the current filter.
+          </div>
+        ) : (
+          groups.map((g) => (
+            <GroupRow
+              key={g.key}
+              group={g}
+              entry={mapping[g.key]}
+              universities={universities}
+              onSave={(entry) => onSave(g.key, entry)}
+            />
+          ))
+        )}
+      </div>
+
+      {validateError && (
+        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {validateError}
+        </div>
+      )}
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          disabled={validating}
+          onClick={onContinue}
+          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
+        >
+          {validating ? "Validating…" : "Continue to Review"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function GroupRow({
+  group,
+  entry,
+  universities,
+  onSave,
+}: {
+  group: ImportGroup;
+  entry: MappingEntry | undefined;
+  universities: UniversityOption[] | null;
+  onSave: (entry: MappingEntry) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    if (!universities) return [];
+    const q = query.trim().toLowerCase();
+    const list = q ? universities.filter((u) => u.university_name.toLowerCase().includes(q)) : universities;
+    return list.slice(0, 20);
+  }, [universities, query]);
+
+  const isMapped = Boolean(entry?.master_university_id);
+  const isSkipped = Boolean(entry?.skipped);
+
+  return (
+    <div className="px-4 py-3 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-semibold text-ink-strong text-pretty">
+            {group.university}
+            {group.campus && <span className="text-ink-muted font-normal"> — {group.campus}</span>}
+          </div>
+          <div className="text-[11.5px] text-ink-subtle">
+            {group.country || "Unknown country"} · {group.course_count} course
+            {group.course_count === 1 ? "" : "s"}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-none">
+          {isMapped && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-status-green-bg px-2.5 py-1 text-[11.5px] font-semibold text-status-green">
+              <IconCheck className="h-3 w-3" />
+              {entry?.university_name}
+            </span>
+          )}
+          {isSkipped && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-surface border border-line px-2.5 py-1 text-[11.5px] font-semibold text-ink-subtle">
+              Skipped
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="h-8 px-3 rounded-lg border border-line bg-surface text-[12px] font-semibold text-ink-nav hover:bg-hover-subtle"
+          >
+            {isMapped || isSkipped ? "Change" : "Select university"}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="rounded-xl border border-line bg-surface p-2.5 flex flex-col gap-2">
+          <div className="rounded-lg bg-white border border-line px-2.5 py-1.5 text-[12px]">
+            <span className="text-ink-subtle">Mapping: </span>
+            <span className="font-semibold text-ink-strong">{group.university}</span>
+            {group.campus && <span className="text-ink-muted"> — {group.campus}</span>}
+          </div>
+          <p className="px-0.5 text-[11.5px] text-ink-subtle">
+            Production doesn&apos;t track campuses separately — every campus of a university shares
+            one record, so pick the university itself, not a specific campus.
+          </p>
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search universities…"
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-[13px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary"
+          />
+          <div className="max-h-56 overflow-y-auto flex flex-col gap-0.5">
+            {universities === null ? (
+              <div className="px-2 py-2 text-[12.5px] text-ink-muted">Loading universities…</div>
+            ) : filtered.length === 0 ? (
+              <div className="px-2 py-2 text-[12.5px] text-ink-muted">No matches — try a different search.</div>
+            ) : (
+              filtered.map((u) => (
+                <button
+                  key={u.master_university_id}
+                  type="button"
+                  title={u.master_university_id}
+                  onClick={() => {
+                    onSave({
+                      master_university_id: u.master_university_id,
+                      university_name: u.university_name,
+                      skipped: false,
+                    });
+                    setOpen(false);
+                    setQuery("");
+                  }}
+                  className="text-left px-2.5 py-1.5 rounded-lg text-[13px] text-ink-black hover:bg-hover-subtle"
+                >
+                  {u.university_name}
+                  {u.course_entry_count > 0 && (
+                    <span className="ml-1.5 font-mono text-[11px] text-ink-subtle">
+                      {u.course_entry_count} existing entr{u.course_entry_count === 1 ? "y" : "ies"}
+                    </span>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
+          <button
+            type="button"
+            title="This group's courses will be excluded from the import entirely — use this when the synced university doesn't actually exist in production yet."
+            onClick={() => {
+              onSave({ master_university_id: null, university_name: null, skipped: true });
+              setOpen(false);
+            }}
+            className="self-start text-[12px] font-semibold text-ink-subtle hover:text-ink-strong"
+          >
+            Skip this group — its {group.course_count} course{group.course_count === 1 ? "" : "s"} won&apos;t
+            be imported
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const OUTCOME_LABELS: Record<string, string> = {
+  would_import: "New course, will be imported",
+  imported: "Imported (new course)",
+  // A row matching an existing course, but with a real, different value
+  // for at least one CRM/CSV-sourced field -- only that field is
+  // auto-updated, blank-safe (never erases something already on file).
+  would_update: "Existing course, will be updated",
+  updated: "Updated in place",
+  // Matches an existing course with IDENTICAL values -- a genuine no-op.
+  unchanged: "Already up to date (no change)",
+  // The same course repeated more than once inside this sync's data
+  // (common in real exports) -- only the first copy is ever applied.
+  skipped_duplicate_in_csv: "Repeated within this sync (skipped)",
+  skipped_unmapped_university: "University not mapped yet",
+  skipped_university_marked_skip: "University marked skip",
+  skipped_empty_university: "Blank university in synced data",
+  skipped_empty_course_name: "Blank course name",
+  skipped_empty_degree_level: "Blank degree level",
+  skipped_invalid: "Failed validation",
+  skipped_fx_error: "Currency conversion failed",
+};
+
+function outcomeLabel(outcome: string): string {
+  return OUTCOME_LABELS[outcome] ?? outcome;
+}
+
+function ReviewStep({
+  report,
+  session,
+  onBack,
+  onCommit,
+}: {
+  report: ValidationReport;
+  session: ImportSession;
+  onBack: () => void;
+  onCommit: () => void;
+}) {
+  const newCount = report.counts["would_import"] ?? 0;
+  const updateCount = report.counts["would_update"] ?? 0;
+  const willChange = newCount + updateCount;
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  async function handleDownload() {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const { blob, filename } = await api.downloadValidationCsv(session.session_id);
+      triggerDownload(blob, filename);
+    } catch (exc) {
+      setDownloadError(errorMessage(exc));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3.5">
+        <div className="text-[13.5px] text-ink-strong">
+          <span className="font-semibold">{newCount} new</span> and{" "}
+          <span className="font-semibold">{updateCount} updated</span> of {report.total_rows} rows.
+          Only a few sample rows are shown below per outcome.
+        </div>
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={handleDownload}
+          className="inline-flex flex-none items-center gap-2 h-9 px-4 rounded-xl border border-line bg-white text-[12.5px] font-semibold text-ink-nav hover:bg-hover-subtle disabled:opacity-50"
+        >
+          {downloading ? "Preparing…" : "Download full report (CSV)"}
+        </button>
+      </div>
+      {downloadError && (
+        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {downloadError}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-line bg-white divide-y divide-[#F2F4F8]">
+        {Object.entries(report.counts)
+          .sort((a, b) => b[1] - a[1])
+          .map(([outcome, count]) => (
+            <OutcomeRow key={outcome} outcome={outcome} count={count} samples={report.samples[outcome] ?? []} />
+          ))}
+      </div>
+
+      <div className="flex justify-between">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl border border-line bg-surface text-[13.5px] font-semibold text-ink-nav hover:bg-hover-subtle"
+        >
+          Back to mapping
+        </button>
+        <button
+          type="button"
+          disabled={willChange === 0}
+          onClick={onCommit}
+          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
+        >
+          Apply {willChange} change{willChange === 1 ? "" : "s"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function OutcomeRow({
+  outcome,
+  count,
+  samples,
+}: {
+  outcome: string;
+  count: number;
+  samples: ValidationReport["samples"][string];
+}) {
+  const [open, setOpen] = useState(false);
+  const isGood = outcome === "would_import" || outcome === "imported";
+  return (
+    <div className="px-4 py-3">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-3"
+      >
+        <span className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-strong">
+          {isGood ? (
+            <IconCheck className="h-4 w-4 text-status-green" />
+          ) : (
+            <IconAlert className="h-4 w-4 text-status-amber" />
+          )}
+          {outcomeLabel(outcome)}
+        </span>
+        <span className="font-mono text-[13px] font-semibold text-ink-nav">{count}</span>
+      </button>
+      {open && samples.length > 0 && (
+        <div className="mt-2.5 flex flex-col gap-1.5 rounded-lg bg-surface p-3">
+          {samples.map((s) => (
+            <div key={s.row_index} className="text-[12px] text-ink-muted">
+              <span className="font-mono text-ink-subtle">row {s.row_index}</span> — {s.course_name || "(no name)"}{" "}
+              <span className="text-ink-subtle">({s.university})</span>
+              {s.flags.length > 0 && (
+                <span className="ml-1.5 text-status-amber">[{s.flags.join(", ")}]</span>
+              )}
+              {s.error && <span className="ml-1.5 text-status-red-tint">{s.error}</span>}
+            </div>
+          ))}
+          {count > samples.length && (
+            <div className="text-[11.5px] text-ink-subtle">…and {count - samples.length} more</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CommittingStep({
+  status,
+  error,
+  onRetry,
+}: {
+  status: CommitStatus | null;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  const pct = status && status.total > 0 ? Math.round((status.processed / status.total) * 100) : 0;
+  return (
+    <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
+      <div className="font-display text-base font-semibold text-ink-strong">Importing course entries…</div>
+      <div className="w-full max-w-md h-2.5 rounded-full bg-surface overflow-hidden">
+        <div className="h-full bg-navy-deep transition-all" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="text-[13px] text-ink-muted">
+        {status ? `${status.processed} / ${status.total} rows processed` : "Starting…"}
+      </div>
+      {error && (
+        <div className="w-full max-w-md rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+          {error}
+          <button
+            type="button"
+            onClick={onRetry}
+            className="ml-3 underline underline-offset-2"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DoneStep({ status }: { status: CommitStatus }) {
+  const imported = status.counts["imported"] ?? 0;
+  const updated = status.counts["updated"] ?? 0;
+  return (
+    <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
+      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-status-green-bg text-status-green">
+        <IconCheck className="h-5 w-5" />
+      </span>
+      <div className="font-display text-base font-semibold text-ink-strong">
+        Imported {imported} new, updated {updated}
+      </div>
+      <div className="flex flex-wrap justify-center gap-2 text-[12px]">
+        {Object.entries(status.counts).map(([outcome, count]) => (
+          <span key={outcome} className="rounded-full border border-line bg-surface px-2.5 py-1 text-ink-muted">
+            {outcomeLabel(outcome)}: {count}
+          </span>
+        ))}
+      </div>
+      <Link
+        href="/course-entries"
+        className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold"
+      >
+        Back to Course Entries
+      </Link>
+    </section>
+  );
+}

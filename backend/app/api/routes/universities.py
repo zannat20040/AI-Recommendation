@@ -51,6 +51,7 @@ from app.services.universities import (
     UniversityCreate,
     UniversityNotFoundError,
     UniversityRead,
+    UniversityRenamePatch,
     UniversityRequirementsPatch,
 )
 from app.services.university_detail import UniversityDetail
@@ -234,7 +235,10 @@ async def delete_university(
     finally:
         await _release_both_locks(request, university_id, task_id)
     await activity_service.log_action(
-        clients.engine, user.user_id, "university_deleted", entity_type="university",
+        clients.engine,
+        user.user_id,
+        "university_deleted",
+        entity_type="university",
         entity_id=university_id,
     )
     return report
@@ -264,7 +268,10 @@ async def purge_university(
     finally:
         await _release_both_locks(request, university_id, task_id)
     await activity_service.log_action(
-        clients.engine, user.user_id, "university_purged", entity_type="university",
+        clients.engine,
+        user.user_id,
+        "university_purged",
+        entity_type="university",
         entity_id=university_id,
     )
     return report
@@ -285,8 +292,11 @@ async def create_university(
     except InvalidCountryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "university_created",
-        entity_type="university", entity_id=result.master_university_id,
+        request.app.state.clients.engine,
+        user.user_id,
+        "university_created",
+        entity_type="university",
+        entity_id=result.master_university_id,
         detail=result.university_name,
     )
     return result
@@ -312,8 +322,41 @@ async def update_requirements(
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     await activity_service.log_action(
-        clients.engine, user.user_id, "university_requirements_updated",
-        entity_type="university", entity_id=university_id,
+        clients.engine,
+        user.user_id,
+        "university_requirements_updated",
+        entity_type="university",
+        entity_id=university_id,
+    )
+    return result
+
+
+@router.patch("/{university_id}/name", response_model=UniversityRead)
+async def rename_university(
+    request: Request,
+    university_id: str,
+    payload: UniversityRenamePatch,
+    user: AdminUser = Depends(require_permission("universities:write")),
+) -> UniversityRead:
+    """Name-only edit -- explicitly no merge/combine of two university rows
+    (out of scope, 2026-09-26 decision). Exists so the data team can rename
+    a production university row (e.g. clean up an old CRM-CSV-era
+    campus-suffixed name) themselves before mapping a real CRM university
+    onto it, rather than needing this done by hand in the database."""
+    clients = request.app.state.clients
+    try:
+        result = await universities_service.rename_university(
+            clients.engine, clients.redis, university_id, payload.university_name
+        )
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        clients.engine,
+        user.user_id,
+        "university_renamed",
+        entity_type="university",
+        entity_id=university_id,
+        detail=payload.university_name,
     )
     return result
 
@@ -337,8 +380,11 @@ async def add_whitelist_urls(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     if result.added:
         await activity_service.log_action(
-            request.app.state.clients.engine, user.user_id, "whitelist_urls_added",
-            entity_type="university", entity_id=university_id,
+            request.app.state.clients.engine,
+            user.user_id,
+            "whitelist_urls_added",
+            entity_type="university",
+            entity_id=university_id,
             detail=f"{len(result.added)} url(s)",
         )
     return result
@@ -369,8 +415,12 @@ async def remove_whitelist_url(
     except RemoveCascadeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "whitelist_url_removed",
-        entity_type="university", entity_id=university_id, detail=result.url,
+        request.app.state.clients.engine,
+        user.user_id,
+        "whitelist_url_removed",
+        entity_type="university",
+        entity_id=university_id,
+        detail=result.url,
     )
     return result
 
@@ -393,8 +443,12 @@ async def restore_whitelist_url(
     except WhitelistUrlNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "whitelist_url_restored",
-        entity_type="university", entity_id=university_id, detail=result.url,
+        request.app.state.clients.engine,
+        user.user_id,
+        "whitelist_url_restored",
+        entity_type="university",
+        entity_id=university_id,
+        detail=result.url,
     )
     return result
 
@@ -478,8 +532,12 @@ async def enqueue_scrape(
         else "full scrape"
     )
     await activity_service.log_action(
-        clients.engine, user.user_id, "scrape_started", entity_type="university",
-        entity_id=university_id, detail=detail,
+        clients.engine,
+        user.user_id,
+        "scrape_started",
+        entity_type="university",
+        entity_id=university_id,
+        detail=detail,
     )
     return ScrapeEnqueueResponse(
         task_id=task_id, master_university_id=university_id, stale_lock_takeover=stale_takeover
@@ -551,7 +609,10 @@ async def enqueue_cutover(
         await scrape_lock.release(clients.redis, university_id, task_id, kind="scrape")
         raise
     await activity_service.log_action(
-        clients.engine, user.user_id, "university_published", entity_type="university",
+        clients.engine,
+        user.user_id,
+        "university_published",
+        entity_type="university",
         entity_id=university_id,
     )
     return CutoverEnqueueResponse(
@@ -601,8 +662,11 @@ async def review_delta(
     except DeltaReviewValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "delta_field_reviewed",
-        entity_type="university", entity_id=university_id,
+        request.app.state.clients.engine,
+        user.user_id,
+        "delta_field_reviewed",
+        entity_type="university",
+        entity_id=university_id,
         detail=f"{payload.action}: {result.field_name}",
     )
     return result
@@ -662,8 +726,11 @@ async def remove_excel_data(
     except RemoveExcelCascadeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "excel_data_removed",
-        entity_type="university", entity_id=university_id,
+        request.app.state.clients.engine,
+        user.user_id,
+        "excel_data_removed",
+        entity_type="university",
+        entity_id=university_id,
     )
     return result
 
@@ -694,7 +761,11 @@ async def retry_chunk_sync(
     except ChunkNotRetryableError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await activity_service.log_action(
-        request.app.state.clients.engine, user.user_id, "chunk_retry_synced",
-        entity_type="university", entity_id=university_id, detail=f"chunk {chunk_id}",
+        request.app.state.clients.engine,
+        user.user_id,
+        "chunk_retry_synced",
+        entity_type="university",
+        entity_id=university_id,
+        detail=f"chunk {chunk_id}",
     )
     return result

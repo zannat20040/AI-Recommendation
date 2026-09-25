@@ -19,7 +19,9 @@ export default function CourseEntriesPickerPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "in_progress">("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "complete" | "partially_complete" | "pending"
+  >("all");
   const [sortOrder, setSortOrder] = useState<"none" | "count_desc" | "count_asc">("none");
 
   useEffect(() => {
@@ -43,8 +45,7 @@ export default function CourseEntriesPickerPage() {
     if (!universities) return [];
     const query = search.trim().toLowerCase();
     const result = universities.filter((u) => {
-      if (statusFilter === "completed" && !u.course_pdf_completed) return false;
-      if (statusFilter === "in_progress" && u.course_pdf_completed) return false;
+      if (statusFilter !== "all" && u.course_pdf_status !== statusFilter) return false;
       if (!query) return true;
       return (
         u.university_name.toLowerCase().includes(query) ||
@@ -63,58 +64,19 @@ export default function CourseEntriesPickerPage() {
   // Counted off the full, unfiltered list -- so switching tabs doesn't
   // move the goalposts on what each tab's own count means.
   const statusCounts = useMemo(() => {
-    if (!universities) return { all: 0, completed: 0, in_progress: 0 };
-    const completed = universities.filter((u) => u.course_pdf_completed).length;
-    return { all: universities.length, completed, in_progress: universities.length - completed };
+    if (!universities) return { all: 0, complete: 0, partially_complete: 0, pending: 0 };
+    return {
+      all: universities.length,
+      complete: universities.filter((u) => u.course_pdf_status === "complete").length,
+      partially_complete: universities.filter((u) => u.course_pdf_status === "partially_complete")
+        .length,
+      pending: universities.filter((u) => u.course_pdf_status === "pending").length,
+    };
   }, [universities]);
 
   // Optimistic update, reverted on failure -- shared, university-level
-  // markers (not per-user), so what's on screen should track the
-  // server's own value, not just this tab's click history.
-  async function toggleCompleted(u: UniversityOption) {
-    const next = !u.course_pdf_completed;
-    setUniversities(
-      (prev) =>
-        prev &&
-        prev.map((x) =>
-          x.master_university_id === u.master_university_id
-            ? { ...x, course_pdf_completed: next }
-            : x,
-        ),
-    );
-    setBusyId(u.master_university_id);
-    setActionError(null);
-    try {
-      const result = await api.setCourseEntriesCompleted(u.master_university_id, next);
-      setUniversities(
-        (prev) =>
-          prev &&
-          prev.map((x) =>
-            x.master_university_id === u.master_university_id
-              ? {
-                  ...x,
-                  course_pdf_completed: result.completed,
-                  course_pdf_downloaded: result.downloaded,
-                }
-              : x,
-          ),
-      );
-    } catch (exc) {
-      setUniversities(
-        (prev) =>
-          prev &&
-          prev.map((x) =>
-            x.master_university_id === u.master_university_id
-              ? { ...x, course_pdf_completed: u.course_pdf_completed }
-              : x,
-          ),
-      );
-      setActionError(exc instanceof Error ? exc.message : String(exc));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
+  // marker (not per-user), so what's on screen should track the server's
+  // own value, not just this tab's click history.
   async function toggleDownloaded(u: UniversityOption) {
     const next = !u.course_pdf_downloaded;
     setUniversities(
@@ -137,7 +99,7 @@ export default function CourseEntriesPickerPage() {
             x.master_university_id === u.master_university_id
               ? {
                   ...x,
-                  course_pdf_completed: result.completed,
+                  course_pdf_status: result.status,
                   course_pdf_downloaded: result.downloaded,
                 }
               : x,
@@ -161,13 +123,21 @@ export default function CourseEntriesPickerPage() {
 
   return (
     <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
-      <div>
-        <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
-          Course Entries
-        </h1>
-        <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
-          Pick a university to manage its course-wise PDF data sheets.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+            Course Entries
+          </h1>
+          <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
+            Pick a university to manage its course-wise PDF data sheets.
+          </p>
+        </div>
+        <Link
+          href="/course-entries/import"
+          className="inline-flex flex-none items-center gap-2 h-9 px-4 rounded-xl border border-line bg-surface text-[12.5px] font-semibold text-ink-nav hover:bg-hover-subtle"
+        >
+          Bulk import from CRM
+        </Link>
       </div>
 
       <label className="relative block min-w-0">
@@ -186,8 +156,9 @@ export default function CourseEntriesPickerPage() {
           {(
             [
               { key: "all", label: "All" },
-              { key: "completed", label: "Completed" },
-              { key: "in_progress", label: "In Progress" },
+              { key: "complete", label: "Complete" },
+              { key: "partially_complete", label: "Partially Complete" },
+              { key: "pending", label: "Pending" },
             ] as const
           ).map((tab) => (
             <button
@@ -288,24 +259,34 @@ export default function CourseEntriesPickerPage() {
                   {u.course_entry_count}
                 </span>
 
-                <button
-                  type="button"
-                  onClick={() => toggleCompleted(u)}
-                  disabled={busyId === u.master_university_id}
-                  className={`inline-flex flex-none items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 outline-none transition disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                    u.course_pdf_completed
-                      ? "text-status-green bg-status-green-bg focus-visible:ring-status-green"
-                      : "text-status-amber bg-status-amber-bg focus-visible:ring-status-amber"
+                {u.new_course_count > 0 && (
+                  <span
+                    className="inline-flex flex-none items-center rounded-full border border-status-amber-bg bg-status-amber-bg px-2.25 py-0.75 text-[11px] font-semibold text-status-amber"
+                    title={`${u.new_course_count} new course${u.new_course_count === 1 ? "" : "s"} added since last download`}
+                  >
+                    {u.new_course_count} new
+                  </span>
+                )}
+
+                <span
+                  className={`inline-flex flex-none items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 ${
+                    u.course_pdf_status === "complete"
+                      ? "text-status-green bg-status-green-bg"
+                      : "text-status-amber bg-status-amber-bg"
                   }`}
-                  title={u.course_pdf_completed ? "Mark as in progress" : "Mark as completed"}
+                  title="Fully automatic -- reflects the current fill-state of every course, never manually set"
                 >
                   <span
                     className={`h-1.25 w-1.25 rounded-full ${
-                      u.course_pdf_completed ? "bg-status-green-dot" : "bg-status-amber"
+                      u.course_pdf_status === "complete" ? "bg-status-green-dot" : "bg-status-amber"
                     }`}
                   />
-                  {u.course_pdf_completed ? "Completed" : "In Progress"}
-                </button>
+                  {u.course_pdf_status === "complete"
+                    ? "Complete"
+                    : u.course_pdf_status === "partially_complete"
+                      ? "Partially Complete"
+                      : "Pending"}
+                </span>
 
                 <label className="flex flex-none items-center gap-1.5 text-[11.5px] font-medium text-ink-muted cursor-pointer">
                   <input

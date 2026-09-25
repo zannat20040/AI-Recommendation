@@ -256,6 +256,52 @@ def test_update_requirements_unknown_university_returns_404(
     assert response.status_code == 404
 
 
+def test_rename_university_returns_updated_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_rename(
+        engine: object, redis: object, university_id: str, new_name: str
+    ) -> UniversityRead:
+        assert university_id == "uni-oxford"
+        assert new_name == "Oxford University"
+        return UniversityRead(
+            master_university_id=university_id,
+            university_name=new_name,
+            last_updated=datetime(2026, 9, 26),
+        )
+
+    monkeypatch.setattr("app.services.universities.rename_university", fake_rename)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch(
+            "/universities/uni-oxford/name", json={"university_name": "Oxford University"}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["university_name"] == "Oxford University"
+
+
+def test_rename_university_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_rename(
+        engine: object, redis: object, university_id: str, new_name: str
+    ) -> UniversityRead:
+        raise UniversityNotFoundError(university_id)
+
+    monkeypatch.setattr("app.services.universities.rename_university", fake_rename)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch(
+            "/universities/uni-does-not-exist/name", json={"university_name": "New Name"}
+        )
+
+    assert response.status_code == 404
+
+
+def test_rename_university_rejects_blank_name() -> None:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.patch("/universities/uni-oxford/name", json={"university_name": ""})
+
+    assert response.status_code == 422
+
+
 class _UpdateReqResult:
     def __init__(self, rows: list[Any] | None = None) -> None:
         self._rows = rows or []
@@ -670,9 +716,7 @@ def test_selective_scrape_logs_activity_with_scope(monkeypatch: pytest.MonkeyPat
         logged.update(kwargs)
 
     monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
-    monkeypatch.setattr(
-        "app.services.scraping.find_missing_source_ids", fake_find_missing
-    )
+    monkeypatch.setattr("app.services.scraping.find_missing_source_ids", fake_find_missing)
     monkeypatch.setattr(
         "app.api.routes.universities.scrape_university.apply_async", fake_apply_async
     )

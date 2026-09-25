@@ -108,3 +108,41 @@ export async function requestLocal<T>(schema: z.ZodType<T>, path: string, init?:
   }
   return schema.parse(body);
 }
+
+function parseFilenameFromContentDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const starMatch = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (starMatch) {
+    try {
+      return decodeURIComponent(starMatch[1]);
+    } catch {
+      // malformed percent-encoding -- fall through to the plain form below
+    }
+  }
+  const plainMatch = header.match(/filename="([^"]*)"/i);
+  return plainMatch ? plainMatch[1] : fallback;
+}
+
+// Non-JSON downloads (PDF/ZIP/CSV) bypass request()'s schema-parse flow
+// entirely -- same-origin proxy path, real filename recovered from
+// Content-Disposition (the proxy route forwards it specifically for this).
+export async function downloadFile(
+  path: string,
+  fallbackFilename: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`/api/backend${path}`);
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    const detail =
+      body !== null && typeof body === "object" && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : undefined;
+    throw new ApiError(typeof detail === "string" ? detail : `${response.status} ${response.statusText}`);
+  }
+  const blob = await response.blob();
+  const filename = parseFilenameFromContentDisposition(
+    response.headers.get("content-disposition"),
+    fallbackFilename,
+  );
+  return { blob, filename };
+}

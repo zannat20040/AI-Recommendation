@@ -276,6 +276,16 @@ export const universitiesApi = {
       body: JSON.stringify(patch),
     }),
 
+  // Name-only edit (2026-09-26) -- deliberately no merge/combine of two
+  // university rows (out of scope). Exists so the data team can clean up
+  // an old CRM-CSV-era campus-suffixed name before mapping a real CRM
+  // university onto it.
+  renameUniversity: (id: string, universityName: string) =>
+    request(UniversityMetadataSchema, `/universities/${id}/name`, {
+      method: "PATCH",
+      body: JSON.stringify({ university_name: universityName }),
+    }),
+
   // Scrape / Re-scrape trigger — with a selection, only those sources run.
   // Returns only the enqueue ack; poll getTaskStatus(task_id) for the real
   // ScrapeReport once the task finishes.
