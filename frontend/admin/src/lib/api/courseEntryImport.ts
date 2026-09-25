@@ -55,14 +55,29 @@ export const CommitStatusSchema = z.object({
 });
 export type CommitStatus = z.infer<typeof CommitStatusSchema>;
 
+// Real CRM pull, run as a server-side background task (2026-09-27 fix --
+// see course_entry_import.py's own comment: a real ~44.5k-row pull is
+// dozens of paginated CRM calls, too slow to hold one browser fetch()
+// open for). Survives the tab closing; poll getSyncStatus(sync_id) for
+// live progress, same shape as CommitStatus above.
+export const SyncStatusSchema = z.object({
+  sync_id: z.string(),
+  status: z.enum(["not_started", "processing", "done", "failed"]),
+  fetched_rows: z.number().int(),
+  total_rows: z.number().int().nullable(),
+  session_id: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type SyncStatus = z.infer<typeof SyncStatusSchema>;
+
 export const courseEntryImportApi = {
-  // Pulls every international-student course from the real, live CRM
-  // (app.shabujglobal.com -- backend/app/services/crm_client.py, strictly
-  // read-only) and starts a new import session from it.
-  createSessionFromCrm: () =>
-    request(ImportSessionSchema, `/course-entries/import/sessions/from-crm`, {
-      method: "POST",
-    }),
+  // Starts a real CRM pull in the background and returns immediately with
+  // a sync_id -- poll getSyncStatus(sync_id) until status is "done", then
+  // getSession(status.session_id) for the resulting ImportSession.
+  startSyncFromCrm: () =>
+    request(SyncStatusSchema, `/course-entries/import/sync`, { method: "POST" }),
+  getSyncStatus: (syncId: string) =>
+    request(SyncStatusSchema, `/course-entries/import/sync/${syncId}/status`),
   getSession: (sessionId: string) =>
     request(ImportSessionSchema, `/course-entries/import/sessions/${sessionId}`),
   // Global, not session-scoped -- every mapping decision ever made,

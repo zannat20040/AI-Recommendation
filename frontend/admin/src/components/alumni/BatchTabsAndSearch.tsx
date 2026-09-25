@@ -1,3 +1,5 @@
+import { TabsBar } from "@/components/TabsBar";
+
 export function BatchTabsAndSearch({
   tabs,
   activeTab,
@@ -16,31 +18,21 @@ export function BatchTabsAndSearch({
   onSearchChange: (value: string) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-4.5 border-b border-line">
-      <div className="flex flex-wrap gap-4.5">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => onTabChange(t.key)}
-            className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
-              activeTab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
-            }`}
-          >
-            {t.label}{" "}
-            <span className="text-[#A7AEBC] font-medium">{t.count}</span>
-          </button>
-        ))}
-      </div>
-      <div className="ml-auto pb-1.75 relative min-w-50">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-        <input
-          value={search}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search batches"
-          className="w-full h-6.5 border-0 border-b border-transparent bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none focus:border-b-[#E4E7EF]"
-        />
-      </div>
-    </div>
+    <TabsBar
+      tabs={tabs}
+      activeTab={activeTab}
+      onTabChange={onTabChange}
+      trailing={
+        <div className="relative min-w-50">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+          <input
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search batches"
+            className="w-full h-6.5 border-0 border-b border-transparent bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none focus:border-b-[#E4E7EF]"
+          />
+        </div>
+      }
+    />
   );
 }

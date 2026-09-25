@@ -642,6 +642,113 @@ def test_create_session_from_crm_persists_a_real_session(tmp_path, monkeypatch) 
     assert session.filename == "crm-sync.csv"
 
 
+# ---------------------------------------------------------------------------
+# Background CRM sync (start_sync_from_crm / run_sync_from_crm /
+# get_sync_status) -- the real fix for the sync step running inline in the
+# HTTP request (see course_entry_import.py's own comment on these
+# functions): survives the tab closing, reports live progress.
+# ---------------------------------------------------------------------------
+
+
+def test_get_sync_status_unknown_id_reads_back_not_started() -> None:
+    redis = FakeRedis()
+
+    async def _run():
+        return await import_service.get_sync_status(redis, "sync-doesnotexist")
+
+    status = asyncio.run(_run())
+    assert status.status == "not_started"
+    assert status.sync_id == "sync-doesnotexist"
+
+
+def test_start_sync_from_crm_seeds_processing_status() -> None:
+    redis = FakeRedis()
+
+    async def _run():
+        started = await import_service.start_sync_from_crm(redis, "sync-abc")
+        polled = await import_service.get_sync_status(redis, "sync-abc")
+        return started, polled
+
+    started, polled = asyncio.run(_run())
+    assert started.status == "processing"
+    assert polled.status == "processing"
+    assert polled.sync_id == "sync-abc"
+
+
+def test_run_sync_from_crm_reports_progress_and_creates_a_session(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
+
+    async def fake_fetch_crm_courses(client, redis, settings, page_size=500, on_progress=None):
+        # Simulates 2 real pages, each reporting progress -- run_sync_from_crm
+        # must have actually wired on_progress through, not silently dropped it.
+        if on_progress is not None:
+            await on_progress(1, 2)
+            await on_progress(2, 2)
+        return [
+            {
+                "University": "Uni A",
+                "Campus": "",
+                "Country": "UK",
+                "Course Name": "MBA",
+                "Degree Level": "Postgraduate",
+                "Currency": "GBP",
+                "Annual Tuition": "12000",
+                "Intakes": "Jan 2027",
+                "_crm_course_id": "501",
+                "_crm_university_id": "77",
+            },
+            {
+                "University": "Uni A",
+                "Campus": "",
+                "Country": "UK",
+                "Course Name": "BSc",
+                "Degree Level": "Undergraduate",
+                "Currency": "GBP",
+                "Annual Tuition": "18000",
+                "Intakes": "Sep 2026",
+                "_crm_course_id": "502",
+                "_crm_university_id": "77",
+            },
+        ]
+
+    monkeypatch.setattr(import_service.crm_client, "fetch_crm_courses", fake_fetch_crm_courses)
+    redis = FakeRedis()
+
+    async def _run():
+        await import_service.start_sync_from_crm(redis, "sync-real")
+        await import_service.run_sync_from_crm(redis, get_settings(), "sync-real")
+        return await import_service.get_sync_status(redis, "sync-real")
+
+    status = asyncio.run(_run())
+    assert status.status == "done"
+    assert status.fetched_rows == 2
+    assert status.total_rows == 2
+    assert status.session_id is not None
+    # The session it created is real and immediately fetchable.
+    session = asyncio.run(import_service.get_session(redis, status.session_id))
+    assert session.total_rows == 2
+
+
+def test_run_sync_from_crm_marks_failed_on_crm_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
+
+    async def failing_fetch(client, redis, settings, page_size=500, on_progress=None):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(import_service.crm_client, "fetch_crm_courses", failing_fetch)
+    redis = FakeRedis()
+
+    async def _run():
+        await import_service.start_sync_from_crm(redis, "sync-fail")
+        await import_service.run_sync_from_crm(redis, get_settings(), "sync-fail")
+        return await import_service.get_sync_status(redis, "sync-fail")
+
+    status = asyncio.run(_run())
+    assert status.status == "failed"
+    assert status.error is not None
+    assert status.session_id is None
+
+
 def test_mapping_round_trip_and_merge() -> None:
     """Mapping is global/persistent now (Postgres, not a per-session Redis
     key) -- get_mapping returns EVERY decision ever made, so this checks
@@ -1284,59 +1391,54 @@ def test_commit_session_retry_is_idempotent_via_dedup(tmp_path, monkeypatch) -> 
 # ---------------------------------------------------------------------------
 
 
-def test_route_create_session_from_crm_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_create_session_from_crm(redis, client, base_url):
-        return import_service.ImportSession(
-            session_id="imp-abc123", filename="crm-sync.csv", total_rows=1, groups=[]
+def test_route_start_sync_schedules_background_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST /sync returns immediately (202) with a real sync_id -- the
+    actual CRM pull happens in a BackgroundTask, exactly like
+    commit_session, so it survives the request/tab closing."""
+    captured: dict[str, object] = {}
+
+    async def fake_run_sync_from_crm(redis, settings, sync_id):
+        captured["sync_id"] = sync_id
+
+    monkeypatch.setattr(import_service, "run_sync_from_crm", fake_run_sync_from_crm)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/course-entries/import/sync")
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "processing"
+    assert body["sync_id"].startswith("sync-")
+    # TestClient drives background tasks to completion before returning.
+    assert captured["sync_id"] == body["sync_id"]
+
+
+def test_route_get_sync_status_returns_current_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_sync_status(redis, sync_id):
+        assert sync_id == "sync-abc123"
+        return import_service.SyncStatus(
+            sync_id=sync_id, status="processing", fetched_rows=500, total_rows=44557
         )
 
-    monkeypatch.setattr(import_service, "create_session_from_crm", fake_create_session_from_crm)
+    monkeypatch.setattr(import_service, "get_sync_status", fake_get_sync_status)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/course-entries/import/sessions/from-crm")
-    assert response.status_code == 201
-    assert response.json()["session_id"] == "imp-abc123"
+        response = client.get("/course-entries/import/sync/sync-abc123/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["fetched_rows"] == 500
+    assert body["total_rows"] == 44557
 
 
-def test_route_create_session_from_crm_invalid_data_returns_422(
+def test_route_get_sync_status_unknown_id_returns_not_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_create_session_from_crm(redis, client, base_url):
-        raise import_service.InvalidCsvError({"Campus"})
-
-    monkeypatch.setattr(import_service, "create_session_from_crm", fake_create_session_from_crm)
-
+    """A sync_id that never existed (typo, expired Redis key) reads back
+    as not_started rather than 404/500 -- same "missing key means fresh
+    state" convention as get_commit_status."""
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/course-entries/import/sessions/from-crm")
-    assert response.status_code == 422
-
-
-def test_route_create_session_from_crm_api_down_returns_502(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def fake_create_session_from_crm(redis, client, base_url):
-        raise httpx.ConnectError("connection refused")
-
-    monkeypatch.setattr(import_service, "create_session_from_crm", fake_create_session_from_crm)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/course-entries/import/sessions/from-crm")
-    assert response.status_code == 502
-
-
-def test_route_create_session_from_crm_login_failure_returns_502(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.services.crm_client import CrmAuthError
-
-    async def fake_create_session_from_crm(redis, client, settings):
-        raise CrmAuthError("bad credentials")
-
-    monkeypatch.setattr(import_service, "create_session_from_crm", fake_create_session_from_crm)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.post("/course-entries/import/sessions/from-crm")
-    assert response.status_code == 502
+        response = client.get("/course-entries/import/sync/sync-does-not-exist/status")
+    assert response.status_code == 200
+    assert response.json()["status"] == "not_started"
 
 
 def test_route_get_session_returns_404_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:

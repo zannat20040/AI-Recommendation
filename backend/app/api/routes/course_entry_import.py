@@ -9,13 +9,13 @@ course-entries feature (course_entries.py) -- this is squarely part of that
 feature, just the bulk-import path instead of the one-at-a-time form.
 """
 
-import httpx
+import uuid
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 
 from app.core.admin_auth import require_permission
 from app.services import course_entry_import as import_service
 from app.services import course_import_lock
-from app.services.crm_client import CrmAuthError
 
 router = APIRouter(prefix="/course-entries/import", tags=["course-entries-import"])
 
@@ -24,26 +24,36 @@ _write = Depends(require_permission("course_entries:write"))
 
 
 @router.post(
-    "/sessions/from-crm",
-    response_model=import_service.ImportSession,
-    status_code=status.HTTP_201_CREATED,
+    "/sync",
+    response_model=import_service.SyncStatus,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[_write],
 )
-async def create_import_session_from_crm(request: Request) -> import_service.ImportSession:
-    settings = request.app.state.settings
-    async with httpx.AsyncClient() as client:
-        try:
-            return await import_service.create_session_from_crm(
-                request.app.state.clients.redis, client, settings
-            )
-        except import_service.InvalidCsvError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-        except CrmAuthError as exc:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"CRM login failed: {exc}") from exc
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY, f"CRM course-detail API request failed: {exc}"
-            ) from exc
+async def start_sync(
+    request: Request, background_tasks: BackgroundTasks
+) -> import_service.SyncStatus:
+    """Kicks off a real CRM pull as a background task and returns
+    immediately -- a real ~44.5k-row pull is dozens of paginated HTTP
+    calls to the CRM, too slow to hold the request (and the admin's
+    browser tab) open for. Progress is polled via GET
+    /sync/{sync_id}/status (same shape as commit-status below); the pull
+    itself keeps running server-side even if the tab closes."""
+    redis = request.app.state.clients.redis
+    sync_id = f"sync-{uuid.uuid4().hex[:12]}"
+    initial_status = await import_service.start_sync_from_crm(redis, sync_id)
+    background_tasks.add_task(
+        import_service.run_sync_from_crm, redis, request.app.state.settings, sync_id
+    )
+    return initial_status
+
+
+@router.get(
+    "/sync/{sync_id}/status",
+    response_model=import_service.SyncStatus,
+    dependencies=[_read],
+)
+async def get_sync_status(request: Request, sync_id: str) -> import_service.SyncStatus:
+    return await import_service.get_sync_status(request.app.state.clients.redis, sync_id)
 
 
 @router.get(

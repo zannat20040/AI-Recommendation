@@ -483,9 +483,101 @@ async def create_session_from_crm(
     """Real, read-only pull from https://app.shabujglobal.com/api --
     strictly GET course-detail (+ the one login POST) -- see
     app/services/crm_client.py's module docstring. Never writes anything
-    to that API."""
+    to that API. Synchronous (awaited inline) -- kept for tests/scripts;
+    the real admin-UI "Sync from CRM" button goes through
+    start_sync_from_crm/run_sync_from_crm below instead, since a real
+    ~44.5k-row pull is tens of paginated HTTP calls, too slow to hold an
+    HTTP request (and the requesting browser tab) open for."""
     rows = await crm_client.fetch_crm_courses(client, redis, settings)
     return await create_session(redis, "crm-sync.csv", _rows_to_csv_bytes(rows))
+
+
+# ---------------------------------------------------------------------------
+# Background CRM sync (real fix, 2026-09-27, for a real concern raised
+# after the first CRM-integration pass shipped: create_session_from_crm
+# above ran INLINE in the HTTP request/response cycle -- for a real
+# ~44.5k-row catalog that's dozens of sequential paginated CRM calls, easily
+# minutes long, held open behind one browser fetch() with only a spinner.
+# Closing the tab (or a flaky connection) would abort that fetch client-side
+# with no way to know whether the pull kept running server-side or was lost;
+# either way the UI had no way to resume or show real progress. Same fix
+# shape as commit_session already uses (a FastAPI BackgroundTask + Redis-
+# polled status, see CommitStatus above) -- survives the request/tab
+# entirely, this is a real background task, NOT Celery (no queue/worker
+# infra needed for a single admin-triggered pull; see worker.py for what
+# actually does run on Celery in this codebase -- the scrape/cutover tasks).
+# ---------------------------------------------------------------------------
+
+
+class SyncStatus(BaseModel):
+    sync_id: str = ""
+    status: Literal["not_started", "processing", "done", "failed"] = "not_started"
+    fetched_rows: int = 0
+    total_rows: int | None = None
+    session_id: str | None = None
+    error: str | None = None
+
+
+def _sync_status_key(sync_id: str) -> str:
+    return f"course_import_sync_status:{sync_id}"
+
+
+async def get_sync_status(redis: Redis, sync_id: str) -> SyncStatus:
+    raw = await redis.get(_sync_status_key(sync_id))
+    if raw is None:
+        return SyncStatus(sync_id=sync_id)
+    return SyncStatus(**json.loads(raw))
+
+
+async def _set_sync_status(redis: Redis, sync_id: str, status: SyncStatus) -> None:
+    status = status.model_copy(update={"sync_id": sync_id})
+    await redis.set(_sync_status_key(sync_id), status.model_dump_json(), ex=SESSION_TTL_SECONDS)
+
+
+async def start_sync_from_crm(redis: Redis, sync_id: str) -> SyncStatus:
+    """Seeds the initial "processing" status BEFORE the background task is
+    scheduled, so a client that polls immediately after the 202 response
+    never sees a false not_started/404 gap. Returns it so the route can
+    hand sync_id straight back to the caller -- the client has no other
+    way to learn the id the server just generated for it."""
+    status = SyncStatus(sync_id=sync_id, status="processing")
+    await _set_sync_status(redis, sync_id, status)
+    return status
+
+
+async def run_sync_from_crm(redis: Redis, settings: Settings, sync_id: str) -> None:
+    """The actual background task (see module comment above). Idempotent
+    to poll, not to re-run: a real page-fetch failure marks status=failed
+    with the real error, and the admin UI's Retry just starts a brand new
+    sync_id -- there's no partial state here worth resuming (unlike
+    commit_session, this step never writes to our own course entries)."""
+    try:
+        async with httpx.AsyncClient() as client:
+
+            async def on_progress(fetched: int, total: int | None) -> None:
+                await _set_sync_status(
+                    redis,
+                    sync_id,
+                    SyncStatus(status="processing", fetched_rows=fetched, total_rows=total),
+                )
+
+            rows = await crm_client.fetch_crm_courses(
+                client, redis, settings, on_progress=on_progress
+            )
+        session = await create_session(redis, "crm-sync.csv", _rows_to_csv_bytes(rows))
+    except Exception as exc:  # noqa: BLE001 -- last-resort: never leave "processing" stuck forever
+        await _set_sync_status(redis, sync_id, SyncStatus(status="failed", error=repr(exc)))
+        return
+    await _set_sync_status(
+        redis,
+        sync_id,
+        SyncStatus(
+            status="done",
+            fetched_rows=len(rows),
+            total_rows=len(rows),
+            session_id=session.session_id,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

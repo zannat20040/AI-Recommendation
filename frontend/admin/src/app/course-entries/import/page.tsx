@@ -9,12 +9,46 @@ import {
   type ImportMapping,
   type ImportSession,
   type MappingEntry,
+  type SyncStatus,
   type UniversityOption,
   type ValidationReport,
 } from "@/lib/api";
 import { IconAlert, IconArrowLeft, IconCheck, IconRefresh, IconSearch } from "@/components/icons";
 
 type Step = "sync" | "mapping" | "review" | "committing" | "done";
+
+// Persisted across page reloads/tab closes -- the real pull (sync) and the
+// real DB write (commit) both run as server-side background tasks now (see
+// course_entry_import.py), so neither is actually lost if the browser goes
+// away; this is only so the UI itself can find its way back to "still in
+// progress, here's the live status" instead of forcing a restart from step
+// one every time the admin reopens the tab.
+const STORAGE_KEY = "course_import_active_run";
+
+interface StoredRun {
+  syncId?: string;
+  sessionId?: string;
+  committing?: boolean;
+}
+
+function loadStoredRun(): StoredRun | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as StoredRun) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredRun(run: StoredRun | null) {
+  try {
+    if (run) localStorage.setItem(STORAGE_KEY, JSON.stringify(run));
+    else localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // localStorage unavailable (private window, blocked) -- the page still
+    // works, it just can't resume across a reload; not worth surfacing.
+  }
+}
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -43,6 +77,8 @@ export default function CourseEntryImportPage() {
   const [universities, setUniversities] = useState<UniversityOption[] | null>(null);
   const [universitiesError, setUniversitiesError] = useState<string | null>(null);
 
+  const [syncId, setSyncId] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [mappingError, setMappingError] = useState<string | null>(null);
@@ -61,29 +97,91 @@ export default function CourseEntryImportPage() {
       .catch((exc) => setUniversitiesError(errorMessage(exc)));
   }, []);
 
+  // Resume a still-running sync or commit after a reload/reopened tab --
+  // both are real server-side background tasks (see STORAGE_KEY's own
+  // comment), so this is purely about the UI finding its way back, not
+  // about recovering lost work.
+  useEffect(() => {
+    const stored = loadStoredRun();
+    if (!stored) return;
+    if (stored.syncId) {
+      setSyncId(stored.syncId);
+      setSyncing(true);
+      setStep("sync");
+    } else if (stored.sessionId && stored.committing) {
+      api
+        .getSession(stored.sessionId)
+        .then((s) => {
+          setSession(s);
+          setStep("committing");
+        })
+        .catch(() => saveStoredRun(null));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only restore
+  }, []);
+
   const mappedCount = useMemo(
     () => Object.values(mapping).filter((m) => m.master_university_id || m.skipped).length,
     [mapping],
   );
 
+  async function afterSyncDone(sessionId: string) {
+    const created = await api.getSession(sessionId);
+    setSession(created);
+    // Global mapping, not session-scoped -- previously-decided
+    // universities (from this or any earlier session) resolve
+    // immediately, no re-asking.
+    const existingMapping = await api.getMapping();
+    setMapping(existingMapping);
+    saveStoredRun(null);
+    setStep("mapping");
+  }
+
   async function handleSync() {
     setSyncing(true);
     setSyncError(null);
+    setSyncStatus(null);
     try {
-      const created = await api.createSessionFromCrm();
-      setSession(created);
-      // Global mapping, not session-scoped -- previously-decided
-      // universities (from this or any earlier session) resolve
-      // immediately, no re-asking.
-      const existingMapping = await api.getMapping();
-      setMapping(existingMapping);
-      setStep("mapping");
+      const started = await api.startSyncFromCrm();
+      setSyncId(started.sync_id);
+      saveStoredRun({ syncId: started.sync_id });
     } catch (exc) {
       setSyncError(errorMessage(exc));
-    } finally {
       setSyncing(false);
     }
   }
+
+  // Polls while a sync is running (fresh-started or resumed after a
+  // reload) -- the pull itself runs server-side regardless of whether
+  // this poll is even happening.
+  useEffect(() => {
+    if (!syncing || !syncId) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const s = await api.getSyncStatus(syncId);
+        if (cancelled) return;
+        setSyncStatus(s);
+        if (s.status === "done" && s.session_id) {
+          setSyncing(false);
+          await afterSyncDone(s.session_id);
+        } else if (s.status === "failed") {
+          setSyncing(false);
+          setSyncError(s.error ?? "Sync failed");
+          saveStoredRun(null);
+        }
+      } catch {
+        // transient poll failure -- next tick retries, no need to surface
+      }
+    };
+    void poll();
+    const interval = setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- afterSyncDone is stable enough for this poll loop
+  }, [syncing, syncId]);
 
   async function saveMappingEntry(groupKey: string, entry: MappingEntry) {
     const previous = mapping[groupKey];
@@ -121,6 +219,7 @@ export default function CourseEntryImportPage() {
     setCommitError(null);
     setCommitStatus({ status: "processing", processed: 0, total: report?.total_rows ?? 0, counts: {}, error: null });
     setStep("committing");
+    saveStoredRun({ sessionId: session.session_id, committing: true });
     try {
       await api.commitSession(session.session_id);
     } catch (exc) {
@@ -130,7 +229,8 @@ export default function CourseEntryImportPage() {
 
   // Polls while committing -- server-side commit runs as a background task
   // (see course_entry_import.py's commit_session docstring), so this is the
-  // only way the UI learns it finished.
+  // only way the UI learns it finished. Also the path a reload-resumed
+  // "committing" step falls into (session/step restored on mount above).
   useEffect(() => {
     if (step !== "committing" || !session) return;
     let cancelled = false;
@@ -141,8 +241,10 @@ export default function CourseEntryImportPage() {
         setCommitStatus(status);
         if (status.status === "done") {
           setStep("done");
+          saveStoredRun(null);
         } else if (status.status === "failed") {
           setCommitError(status.error ?? "Import failed");
+          saveStoredRun(null);
         }
       } catch {
         // transient poll failure -- next tick retries, no need to surface
@@ -176,7 +278,7 @@ export default function CourseEntryImportPage() {
       <StepIndicator step={step} />
 
       {step === "sync" && (
-        <SyncStep syncing={syncing} error={syncError} onSync={handleSync} />
+        <SyncStep syncing={syncing} status={syncStatus} error={syncError} onSync={handleSync} />
       )}
 
       {step === "mapping" && session && (
@@ -212,6 +314,15 @@ export default function CourseEntryImportPage() {
   );
 }
 
+// A numbered, connected-line timeline -- deliberately a different SHAPE
+// from the segmented filter-tabs used elsewhere (TabsBar: alumni's batch
+// tabs, the course-entries picker's status tabs), since this is a
+// sequential wizard, not a set of parallel filters, and forcing the same
+// underline-tab look onto "you are on step 2 of 4" would be misleading.
+// Shares the project's own color tokens (navy-deep active, status-green
+// done, ink-subtle/line pending) so it still reads as the same design
+// system, just the right shape for "progress through steps" instead of
+// "pick one of these categories."
 function StepIndicator({ step }: { step: Step }) {
   const steps: { key: Step; label: string }[] = [
     { key: "sync", label: "Sync from CRM" },
@@ -219,24 +330,41 @@ function StepIndicator({ step }: { step: Step }) {
     { key: "review", label: "Review" },
     { key: "committing", label: "Import" },
   ];
-  const activeIndex = steps.findIndex((s) => s.key === step || (step === "done" && s.key === "committing"));
+  const activeIndex = steps.findIndex(
+    (s) => s.key === step || (step === "done" && s.key === "committing"),
+  );
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-start">
       {steps.map((s, i) => (
-        <div key={s.key} className="flex items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[12px] font-semibold ${
-              i < activeIndex
-                ? "bg-status-green-bg text-status-green"
-                : i === activeIndex
-                  ? "bg-navy-deep text-white"
-                  : "bg-surface text-ink-subtle border border-line"
-            }`}
-          >
-            {i < activeIndex && <IconCheck className="h-3 w-3" />}
-            {s.label}
-          </span>
-          {i < steps.length - 1 && <span className="h-px w-4 bg-line" />}
+        <div key={s.key} className={`flex items-center ${i < steps.length - 1 ? "flex-1" : ""}`}>
+          <div className="flex flex-col items-center gap-1.5">
+            <span
+              className={`flex h-7 w-7 flex-none items-center justify-center rounded-full text-[12px] font-semibold transition-colors ${
+                i < activeIndex
+                  ? "bg-status-green text-white"
+                  : i === activeIndex
+                    ? "bg-navy-deep text-white"
+                    : "bg-surface text-ink-subtle border border-line"
+              }`}
+            >
+              {i < activeIndex ? <IconCheck className="h-3.5 w-3.5" /> : i + 1}
+            </span>
+            <span
+              className={`whitespace-nowrap text-[11.5px] font-semibold ${
+                i <= activeIndex ? "text-ink-strong" : "text-ink-subtle"
+              }`}
+            >
+              {s.label}
+            </span>
+          </div>
+          {i < steps.length - 1 && (
+            <span
+              className={`mx-2 h-0.5 flex-1 rounded-full transition-colors ${
+                i < activeIndex ? "bg-status-green" : "bg-line"
+              }`}
+              style={{ marginBottom: "20px" }}
+            />
+          )}
         </div>
       ))}
     </div>
@@ -245,17 +373,24 @@ function StepIndicator({ step }: { step: Step }) {
 
 function SyncStep({
   syncing,
+  status,
   error,
   onSync,
 }: {
   syncing: boolean;
+  status: SyncStatus | null;
   error: string | null;
   onSync: () => void;
 }) {
+  // total_rows is unknown until the CRM's first page reply arrives --
+  // shown as an indeterminate pulsing bar until then, then a real percentage.
+  const known = status && status.total_rows !== null && status.total_rows > 0;
+  const pct = known ? Math.min(100, Math.round((status!.fetched_rows / status!.total_rows!) * 100)) : 0;
+
   return (
     <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
       <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-        <IconRefresh className="h-5 w-5" />
+        <IconRefresh className={`h-5 w-5 ${syncing ? "animate-spin" : ""}`} />
       </span>
       <div>
         <div className="font-display text-base font-semibold text-ink-strong">
@@ -263,17 +398,38 @@ function SyncStep({
         </div>
         <p className="mt-1 max-w-[50ch] text-[13px] text-ink-muted">
           Pulls every course currently in the CRM and starts a new import session — no file to
-          choose, this always reflects the CRM&apos;s current data.
+          choose, this always reflects the CRM&apos;s current data. Runs in the background on the
+          server, so it keeps going even if you close this tab — reopen this page any time to see
+          where it's at.
         </p>
       </div>
-      <button
-        type="button"
-        disabled={syncing}
-        onClick={onSync}
-        className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
-      >
-        {syncing ? "Syncing…" : "Sync from CRM"}
-      </button>
+
+      {syncing ? (
+        <div className="w-full max-w-md flex flex-col items-center gap-2">
+          <div className="w-full h-2.5 rounded-full bg-surface overflow-hidden">
+            <div
+              className={`h-full bg-navy-deep transition-all ${known ? "" : "animate-pulse"}`}
+              style={{ width: known ? `${pct}%` : "35%" }}
+            />
+          </div>
+          <div className="text-[13px] text-ink-muted">
+            {status && status.fetched_rows > 0
+              ? known
+                ? `${status.fetched_rows} / ${status.total_rows} courses fetched (${pct}%)`
+                : `${status.fetched_rows} courses fetched so far…`
+              : "Connecting to the CRM…"}
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onSync}
+          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
+        >
+          Sync from CRM
+        </button>
+      )}
+
       {error && (
         <div className="w-full rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
           {error}

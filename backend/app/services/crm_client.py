@@ -39,11 +39,18 @@ via a real, read-only test fetch (2026-09-26), not assumed:
 """
 
 import re
+from collections.abc import Awaitable, Callable
 
 import httpx
 from redis.asyncio import Redis
 
 from app.core.config import Settings
+
+# (rows_fetched_so_far, total_rows_reported_by_the_crm_or_None) -- called
+# after every page, lets a caller (run_sync_from_crm) report live progress
+# to Redis without fetch_crm_courses itself knowing anything about how
+# that's surfaced.
+ProgressCallback = Callable[[int, int | None], Awaitable[None]]
 
 _TOKEN_KEY = "crm_api:access_token"
 
@@ -156,7 +163,11 @@ _MAX_PAGES = 2000  # safety cap -- ~1M rows at default page size, real total is 
 
 
 async def fetch_crm_courses(
-    client: httpx.AsyncClient, redis: Redis, settings: Settings, page_size: int = _DEFAULT_PAGE_SIZE
+    client: httpx.AsyncClient,
+    redis: Redis,
+    settings: Settings,
+    page_size: int = _DEFAULT_PAGE_SIZE,
+    on_progress: ProgressCallback | None = None,
 ) -> list[dict]:
     """Pulls every INTERNATIONAL-student course from the CRM, paginating
     with the real `total` field the API returns (not a guess) until every
@@ -171,7 +182,12 @@ async def fetch_crm_courses(
     2026-09-26: this system is for international-student advising; local-
     student records are out of scope for now and would otherwise collide
     with international ones under the same course_name -- see
-    docs/roadmap.md for the "local student" decision still pending)."""
+    docs/roadmap.md for the "local student" decision still pending).
+
+    on_progress, if given, is awaited after every real page fetch with
+    (rows_fetched_so_far, total_or_None) -- run_sync_from_crm uses this to
+    push live progress into Redis so the admin UI can show a real bar
+    instead of an indefinite spinner for what can be a multi-minute pull."""
     token = await get_token(client, redis, settings)
     rows: list[dict] = []
     page = 1
@@ -207,6 +223,8 @@ async def fetch_crm_courses(
         records = data.get("data") or []
         rows.extend(crm_record_to_row(r) for r in records)
         total = data.get("total")
+        if on_progress is not None:
+            await on_progress(len(rows), total)
         if not records or (total is not None and page * page_size >= total):
             break
         page += 1
