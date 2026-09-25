@@ -14,6 +14,7 @@ import {
   type ValidationReport,
 } from "@/lib/api";
 import { IconAlert, IconArrowLeft, IconCheck, IconRefresh, IconSearch } from "@/components/icons";
+import { confirmAction } from "@/lib/confirmAction";
 
 type Step = "sync" | "mapping" | "review" | "committing" | "done";
 
@@ -472,6 +473,34 @@ function MappingStep({
     return g.university.toLowerCase().includes(search.trim().toLowerCase());
   });
 
+  // Every group is a real, independent go/skip decision -- committing
+  // with groups still undecided is a valid, supported partial import (an
+  // admin can map a handful now, come back for the rest later, since
+  // mapping decisions persist forever). But leaving the CRM's real total
+  // -- most groups, most rows -- silently unmapped and unmentioned is
+  // exactly how "only 2 of 343 universities' courses actually imported"
+  // happens without anyone noticing until afterward. This confirms the
+  // real scale of what will be skipped before Review even loads.
+  const unmappedGroups = session.groups.filter((g) => {
+    const entry = mapping[g.key];
+    return !entry?.master_university_id && !entry?.skipped;
+  });
+  const unmappedCourseCount = unmappedGroups.reduce((sum, g) => sum + g.course_count, 0);
+
+  function handleContinueClick() {
+    if (unmappedGroups.length === 0) {
+      onContinue();
+      return;
+    }
+    confirmAction({
+      title: "Groups still unmapped",
+      description: `${unmappedGroups.length} of ${session.groups.length} groups (${unmappedCourseCount} courses) haven't been mapped or skipped yet -- their courses will NOT be imported this run. You can always sync again later and finish the rest; nothing already mapped is lost. Continue with just what's mapped now?`,
+      confirmLabel: "Continue anyway",
+      destructive: false,
+      onConfirm: onContinue,
+    });
+  }
+
   return (
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
@@ -541,10 +570,14 @@ function MappingStep({
         <button
           type="button"
           disabled={validating}
-          onClick={onContinue}
+          onClick={handleContinueClick}
           className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-navy-deep text-white text-[13.5px] font-semibold disabled:opacity-50"
         >
-          {validating ? "Validating…" : "Continue to Review"}
+          {validating
+            ? "Validating…"
+            : unmappedGroups.length > 0
+              ? `Continue to Review (${unmappedGroups.length} unmapped)`
+              : "Continue to Review"}
         </button>
       </div>
     </section>
