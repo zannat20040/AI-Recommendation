@@ -121,14 +121,41 @@ def test_compute_course_fill_percentage_bare_minimum_is_zero() -> None:
     assert compute_course_fill_status(fields) == "not_filled"
 
 
-def test_compute_course_fill_percentage_all_ten_counted_fields_is_complete() -> None:
+def test_compute_course_fill_percentage_all_nine_counted_fields_is_complete() -> None:
     fields = _fields_with(
         course_details={
             "duration": "1 year",
             "intakes": ["September 2026"],
             "study_mode": "Full-time",
             "campus": "Main Campus",
-            "programme_period": "Postgraduate Programmes 2026-27",
+        },
+        entry_requirements={
+            "academic": "2:2 or above",
+            "english_test_type": "IELTS",
+            "english_min_score": 6.5,
+            "english_notes": "No band below 6.0",
+        },
+        fees={"tuition_annual_gbp": 24500},
+    )
+    assert compute_course_fill_percentage(fields) == 100
+    assert compute_course_fill_status(fields) == "complete"
+
+
+def test_compute_course_fill_percentage_blank_programme_period_still_complete() -> None:
+    """Real bug found 2026-09-27: programme_period is the one
+    CourseDetails field the admin form itself never requires
+    (CourseDetailsFormSchema has no .min(1) for it -- added after real
+    course entries already existed with no value for it) -- a course an
+    admin filled in completely by the form's own standard must read as
+    100%/complete even with this one field left blank, never "partial"
+    for a reason the form never told them about."""
+    fields = _fields_with(
+        course_details={
+            "duration": "1 year",
+            "intakes": ["September 2026"],
+            "study_mode": "Full-time",
+            "campus": "Main Campus",
+            "programme_period": "",
         },
         entry_requirements={
             "academic": "2:2 or above",

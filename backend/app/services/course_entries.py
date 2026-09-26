@@ -164,8 +164,13 @@ UniversityCoursePdfStatus = Literal["pending", "partially_complete", "complete"]
 # optional fields (scholarships, deposit, accommodation, every deadline/
 # date field, country-specific requirements, required documents,
 # additional requirements) are likewise excluded, never treated as
-# "missing" at all.
-_COUNTED_FIELD_COUNT = 10
+# "missing" at all. programme_period is ALSO excluded (real bug found
+# 2026-09-27): it's the one CourseDetails field CourseDetailsFormSchema
+# itself never requires (added after real course entries already existed
+# with no value for it -- see that schema's own comment), so counting it
+# here meant a course the form let you finish without ever flagging read
+# as "partial" anyway, with no visible reason why.
+_COUNTED_FIELD_COUNT = 9
 
 
 def _course_details_filled(cd: CourseDetails) -> int:
@@ -177,8 +182,6 @@ def _course_details_filled(cd: CourseDetails) -> int:
     if cd.study_mode.strip():
         filled += 1
     if cd.campus.strip():
-        filled += 1
-    if cd.programme_period.strip():
         filled += 1
     return filled
 
