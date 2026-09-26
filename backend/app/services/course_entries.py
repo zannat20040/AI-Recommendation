@@ -129,6 +129,12 @@ class CourseEntry(BaseModel):
     # downloaded at least once.
     crm_course_id: int | None = None
     last_downloaded_at: datetime | None = None
+    # migration dceef5764d14 -- WHICH real CRM university this came from,
+    # independent of master_university_id (which production university
+    # it's currently attached to; the two can disagree if a mapping was
+    # ever wrong). Lets a corrected mapping find and remove exactly the
+    # right stale rows -- see delete_crm_sourced_entries_by_crm_university_id.
+    crm_university_id: int | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -247,15 +253,16 @@ def dedup_key(course_name: str, degree_level: str) -> tuple[str, str]:
 _COURSE_ENTRY_COLUMNS = """
     id, master_university_id, course_name, degree_level, fields, created_at, updated_at,
     source, crm_last_seen_at, pending_removal, pushed_pdf_source_id, pushed_at,
-    crm_course_id, last_downloaded_at
+    crm_course_id, last_downloaded_at, crm_university_id
     """
 
 _INSERT_COURSE_ENTRY = text(f"""
     INSERT INTO university_pdf_course_entries
-        (master_university_id, course_name, degree_level, fields, source, crm_course_id)
+        (master_university_id, course_name, degree_level, fields, source, crm_course_id,
+         crm_university_id)
     VALUES
         (:master_university_id, :course_name, :degree_level, CAST(:fields AS JSONB), :source,
-         :crm_course_id)
+         :crm_course_id, :crm_university_id)
     RETURNING {_COURSE_ENTRY_COLUMNS}
     """)
 
@@ -276,7 +283,8 @@ _UPDATE_COURSE_ENTRY = text(f"""
     UPDATE university_pdf_course_entries
     SET course_name = :course_name, degree_level = :degree_level, fields = CAST(:fields AS JSONB),
         updated_at = CURRENT_TIMESTAMP,
-        crm_course_id = COALESCE(:crm_course_id, crm_course_id)
+        crm_course_id = COALESCE(:crm_course_id, crm_course_id),
+        crm_university_id = COALESCE(:crm_university_id, crm_university_id)
     WHERE id = :id AND master_university_id = :master_university_id
     RETURNING {_COURSE_ENTRY_COLUMNS}
     """)
@@ -297,6 +305,12 @@ _DELETE_COURSE_ENTRY = text("""
     DELETE FROM university_pdf_course_entries
     WHERE id = :id AND master_university_id = :master_university_id
     RETURNING id, pushed_pdf_source_id
+    """)
+
+_DELETE_CRM_SOURCED_BY_CRM_UNIVERSITY = text(f"""
+    DELETE FROM university_pdf_course_entries
+    WHERE crm_university_id = :crm_university_id AND source = 'crm'
+    RETURNING {_COURSE_ENTRY_COLUMNS}
     """)
 
 _SET_PUSHED_PDF_SOURCE = text(f"""
@@ -381,6 +395,7 @@ def _row_to_entry(row: Any) -> CourseEntry:
         pushed_at=row.pushed_at,
         crm_course_id=row.crm_course_id,
         last_downloaded_at=row.last_downloaded_at,
+        crm_university_id=row.crm_university_id,
     )
 
 
@@ -406,6 +421,7 @@ async def create_course_entry(
     fields: CourseEntryFields,
     source: str = "manual",
     crm_course_id: int | None = None,
+    crm_university_id: int | None = None,
 ) -> CourseEntry:
     if not await universities.university_exists(engine, master_university_id):
         raise universities.UniversityNotFoundError(master_university_id)
@@ -420,6 +436,7 @@ async def create_course_entry(
                     "fields": fields.model_dump_json(),
                     "source": source,
                     "crm_course_id": crm_course_id,
+                    "crm_university_id": crm_university_id,
                 },
             )
         ).one()
@@ -461,6 +478,7 @@ async def update_course_entry(
     entry_id: int,
     fields: CourseEntryFields,
     crm_course_id: int | None = None,
+    crm_university_id: int | None = None,
 ) -> CourseEntry:
     async with engine.begin() as conn:
         row = (
@@ -473,6 +491,7 @@ async def update_course_entry(
                     "degree_level": fields.course_details.degree_level,
                     "fields": fields.model_dump_json(),
                     "crm_course_id": crm_course_id,
+                    "crm_university_id": crm_university_id,
                 },
             )
         ).first()
@@ -510,6 +529,35 @@ async def delete_course_entry(
         # an edit does -- same recompute, same reasoning.
         await _recompute_course_pdf_status(conn, master_university_id)
     return row.pushed_pdf_source_id
+
+
+async def delete_crm_sourced_entries_by_crm_university_id(
+    engine: AsyncEngine, crm_university_id: int
+) -> list[CourseEntry]:
+    """Wipes every CRM-sourced course entry tagged with this real CRM
+    university (crm_university_id), wherever it's currently sitting --
+    used when an admin corrects course_import_university_mapping's
+    decision for a group to a DIFFERENT production university (see
+    course_entry_import.update_mapping): whatever was imported under the
+    old, wrong mapping is now definitively stale, and a fresh sync/commit
+    under the corrected mapping recreates it properly. Matched by
+    crm_university_id, never by name or by which university it's
+    currently under, so manually-created rows (crm_university_id always
+    NULL) can never be touched by this, and it's precise even if the
+    wrong mapping had already been committed to production data.
+    Returns the deleted rows so the caller can cascade any
+    pushed_pdf_source_id flags (this module doesn't depend on Pinecone/
+    settings, same reasoning as delete_course_entry above)."""
+    async with engine.begin() as conn:
+        rows = (
+            await conn.execute(
+                _DELETE_CRM_SOURCED_BY_CRM_UNIVERSITY, {"crm_university_id": crm_university_id}
+            )
+        ).all()
+        entries = [_row_to_entry(row) for row in rows]
+        for master_university_id in {e.master_university_id for e in entries}:
+            await _recompute_course_pdf_status(conn, master_university_id)
+    return entries
 
 
 async def set_pushed_pdf_source(

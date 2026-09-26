@@ -86,7 +86,10 @@ async def get_mapping(request: Request) -> dict[str, import_service.MappingEntry
 async def update_mapping(
     request: Request, updates: dict[str, import_service.MappingEntry]
 ) -> dict[str, import_service.MappingEntry]:
-    return await import_service.update_mapping(request.app.state.clients.engine, updates)
+    clients = request.app.state.clients
+    return await import_service.update_mapping(
+        clients.engine, updates, request.app.state.settings, clients.redis
+    )
 
 
 @router.post(

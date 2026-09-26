@@ -749,6 +749,21 @@ def test_run_sync_from_crm_marks_failed_on_crm_error(tmp_path, monkeypatch) -> N
     assert status.session_id is None
 
 
+@pytest.mark.parametrize(
+    "source_key,expected",
+    [
+        ("crm:34", 34),
+        ("crm:0", 0),
+        ("crm:", None),
+        ("crm:abc", None),
+        ("Test Uni A||Main", None),
+        ("", None),
+    ],
+)
+def test_parse_crm_university_id(source_key: str, expected: int | None) -> None:
+    assert import_service._parse_crm_university_id(source_key) == expected
+
+
 def test_mapping_round_trip_and_merge() -> None:
     """Mapping is global/persistent now (Postgres, not a per-session Redis
     key) -- get_mapping returns EVERY decision ever made, so this checks
@@ -870,7 +885,12 @@ def test_process_row_commit_true_calls_create_course_entry(monkeypatch) -> None:
     created = {}
 
     async def fake_create_course_entry(
-        engine, master_university_id, fields, source="manual", crm_course_id=None
+        engine,
+        master_university_id,
+        fields,
+        source="manual",
+        crm_course_id=None,
+        crm_university_id=None,
     ):
         created["master_university_id"] = master_university_id
         created["fields"] = fields
@@ -956,7 +976,7 @@ def test_process_row_existing_entry_with_different_values_is_updated(monkeypatch
     updated = {}
 
     async def fake_update_course_entry(
-        engine, master_university_id, entry_id, fields, crm_course_id=None
+        engine, master_university_id, entry_id, fields, crm_course_id=None, crm_university_id=None
     ):
         updated["entry_id"] = entry_id
         updated["fields"] = fields
@@ -1018,7 +1038,7 @@ def test_process_row_update_never_erases_existing_value_with_blank(monkeypatch) 
     updated = {}
 
     async def fake_update_course_entry(
-        engine, master_university_id, entry_id, fields, crm_course_id=None
+        engine, master_university_id, entry_id, fields, crm_course_id=None, crm_university_id=None
     ):
         updated["fields"] = fields
         return _entry(entry_id, master_university_id, fields)
@@ -1268,7 +1288,12 @@ def test_commit_session_updates_status_to_done(tmp_path, monkeypatch) -> None:
         return []
 
     async def fake_create_course_entry(
-        engine, master_university_id, fields, source="manual", crm_course_id=None
+        engine,
+        master_university_id,
+        fields,
+        source="manual",
+        crm_course_id=None,
+        crm_university_id=None,
     ):
         return _entry(1, master_university_id, fields)
 
@@ -1337,7 +1362,12 @@ def test_commit_session_retry_is_idempotent_via_dedup(tmp_path, monkeypatch) -> 
         return [_entry(i + 1, master_university_id, f) for i, f in enumerate(created_rows)]
 
     async def fake_create_course_entry(
-        engine, master_university_id, fields, source="manual", crm_course_id=None
+        engine,
+        master_university_id,
+        fields,
+        source="manual",
+        crm_course_id=None,
+        crm_university_id=None,
     ):
         created_rows.append(fields)
         return _entry(len(created_rows), master_university_id, fields)
@@ -1457,7 +1487,7 @@ def test_route_update_mapping_returns_merged_mapping(monkeypatch: pytest.MonkeyP
     /course-entries/import/mapping, no session_id in the path."""
     captured = {}
 
-    async def fake_update_mapping(engine, updates):
+    async def fake_update_mapping(engine, updates, settings=None, redis=None):
         captured["updates"] = updates
         return updates
 

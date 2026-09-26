@@ -70,7 +70,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import course_import_lock, crm_client
+from app.services import course_import_lock, crm_client, pdf_sources
 from app.services.course_entries import (
     Accommodation,
     CourseDetails,
@@ -83,6 +83,7 @@ from app.services.course_entries import (
     Scholarship,
     create_course_entry,
     dedup_key,
+    delete_crm_sourced_entries_by_crm_university_id,
     list_course_entries,
     sync_crm_seen,
     update_course_entry,
@@ -628,14 +629,45 @@ async def get_mapping(engine: AsyncEngine) -> dict[str, MappingEntry]:
     }
 
 
+def _parse_crm_university_id(source_key: str) -> int | None:
+    """group_key() produces "crm:<id>" for every CRM-derived group (see its
+    own docstring) -- recovers the real numeric CRM university id from
+    that, or None for the legacy "{name}||{campus}" fallback key shape,
+    which was never CRM-derived and has no such id to speak of."""
+    if source_key.startswith("crm:") and source_key[4:].isdigit():
+        return int(source_key[4:])
+    return None
+
+
 async def update_mapping(
-    engine: AsyncEngine, updates: dict[str, MappingEntry]
+    engine: AsyncEngine,
+    updates: dict[str, MappingEntry],
+    settings: Settings | None = None,
+    redis: Redis | None = None,
 ) -> dict[str, MappingEntry]:
     """Upserts `updates` into the persistent table and returns the FULL
     current mapping afterward (not just what was just written) -- the UI
     can save one group's pick at a time or a batch, and always gets back
     the complete picture, same contract callers had with the old
-    session-scoped version."""
+    session-scoped version.
+
+    Real incident this also fixes (2026-09-27): re-mapping a group AWAY
+    from a university it was previously mapped to never used to touch
+    anything already imported under that old mapping -- if the old
+    mapping had been wrong and already committed, those courses just sat
+    there, permanently mis-attributed, with no reliable way to find
+    exactly which ones came from this CRM group (crm_university_id,
+    migration dceef5764d14, exists precisely to answer that). Now, every
+    `updates` entry whose master_university_id actually CHANGES from what
+    it was before triggers deleting every crm-sourced course tagged with
+    that CRM university id, wherever it's currently sitting -- a fresh
+    sync/commit under the corrected mapping recreates them properly.
+    Manually-created entries (crm_university_id always NULL) are never
+    matched by this, so they're never at risk. `settings`/`redis` are
+    optional so this stays callable without them (tests, scripts) --
+    without them, the pushed_pdf_source_id cascade below is skipped,
+    which only matters for the deprecated push-to-scrape flow."""
+    before = await get_mapping(engine)
     async with engine.begin() as conn:
         for source_key, entry in updates.items():
             await conn.execute(
@@ -647,6 +679,33 @@ async def update_mapping(
                     "skipped": entry.skipped,
                 },
             )
+
+    for source_key, entry in updates.items():
+        old = before.get(source_key)
+        crm_university_id = _parse_crm_university_id(source_key)
+        if (
+            crm_university_id is None
+            or old is None
+            or not old.master_university_id
+            or old.master_university_id == entry.master_university_id
+        ):
+            continue
+        deleted = await delete_crm_sourced_entries_by_crm_university_id(engine, crm_university_id)
+        if settings is not None and redis is not None:
+            for stale_entry in deleted:
+                if stale_entry.pushed_pdf_source_id is None:
+                    continue
+                try:
+                    await pdf_sources.flag_pdf_removed(
+                        engine,
+                        settings,
+                        redis,
+                        stale_entry.master_university_id,
+                        stale_entry.pushed_pdf_source_id,
+                    )
+                except pdf_sources.PdfNotFoundError:
+                    pass  # already removed some other way -- nothing to cascade
+
     return await get_mapping(engine)
 
 
@@ -875,6 +934,7 @@ async def _process_row(
     university = (row.get("University") or "").strip()
     campus = (row.get("Campus") or "").strip()
     crm_university_id = (row.get("_crm_university_id") or "").strip()
+    crm_university_id_int = int(crm_university_id) if crm_university_id.isdigit() else None
     crm_course_id_raw = (row.get("_crm_course_id") or "").strip()
     crm_course_id = int(crm_course_id_raw) if crm_course_id_raw.isdigit() else None
     outcome = RowOutcome(
@@ -947,7 +1007,12 @@ async def _process_row(
         outcome.flags = flags + [f"updated_field:{name}" for name in changed_fields]
         if commit:
             updated = await update_course_entry(
-                engine, master_university_id, existing_entry.id, merged_fields, crm_course_id
+                engine,
+                master_university_id,
+                existing_entry.id,
+                merged_fields,
+                crm_course_id,
+                crm_university_id_int,
             )
             existing.put(updated, crm_course_id)
             outcome.outcome = "updated"
@@ -958,7 +1023,12 @@ async def _process_row(
 
     if commit:
         created = await create_course_entry(
-            engine, master_university_id, fields, source="crm", crm_course_id=crm_course_id
+            engine,
+            master_university_id,
+            fields,
+            source="crm",
+            crm_course_id=crm_course_id,
+            crm_university_id=crm_university_id_int,
         )
         existing.put(created, crm_course_id)
         outcome.outcome = "imported"
