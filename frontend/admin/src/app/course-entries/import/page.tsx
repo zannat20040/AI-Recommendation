@@ -307,14 +307,7 @@ export default function CourseEntryImportPage() {
       )}
 
       {step === "committing" && (
-        <CommittingStep
-          status={commitStatus}
-          error={commitError}
-          onRetry={startCommit}
-          willChange={
-            report ? (report.counts["would_import"] ?? 0) + (report.counts["would_update"] ?? 0) : null
-          }
-        />
+        <CommittingStep status={commitStatus} error={commitError} onRetry={startCommit} />
       )}
 
       {step === "done" && commitStatus && <DoneStep status={commitStatus} />}
@@ -898,21 +891,10 @@ function CommittingStep({
   status,
   error,
   onRetry,
-  willChange,
 }: {
   status: CommitStatus | null;
   error: string | null;
   onRetry: () => void;
-  // From the Review step's own breakdown (would_import + would_update) --
-  // shown alongside the raw processed/total count so "X / 44604" doesn't
-  // read as "importing 44604 courses." Every synced row still has to be
-  // checked once (to categorize duplicates/unmapped/invalid/etc. for the
-  // report), but only this many will actually be created or updated;
-  // everything else (mostly rows under still-unmapped universities) is
-  // being skipped, not imported. null when this step was resumed after a
-  // reload (Review's own report isn't re-fetched on resume) -- the plain
-  // count still shows, just without the clarifying clause.
-  willChange: number | null;
 }) {
   const pct = status && status.total > 0 ? Math.round((status.processed / status.total) * 100) : 0;
   return (
@@ -923,14 +905,6 @@ function CommittingStep({
       </div>
       <div className="text-[13px] text-ink-muted">
         {status ? `${status.processed} / ${status.total} rows checked` : "Starting…"}
-        {status && willChange !== null && (
-          <>
-            {" "}
-            — <span className="font-semibold text-ink-strong">{willChange}</span> will actually be
-            imported or updated (the rest belong to universities that aren&apos;t mapped yet, or
-            didn&apos;t change)
-          </>
-        )}
       </div>
       {error && (
         <div className="w-full max-w-md rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
