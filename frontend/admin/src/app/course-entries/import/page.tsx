@@ -307,7 +307,14 @@ export default function CourseEntryImportPage() {
       )}
 
       {step === "committing" && (
-        <CommittingStep status={commitStatus} error={commitError} onRetry={startCommit} />
+        <CommittingStep
+          status={commitStatus}
+          error={commitError}
+          onRetry={startCommit}
+          willChange={
+            report ? (report.counts["would_import"] ?? 0) + (report.counts["would_update"] ?? 0) : null
+          }
+        />
       )}
 
       {step === "done" && commitStatus && <DoneStep status={commitStatus} />}
@@ -690,6 +697,11 @@ function GroupRow({
                     // that university's courses came from this CRM group
                     // specifically vs. anywhere else) -- surfaced here, at
                     // the moment it matters, instead of finding out later.
+                    // The backend (course_entry_import.update_mapping) now
+                    // auto-deletes exactly the right stale courses on save
+                    // (crm_university_id-tagged, migration dceef5764d14) --
+                    // this confirmation is about that real deletion, not a
+                    // "you'll need to clean up yourself" warning anymore.
                     const previousId = entry?.master_university_id;
                     const previous =
                       previousId && previousId !== u.master_university_id
@@ -698,9 +710,9 @@ function GroupRow({
                     if (previous && previous.course_entry_count > 0) {
                       confirmAction({
                         title: "This group was already mapped elsewhere",
-                        description: `Previously mapped to "${previous.university_name}", which has ${previous.course_entry_count} course entr${previous.course_entry_count === 1 ? "y" : "ies"}. Re-mapping to "${u.university_name}" will NOT move or delete anything already there -- if some of those courses actually came from this CRM group, you'll need to remove them from "${previous.university_name}" yourself.`,
-                        confirmLabel: "Re-map anyway",
-                        destructive: false,
+                        description: `Previously mapped to "${previous.university_name}" (which currently has ${previous.course_entry_count} course entr${previous.course_entry_count === 1 ? "y" : "ies"} in total). Re-mapping to "${u.university_name}" will DELETE every course that was imported from this CRM group under "${previous.university_name}" -- a fresh sync/commit will recreate them correctly under "${u.university_name}" instead. Manually-created entries are never affected.`,
+                        confirmLabel: "Re-map and delete the old ones",
+                        destructive: true,
                         onConfirm: save,
                       });
                       return;
@@ -886,10 +898,21 @@ function CommittingStep({
   status,
   error,
   onRetry,
+  willChange,
 }: {
   status: CommitStatus | null;
   error: string | null;
   onRetry: () => void;
+  // From the Review step's own breakdown (would_import + would_update) --
+  // shown alongside the raw processed/total count so "X / 44604" doesn't
+  // read as "importing 44604 courses." Every synced row still has to be
+  // checked once (to categorize duplicates/unmapped/invalid/etc. for the
+  // report), but only this many will actually be created or updated;
+  // everything else (mostly rows under still-unmapped universities) is
+  // being skipped, not imported. null when this step was resumed after a
+  // reload (Review's own report isn't re-fetched on resume) -- the plain
+  // count still shows, just without the clarifying clause.
+  willChange: number | null;
 }) {
   const pct = status && status.total > 0 ? Math.round((status.processed / status.total) * 100) : 0;
   return (
@@ -899,7 +922,15 @@ function CommittingStep({
         <div className="h-full bg-navy-deep transition-all" style={{ width: `${pct}%` }} />
       </div>
       <div className="text-[13px] text-ink-muted">
-        {status ? `${status.processed} / ${status.total} rows processed` : "Starting…"}
+        {status ? `${status.processed} / ${status.total} rows checked` : "Starting…"}
+        {status && willChange !== null && (
+          <>
+            {" "}
+            — <span className="font-semibold text-ink-strong">{willChange}</span> will actually be
+            imported or updated (the rest belong to universities that aren&apos;t mapped yet, or
+            didn&apos;t change)
+          </>
+        )}
       </div>
       {error && (
         <div className="w-full max-w-md rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
