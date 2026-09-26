@@ -694,18 +694,6 @@ function GroupRow({
               ))
             )}
           </div>
-          <button
-            type="button"
-            title="This group's courses will be excluded from the import entirely — use this when the synced university doesn't actually exist in production yet."
-            onClick={() => {
-              onSave({ master_university_id: null, university_name: null, skipped: true });
-              setOpen(false);
-            }}
-            className="self-start text-[12px] font-semibold text-ink-subtle hover:text-ink-strong"
-          >
-            Skip this group — its {group.course_count} course{group.course_count === 1 ? "" : "s"} won&apos;t
-            be imported
-          </button>
         </div>
       )}
     </div>
