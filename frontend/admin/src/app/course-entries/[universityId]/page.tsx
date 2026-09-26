@@ -122,19 +122,6 @@ export default function CourseEntriesForUniversityPage() {
     }
   }
 
-  async function handlePushToScrape(entry: CourseEntry) {
-    setBusy(true);
-    try {
-      await api.pushCourseToScrape(universityId, entry.id);
-      toast.success(`${entry.course_name} pushed to the search/matching pipeline.`);
-      await refresh();
-    } catch (exc) {
-      toast.error(`Couldn't push to the pipeline: ${errorMessage(exc)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleDismissRemoval(entry: CourseEntry) {
     setBusy(true);
     try {
@@ -305,14 +292,6 @@ export default function CourseEntriesForUniversityPage() {
                             {entry.badge === "new" ? "New" : "Updated"}
                           </span>
                         )}
-                        {entry.pushed_pdf_source_id && (
-                          <span
-                            className="inline-flex items-center rounded-full px-1.75 py-px text-[10px] font-semibold text-primary bg-primary/10"
-                            title="This course's PDF has been pushed to the search/matching pipeline"
-                          >
-                            Live in search
-                          </span>
-                        )}
                         {entry.pending_removal && (
                           <span
                             className="inline-flex items-center rounded-full px-1.75 py-px text-[10px] font-semibold text-status-red bg-status-red-bg"
@@ -332,12 +311,6 @@ export default function CourseEntriesForUniversityPage() {
                       onClick={() => handleDownloadPdf(entry)}
                       disabled={busy}
                       className="bg-white text-ink-nav border border-line"
-                    />
-                    <SmallButton
-                      label={entry.pushed_pdf_source_id ? "Re-push to search" : "Push to search"}
-                      onClick={() => handlePushToScrape(entry)}
-                      disabled={busy}
-                      className="bg-white text-primary border border-primary-border"
                     />
                     <SmallButton
                       label="Edit"
