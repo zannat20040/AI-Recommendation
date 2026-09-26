@@ -1243,24 +1243,37 @@ async def _commit_session_impl(engine: AsyncEngine, redis: Redis, session_id: st
                         ),
                     )
 
-        # Removal detection (course_entries.sync_crm_seen): every REAL
-        # university mapping (never skipped ones), not just the ones this
-        # run happened to touch -- a university that had CRM courses
-        # before and got exactly zero rows THIS run genuinely means CRM no
-        # longer lists anything for it (fetch_crm_courses pages through
-        # the CRM's own `total` to completion every run, so "zero rows for
-        # this university" is a real signal, not a partial fetch), and
-        # every one of its source='crm' courses should be flagged
-        # pending_removal same as an individual missing course would be.
-        mapped_university_ids = {
-            entry.master_university_id
-            for entry in mapping.values()
-            if not entry.skipped and entry.master_university_id
-        }
-        for master_university_id in mapped_university_ids:
-            await sync_crm_seen(
-                engine, master_university_id, seen_crm_ids_cache.get(master_university_id, set())
-            )
+        # Removal detection (course_entries.sync_crm_seen) -- ONLY for a
+        # university this run actually saw at least one row for
+        # (seen_crm_ids_cache's own keys), never the full mapping table.
+        #
+        # Real incident, 2026-09-27: the original version here iterated
+        # EVERY currently-mapped university and defaulted to an empty
+        # seen-set for any not touched by this particular run, on the
+        # theory that fetch_crm_courses always pages to the CRM's real
+        # `total`, so "zero rows this run" was assumed to mean "CRM
+        # genuinely has nothing for it now." That assumption only holds
+        # if the row set commit_session is working from is guaranteed to
+        # be a fresh, complete, just-fetched catalog -- but a session's
+        # CSV is a static snapshot (sessions persist up to
+        # SESSION_TTL_SECONDS and can legitimately be re-validated/
+        # re-committed later, e.g. after finishing more mapping
+        # decisions), and a mapping can gain a NEW currently-mapped
+        # university after an older session was already created. Real
+        # damage this caused: 5,827 genuinely-still-real courses across 5
+        # universities got marked pending_removal in one run, because
+        # each was a university the run's own session didn't happen to
+        # include -- not because CRM had actually removed them.
+        #
+        # Trade-off of the fix: a university whose CRM courses are ALL
+        # truly gone now only gets flagged once a run's row set actually
+        # represents it (which a fresh full sync always will, for every
+        # university with real current CRM data) -- worst case, a
+        # genuinely fully-vacated university's stale courses linger
+        # un-flagged a little longer, which is a far smaller, easily
+        # manually-corrected harm than mass-flagging real, current data.
+        for master_university_id, seen_crm_ids in seen_crm_ids_cache.items():
+            await sync_crm_seen(engine, master_university_id, seen_crm_ids)
     except Exception as exc:  # noqa: BLE001 -- last-resort: never leave "processing" stuck forever
         await _set_commit_status(
             redis,

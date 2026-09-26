@@ -1434,6 +1434,102 @@ def test_commit_session_updates_status_to_done(tmp_path, monkeypatch) -> None:
     assert status.counts["imported"] == 1
 
 
+async def _fetch_two_real_university_ids(engine: AsyncEngine) -> tuple[str, str]:
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(text("SELECT master_university_id FROM university_metadata LIMIT 2"))
+        ).all()
+    return rows[0].master_university_id, rows[1].master_university_id
+
+
+def test_commit_session_never_flags_removal_for_a_university_this_run_never_saw(
+    tmp_path, monkeypatch
+) -> None:
+    """Real incident, 2026-09-27: removal-detection used to run for EVERY
+    currently-mapped university, defaulting to an empty seen-set for any
+    this run's own CSV didn't happen to include -- flagging 5,827 real,
+    still-current courses across 5 universities as pending_removal in one
+    commit, because each was mapped but simply absent from that
+    particular session's row set (a stale/older session re-committed
+    after a mapping decision was added later, not a real CRM removal).
+
+    This proves the fix directly: university B is mapped (a real,
+    persistent mapping decision) but has ZERO rows in THIS session's CSV
+    -- sync_crm_seen must never be called for it at all, so its existing
+    courses' pending_removal state is left completely untouched."""
+    monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
+
+    sync_crm_seen_calls: dict[str, set[int]] = {}
+
+    async def fake_list_course_entries(engine, master_university_id):
+        return []
+
+    async def fake_create_course_entry(
+        engine,
+        master_university_id,
+        fields,
+        source="manual",
+        crm_course_id=None,
+        crm_university_id=None,
+    ):
+        return _entry(1, master_university_id, fields)
+
+    async def fake_sync_crm_seen(engine, master_university_id, seen_crm_ids):
+        sync_crm_seen_calls[master_university_id] = seen_crm_ids
+
+    monkeypatch.setattr(import_service, "list_course_entries", fake_list_course_entries)
+    monkeypatch.setattr(import_service, "create_course_entry", fake_create_course_entry)
+    monkeypatch.setattr(import_service, "sync_crm_seen", fake_sync_crm_seen)
+
+    redis = FakeRedis()
+    engine = _real_engine()
+    key_a, key_b = "crm:9001", "crm:9002"
+    # Only university A's group has any rows in this session -- B is
+    # mapped (persisted, real) but genuinely absent from this particular
+    # CSV, exactly like a stale re-committed session would be.
+    # import_service._rows_to_csv_bytes (not _valid_csv_bytes/_VALID_HEADER,
+    # which has no _crm_course_id/_crm_university_id columns) -- this is
+    # the real shape crm_client.crm_record_to_row produces.
+    csv_bytes = import_service._rows_to_csv_bytes(
+        [
+            {
+                "University": "Real CRM University A",
+                "Campus": "",
+                "Country": "UK",
+                "Course Name": "MBA",
+                "Degree Level": "Postgraduate",
+                "Currency": "GBP",
+                "Annual Tuition": "12000",
+                "Intakes": "Jan 2027",
+                "_crm_course_id": "501",
+                "_crm_university_id": "9001",
+            }
+        ]
+    )
+
+    async def _run():
+        real_id_a, real_id_b = await _fetch_two_real_university_ids(engine)
+        try:
+            session = await import_service.create_session(redis, "data.csv", csv_bytes)
+            await import_service.update_mapping(
+                engine,
+                {
+                    key_a: import_service.MappingEntry(master_university_id=real_id_a),
+                    key_b: import_service.MappingEntry(master_university_id=real_id_b),
+                },
+            )
+            await import_service.commit_session(engine, redis, session.session_id)
+            return real_id_a, real_id_b
+        finally:
+            await _cleanup_mapping(engine, key_a, key_b)
+            await engine.dispose()
+
+    real_id_a, real_id_b = asyncio.run(_run())
+    assert real_id_a in sync_crm_seen_calls  # this run really did see it
+    assert sync_crm_seen_calls[real_id_a] == {501}
+    assert real_id_b not in sync_crm_seen_calls  # never touched -- the real fix
+
+
 def test_commit_session_missing_session_sets_failed_status() -> None:
     redis = FakeRedis()
 
