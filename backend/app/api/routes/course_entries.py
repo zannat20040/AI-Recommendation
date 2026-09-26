@@ -1,4 +1,6 @@
+import logging
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
@@ -6,7 +8,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
-from app.services import course_pdf
+from app.services import course_pdf, scrape_lock
 from app.services import pdf_sources as pdf_sources_service
 from app.services.course_entries import (
     CourseEntry,
@@ -16,6 +18,9 @@ from app.services.course_entries import (
 )
 from app.services.course_pdf import TooManyCoursesForZipError
 from app.services.universities import UniversityNotFoundError
+from app.worker import scrape_university
+
+logger = logging.getLogger(__name__)
 
 # Course entries have their OWN permission keys (course_entries:read/write),
 # deliberately separate from universities:read/write -- the whole point of
@@ -95,6 +100,61 @@ async def create_course_entry(
     return entry
 
 
+async def _auto_sync_pushed_pdf(request: Request, university_id: str, entry: CourseEntry) -> None:
+    """Best-effort, edit-only auto-sync for a course already pushed to the
+    scrape pipeline (entry.pushed_pdf_source_id set) -- manual "Add
+    course" and a course never pushed at all are deliberately untouched
+    (see push_course_to_scrape/the bulk push action for the only way a
+    course starts being tracked here). Never raises: this is a side
+    effect of saving an edit, not something that should fail the edit
+    itself if the scrape pipeline is briefly unavailable or busy.
+
+    Replaces the pushed PDF's content IN PLACE (pdf_sources.
+    replace_pdf_content, same pdf_id -- see its own docstring for why
+    this is safe) rather than the flag-old-create-new pattern a manual
+    (re-)push uses, then enqueues a selective scrape of just that one
+    PDF -- isolated from every other source, so it can never reintroduce
+    the multi-PDF-averaging problem a batch scrape has. If the PDF was
+    manually removed (replace_pdf_content returns None) or a scrape is
+    already running for this university, this quietly does nothing --
+    a manual removal is respected, not silently undone by an unrelated
+    edit, and a busy scrape lock just means the next scrape (manual or
+    the next edit) picks up this fresh content instead.
+    """
+    if entry.pushed_pdf_source_id is None:
+        return
+    engine = request.app.state.clients.engine
+    redis = request.app.state.clients.redis
+    try:
+        university_name = await course_entries_service.get_university_name(engine, university_id)
+        pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
+        filename = course_pdf.build_course_pdf_filename(entry)
+        replaced = await pdf_sources_service.replace_pdf_content(
+            engine, university_id, entry.pushed_pdf_source_id, filename, pdf_bytes
+        )
+        if replaced is None:
+            return  # manually removed -- leave it alone, per the agreed design
+        task_id = uuid4().hex
+        if not await scrape_lock.acquire(redis, university_id, task_id, kind="scrape"):
+            return  # a scrape is already running -- the next one will pick this up
+        try:
+            scrape_university.apply_async(
+                args=[university_id],
+                kwargs={"url_ids": None, "pdf_ids": [entry.pushed_pdf_source_id]},
+                task_id=task_id,
+            )
+        except Exception:
+            await scrape_lock.release(redis, university_id, task_id, kind="scrape")
+            raise
+    except Exception:  # noqa: BLE001 -- best-effort side effect, must never fail the edit itself
+        logger.warning(
+            "auto-sync of pushed PDF failed for course entry %s (university %s)",
+            entry.id,
+            university_id,
+            exc_info=True,
+        )
+
+
 @router.put("/{entry_id}", response_model=CourseEntry)
 async def update_course_entry(
     request: Request,
@@ -109,6 +169,7 @@ async def update_course_entry(
         )
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await _auto_sync_pushed_pdf(request, university_id, entry)
     await activity_service.log_action(
         request.app.state.clients.engine,
         user.user_id,

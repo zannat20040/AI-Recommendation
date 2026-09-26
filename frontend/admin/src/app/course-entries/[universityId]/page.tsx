@@ -53,6 +53,10 @@ export default function CourseEntriesForUniversityPage() {
   const [busy, setBusy] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CourseEntry | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkPushProgress, setBulkPushProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
 
   async function refresh() {
     try {
@@ -164,6 +168,61 @@ export default function CourseEntriesForUniversityPage() {
     }
   }
 
+  function toggleSelected(id: number) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllFiltered() {
+    setSelectedIds((prev) => {
+      const allSelected = filtered.length > 0 && filtered.every((e) => prev.has(e.id));
+      return allSelected ? new Set() : new Set(filtered.map((e) => e.id));
+    });
+  }
+
+  // Manual, admin-triggered push -- covers newly-added courses (never
+  // auto-pushed, see CourseEntryForm/the update route's own auto-sync,
+  // which only fires on an EDIT of an already-pushed course) and any
+  // deliberate re-push. Scraping itself is left to the data team's own
+  // pace via the existing per-PDF selective scrape (PdfsCard checkboxes)
+  // -- this only gets the PDFs INTO that list, one real push per course,
+  // sequential so a slow/failing one doesn't abort the rest.
+  async function handleBulkPushToScrape() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setBusy(true);
+    setBulkPushProgress({ done: 0, total: ids.length });
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const id of ids) {
+      try {
+        await api.pushCourseToScrape(universityId, id);
+        succeeded++;
+      } catch (exc) {
+        const entry = entries.find((e) => e.id === id);
+        failures.push(`${entry?.course_name ?? id}: ${errorMessage(exc)}`);
+      }
+      setBulkPushProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
+    }
+    setBulkPushProgress(null);
+    setBusy(false);
+    setSelectedIds(new Set());
+    if (failures.length === 0) {
+      toast.success(
+        `${succeeded} course${succeeded === 1 ? "" : "s"} pushed to the Upload PDF section.`,
+      );
+    } else {
+      toast.error(
+        `${succeeded} pushed, ${failures.length} failed: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "…" : ""}`,
+      );
+    }
+    await refresh();
+  }
+
   function openAddForm() {
     setEditingEntry(null);
     setFormOpen(true);
@@ -243,7 +302,7 @@ export default function CourseEntriesForUniversityPage() {
           <p className="p-5 text-[13px] text-ink-muted">No courses added yet.</p>
         ) : (
           <>
-            <div className="py-3 px-5 border-b border-[#EEF0F5]">
+            <div className="py-3 px-5 border-b border-[#EEF0F5] flex flex-col gap-2.5">
               <label className="relative block min-w-0">
                 <IconSearch className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-ink-placeholder" />
                 <input
@@ -257,6 +316,29 @@ export default function CourseEntriesForUniversityPage() {
                   className="h-11 w-full rounded-xl border border-line bg-surface pl-11 pr-4 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
                 />
               </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="flex items-center gap-1.5 text-[12px] font-medium text-ink-muted cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={filtered.length > 0 && filtered.every((e) => selectedIds.has(e.id))}
+                    onChange={toggleSelectAllFiltered}
+                    className="h-3.5 w-3.5 accent-primary cursor-pointer"
+                  />
+                  Select all
+                </label>
+                {selectedIds.size > 0 && (
+                  <SmallButton
+                    label={
+                      bulkPushProgress
+                        ? `Uploading… (${bulkPushProgress.done}/${bulkPushProgress.total})`
+                        : `Upload ${selectedIds.size} for scrape`
+                    }
+                    onClick={handleBulkPushToScrape}
+                    disabled={busy}
+                    className="bg-navy-deep text-white border border-transparent"
+                  />
+                )}
+              </div>
             </div>
 
             {filtered.length === 0 ? (
@@ -268,6 +350,13 @@ export default function CourseEntriesForUniversityPage() {
                     key={entry.id}
                     className={`flex flex-wrap items-center gap-3 py-3 px-5 transition-colors hover:bg-hover-subtle ${pi < paginated.length - 1 ? "border-b border-[#F2F4F8]" : ""}`}
                   >
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(entry.id)}
+                      onChange={() => toggleSelected(entry.id)}
+                      aria-label={`Select ${entry.course_name}`}
+                      className="h-3.5 w-3.5 flex-none accent-primary cursor-pointer"
+                    />
                     <div className="flex-[1_1_260px] min-w-0">
                       <div className="flex flex-wrap items-center gap-2.25">
                         <span className="text-[13px] font-semibold text-ink-strong text-pretty">
@@ -276,6 +365,14 @@ export default function CourseEntriesForUniversityPage() {
                         <span className="font-mono text-[11px] text-ink-subtle">
                           {entry.degree_level}
                         </span>
+                        {entry.pushed_pdf_source_id && (
+                          <span
+                            className="inline-flex items-center rounded-full px-1.75 py-px text-[10px] font-semibold text-primary bg-primary/10"
+                            title="Pushed to the Upload PDF section -- edits to this course auto-refresh and re-scrape it"
+                          >
+                            Live in search
+                          </span>
+                        )}
                         {entry.badge && (
                           <span
                             className={`inline-flex items-center rounded-full px-1.75 py-px text-[10px] font-semibold ${

@@ -175,7 +175,9 @@ async def _upload_scrape_cutover_remove_scenario(monkeypatch: pytest.MonkeyPatch
     chunk_ids: list[int] = []
     try:
         await _seed_university(engine, university_id)
-        saved = await pdf_sources.save_pdf(engine, settings, university_id, "prospectus.pdf", pdf_bytes)
+        saved = await pdf_sources.save_pdf(
+            engine, settings, university_id, "prospectus.pdf", pdf_bytes
+        )
 
         async def fake_classify(llm: object, chunk_text: str) -> list[str]:
             return []
@@ -199,11 +201,15 @@ async def _upload_scrape_cutover_remove_scenario(monkeypatch: pytest.MonkeyPatch
 
         async with engine.connect() as conn:
             live_statuses = (
-                await conn.execute(
-                    text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
-                    {"ids": chunk_ids},
+                (
+                    await conn.execute(
+                        text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
+                        {"ids": chunk_ids},
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         assert all(s == "scraped" for s in live_statuses)  # cutover promoted them -- genuinely live
 
         removed = await pdf_sources.flag_pdf_removed(
@@ -213,11 +219,15 @@ async def _upload_scrape_cutover_remove_scenario(monkeypatch: pytest.MonkeyPatch
 
         async with engine.connect() as conn:
             postgres_statuses = (
-                await conn.execute(
-                    text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
-                    {"ids": chunk_ids},
+                (
+                    await conn.execute(
+                        text("SELECT status FROM university_chunks WHERE chunk_id = ANY(:ids)"),
+                        {"ids": chunk_ids},
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         assert all(s == "flagged" for s in postgres_statuses)
 
         pinecone_statuses = _fetch_vector_statuses_sync(settings, chunk_ids)
@@ -231,3 +241,101 @@ def test_remove_pdf_flags_live_chunks_real_postgres_and_pinecone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asyncio.run(_upload_scrape_cutover_remove_scenario(monkeypatch))
+
+
+async def _replace_pdf_content_scenario() -> None:
+    """course_entries' edit-triggered auto-sync (2026-09-27) needs an
+    already-active PDF's content updated IN PLACE, same pdf_id -- and a
+    removed one left alone entirely. Real Postgres round trip for both
+    branches."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-smoke-{uuid4().hex[:8]}"
+    try:
+        await _seed_university(engine, university_id)
+
+        original = await pdf_sources.save_pdf(
+            engine,
+            settings,
+            university_id,
+            "course.pdf",
+            _minimal_pdf(["Tuition for MSc Data Science is 15,000 GBP per year."]),
+        )
+        assert original.status == "active"
+
+        # ── replacing an ACTIVE row: same pdf_id, new content, uploaded_at
+        # advances ──
+        replaced = await pdf_sources.replace_pdf_content(
+            engine,
+            university_id,
+            original.pdf_id,
+            "course-v2.pdf",
+            _minimal_pdf(["Tuition for MSc Data Science is 18,000 GBP per year."]),
+        )
+        assert replaced is not None
+        assert replaced.pdf_id == original.pdf_id  # same row, not a new one
+        assert replaced.original_filename == "course-v2.pdf"
+        assert replaced.uploaded_at >= original.uploaded_at
+
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT extracted_text, original_filename FROM university_pdf_sources "
+                        "WHERE pdf_id = :pdf_id"
+                    ),
+                    {"pdf_id": original.pdf_id},
+                )
+            ).one()
+            count = (
+                await conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM university_pdf_sources "
+                        "WHERE master_university_id = :id"
+                    ),
+                    {"id": university_id},
+                )
+            ).scalar_one()
+        assert "18,000 GBP" in row.extracted_text
+        assert "15,000 GBP" not in row.extracted_text
+        assert row.original_filename == "course-v2.pdf"
+        assert count == 1  # still exactly one row -- no new row was created
+
+        # ── replacing a REMOVED row: a real no-op, not an error, and the
+        # row's content is genuinely untouched ──
+        redis = Redis.from_url(settings.redis_url)
+        try:
+            await pdf_sources.flag_pdf_removed(
+                engine, settings, redis, university_id, original.pdf_id
+            )
+        finally:
+            await redis.aclose()
+
+        result = await pdf_sources.replace_pdf_content(
+            engine,
+            university_id,
+            original.pdf_id,
+            "course-v3.pdf",
+            _minimal_pdf(["This must never be written."]),
+        )
+        assert result is None
+
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT extracted_text, original_filename, status "
+                        "FROM university_pdf_sources WHERE pdf_id = :pdf_id"
+                    ),
+                    {"pdf_id": original.pdf_id},
+                )
+            ).one()
+        assert row.status == "removed"
+        assert row.original_filename == "course-v2.pdf"  # unchanged from the successful replace
+        assert "18,000 GBP" in row.extracted_text
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_replace_pdf_content_real_postgres_round_trip() -> None:
+    asyncio.run(_replace_pdf_content_scenario())

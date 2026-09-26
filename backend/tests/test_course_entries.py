@@ -520,6 +520,176 @@ def test_update_unknown_course_entry_returns_404(monkeypatch: pytest.MonkeyPatch
     assert response.status_code == 404
 
 
+# ── edit-triggered auto-sync of an already-pushed PDF (2026-09-27) --
+# manual "Add course" and a course never pushed at all are untouched;
+# only a course that already has pushed_pdf_source_id set auto-syncs. ──
+
+
+def _pushed_entry(entry_id: int = 1, university_id: str = "uni-x") -> CourseEntry:
+    return _entry(entry_id, university_id).model_copy(update={"pushed_pdf_source_id": "pdf-abc123"})
+
+
+def test_update_never_pushed_course_does_not_touch_the_scrape_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pushed_pdf_source_id is None (never pushed) -- editing it must not
+    call replace_pdf_content or touch the scrape lock at all."""
+    called = {"replace": False}
+
+    async def fake_update(engine, university_id, entry_id, fields):
+        return _entry(entry_id, university_id)  # pushed_pdf_source_id defaults to None
+
+    async def fake_replace(*args, **kwargs):
+        called["replace"] = True
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.pdf_sources.replace_pdf_content", fake_replace)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+    assert called["replace"] is False
+
+
+def test_update_pushed_course_replaces_content_and_enqueues_a_selective_scrape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_update(engine, university_id, entry_id, fields):
+        return _pushed_entry(entry_id, university_id)
+
+    async def fake_get_name(engine, university_id):
+        return "Brunel University London"
+
+    async def fake_replace(engine, university_id, pdf_id, filename, data):
+        captured["replace_args"] = (university_id, pdf_id)
+        return object()  # any non-None return means "was active, replaced"
+
+    async def fake_acquire(redis, university_id, task_id, kind="scrape"):
+        captured["acquired_for"] = university_id
+        return True
+
+    def fake_apply_async(args, kwargs, task_id):
+        captured["scrape_args"] = args
+        captured["scrape_kwargs"] = kwargs
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_get_name)
+    monkeypatch.setattr("app.services.pdf_sources.replace_pdf_content", fake_replace)
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+    monkeypatch.setattr(
+        "app.api.routes.course_entries.scrape_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+    assert captured["replace_args"] == ("uni-x", "pdf-abc123")
+    assert captured["acquired_for"] == "uni-x"
+    assert captured["scrape_args"] == ["uni-x"]
+    # selective: only this ONE pdf, never a full-university scrape --
+    # isolated from every other PDF so it can't reintroduce the
+    # multi-PDF-averaging problem a batch scrape has.
+    assert captured["scrape_kwargs"] == {"url_ids": None, "pdf_ids": ["pdf-abc123"]}
+
+
+def test_update_pushed_course_manually_removed_pdf_does_not_scrape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """replace_pdf_content returning None means the PDF was manually
+    removed -- a manual removal must never be silently undone by an
+    unrelated course edit."""
+    called = {"scrape": False}
+
+    async def fake_update(engine, university_id, entry_id, fields):
+        return _pushed_entry(entry_id, university_id)
+
+    async def fake_get_name(engine, university_id):
+        return "Brunel University London"
+
+    async def fake_replace(*args, **kwargs):
+        return None  # not active -- was removed
+
+    def fake_apply_async(*args, **kwargs):
+        called["scrape"] = True
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_get_name)
+    monkeypatch.setattr("app.services.pdf_sources.replace_pdf_content", fake_replace)
+    monkeypatch.setattr(
+        "app.api.routes.course_entries.scrape_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+    assert called["scrape"] is False
+
+
+def test_update_pushed_course_skips_scrape_when_lock_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another scrape already running for this university -- the edit
+    still succeeds, this course's fresh content just isn't scraped THIS
+    instant; the next scrape (manual or a later edit) picks it up."""
+    called = {"scrape": False}
+
+    async def fake_update(engine, university_id, entry_id, fields):
+        return _pushed_entry(entry_id, university_id)
+
+    async def fake_get_name(engine, university_id):
+        return "Brunel University London"
+
+    async def fake_replace(*args, **kwargs):
+        return object()
+
+    async def fake_acquire(*args, **kwargs):
+        return False  # already held by another in-flight scrape
+
+    def fake_apply_async(*args, **kwargs):
+        called["scrape"] = True
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_get_name)
+    monkeypatch.setattr("app.services.pdf_sources.replace_pdf_content", fake_replace)
+    monkeypatch.setattr("app.services.scrape_lock.acquire", fake_acquire)
+    monkeypatch.setattr(
+        "app.api.routes.course_entries.scrape_university.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+    assert called["scrape"] is False
+
+
+def test_update_pushed_course_auto_sync_failure_does_not_fail_the_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real exception anywhere in the auto-sync side effect (e.g. the
+    scrape pipeline briefly unavailable) must never surface as a failed
+    course edit -- the course's own data is already safely saved."""
+
+    async def fake_update(engine, university_id, entry_id, fields):
+        return _pushed_entry(entry_id, university_id)
+
+    async def fake_get_name(engine, university_id):
+        raise RuntimeError("transient failure")
+
+    monkeypatch.setattr("app.services.course_entries.update_course_entry", fake_update)
+    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_get_name)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.put("/universities/uni-x/course-entries/1", json=_fields_payload())
+
+    assert response.status_code == 200
+
+
 def test_delete_course_entry_is_a_real_hard_delete(monkeypatch: pytest.MonkeyPatch) -> None:
     """No status column exists on this table at all -- delete really removes
     the row, confirmed design (no Pinecone/chunk involvement to flag)."""

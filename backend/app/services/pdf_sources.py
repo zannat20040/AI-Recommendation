@@ -104,6 +104,16 @@ _RESTORE_PDF = text("""
     RETURNING pdf_id, original_filename, status
     """)
 
+# Only ever touches an ALREADY-ACTIVE row -- a removed one is left alone
+# entirely (see replace_pdf_content's own docstring for why).
+_REPLACE_ACTIVE_PDF_CONTENT = text("""
+    UPDATE university_pdf_sources
+    SET original_filename = :original_filename, extracted_text = :extracted_text,
+        uploaded_at = CURRENT_TIMESTAMP
+    WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
+    RETURNING pdf_id, original_filename, status, uploaded_at
+    """)
+
 # removal retires the PDF's staged-but-not-live chunks in the SAME
 # transaction — superseded chunks are excluded from cutover (no delete)
 _SUPERSEDE_PDF_STAGING_CHUNKS = text("""
@@ -289,4 +299,65 @@ async def restore_pdf(
         raise PdfNotFoundError(pdf_id)
     return PdfRestoredEntry(
         pdf_id=row.pdf_id, original_filename=row.original_filename, status=row.status
+    )
+
+
+async def replace_pdf_content(
+    engine: AsyncEngine,
+    master_university_id: str,
+    pdf_id: str,
+    original_filename: str,
+    data: bytes,
+) -> PdfSourceRead | None:
+    """Updates an ALREADY-ACTIVE PDF source's content IN PLACE (same
+    pdf_id) instead of the flag-old-then-create-new pattern
+    push_course_to_scrape uses for a manual (re-)push. Real motivation
+    (2026-09-27): course_entries' edit-triggered auto-sync needs to
+    refresh a course's pushed PDF and re-scrape it every time the course
+    is edited, potentially often -- creating a fresh row (and a fresh
+    'removed' row behind it) on every single edit would pile up
+    dozens of retired rows per course over time for no benefit, where an
+    in-place update leaves exactly one row throughout the course's life.
+
+    This is safe against the rest of the pipeline (verified, 2026-09-27):
+    scraping.py/cutover.py key everything off pdf_id + status='active',
+    re-reading extracted_text fresh at scrape time -- never a cached
+    snapshot elsewhere. Purge only ever deletes status='removed' rows, so
+    it can never race with an update that only ever touches an active
+    one. The only observable side effect is uploaded_at advancing (bumps
+    this PDF to the top of the admin's "sort by upload date" PDF list) --
+    intentional: it did just get fresh content.
+
+    Returns None (a deliberate no-op, not an error) when the row isn't
+    currently active -- i.e. it was manually removed by the data team.
+    The caller (course_entries' auto-sync) treats that as "leave it
+    alone": a manual removal must never be silently undone by an
+    unrelated course edit, only a real, deliberate action (Restore, or
+    the manual push-to-scrape action) brings it back.
+    """
+    if not data.startswith(_PDF_MAGIC):
+        raise InvalidPdfError("file does not start with %PDF-")
+    if len(data) > MAX_PDF_BYTES:
+        raise PdfTooLargeError(len(data))
+    extracted_text = await asyncio.to_thread(extract_pdf_text, data)
+    async with engine.begin() as conn:
+        row = (
+            await conn.execute(
+                _REPLACE_ACTIVE_PDF_CONTENT,
+                {
+                    "pdf_id": pdf_id,
+                    "master_university_id": master_university_id,
+                    "original_filename": original_filename,
+                    "extracted_text": extracted_text,
+                },
+            )
+        ).first()
+    if row is None:
+        return None
+    return PdfSourceRead(
+        pdf_id=row.pdf_id,
+        master_university_id=master_university_id,
+        original_filename=row.original_filename,
+        status=row.status,
+        uploaded_at=row.uploaded_at,
     )
