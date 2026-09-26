@@ -38,7 +38,18 @@ class Settings(BaseSettings):
     firecrawl_api_key: str = ""
     firecrawl_base_url: str = "https://api.firecrawl.dev"
     llm_provider: str = "gemini"
-    gemini_api_key: str = ""
+    gemini_api_key: str = (
+        ""  # first/primary key -- kept for backward compat with a single-key setup
+    )
+    # Additional real free-tier keys (2026-09-27, real request: scraping had
+    # slowed down under the shared 12-calls/minute-per-key budget, see
+    # llm_rate_limiter.py's own comment on why that budget exists at all).
+    # Comma-separated; each gets its OWN independent per-minute budget in
+    # get_structured_llm (app/services/llm.py's RotatingStructuredLLM), so N
+    # keys give a real ~N x combined throughput increase, not just failover.
+    # Blank means "just the one key above" -- the existing, unchanged
+    # single-key behavior.
+    gemini_api_keys_additional: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
     pinecone_embed_model: str = "multilingual-e5-large"
     # Sprint 7 matching engine (docs/roadmap.md). Both indexes confirmed
@@ -154,6 +165,16 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket_name: str = ""
     r2_public_base_url: str = ""
+
+    @property
+    def gemini_api_key_list(self) -> list[str]:
+        """gemini_api_key (if set) followed by every key in
+        gemini_api_keys_additional, in that order -- the order becomes the
+        rotation order in get_structured_llm, deliberately deterministic
+        (not shuffled) so which key is "first" is predictable/debuggable."""
+        keys = [self.gemini_api_key] if self.gemini_api_key else []
+        keys += [k.strip() for k in self.gemini_api_keys_additional.split(",") if k.strip()]
+        return keys
 
 
 @lru_cache

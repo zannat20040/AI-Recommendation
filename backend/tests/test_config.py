@@ -96,3 +96,31 @@ def test_lists_every_missing_key_at_once_not_just_the_first() -> None:
     assert "CRM_SHARED_SECRET" in message
     assert "PINECONE_API_KEY" in message
     assert "RESEND_API_KEY" in message
+
+
+# ── gemini_api_key_list (multi-key rotation, 2026-09-27) ──
+
+
+def test_gemini_api_key_list_is_empty_when_nothing_configured() -> None:
+    settings = Settings(gemini_api_key="", gemini_api_keys_additional="")
+    assert settings.gemini_api_key_list == []
+
+
+def test_gemini_api_key_list_single_key() -> None:
+    settings = Settings(gemini_api_key="key-1", gemini_api_keys_additional="")
+    assert settings.gemini_api_key_list == ["key-1"]
+
+
+def test_gemini_api_key_list_primary_key_comes_first() -> None:
+    settings = Settings(gemini_api_key="key-1", gemini_api_keys_additional="key-2,key-3")
+    assert settings.gemini_api_key_list == ["key-1", "key-2", "key-3"]
+
+
+def test_gemini_api_key_list_strips_whitespace_and_drops_blank_entries() -> None:
+    settings = Settings(gemini_api_key="key-1", gemini_api_keys_additional=" key-2 ,,key-3, ")
+    assert settings.gemini_api_key_list == ["key-1", "key-2", "key-3"]
+
+
+def test_gemini_api_key_list_additional_only_when_primary_blank() -> None:
+    settings = Settings(gemini_api_key="", gemini_api_keys_additional="key-2,key-3")
+    assert settings.gemini_api_key_list == ["key-2", "key-3"]

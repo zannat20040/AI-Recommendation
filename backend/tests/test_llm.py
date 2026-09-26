@@ -20,6 +20,7 @@ from app.services.llm import (
     LLMOutputError,
     LLMRateLimitError,
     RetryingStructuredLLM,
+    RotatingStructuredLLM,
     get_structured_llm,
 )
 
@@ -33,6 +34,7 @@ def _settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "llm_provider": "gemini",
         "gemini_api_key": "",
+        "gemini_api_keys_additional": "",
         "gemini_model": "gemini-2.5-flash",
     }
     values.update(overrides)
@@ -54,6 +56,24 @@ def test_factory_requires_the_selected_providers_key() -> None:
 def test_factory_rejects_unknown_provider() -> None:
     with pytest.raises(ValueError, match="unknown llm_provider"):
         get_structured_llm(_settings(llm_provider="openai"))
+
+
+def test_factory_multiple_keys_wraps_in_rotating_adapter() -> None:
+    llm = get_structured_llm(
+        _settings(gemini_api_key="key-1", gemini_api_keys_additional="key-2,key-3")
+    )
+    assert isinstance(llm, RetryingStructuredLLM)
+    assert isinstance(llm.inner, RotatingStructuredLLM)
+    assert len(llm.inner._adapters) == 3
+    assert llm.model == "gemini-2.5-flash"
+
+
+def test_factory_multiple_keys_each_get_their_own_rate_limiter() -> None:
+    """The whole point of multiple keys is a real combined throughput
+    increase -- sharing one limiter across them would defeat that."""
+    llm = get_structured_llm(_settings(gemini_api_key="key-1", gemini_api_keys_additional="key-2"))
+    limiters = {adapter._rate_limiter for adapter in llm.inner._adapters}
+    assert len(limiters) == 2
 
 
 class _FakeGeminiResponse:
@@ -261,6 +281,77 @@ def test_retry_wrapper_does_not_retry_output_errors(monkeypatch: pytest.MonkeyPa
         )
     assert inner.calls == 1
     assert waits == []
+
+
+# ── RotatingStructuredLLM: multi-key rotation (2026-09-27 real request --
+# scraping had slowed down under one key's shared 12-calls/minute budget).
+
+
+class _NamedFlakyLLM:
+    """Like _FlakyLLM, but always rate-limited (or always succeeds) rather
+    than counting down -- lets a rotation test give each fake adapter a
+    fixed personality."""
+
+    def __init__(self, name: str, rate_limited: bool) -> None:
+        self.model = name
+        self._rate_limited = rate_limited
+        self.calls = 0
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        self.calls += 1
+        if self._rate_limited:
+            raise LLMRateLimitError(f"{self.model} is rate limited")
+        return _Extraction(min_ielts_required=7.0)
+
+
+def test_rotating_llm_requires_at_least_one_adapter() -> None:
+    with pytest.raises(ValueError, match="at least one adapter"):
+        RotatingStructuredLLM([])
+
+
+def test_rotating_llm_model_is_the_first_adapters() -> None:
+    llm = RotatingStructuredLLM(
+        [_NamedFlakyLLM("key-a", rate_limited=False), _NamedFlakyLLM("key-b", rate_limited=False)]
+    )
+    assert llm.model == "key-a"
+
+
+def test_rotating_llm_advances_to_the_next_adapter_on_rate_limit() -> None:
+    a = _NamedFlakyLLM("key-a", rate_limited=True)
+    b = _NamedFlakyLLM("key-b", rate_limited=False)
+    llm = RotatingStructuredLLM([a, b])
+
+    result = asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert result.min_ielts_required == 7.0
+    assert a.calls == 1
+    assert b.calls == 1
+
+
+def test_rotating_llm_is_sticky_across_calls() -> None:
+    """Once rotated onto key-b, a later call starts from key-b directly --
+    a key that just got rate-limited isn't retried by the very next
+    unrelated call either."""
+    a = _NamedFlakyLLM("key-a", rate_limited=True)
+    b = _NamedFlakyLLM("key-b", rate_limited=False)
+    llm = RotatingStructuredLLM([a, b])
+
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert a.calls == 1  # only the first call ever reached key-a
+    assert b.calls == 2
+
+
+def test_rotating_llm_raises_after_every_adapter_is_rate_limited() -> None:
+    adapters = [_NamedFlakyLLM(f"key-{i}", rate_limited=True) for i in range(3)]
+    llm = RotatingStructuredLLM(adapters)
+
+    with pytest.raises(LLMRateLimitError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    # tried each adapter exactly once, no infinite loop
+    assert all(a.calls == 1 for a in adapters)
 
 
 # ── AsyncSlidingWindowRateLimiter: real fix for the 2026-08-05 Aarhus 429 ──

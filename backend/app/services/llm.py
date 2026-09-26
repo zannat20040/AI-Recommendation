@@ -167,11 +167,69 @@ class RetryingStructuredLLM:
         return await self.inner.generate_structured(system=system, user=user, schema=schema)
 
 
+class RotatingStructuredLLM:
+    """Wraps N GeminiStructuredLLM adapters, one per real API key, and
+    advances to the next key whenever the current one is rate-limited.
+    Real motivation (2026-09-27): switching keys is far faster than
+    waiting out a free-tier quota window, AND multiple keys give a real
+    combined-throughput increase -- each key gets its OWN independent
+    AsyncSlidingWindowRateLimiter instance (never the shared module-level
+    _gemini_rate_limiter), so N keys really do mean ~N x the effective
+    calls-per-minute budget, not just failover.
+
+    Sticky rotation: the "current" index persists ACROSS calls (an
+    instance lives for the process, same as get_structured_llm's old
+    single-adapter return value did), so a key that just got rate-limited
+    isn't immediately retried by the very next unrelated call either --
+    only single-adapter cases (get_structured_llm with exactly one
+    configured key) skip this wrapper entirely, so a one-key deployment's
+    behavior is byte-for-byte unchanged from before this existed.
+
+    Wrapped by RetryingStructuredLLM exactly like a single adapter was --
+    if every key is rate-limited within one call (tried each once here),
+    that propagates as LLMRateLimitError and the outer backoff-and-retry
+    takes over, trying the whole rotation again after a real wait.
+    """
+
+    def __init__(self, adapters: list[GeminiStructuredLLM]) -> None:
+        if not adapters:
+            raise ValueError("RotatingStructuredLLM needs at least one adapter")
+        self._adapters = adapters
+        self._current = 0
+
+    @property
+    def model(self) -> str:
+        return self._adapters[0].model
+
+    async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
+        last_exc: LLMRateLimitError | None = None
+        for _ in range(len(self._adapters)):
+            adapter = self._adapters[self._current]
+            try:
+                return await adapter.generate_structured(system=system, user=user, schema=schema)
+            except LLMRateLimitError as exc:
+                last_exc = exc
+                self._current = (self._current + 1) % len(self._adapters)
+        assert last_exc is not None
+        raise last_exc
+
+
 def get_structured_llm(settings: Settings) -> StructuredLLM:
     if settings.llm_provider == "gemini":
-        if not settings.gemini_api_key:
+        keys = settings.gemini_api_key_list
+        if not keys:
             raise LLMNotConfiguredError("GEMINI_API_KEY")
-        return RetryingStructuredLLM(
-            GeminiStructuredLLM(settings.gemini_api_key, settings.gemini_model)
-        )
+        if len(keys) == 1:
+            # Single-key deployment -- unchanged from before rotation
+            # existed: one adapter, the shared module-level rate limiter.
+            return RetryingStructuredLLM(GeminiStructuredLLM(keys[0], settings.gemini_model))
+        adapters = [
+            GeminiStructuredLLM(
+                key,
+                settings.gemini_model,
+                rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
+            )
+            for key in keys
+        ]
+        return RetryingStructuredLLM(RotatingStructuredLLM(adapters))
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")
