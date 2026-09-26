@@ -104,6 +104,11 @@ export const CourseEntryFieldsSchema = z.object({
   entry_requirements: EntryRequirementsSchema,
   fees: FeesSchema,
   scholarships: z.array(ScholarshipSchema),
+  // Explicit "reviewed, genuinely none" confirmation -- distinct from an
+  // empty scholarships list, which alone just means "not entered yet"
+  // (see compute_course_fill_percentage). Manual-only: a CRM sync never
+  // sets this true.
+  no_scholarship: z.boolean(),
   accommodation: AccommodationSchema,
   important_dates: ImportantDatesSchema,
   enrolment: EnrolmentSchema,
@@ -116,6 +121,7 @@ export const CourseEntryFieldsFormSchema = z.object({
   entry_requirements: EntryRequirementsFormSchema,
   fees: FeesSchema,
   scholarships: z.array(ScholarshipFormSchema),
+  no_scholarship: z.boolean(),
   accommodation: AccommodationSchema,
   important_dates: ImportantDatesSchema,
   enrolment: EnrolmentSchema,

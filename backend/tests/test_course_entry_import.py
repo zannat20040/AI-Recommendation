@@ -1143,6 +1143,33 @@ def test_merge_never_lets_na_placeholder_overwrite_a_real_value() -> None:
     assert "duration" not in changed
 
 
+def test_merge_preserves_confirmed_no_scholarship_through_a_resync() -> None:
+    """no_scholarship is manual-only (CourseEntryForm, never build_fields)
+    -- a human confirming "genuinely none" for this course must survive
+    every later CRM sync, which always sends no_scholarship=False by
+    default (it has no concept of this field at all)."""
+    base = {
+        "course_details": {
+            "course_name": "MBA",
+            "degree_level": "Postgraduate",
+            "duration": "1 year",
+            "intakes": ["January 2027"],
+            "study_mode": "Full-time",
+            "campus": "Main Campus",
+        },
+        "entry_requirements": {"academic": "2:2 or above", "required_documents": []},
+        "fees": {"tuition_annual_gbp": 12000},
+        "scholarships": [],
+        "accommodation": {},
+        "important_dates": {},
+        "enrolment": {},
+    }
+    old = CourseEntryFields.model_validate(base | {"no_scholarship": True})
+    new = CourseEntryFields.model_validate(base)  # a real CRM row, no_scholarship always False
+    merged, _ = import_service.merge_course_fields(old, new)
+    assert merged.no_scholarship is True
+
+
 def test_process_row_second_identical_row_in_same_run_is_duplicate_in_csv(monkeypatch) -> None:
     """A row matching an EARLIER row from the same CSV (not the database,
     which is empty here) is a distinct outcome -- skipped_duplicate_in_csv,

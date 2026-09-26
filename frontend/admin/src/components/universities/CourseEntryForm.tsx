@@ -30,6 +30,7 @@ type FormState = {
   deposit_amount_gbp: string;
   deposit_notes: string;
   scholarships: ScholarshipForm[];
+  no_scholarship: boolean;
   university_accommodation: string;
   private_accommodation: string;
   application_deadline: string;
@@ -61,6 +62,7 @@ function emptyForm(): FormState {
     deposit_amount_gbp: "",
     deposit_notes: "",
     scholarships: [],
+    no_scholarship: false,
     university_accommodation: "",
     private_accommodation: "",
     application_deadline: "",
@@ -99,6 +101,7 @@ function formFromEntry(entry: CourseEntry): FormState {
       amount: s.amount,
       deadline: s.deadline ?? "",
     })),
+    no_scholarship: f.no_scholarship,
     university_accommodation: f.accommodation.university_accommodation ?? "",
     private_accommodation: f.accommodation.private_accommodation ?? "",
     application_deadline: f.important_dates.application_deadline ?? "",
@@ -154,11 +157,13 @@ function buildFields(
     }
   }
   const scholarshipErrors: string[] = [];
-  form.scholarships.forEach((s, i) => {
-    if (!s.name.trim() || !s.eligibility.trim() || !s.amount.trim()) {
-      scholarshipErrors.push(`Scholarship ${i + 1}: name, eligibility, and amount are required`);
-    }
-  });
+  if (!form.no_scholarship) {
+    form.scholarships.forEach((s, i) => {
+      if (!s.name.trim() || !s.eligibility.trim() || !s.amount.trim()) {
+        scholarshipErrors.push(`Scholarship ${i + 1}: name, eligibility, and amount are required`);
+      }
+    });
+  }
   if (scholarshipErrors.length > 0) errors.scholarships = scholarshipErrors.join("; ");
 
   const fieldsCandidate: CourseEntryFields = {
@@ -185,12 +190,18 @@ function buildFields(
       deposit_amount_gbp: deposit !== null ? Math.trunc(deposit) : null,
       deposit_notes: orNull(form.deposit_notes),
     },
-    scholarships: form.scholarships.map((s) => ({
-      name: s.name.trim(),
-      eligibility: s.eligibility.trim(),
-      amount: s.amount.trim(),
-      deadline: orNull(s.deadline),
-    })),
+    // Mutually exclusive with a real scholarships list -- checking "no
+    // scholarship" clears any entered rows (see the checkbox's own
+    // onChange) so the two can never both claim to be the real state.
+    scholarships: form.no_scholarship
+      ? []
+      : form.scholarships.map((s) => ({
+          name: s.name.trim(),
+          eligibility: s.eligibility.trim(),
+          amount: s.amount.trim(),
+          deadline: orNull(s.deadline),
+        })),
+    no_scholarship: form.no_scholarship,
     accommodation: {
       university_accommodation: orNull(form.university_accommodation),
       private_accommodation: orNull(form.private_accommodation),
@@ -562,7 +573,27 @@ export function CourseEntryForm({
         </div>
 
         <div className={sectionTitleClass}>Scholarships</div>
+        <label className="flex items-center gap-2 text-[12.5px] font-medium text-ink-muted cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.no_scholarship}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setForm((prev) => ({
+                ...prev,
+                no_scholarship: checked,
+                // Checking this and having entered rows can't both be
+                // real -- clear the rows so there's nothing stale left
+                // to re-check the box and accidentally resubmit.
+                scholarships: checked ? [] : prev.scholarships,
+              }));
+            }}
+            className="h-3.5 w-3.5 accent-primary cursor-pointer"
+          />
+          No scholarship available for this course
+        </label>
         {errors.scholarships && <span className={errorClass}>{errors.scholarships}</span>}
+        {!form.no_scholarship && (
         <div className="flex flex-col gap-3">
           {form.scholarships.map((s, i) => (
             <div key={i} className="rounded-md border border-line p-3 flex flex-col gap-2.5">
@@ -625,6 +656,7 @@ export function CourseEntryForm({
             + Add scholarship
           </button>
         </div>
+        )}
 
         <div className={sectionTitleClass}>Accommodation</div>
         <div className={gridClass}>

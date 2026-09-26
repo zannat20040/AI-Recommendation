@@ -904,6 +904,11 @@ def merge_course_fields(
             entry_requirements=entry_requirements,
             fees=fees,
             scholarships=scholarships,
+            # A manual-only confirmation flag (CourseEntryForm, never
+            # build_fields) -- CRM has no concept of it at all, so a sync
+            # must never reset an already-confirmed "no scholarship" back
+            # to False.
+            no_scholarship=old.no_scholarship,
             accommodation=accommodation,
             # Never present in the CSV/CRM shape at all (module docstring) --
             # nothing to merge, always keep whatever's on file.

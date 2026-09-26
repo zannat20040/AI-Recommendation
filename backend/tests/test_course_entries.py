@@ -203,6 +203,18 @@ def test_compute_course_fill_percentage_no_scholarship_is_not_complete() -> None
     assert compute_course_fill_status(fields) == "partial"
 
 
+def test_compute_course_fill_percentage_confirmed_no_scholarship_counts_as_filled() -> None:
+    """no_scholarship=True is the explicit "reviewed, genuinely none"
+    marker (real feature request, 2026-09-27) -- distinct from an empty
+    list left that way by default, it DOES satisfy completeness."""
+    payload = copy.deepcopy(_FULLY_FILLED_FIELDS)
+    payload["scholarships"] = []
+    payload["no_scholarship"] = True
+    fields = CourseEntryFields.model_validate(payload)
+    assert compute_course_fill_percentage(fields) == 100
+    assert compute_course_fill_status(fields) == "complete"
+
+
 def test_compute_course_fill_percentage_missing_deposit_amount_is_not_complete() -> None:
     """deposit_amount_gbp is int | None -- None ("never entered") is
     treated as missing even though a real, confirmed deposit of exactly

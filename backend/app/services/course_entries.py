@@ -99,6 +99,14 @@ class CourseEntryFields(BaseModel):
     entry_requirements: EntryRequirements
     fees: Fees
     scholarships: list[Scholarship] = Field(default_factory=list)
+    # Explicit "reviewed, genuinely none" marker -- distinct from an empty
+    # scholarships list, which by itself just means "not entered yet" (see
+    # compute_course_fill_percentage). A manual-only flag: build_fields
+    # (CRM sync) never sets this True, and merge_course_fields always
+    # keeps whatever's already on file, same as important_dates/enrolment
+    # below -- a human confirming "no scholarship" must never be silently
+    # reset back to False by a later sync.
+    no_scholarship: bool = False
     accommodation: Accommodation
     important_dates: ImportantDates
     enrolment: Enrolment
@@ -263,7 +271,11 @@ def compute_course_fill_percentage(fields: CourseEntryFields) -> int:
     filled = _course_details_filled(fields.course_details)
     filled += _entry_requirements_filled(fields.entry_requirements)
     filled += _fees_filled(fields.fees)
-    if fields.scholarships:
+    # "Filled" here means "reviewed" -- either a real scholarship was
+    # entered, or a human explicitly confirmed there genuinely isn't one
+    # (no_scholarship). An empty list with no_scholarship still False just
+    # means nobody has looked at this yet.
+    if fields.scholarships or fields.no_scholarship:
         filled += 1
     filled += _accommodation_filled(fields.accommodation)
     filled += _important_dates_filled(fields.important_dates)
