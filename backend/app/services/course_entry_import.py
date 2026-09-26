@@ -280,18 +280,33 @@ async def build_fields(
     def t_or_none(raw: str | None, max_length: int, field_name: str) -> str | None:
         return t(raw, max_length, field_name) or None
 
+    def t_required(raw: str | None, max_length: int, field_name: str) -> str:
+        """For fields the admin form itself requires non-blank
+        (duration/study_mode/academic) -- if the CRM genuinely has no
+        data for one, "N/A" stands in rather than leaving a blank string
+        (which no manual edit of this course could ever legitimately
+        happen upon again through the form's own required-field rule,
+        and would otherwise read as literally never-reviewed forever).
+        Never applied to campus (deliberately left blank for the data
+        team -- CRM has no reliable campus data at all, see
+        crm_client.py) or programme_period (genuinely optional)."""
+        value = t(raw, max_length, field_name)
+        if not value:
+            flags.append(f"no_crm_data:{field_name}")
+        return value or "N/A"
+
     return CourseEntryFields(
         course_details=CourseDetails(
             course_name=t(course_name, 255, "course_name"),
             degree_level=t(degree_level, 100, "degree_level"),
-            duration=t(row.get("Duration"), 255, "duration"),
+            duration=t_required(row.get("Duration"), 255, "duration"),
             intakes=intakes,
-            study_mode=t(row.get("Study Mode"), 100, "study_mode"),
+            study_mode=t_required(row.get("Study Mode"), 100, "study_mode"),
             campus=t(row.get("Campus"), 255, "campus"),
             programme_period=t(row.get("Programme Period"), 255, "programme_period"),
         ),
         entry_requirements=EntryRequirements(
-            academic=t(row.get("Academic Requirement"), 1000, "academic"),
+            academic=t_required(row.get("Academic Requirement"), 1000, "academic"),
             english_test_type=t_or_none(row.get("English Test Type"), 20, "english_test_type"),
             english_min_score=english_score,
             english_notes=t_or_none(row.get("English Notes"), 500, "english_notes"),
@@ -735,7 +750,15 @@ def _merged(name: str, old_value: object, new_value: object, changed: list[str])
 
 
 def _str_or_old(old: str, new: str) -> str:
-    return new if new.strip() else old
+    # "N/A" is build_fields' own synthetic placeholder for a required
+    # field the CRM genuinely had no data for (see t_required) -- never a
+    # real fact, so it must never override a real value a human (or an
+    # earlier sync with better source data) already put on file, exactly
+    # like tuition_annual_gbp's own 0-sentinel below never overrides a
+    # real amount.
+    if not new.strip() or new.strip() == "N/A":
+        return old
+    return new
 
 
 def _opt_or_old(old: object | None, new: object | None) -> object | None:

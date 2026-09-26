@@ -108,11 +108,56 @@ def _fields_with(**overrides: dict) -> CourseEntryFields:
     return CourseEntryFields.model_validate(payload)
 
 
+_FULLY_FILLED_FIELDS = {
+    "course_details": {
+        "course_name": "MBA",
+        "degree_level": "Postgraduate",
+        "duration": "1 year",
+        "intakes": ["September 2026"],
+        "study_mode": "Full-time",
+        "campus": "Main Campus",
+        "programme_period": "Postgraduate Programmes 2026-27",
+    },
+    "entry_requirements": {
+        "academic": "2:2 or above",
+        "english_test_type": "IELTS",
+        "english_min_score": 6.5,
+        "english_notes": "No band below 6.0",
+        "country_specific_requirements": "Some requirement",
+        "required_documents": ["Passport"],
+        "additional_requirements": "Extra",
+    },
+    "fees": {"tuition_annual_gbp": 24500, "deposit_amount_gbp": 500, "deposit_notes": "Refundable"},
+    "scholarships": [{"name": "Merit", "eligibility": "Top 10%", "amount": "1000 GBP"}],
+    "accommodation": {
+        "university_accommodation": "Guaranteed",
+        "private_accommodation": "Available",
+    },
+    "important_dates": {
+        "application_deadline": "2026-12-01",
+        "scholarship_deadline": "2026-12-01",
+        "deposit_deadline": "2026-12-01",
+        "cas_deadline": "2026-12-01",
+    },
+    "enrolment": {
+        "induction_date": "2027-01-10",
+        "course_start_date": "2027-01-15",
+        "latest_arrival_date": "2027-01-12",
+    },
+}
+
+
+def _fully_filled_fields() -> CourseEntryFields:
+    return CourseEntryFields.model_validate(_FULLY_FILLED_FIELDS)
+
+
 # ── Course-level fill percentage/status (compute_course_fill_percentage /
-# compute_course_fill_status) -- the fully-automatic status design,
-# 2026-09-26. course_name/degree_level are deliberately NOT part of the
-# 10 counted fields (identity, always present) -- see the module's own
-# comment for why. ──
+# compute_course_fill_status) -- design finalized 2026-09-27: literally
+# EVERY field except course_name/degree_level (identity, always present)
+# counts now, including scholarships/deposit/accommodation/every
+# deadline-date field/country-specific requirements/required documents/
+# additional requirements/programme_period -- an earlier, narrower
+# version that excluded those was tried and explicitly rejected. ──
 
 
 def test_compute_course_fill_percentage_bare_minimum_is_zero() -> None:
@@ -121,52 +166,21 @@ def test_compute_course_fill_percentage_bare_minimum_is_zero() -> None:
     assert compute_course_fill_status(fields) == "not_filled"
 
 
-def test_compute_course_fill_percentage_all_nine_counted_fields_is_complete() -> None:
-    fields = _fields_with(
-        course_details={
-            "duration": "1 year",
-            "intakes": ["September 2026"],
-            "study_mode": "Full-time",
-            "campus": "Main Campus",
-        },
-        entry_requirements={
-            "academic": "2:2 or above",
-            "english_test_type": "IELTS",
-            "english_min_score": 6.5,
-            "english_notes": "No band below 6.0",
-        },
-        fees={"tuition_annual_gbp": 24500},
-    )
+def test_compute_course_fill_percentage_everything_filled_is_complete() -> None:
+    fields = _fully_filled_fields()
     assert compute_course_fill_percentage(fields) == 100
     assert compute_course_fill_status(fields) == "complete"
 
 
-def test_compute_course_fill_percentage_blank_programme_period_still_complete() -> None:
-    """Real bug found 2026-09-27: programme_period is the one
-    CourseDetails field the admin form itself never requires
-    (CourseDetailsFormSchema has no .min(1) for it -- added after real
-    course entries already existed with no value for it) -- a course an
-    admin filled in completely by the form's own standard must read as
-    100%/complete even with this one field left blank, never "partial"
-    for a reason the form never told them about."""
-    fields = _fields_with(
-        course_details={
-            "duration": "1 year",
-            "intakes": ["September 2026"],
-            "study_mode": "Full-time",
-            "campus": "Main Campus",
-            "programme_period": "",
-        },
-        entry_requirements={
-            "academic": "2:2 or above",
-            "english_test_type": "IELTS",
-            "english_min_score": 6.5,
-            "english_notes": "No band below 6.0",
-        },
-        fees={"tuition_annual_gbp": 24500},
-    )
-    assert compute_course_fill_percentage(fields) == 100
-    assert compute_course_fill_status(fields) == "complete"
+def test_compute_course_fill_percentage_blank_programme_period_is_not_complete() -> None:
+    """programme_period counts now (reversed 2026-09-27) -- leaving it
+    blank must keep a course at "partial", not "complete", even with
+    literally everything else filled in."""
+    payload = copy.deepcopy(_FULLY_FILLED_FIELDS)
+    payload["course_details"]["programme_period"] = ""
+    fields = CourseEntryFields.model_validate(payload)
+    assert compute_course_fill_percentage(fields) < 100
+    assert compute_course_fill_status(fields) == "partial"
 
 
 def test_compute_course_fill_percentage_partial_is_between() -> None:
@@ -176,32 +190,34 @@ def test_compute_course_fill_percentage_partial_is_between() -> None:
     assert compute_course_fill_status(fields) == "partial"
 
 
-def test_compute_course_fill_percentage_ignores_genuinely_optional_fields() -> None:
-    """Scholarships, deposit, accommodation, every deadline/date field,
-    country-specific requirements, required documents and additional
-    requirements are excluded entirely -- filling ONLY those must still
-    read as 0%, never partial."""
-    payload = copy_bare_minimum_with_optionals_filled()
+def test_compute_course_fill_percentage_no_scholarship_is_not_complete() -> None:
+    """An empty scholarships list -- a real, common state (many courses
+    genuinely have none) -- still counts as "missing" for completeness
+    purposes now: "complete" is a claim that every field was reviewed,
+    not just that the ones with real data happen to be filled in. This
+    is a deliberate, confirmed tradeoff, not an oversight."""
+    payload = copy.deepcopy(_FULLY_FILLED_FIELDS)
+    payload["scholarships"] = []
     fields = CourseEntryFields.model_validate(payload)
-    assert compute_course_fill_percentage(fields) == 0
-    assert compute_course_fill_status(fields) == "not_filled"
+    assert compute_course_fill_percentage(fields) < 100
+    assert compute_course_fill_status(fields) == "partial"
 
 
-def copy_bare_minimum_with_optionals_filled() -> dict:
-    payload = copy.deepcopy(_BARE_MINIMUM_FIELDS)
-    payload["entry_requirements"]["country_specific_requirements"] = "Some requirement"
-    payload["entry_requirements"]["required_documents"] = ["Passport"]
-    payload["entry_requirements"]["additional_requirements"] = "Extra"
-    payload["fees"]["deposit_amount_gbp"] = 500
-    payload["fees"]["deposit_notes"] = "Refundable"
-    payload["scholarships"] = [{"name": "Merit", "eligibility": "Top 10%", "amount": "1000 GBP"}]
-    payload["accommodation"] = {
-        "university_accommodation": "Guaranteed",
-        "private_accommodation": "Available",
-    }
-    payload["important_dates"] = {"application_deadline": "2026-12-01"}
-    payload["enrolment"] = {"course_start_date": "2027-01-15"}
-    return payload
+def test_compute_course_fill_percentage_missing_deposit_amount_is_not_complete() -> None:
+    """deposit_amount_gbp is int | None -- None ("never entered") is
+    treated as missing even though a real, confirmed deposit of exactly
+    0 is a valid, filled value (see _fees_filled's own None check)."""
+    payload = copy.deepcopy(_FULLY_FILLED_FIELDS)
+    payload["fees"]["deposit_amount_gbp"] = None
+    fields = CourseEntryFields.model_validate(payload)
+    assert compute_course_fill_status(fields) == "partial"
+
+
+def test_compute_course_fill_percentage_confirmed_zero_deposit_counts_as_filled() -> None:
+    payload = copy.deepcopy(_FULLY_FILLED_FIELDS)
+    payload["fees"]["deposit_amount_gbp"] = 0
+    fields = CourseEntryFields.model_validate(payload)
+    assert compute_course_fill_status(fields) == "complete"
 
 
 def test_compute_course_fill_percentage_zero_tuition_is_unfilled() -> None:
@@ -221,22 +237,7 @@ def test_compute_university_status_no_courses_is_pending() -> None:
 
 
 def test_compute_university_status_any_unfilled_course_is_pending() -> None:
-    complete = _fields_with(
-        course_details={
-            "duration": "1 year",
-            "intakes": ["Sep 2026"],
-            "study_mode": "Full-time",
-            "campus": "Main",
-            "programme_period": "PG 2026-27",
-        },
-        entry_requirements={
-            "academic": "2:2",
-            "english_test_type": "IELTS",
-            "english_min_score": 6.5,
-            "english_notes": "n/a",
-        },
-        fees={"tuition_annual_gbp": 10000},
-    )
+    complete = _fully_filled_fields()
     unfilled = CourseEntryFields.model_validate(_BARE_MINIMUM_FIELDS)
     entries = [_entry(1, fields=complete), _entry(2, fields=unfilled)]
     # Even with one course fully complete, a single 0%-course anywhere
@@ -246,22 +247,7 @@ def test_compute_university_status_any_unfilled_course_is_pending() -> None:
 
 
 def test_compute_university_status_all_complete_is_complete() -> None:
-    complete = _fields_with(
-        course_details={
-            "duration": "1 year",
-            "intakes": ["Sep 2026"],
-            "study_mode": "Full-time",
-            "campus": "Main",
-            "programme_period": "PG 2026-27",
-        },
-        entry_requirements={
-            "academic": "2:2",
-            "english_test_type": "IELTS",
-            "english_min_score": 6.5,
-            "english_notes": "n/a",
-        },
-        fees={"tuition_annual_gbp": 10000},
-    )
+    complete = _fully_filled_fields()
     entries = [_entry(1, fields=complete), _entry(2, fields=complete)]
     assert compute_university_course_pdf_status(entries) == "complete"
 

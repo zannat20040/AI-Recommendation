@@ -55,13 +55,27 @@ _FULL = {
         "english_test_type": "IELTS",
         "english_min_score": 6.5,
         "english_notes": "No band below 6.0",
-        "required_documents": [],
+        "country_specific_requirements": "Some requirement",
+        "required_documents": ["Passport"],
+        "additional_requirements": "Extra",
     },
-    "fees": {"tuition_annual_gbp": 24500},
-    "scholarships": [],
-    "accommodation": {},
-    "important_dates": {},
-    "enrolment": {},
+    "fees": {"tuition_annual_gbp": 24500, "deposit_amount_gbp": 500, "deposit_notes": "Refundable"},
+    "scholarships": [{"name": "Merit", "eligibility": "Top 10%", "amount": "1000 GBP"}],
+    "accommodation": {
+        "university_accommodation": "Guaranteed",
+        "private_accommodation": "Available",
+    },
+    "important_dates": {
+        "application_deadline": "2026-12-01",
+        "scholarship_deadline": "2026-12-01",
+        "deposit_deadline": "2026-12-01",
+        "cas_deadline": "2026-12-01",
+    },
+    "enrolment": {
+        "induction_date": "2027-01-10",
+        "course_start_date": "2027-01-15",
+        "latest_arrival_date": "2027-01-12",
+    },
 }
 
 

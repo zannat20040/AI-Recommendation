@@ -245,9 +245,33 @@ async def _status_recomputes_on_mutation_scenario() -> None:
     try:
         await _seed_university(engine, university_id)
 
-        # _fields() is fully filled -- the one and only course being
-        # complete makes the whole university complete.
-        entry = await course_entries.create_course_entry(engine, university_id, _fields())
+        # _fields() itself deliberately leaves a few optional fields None
+        # (used elsewhere to exercise real PDF rendering of absent
+        # optional data) -- literally every field counts toward
+        # completeness now, so this scenario needs a truly full one.
+        full_fields = _fields().model_copy(
+            update={
+                "entry_requirements": _fields().entry_requirements.model_copy(
+                    update={"additional_requirements": "None beyond the standard requirements."}
+                ),
+                "accommodation": course_entries.Accommodation(
+                    university_accommodation="On-campus rooms from £145/week.",
+                    private_accommodation="Private landlords available nearby.",
+                ),
+                "important_dates": course_entries.ImportantDates(
+                    application_deadline="2026-12-01",
+                    scholarship_deadline="2026-12-01",
+                    deposit_deadline="2026-12-01",
+                    cas_deadline="2026-12-01",
+                ),
+                "enrolment": course_entries.Enrolment(
+                    induction_date="2027-01-10",
+                    course_start_date="2027-01-15",
+                    latest_arrival_date="2027-01-12",
+                ),
+            }
+        )
+        entry = await course_entries.create_course_entry(engine, university_id, full_fields)
         assert await _status(engine, university_id) == "complete"
 
         # a second, still-empty course reverts the university to pending
@@ -270,7 +294,9 @@ async def _status_recomputes_on_mutation_scenario() -> None:
         assert await _status(engine, university_id) == "pending"
 
         # filling the second course back in returns it to complete
-        await course_entries.update_course_entry(engine, university_id, second_entry.id, _fields())
+        await course_entries.update_course_entry(
+            engine, university_id, second_entry.id, full_fields
+        )
         assert await _status(engine, university_id) == "complete"
 
         # deleting it back down to one complete course keeps it complete

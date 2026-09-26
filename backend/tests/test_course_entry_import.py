@@ -351,13 +351,36 @@ def test_build_fields_blank_intakes_defaults_to_not_specified() -> None:
     asyncio.run(_run())
 
 
-def test_build_fields_blank_study_mode_and_campus_become_empty_string() -> None:
-    row = _base_row(**{"Study Mode": "", "Campus": ""})
+def test_build_fields_blank_campus_stays_empty_string() -> None:
+    """campus is deliberately never auto-filled -- CRM has no reliable
+    campus data at all (crm_client.py), always left blank for the data
+    team to fill in by hand."""
+    row = _base_row(**{"Campus": ""})
 
     async def _run() -> None:
         fields = await import_service.build_fields(row, [], None, {})
-        assert fields.course_details.study_mode == ""
         assert fields.course_details.campus == ""
+
+    asyncio.run(_run())
+
+
+def test_build_fields_blank_required_fields_become_na_placeholder() -> None:
+    """duration/study_mode/academic are fields the admin form itself
+    requires non-blank -- if the CRM genuinely has no data, "N/A" stands
+    in (t_required) rather than a blank string that no manual edit could
+    legitimately produce again through the form's own required-field
+    rule."""
+    row = _base_row(**{"Duration": "", "Study Mode": "", "Academic Requirement": ""})
+
+    async def _run() -> None:
+        flags: list[str] = []
+        fields = await import_service.build_fields(row, flags, None, {})
+        assert fields.course_details.duration == "N/A"
+        assert fields.course_details.study_mode == "N/A"
+        assert fields.entry_requirements.academic == "N/A"
+        assert "no_crm_data:duration" in flags
+        assert "no_crm_data:study_mode" in flags
+        assert "no_crm_data:academic" in flags
 
     asyncio.run(_run())
 
@@ -1070,6 +1093,54 @@ def test_process_row_update_never_erases_existing_value_with_blank(monkeypatch) 
         updated["fields"].accommodation.university_accommodation
         == "Guaranteed for first-year students"
     )
+
+
+def test_merge_never_lets_na_placeholder_overwrite_a_real_value() -> None:
+    """Real regression risk from t_required's "N/A" placeholder (real
+    fields the CRM genuinely has no data for): a human manually fixes a
+    course's duration after import, the CRM still has no data for it on
+    the NEXT sync (so the row builds duration="N/A" again) -- that must
+    never clobber the human's real value, exactly like a genuine blank
+    string never would."""
+    old = CourseEntryFields.model_validate(
+        {
+            "course_details": {
+                "course_name": "MBA",
+                "degree_level": "Postgraduate",
+                "duration": "1 year full-time",  # human-corrected real value
+                "intakes": ["January 2027"],
+                "study_mode": "Full-time",
+                "campus": "Main Campus",
+            },
+            "entry_requirements": {"academic": "2:2 or above", "required_documents": []},
+            "fees": {"tuition_annual_gbp": 12000},
+            "scholarships": [],
+            "accommodation": {},
+            "important_dates": {},
+            "enrolment": {},
+        }
+    )
+    new = CourseEntryFields.model_validate(
+        {
+            "course_details": {
+                "course_name": "MBA",
+                "degree_level": "Postgraduate",
+                "duration": "N/A",  # CRM still has no real data this sync
+                "intakes": ["January 2027"],
+                "study_mode": "Full-time",
+                "campus": "Main Campus",
+            },
+            "entry_requirements": {"academic": "2:2 or above", "required_documents": []},
+            "fees": {"tuition_annual_gbp": 12000},
+            "scholarships": [],
+            "accommodation": {},
+            "important_dates": {},
+            "enrolment": {},
+        }
+    )
+    merged, changed = import_service.merge_course_fields(old, new)
+    assert merged.course_details.duration == "1 year full-time"
+    assert "duration" not in changed
 
 
 def test_process_row_second_identical_row_in_same_run_is_duplicate_in_csv(monkeypatch) -> None:

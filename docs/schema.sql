@@ -148,14 +148,31 @@ CREATE TABLE university_pdf_course_entries (
                                       -- one university with different fees (verified: University of
                                       -- Strathclyde alone had 9 course rows under one university_id).
                                       -- NULL for source='manual' rows and any legacy CSV-imported ones.
-    last_downloaded_at    TIMESTAMP  -- per-course "New"/"Updated" badge tracking. NULL = never
+    last_downloaded_at    TIMESTAMP, -- per-course "New"/"Updated" badge tracking. NULL = never
                                       -- downloaded ("New"). Non-NULL and older than updated_at =
                                       -- "Updated" (changed since the last download). Set by both the
                                       -- single-course PDF endpoint and the whole-university ZIP
                                       -- endpoint (either one hands the data team a fresh copy).
+    -- migration dceef5764d14 (2026-09-27). WHICH real CRM university this
+    -- course came from -- independent of master_university_id (which
+    -- PRODUCTION university it's currently attached to; the two can
+    -- disagree if a mapping was ever wrong). Real incident this fixes: an
+    -- admin mapped CRM's "University of Edinburgh" to the wrong production
+    -- row, and there was no reliable way to find "every course that
+    -- actually came from that CRM university" afterward to clean up --
+    -- only "every crm-sourced course under this production university",
+    -- which could be wrong or incomplete. With this column,
+    -- course_entry_import.update_mapping deletes exactly the right rows,
+    -- wherever they're sitting, the moment a group's mapping is corrected
+    -- to a different university -- a fresh sync/commit recreates them
+    -- properly under the right one. NULL for source='manual' rows, never
+    -- touched by that cleanup.
+    crm_university_id     INTEGER
 );
 CREATE INDEX ix_course_entries_crm_course_id
     ON university_pdf_course_entries (crm_course_id) WHERE crm_course_id IS NOT NULL;
+CREATE INDEX ix_course_entries_crm_university_id
+    ON university_pdf_course_entries (crm_university_id) WHERE crm_university_id IS NOT NULL;
 
 -- Persistent CRM university.id -> master_university_id mapping decisions
 -- for the bulk course-import pipeline (app/services/course_entry_import.py)

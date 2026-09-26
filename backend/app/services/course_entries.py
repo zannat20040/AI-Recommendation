@@ -153,24 +153,25 @@ class CourseEntry(BaseModel):
 CourseFillStatus = Literal["not_filled", "partial", "complete"]
 UniversityCoursePdfStatus = Literal["pending", "partially_complete", "complete"]
 
-# The "counted" fields for course-level fill-status (module docstring's
-# fully-automatic status design, finalized 2026-09-26): course_name/
-# degree_level are deliberately EXCLUDED -- they're identity fields
-# required just to create the row at all (Pydantic-enforced non-blank),
-# so counting them would mean a freshly-created course with nothing else
-# filled in could never actually read as 0% ("not_filled"), which is
-# exactly the state a brand-new synced-but-empty course must reach for
-# the university-level `pending` status to trigger correctly. Genuinely
-# optional fields (scholarships, deposit, accommodation, every deadline/
-# date field, country-specific requirements, required documents,
-# additional requirements) are likewise excluded, never treated as
-# "missing" at all. programme_period is ALSO excluded (real bug found
-# 2026-09-27): it's the one CourseDetails field CourseDetailsFormSchema
-# itself never requires (added after real course entries already existed
-# with no value for it -- see that schema's own comment), so counting it
-# here meant a course the form let you finish without ever flagging read
-# as "partial" anyway, with no visible reason why.
-_COUNTED_FIELD_COUNT = 9
+# The "counted" fields for course-level fill-status (design finalized
+# 2026-09-27, after an earlier, narrower version was tried and explicitly
+# rejected): literally EVERY field except course_name/degree_level counts
+# now -- scholarships, deposit, accommodation, every deadline/date field,
+# country-specific requirements, required documents, additional
+# requirements, and programme_period ALL have to be filled in for a
+# course to read as "complete". A course can be genuinely missing some of
+# these (no scholarship, no known induction date yet) -- that's fine, it
+# just means "partial" until someone confirms/fills them, which is
+# exactly the intended signal: complete is a real claim that every field
+# has been looked at, not just the ones this system used to consider
+# "important". course_name/degree_level are still excluded -- they're
+# identity fields required just to create the row at all (build_fields
+# raises RowSkipped before either can ever be blank), so counting them
+# would mean a freshly-created course could never actually read as 0%
+# ("not_filled"), which is exactly the state a brand-new synced-but-empty
+# course must reach for the university-level `pending` status to trigger
+# correctly.
+_COUNTED_FIELD_COUNT = 25
 
 
 def _course_details_filled(cd: CourseDetails) -> int:
@@ -182,6 +183,8 @@ def _course_details_filled(cd: CourseDetails) -> int:
     if cd.study_mode.strip():
         filled += 1
     if cd.campus.strip():
+        filled += 1
+    if cd.programme_period.strip():
         filled += 1
     return filled
 
@@ -196,17 +199,75 @@ def _entry_requirements_filled(er: EntryRequirements) -> int:
         filled += 1
     if er.english_notes:
         filled += 1
+    if er.country_specific_requirements:
+        filled += 1
+    if er.required_documents:
+        filled += 1
+    if er.additional_requirements:
+        filled += 1
     return filled
+
+
+def _fees_filled(fees: Fees) -> int:
+    filled = 0
+    # tuition_annual_gbp: 0 is build_fields'/merge's own "no data" sentinel
+    # (see course_entry_import.py), never a real fact, so only a real
+    # positive amount counts as filled.
+    if fees.tuition_annual_gbp > 0:
+        filled += 1
+    # deposit_amount_gbp is int | None (unlike tuition) -- it has a real
+    # "not yet entered" state (None) distinct from "confirmed zero
+    # deposit" (0), so any non-None value counts, including a real 0.
+    if fees.deposit_amount_gbp is not None:
+        filled += 1
+    if fees.deposit_notes:
+        filled += 1
+    return filled
+
+
+def _accommodation_filled(acc: Accommodation) -> int:
+    filled = 0
+    if acc.university_accommodation:
+        filled += 1
+    if acc.private_accommodation:
+        filled += 1
+    return filled
+
+
+def _important_dates_filled(dates: ImportantDates) -> int:
+    return sum(
+        1
+        for d in (
+            dates.application_deadline,
+            dates.scholarship_deadline,
+            dates.deposit_deadline,
+            dates.cas_deadline,
+        )
+        if d is not None
+    )
+
+
+def _enrolment_filled(enrolment: Enrolment) -> int:
+    return sum(
+        1
+        for d in (
+            enrolment.induction_date,
+            enrolment.course_start_date,
+            enrolment.latest_arrival_date,
+        )
+        if d is not None
+    )
 
 
 def compute_course_fill_percentage(fields: CourseEntryFields) -> int:
     filled = _course_details_filled(fields.course_details)
     filled += _entry_requirements_filled(fields.entry_requirements)
-    # tuition_annual_gbp: 0 is build_fields'/merge's own "no data" sentinel
-    # (see course_entry_import.py), never a real fact, so only a real
-    # positive amount counts as filled.
-    if fields.fees.tuition_annual_gbp > 0:
+    filled += _fees_filled(fields.fees)
+    if fields.scholarships:
         filled += 1
+    filled += _accommodation_filled(fields.accommodation)
+    filled += _important_dates_filled(fields.important_dates)
+    filled += _enrolment_filled(fields.enrolment)
     return round(100 * filled / _COUNTED_FIELD_COUNT)
 
 
