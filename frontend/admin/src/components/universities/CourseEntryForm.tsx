@@ -258,7 +258,19 @@ export function CourseEntryForm({
   const initialDraft = readDraft<FormState>(universityId, draftEntryId);
 
   const [form, setForm] = useState<FormState>(() =>
-    initialDraft ? initialDraft.form : editingEntry ? formFromEntry(editingEntry) : emptyForm(),
+    // Merged over emptyForm() (not used bare) -- a draft saved to
+    // localStorage before a new FormState field existed (real bug found
+    // 2026-09-27: no_scholarship) would otherwise leave that key
+    // `undefined`, and a checkbox/input starting undefined then becoming
+    // a real boolean/string mid-render is exactly React's "uncontrolled
+    // to controlled" warning. readDraft does no schema validation at all
+    // (plain JSON.parse), so this is the one place that can backfill
+    // missing keys for an old draft.
+    initialDraft
+      ? { ...emptyForm(), ...initialDraft.form }
+      : editingEntry
+        ? formFromEntry(editingEntry)
+        : emptyForm(),
   );
   const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<number | null>(
     initialDraft?.savedAt ?? null,
