@@ -674,13 +674,38 @@ function GroupRow({
                   type="button"
                   title={u.master_university_id}
                   onClick={() => {
-                    onSave({
-                      master_university_id: u.master_university_id,
-                      university_name: u.university_name,
-                      skipped: false,
-                    });
-                    setOpen(false);
-                    setQuery("");
+                    const save = () => {
+                      onSave({
+                        master_university_id: u.master_university_id,
+                        university_name: u.university_name,
+                        skipped: false,
+                      });
+                      setOpen(false);
+                      setQuery("");
+                    };
+                    // Re-mapping this group away from a DIFFERENT university
+                    // it was already pointed at: changing the mapping never
+                    // moves or deletes anything already imported under the
+                    // old one (there's no automatic way to tell which of
+                    // that university's courses came from this CRM group
+                    // specifically vs. anywhere else) -- surfaced here, at
+                    // the moment it matters, instead of finding out later.
+                    const previousId = entry?.master_university_id;
+                    const previous =
+                      previousId && previousId !== u.master_university_id
+                        ? universities?.find((x) => x.master_university_id === previousId)
+                        : null;
+                    if (previous && previous.course_entry_count > 0) {
+                      confirmAction({
+                        title: "This group was already mapped elsewhere",
+                        description: `Previously mapped to "${previous.university_name}", which has ${previous.course_entry_count} course entr${previous.course_entry_count === 1 ? "y" : "ies"}. Re-mapping to "${u.university_name}" will NOT move or delete anything already there -- if some of those courses actually came from this CRM group, you'll need to remove them from "${previous.university_name}" yourself.`,
+                        confirmLabel: "Re-map anyway",
+                        destructive: false,
+                        onConfirm: save,
+                      });
+                      return;
+                    }
+                    save();
                   }}
                   className="text-left px-2.5 py-1.5 rounded-lg text-[13px] text-ink-black hover:bg-hover-subtle"
                 >
