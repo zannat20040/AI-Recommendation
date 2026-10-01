@@ -16,6 +16,7 @@ export function ChatTranscript({
   matchError,
   matchPayload,
   onRetry,
+  onRestart,
   step,
   onYesNo,
   onSelect,
@@ -29,6 +30,7 @@ export function ChatTranscript({
   matchError: string | null;
   matchPayload: StudentProfilePayload | null;
   onRetry: () => void;
+  onRestart: () => void;
   step: Step;
   onYesNo: (value: boolean) => void;
   onSelect: (value: string, label: string) => void;
@@ -45,6 +47,22 @@ export function ChatTranscript({
           <BotAvatar />
           <div class="tw:min-w-0 tw:rounded-[12px] tw:rounded-bl-[4px] tw:bg-[#F6F7FB] tw:border tw:border-widget-border-subtle tw:px-[14px] tw:py-3 tw:text-[13.5px] tw:text-widget-ink tw:break-words">
             <ClassificationResult result={result} />
+            {result.status === "incomplete" && (
+              // Real dead-end otherwise: this is a terminal phase (nothing
+              // else in ChatFlow transitions out of it), and the only other
+              // escape is the header's own small "Back" button -- easy to
+              // miss, and it leaves the chat entirely rather than offering a
+              // direct next step right where the problem is shown. Same
+              // "Back to start" convention UploadResultStep.tsx already uses
+              // for its own incomplete-classification case.
+              <button
+                type="button"
+                onClick={onRestart}
+                class="tw:mt-3 tw:rounded-lg tw:border tw:border-widget-brand/40 tw:px-4 tw:py-2 tw:text-[13px] tw:font-bold tw:text-widget-brand-tint tw:outline-none tw:hover:bg-widget-brand/10"
+              >
+                Start over
+              </button>
+            )}
             {result.status === "classified" && (
               <MatchResults
                 loading={matchLoading}
