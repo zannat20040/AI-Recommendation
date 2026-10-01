@@ -166,6 +166,15 @@ class Settings(BaseSettings):
     r2_bucket_name: str = ""
     r2_public_base_url: str = ""
 
+    # file_storage_provider (2026-10-01): which backend app.services.
+    # file_storage.get_file_storage returns -- "crm" (the real CRM's own
+    # POST {crm_api_base_url}/upload, reusing crm_api_email/password auth)
+    # or "r2" (Cloudflare, above). Switched to "crm" as the default/live
+    # backend per product decision -- R2 config/code is kept, not deleted,
+    # so this is a one-field revert if ever needed, same reasoning as
+    # llm_provider's own branch in get_structured_llm.
+    file_storage_provider: str = "crm"
+
     @property
     def gemini_api_key_list(self) -> list[str]:
         """gemini_api_key (if set) followed by every key in
@@ -219,6 +228,10 @@ def validate_production_config(settings: Settings) -> None:
         )
     if settings.llm_provider == "gemini" and not settings.gemini_api_key:
         missing.append("GEMINI_API_KEY")
+    if settings.file_storage_provider == "crm" and not (
+        settings.crm_api_email and settings.crm_api_password
+    ):
+        missing.append("CRM_API_EMAIL/CRM_API_PASSWORD (file_storage_provider=crm)")
     if missing:
         raise ProductionConfigError(
             "Refusing to start in production with missing config: " + ", ".join(missing)

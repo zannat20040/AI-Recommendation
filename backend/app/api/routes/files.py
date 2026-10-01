@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
 from app.services.file_storage import (
+    FileRejectedError,
     FileStorageNotConfiguredError,
     FileTooLargeError,
     get_file_storage,
@@ -39,7 +40,7 @@ class UploadFileResponse(BaseModel):
 async def upload(request: Request, file: UploadFile) -> UploadFileResponse:
     data = await file.read()
     try:
-        storage = get_file_storage(request.app.state.settings)
+        storage = get_file_storage(request.app.state.settings, request.app.state.clients.redis)
         key, url, size_bytes = await upload_file(
             storage,
             data,
@@ -49,5 +50,7 @@ async def upload(request: Request, file: UploadFile) -> UploadFileResponse:
     except FileStorageNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except FileTooLargeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except FileRejectedError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     return UploadFileResponse(key=key, url=url, size_bytes=size_bytes)

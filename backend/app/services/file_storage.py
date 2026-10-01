@@ -55,6 +55,23 @@ URL for r2:// rows instead of proxying bytes through this backend --
 content_disposition on upload is what keeps "downloads as the original
 filename" working once the browser talks to R2 directly instead of this
 backend's own Content-Disposition header.
+
+2026-10-01: CrmFileStorage below is that predicted future second backend,
+now real -- the CRM's own POST {crm_api_base_url}/upload (real contract
+confirmed live, see crm_client.upload_file's own docstring), reusing the
+same Sanctum-login/token-cache auth crm_client.py already has for the
+course-sync pipeline. Selected via settings.file_storage_provider, now
+the live default ("crm"); R2 stays fully implemented and selectable
+("r2") as a one-field revert, not deleted. Unlike R2's relative `key`
+(rebuildable from r2_public_base_url at read time, so a future base-URL
+change needs no backfill), the CRM assigns its own final, unpredictable
+URL (its own timestamp-prefixed filename, foreign domain) -- storage_path
+for a crm:// row stores that FULL url, not a key, and resolving it back
+needs no settings at all (resolve_crm_url is a pure strip-the-prefix).
+The CRM also gives us no per-object Content-Disposition control the way
+R2's metadata does, so the crm:// download path proxies bytes through
+this backend (like the legacy local:// rows already do) rather than
+redirecting, to keep "downloads as the original filename" working.
 """
 
 from __future__ import annotations
@@ -65,9 +82,12 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
+import httpx
 from minio import Minio
+from redis.asyncio import Redis
 
 from app.core.config import Settings
+from app.services import crm_client
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # matches pdf_sources.MAX_PDF_BYTES
 
@@ -75,6 +95,14 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # matches pdf_sources.MAX_PDF_BYTES
 class FileStorageNotConfiguredError(Exception):
     def __init__(self, missing: str) -> None:
         super().__init__(f"{missing} is not configured")
+
+
+class FileRejectedError(Exception):
+    """A backend refused this specific file (e.g. the CRM's own file-type
+    allow-list) -- distinct from FileStorageNotConfiguredError (a config
+    problem) and FileTooLargeError (this codebase's own size policy), so a
+    caller can surface the real, actionable reason instead of a generic
+    storage failure."""
 
 
 class FileTooLargeError(Exception):
@@ -141,14 +169,50 @@ class R2FileStorage:
         return f"{self._public_base_url}/{key}"
 
 
-def get_file_storage(settings: Settings) -> FileStorage:
+class CrmFileStorage:
+    """The real CRM-backed implementation of FileStorage -- see this
+    module's own docstring for the real, confirmed upload contract and why
+    the returned "url" (not "key") is what storage_path ends up storing."""
+
+    def __init__(self, settings: Settings, redis: Redis) -> None:
+        self._settings = settings
+        self._redis = redis
+
+    async def upload(
+        self, data: bytes, key: str, content_type: str, content_disposition: str | None = None
+    ) -> str:
+        # content_disposition is unused -- the CRM gives no per-object
+        # metadata control (confirmed: its response has no such field, and
+        # the uploaded object itself serves with no Content-Disposition
+        # header at all). The crm:// download path in
+        # student_submission_admin.py proxies bytes instead, to still
+        # serve the original filename to the browser.
+        filename = Path(key).name
+        async with httpx.AsyncClient() as client:
+            try:
+                return await crm_client.upload_file(
+                    client, self._redis, self._settings, filename, data, content_type
+                )
+            except crm_client.CrmUploadRejectedError as exc:
+                raise FileRejectedError(str(exc)) from exc
+
+
+def get_file_storage(settings: Settings, redis: Redis | None = None) -> FileStorage:
     """Raises FileStorageNotConfiguredError (never returns a fake/no-op
-    storage) when R2 isn't fully configured -- an upload endpoint with
-    nothing to store to must fail loudly, not silently pretend to work.
-    A future second real backend (e.g. the CRM team's own API) gets its own
-    branch here, selected the same way app.services.llm.get_structured_llm
-    branches on settings.llm_provider -- not a change to this function's
-    callers or to FileStorage itself."""
+    storage) when the selected backend isn't fully configured -- an upload
+    endpoint with nothing to store to must fail loudly, not silently
+    pretend to work. Branches on settings.file_storage_provider the same
+    way app.services.llm.get_structured_llm branches on settings.
+    llm_provider -- not a change to this function's callers or to
+    FileStorage itself. redis is only required for the "crm" branch
+    (token caching, same as crm_client's course-sync usage); R2 callers
+    can omit it."""
+    if settings.file_storage_provider == "crm":
+        if redis is None:
+            raise FileStorageNotConfiguredError("redis (required for the crm file storage backend)")
+        if not (settings.crm_api_email and settings.crm_api_password):
+            raise FileStorageNotConfiguredError("CRM_API_EMAIL/CRM_API_PASSWORD")
+        return CrmFileStorage(settings, redis)
     if not (
         settings.r2_account_id
         and settings.r2_access_key_id
@@ -210,3 +274,16 @@ def resolve_r2_url(settings: Settings, storage_path: str) -> str:
         raise ValueError(f"not an r2:// storage_path: {storage_path!r}")
     key = storage_path.removeprefix(_R2_SCHEME)
     return f"{settings.r2_public_base_url.rstrip('/')}/{key}"
+
+
+_CRM_SCHEME = "crm://"
+
+
+def resolve_crm_url(storage_path: str) -> str:
+    """Turns a `crm://<url>` storage_path back into the real url -- unlike
+    resolve_r2_url, no settings needed at all, since the CRM's own
+    assigned url was stored in full at upload time (see this module's own
+    docstring for why, unlike R2's relative key)."""
+    if not storage_path.startswith(_CRM_SCHEME):
+        raise ValueError(f"not a crm:// storage_path: {storage_path!r}")
+    return storage_path.removeprefix(_CRM_SCHEME)

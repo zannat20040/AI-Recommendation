@@ -26,7 +26,7 @@ from app.services import file_storage
 
 
 def _patch_upload(monkeypatch: pytest.MonkeyPatch, fake_upload: Any) -> None:
-    def fake_get_file_storage(settings: object) -> object:
+    def fake_get_file_storage(settings: object, redis: object = None) -> object:
         return object()  # never touched directly; upload_file is patched below
 
     monkeypatch.setattr("app.api.routes.files.get_file_storage", fake_get_file_storage)
@@ -123,7 +123,7 @@ def test_upload_rejects_a_role_without_files_write(monkeypatch: pytest.MonkeyPat
 
 
 def test_upload_returns_503_when_r2_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    def raising_get_file_storage(settings: object) -> object:
+    def raising_get_file_storage(settings: object, redis: object = None) -> object:
         raise file_storage.FileStorageNotConfiguredError("R2_ACCOUNT_ID")
 
     monkeypatch.setattr("app.api.routes.files.get_file_storage", raising_get_file_storage)

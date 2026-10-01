@@ -91,6 +91,7 @@ def test_get_file_storage_raises_when_r2_is_not_configured() -> None:
     from app.core.config import Settings
 
     settings = Settings(
+        file_storage_provider="r2",
         r2_account_id="",
         r2_access_key_id="",
         r2_secret_access_key="",
@@ -106,6 +107,7 @@ def test_get_file_storage_raises_when_only_partially_configured() -> None:
     from app.core.config import Settings
 
     settings = Settings(
+        file_storage_provider="r2",
         r2_account_id="acct-x",
         r2_access_key_id="key-x",
         r2_secret_access_key="",
@@ -115,6 +117,48 @@ def test_get_file_storage_raises_when_only_partially_configured() -> None:
 
     with pytest.raises(file_storage.FileStorageNotConfiguredError):
         file_storage.get_file_storage(settings)
+
+
+def test_get_file_storage_defaults_to_crm() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(crm_api_email="", crm_api_password="")
+
+    assert settings.file_storage_provider == "crm"
+    with pytest.raises(file_storage.FileStorageNotConfiguredError):
+        file_storage.get_file_storage(settings)  # no redis -- fails loudly, not silently
+
+
+def test_get_file_storage_crm_raises_when_redis_is_missing() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(file_storage_provider="crm", crm_api_email="a@b.com", crm_api_password="pw")
+
+    with pytest.raises(file_storage.FileStorageNotConfiguredError, match="redis"):
+        file_storage.get_file_storage(settings)
+
+
+def test_get_file_storage_crm_raises_when_credentials_are_missing() -> None:
+    from unittest.mock import MagicMock
+
+    from app.core.config import Settings
+
+    settings = Settings(file_storage_provider="crm", crm_api_email="", crm_api_password="")
+
+    with pytest.raises(file_storage.FileStorageNotConfiguredError, match="CRM_API_EMAIL"):
+        file_storage.get_file_storage(settings, MagicMock())
+
+
+def test_get_file_storage_crm_returns_a_crm_file_storage_when_configured() -> None:
+    from unittest.mock import MagicMock
+
+    from app.core.config import Settings
+
+    settings = Settings(file_storage_provider="crm", crm_api_email="a@b.com", crm_api_password="pw")
+
+    storage = file_storage.get_file_storage(settings, MagicMock())
+
+    assert isinstance(storage, file_storage.CrmFileStorage)
 
 
 def test_upload_file_generates_a_random_key_preserving_the_extension(
@@ -189,3 +233,75 @@ def test_resolve_r2_url_rejects_a_non_r2_storage_path() -> None:
 
     with pytest.raises(ValueError):
         file_storage.resolve_r2_url(settings, "local://student-submissions/doc-x")
+
+
+# ── CrmFileStorage ───────────────────────────────────────────────────
+
+
+def test_crm_file_storage_upload_calls_crm_client_and_returns_its_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.config import Settings
+
+    settings = Settings(crm_api_email="a@b.com", crm_api_password="pw")
+    fake_redis = MagicMock()
+    captured: dict[str, Any] = {}
+
+    async def fake_upload_file(client, redis, settings_arg, filename, data, content_type):
+        captured["redis"] = redis
+        captured["settings"] = settings_arg
+        captured["filename"] = filename
+        captured["data"] = data
+        captured["content_type"] = content_type
+        return "https://cdn.example.com/shabujglobal-website/123_transcript.pdf"
+
+    monkeypatch.setattr(
+        "app.services.file_storage.crm_client.upload_file", AsyncMock(side_effect=fake_upload_file)
+    )
+
+    storage = file_storage.CrmFileStorage(settings, fake_redis)
+    url = asyncio.run(storage.upload(b"pdf bytes", "uploads/abc123.pdf", "application/pdf"))
+
+    assert url == "https://cdn.example.com/shabujglobal-website/123_transcript.pdf"
+    assert captured["redis"] is fake_redis
+    assert captured["settings"] is settings
+    assert captured["filename"] == "abc123.pdf"  # basename of the key, not the full path
+    assert captured["data"] == b"pdf bytes"
+    assert captured["content_type"] == "application/pdf"
+
+
+def test_crm_file_storage_upload_wraps_a_rejected_file_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.config import Settings
+    from app.services import crm_client
+
+    settings = Settings(crm_api_email="a@b.com", crm_api_password="pw")
+
+    async def raising_upload_file(*args: object, **kwargs: object) -> str:
+        raise crm_client.CrmUploadRejectedError("Only PDF, JPG, PNG, DOC, DOCX, XLS, and XLSX")
+
+    monkeypatch.setattr(
+        "app.services.file_storage.crm_client.upload_file",
+        AsyncMock(side_effect=raising_upload_file),
+    )
+
+    storage = file_storage.CrmFileStorage(settings, MagicMock())
+
+    with pytest.raises(file_storage.FileRejectedError):
+        asyncio.run(storage.upload(b"x", "uploads/x.exe", "application/octet-stream"))
+
+
+def test_resolve_crm_url_strips_the_scheme() -> None:
+    url = file_storage.resolve_crm_url("crm://https://cdn.example.com/a/b.pdf")
+
+    assert url == "https://cdn.example.com/a/b.pdf"
+
+
+def test_resolve_crm_url_rejects_a_non_crm_storage_path() -> None:
+    with pytest.raises(ValueError):
+        file_storage.resolve_crm_url("r2://uploads/xyz.pdf")

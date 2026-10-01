@@ -31,14 +31,37 @@ class _FakeClient:
     """Stands in for httpx.AsyncClient -- serves canned login/course-detail
     responses, records every call for assertions."""
 
-    def __init__(self, login_response: dict, pages: list[dict]) -> None:
+    def __init__(
+        self,
+        login_response: dict,
+        pages: list[dict],
+        upload_responses: list[httpx.Response] | None = None,
+    ) -> None:
         self.login_response = login_response
         self.pages = list(pages)
+        self.upload_responses = list(upload_responses) if upload_responses else None
         self.get_calls: list[dict] = []
         self.post_calls: list[dict] = []
+        self.upload_calls: list[dict] = []
         self._next_get_status = 200
 
-    async def post(self, url: str, json: dict, timeout: int) -> httpx.Response:
+    async def post(
+        self,
+        url: str,
+        timeout: int,
+        json: dict | None = None,
+        headers: dict | None = None,
+        files: dict | None = None,
+    ) -> httpx.Response:
+        if files is not None:
+            self.upload_calls.append({"url": url, "headers": headers, "files": files})
+            if self.upload_responses:
+                return self.upload_responses.pop(0)
+            return httpx.Response(
+                200,
+                json={"status": True, "data": {"url": "https://cdn.example/f.pdf"}},
+                request=httpx.Request("POST", url),
+            )
         self.post_calls.append(json)
         return httpx.Response(200, json=self.login_response, request=httpx.Request("POST", url))
 
@@ -306,3 +329,115 @@ def test_fetch_crm_courses_relogs_in_once_on_401_then_retries() -> None:
     assert len(client.get_calls) == 2
     assert len(client.post_calls) == 1  # the one re-login
     assert client.get_calls[1]["headers"] == {"Authorization": "Bearer tok-1"}
+
+
+# ---------------------------------------------------------------------------
+# upload_file
+# ---------------------------------------------------------------------------
+
+
+def test_upload_file_posts_multipart_and_returns_the_real_url() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[],
+        upload_responses=[
+            httpx.Response(
+                200,
+                json={
+                    "status": True,
+                    "message": "File uploaded successfully",
+                    "data": {"url": "https://cdn.example/shabujglobal-website/1_t.pdf"},
+                },
+                request=httpx.Request("POST", "https://fake-crm.example/api/upload"),
+            )
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> str:
+        return await crm_client.upload_file(
+            client, redis, _settings(), "transcript.pdf", b"pdf bytes", "application/pdf"
+        )
+
+    url = asyncio.run(_run())
+    assert url == "https://cdn.example/shabujglobal-website/1_t.pdf"
+    assert len(client.upload_calls) == 1
+    call = client.upload_calls[0]
+    assert call["headers"] == {"Authorization": "Bearer tok"}
+    assert call["files"]["file"][0] == "transcript.pdf"
+    assert call["files"]["file"][1] == b"pdf bytes"
+    assert call["files"]["file"][2] == "application/pdf"
+
+
+def test_upload_file_raises_crm_upload_rejected_error_on_422() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[],
+        upload_responses=[
+            httpx.Response(
+                422,
+                json={"error": "Only PDF, JPG, PNG, DOC, DOCX, XLS, and XLSX files are allowed."},
+                request=httpx.Request("POST", "https://fake-crm.example/api/upload"),
+            )
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> None:
+        with pytest.raises(crm_client.CrmUploadRejectedError, match="Only PDF"):
+            await crm_client.upload_file(
+                client, redis, _settings(), "virus.exe", b"x", "application/octet-stream"
+            )
+
+    asyncio.run(_run())
+
+
+def test_upload_file_relogs_in_once_on_401_then_retries() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "fresh-tok"}},
+        pages=[],
+        upload_responses=[
+            httpx.Response(401, json={}, request=httpx.Request("POST", "u")),
+            httpx.Response(
+                200,
+                json={"status": True, "data": {"url": "https://cdn.example/a.pdf"}},
+                request=httpx.Request("POST", "u"),
+            ),
+        ],
+    )
+    redis = FakeRedis()
+    redis.store["crm_api:access_token"] = b"expired-tok"
+
+    async def _run() -> str:
+        return await crm_client.upload_file(
+            client, redis, _settings(), "a.pdf", b"x", "application/pdf"
+        )
+
+    url = asyncio.run(_run())
+    assert url == "https://cdn.example/a.pdf"
+    assert len(client.upload_calls) == 2
+    assert client.upload_calls[0]["headers"] == {"Authorization": "Bearer expired-tok"}
+    assert client.upload_calls[1]["headers"] == {"Authorization": "Bearer fresh-tok"}
+
+
+def test_upload_file_raises_crm_upload_error_when_response_has_no_url() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[],
+        upload_responses=[
+            httpx.Response(
+                200,
+                json={"status": False, "message": "something went wrong"},
+                request=httpx.Request("POST", "u"),
+            )
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> None:
+        with pytest.raises(crm_client.CrmUploadError, match="something went wrong"):
+            await crm_client.upload_file(
+                client, redis, _settings(), "a.pdf", b"x", "application/pdf"
+            )
+
+    asyncio.run(_run())

@@ -73,7 +73,13 @@ def test_metadata_desired_degree_level_max_length_is_100() -> None:
 def test_submit_documents_raises_when_no_files() -> None:
     with pytest.raises(NoDocumentsError):
         asyncio.run(
-            submit_documents(engine=None, settings=None, files=[], metadata=_metadata())  # type: ignore[arg-type]
+            submit_documents(
+                engine=None,  # type: ignore[arg-type]
+                settings=None,  # type: ignore[arg-type]
+                redis=None,  # type: ignore[arg-type]
+                files=[],
+                metadata=_metadata(),
+            )
         )
 
 
@@ -686,7 +692,11 @@ def test_submit_documents_route_is_not_behind_the_secret_gate(
     captured: dict[str, Any] = {}
 
     async def fake_submit_documents(
-        engine: object, settings: object, files: list[tuple[str, bytes]], metadata: object
+        engine: object,
+        settings: object,
+        redis: object,
+        files: list[tuple[str, bytes]],
+        metadata: object,
     ) -> SubmitDocumentsResponse:
         captured["files"] = files
         captured["metadata"] = metadata

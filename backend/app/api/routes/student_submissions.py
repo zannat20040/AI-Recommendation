@@ -81,12 +81,15 @@ async def crm_get_submission(request: Request, submission_id: str) -> Submission
 
 @crm_router.get("/submissions/{submission_id}/documents/{document_id}")
 async def crm_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Real documents (2026-08-06 on) live in R2 -- this redirects to the
-    object's own URL rather than proxying bytes through this backend.
-    Legacy local://-stored rows (uploaded before that switch) still stream
-    bytes directly, same as always. Kept as a separate route from the
-    metadata call above so a submission listing never has to inline binary
-    data."""
+    """Real documents live in the CRM's own upload storage (2026-10-01 on,
+    file_storage_provider="crm") or R2 (file_storage_provider="r2") --
+    r2:// rows redirect to the object's own URL rather than proxying bytes
+    through this backend; crm:// rows proxy (the CRM gives no per-object
+    Content-Disposition control, so this backend fetches the bytes itself
+    to still serve the original filename). Legacy local://-stored rows
+    (uploaded before the original R2 switch) still stream bytes directly,
+    same as always. Kept as a separate route from the metadata call above
+    so a submission listing never has to inline binary data."""
     try:
         location = await service.get_submission_document_location(
             request.app.state.clients.engine,
@@ -158,11 +161,11 @@ async def admin_get_submission(request: Request, submission_id: str) -> Submissi
     "/submissions/{submission_id}/documents/{document_id}", dependencies=[_records_read]
 )
 async def admin_get_document(request: Request, submission_id: str, document_id: str) -> Response:
-    """Same service call and same real-R2-redirect-or-legacy-stream shape
-    as crm_get_document above (separate route, same underlying data,
-    mirroring the existing admin_get_submission/crm_get_submission split
-    elsewhere in this file: one namespace per consumer, same shared
-    secret, no duplicated logic below the route)."""
+    """Same service call and same shape as crm_get_document above
+    (separate route, same underlying data, mirroring the existing
+    admin_get_submission/crm_get_submission split elsewhere in this file:
+    one namespace per consumer, same shared secret, no duplicated logic
+    below the route)."""
     try:
         location = await service.get_submission_document_location(
             request.app.state.clients.engine,

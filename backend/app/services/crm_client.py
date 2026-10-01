@@ -59,6 +59,17 @@ class CrmAuthError(Exception):
     pass
 
 
+class CrmUploadError(Exception):
+    pass
+
+
+class CrmUploadRejectedError(CrmUploadError):
+    """The CRM's own file-type allow-list rejected this upload (its 422
+    response, e.g. 'Only PDF, JPG, PNG, DOC, DOCX, XLS, and XLSX files are
+    allowed.') -- distinct from CrmUploadError so a caller can show this
+    specific, actionable reason instead of a generic storage failure."""
+
+
 async def _login(client: httpx.AsyncClient, settings: Settings) -> str:
     resp = await client.post(
         f"{settings.crm_api_base_url}/login",
@@ -86,6 +97,54 @@ async def get_token(
     token = await _login(client, settings)
     await redis.set(_TOKEN_KEY, token)  # no TTL -- matches the CRM's own no-expiry token
     return token
+
+
+async def upload_file(
+    client: httpx.AsyncClient,
+    redis: Redis,
+    settings: Settings,
+    filename: str,
+    data: bytes,
+    content_type: str,
+) -> str:
+    """POSTs to {crm_api_base_url}/upload (multipart, field name "file"),
+    returns the real, permanent, publicly-reachable CDN URL the CRM hands
+    back. Real contract confirmed live (2026-10-01, one real test PDF,
+    deleted after): 200 response shape {"status": true, "data": {"url":
+    "https://...digitaloceanspaces.com/shabujglobal-website/<ts>_<name>"}},
+    no auth needed to later fetch that url. A 422 means the CRM's own
+    file-type allow-list rejected it (PDF/JPG/PNG/DOC/DOCX/XLS/XLSX only)
+    -- raised as CrmUploadRejectedError, not retried, since no retry or
+    re-login fixes a wrong file type. Same get_token/401-retry-once
+    pattern as fetch_crm_courses."""
+    token = await get_token(client, redis, settings)
+    files = {"file": (filename, data, content_type)}
+    resp = await client.post(
+        f"{settings.crm_api_base_url}/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        files=files,
+        timeout=60,
+    )
+    if resp.status_code == 401:
+        token = await get_token(client, redis, settings, force_refresh=True)
+        resp = await client.post(
+            f"{settings.crm_api_base_url}/upload",
+            headers={"Authorization": f"Bearer {token}"},
+            files=files,
+            timeout=60,
+        )
+    if resp.status_code == 422:
+        try:
+            detail = resp.json().get("error", "file rejected by CRM")
+        except ValueError:
+            detail = "file rejected by CRM"
+        raise CrmUploadRejectedError(detail)
+    resp.raise_for_status()
+    body = resp.json()
+    url = body.get("data", {}).get("url")
+    if not body.get("status") or not url:
+        raise CrmUploadError(body.get("message", "CRM upload failed"))
+    return url
 
 
 _CURRENCY_AMOUNT_RE = re.compile(r"^([A-Za-z]{3})\s*([\d,]+(?:\.\d+)?)")

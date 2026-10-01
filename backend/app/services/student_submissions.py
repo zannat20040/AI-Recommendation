@@ -27,6 +27,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -240,34 +241,44 @@ class ReviewSubmissionRequest(BaseModel):
     priority: Literal["high", "low"]
 
 
-# ── storage: real documents go to R2 (app.services.file_storage) as of
-# 2026-08-06 -- storage_path is now `r2://<key>`, resolved at read time via
+# ── storage: real documents go to the CRM's own upload API
+# (app.services.file_storage, file_storage_provider="crm") as of
+# 2026-10-01 -- storage_path is `crm://<url>`, resolved at read time via
+# resolve_crm_url (R2 stays selectable, storage_path `r2://<key>` via
 # resolve_r2_url, same one-column-scheme-prefix convention
-# university_pdf_sources.storage_path already documents. load_pdf_bytes
+# university_pdf_sources.storage_path already documents). load_pdf_bytes
 # (pdf_sources.py) is kept as the READ path for any pre-existing
-# `local://student-submissions/...` row uploaded before this switch --
-# dual-read, no forced backfill of already-uploaded files. ──
+# `local://student-submissions/...` row uploaded before the original R2
+# switch -- dual-read, no forced backfill of already-uploaded files. ──
 
 
-async def _upload_document(settings: Settings, filename: str, data: bytes) -> str:
-    """Returns the new r2:// storage_path. Deliberately NOT wrapped in a
-    try/except-and-degrade the way a text-extraction failure is elsewhere
-    in this module -- a document this backend can't actually store has
-    nothing for storage_path to point at, and silently accepting the
-    submission anyway would mean a counsellor later clicks download on a
-    row that can never resolve. Same "fail loudly, don't pretend to
-    succeed" posture file_storage.py's own docstring already commits to;
-    the route layer (widget.py) maps FileStorageNotConfiguredError to a
-    real 503 rather than this propagating as a bare 500."""
-    storage = get_file_storage(settings)
+async def _upload_document(settings: Settings, redis: Redis, filename: str, data: bytes) -> str:
+    """Returns the new crm:// (or r2://, if file_storage_provider="r2")
+    storage_path. Deliberately NOT wrapped in a try/except-and-degrade the
+    way a text-extraction failure is elsewhere in this module -- a
+    document this backend can't actually store has nothing for
+    storage_path to point at, and silently accepting the submission
+    anyway would mean a counsellor later clicks download on a row that
+    can never resolve. Same "fail loudly, don't pretend to succeed"
+    posture file_storage.py's own docstring already commits to; the route
+    layer (widget.py) maps FileStorageNotConfiguredError/FileRejectedError
+    to a real 503/422 rather than this propagating as a bare 500.
+
+    key vs url: upload_file's returned `key` is only meaningful for R2
+    (relative to r2_public_base_url); the CRM assigns its own final,
+    unpredictable url, which is what gets stored instead for a crm://
+    row -- see file_storage.py's own module docstring."""
+    storage = get_file_storage(settings, redis)
     content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    key, _url, _size = await upload_file(
+    key, url, _size = await upload_file(
         storage,
         data,
         filename,
         content_type,
         content_disposition=f'attachment; filename="{filename}"',
     )
+    if settings.file_storage_provider == "crm":
+        return f"crm://{url}"
     return f"r2://{key}"
 
 
@@ -345,6 +356,7 @@ _UPDATE_SUBMISSION_REVIEW = text("""
 async def submit_documents(
     engine: AsyncEngine,
     settings: Settings,
+    redis: Redis,
     files: list[tuple[str, bytes]],
     metadata: SubmitDocumentsMetadata,
 ) -> SubmitDocumentsResponse:
@@ -437,7 +449,7 @@ async def submit_documents(
         if extraction_error is not None:
             document_errors[filename] = extraction_error
 
-        storage_path = await _upload_document(settings, filename, data)
+        storage_path = await _upload_document(settings, redis, filename, data)
         document_records.append(
             {
                 "document_id": document_id,

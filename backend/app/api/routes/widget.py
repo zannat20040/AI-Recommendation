@@ -14,7 +14,7 @@ from fastapi import (
 from pydantic import ValidationError
 
 from app.services import otp
-from app.services.file_storage import FileStorageNotConfiguredError
+from app.services.file_storage import FileRejectedError, FileStorageNotConfiguredError
 from app.services.matching import MatchResult
 from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
 from app.services.rate_limit import (
@@ -119,18 +119,21 @@ async def submit_documents(
         return await submit_documents_service(
             request.app.state.clients.engine,
             request.app.state.settings,
+            request.app.state.clients.redis,
             payload,
             parsed_metadata,
         )
     except NoDocumentsError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except FileStorageNotConfiguredError as exc:
-        # R2 (not local disk) is the only storage backend for real documents
-        # as of 2026-08-06 -- see student_submissions.py's own
-        # _upload_document docstring for why this fails loudly rather than
-        # silently accepting a submission with nothing for storage_path to
-        # point at.
+        # The CRM upload API (or R2, if file_storage_provider="r2") is the
+        # only storage backend for real documents -- see
+        # student_submissions.py's own _upload_document docstring for why
+        # this fails loudly rather than silently accepting a submission
+        # with nothing for storage_path to point at.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except FileRejectedError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.patch("/submissions/{submission_id}/review", response_model=WidgetSubmissionResponse)

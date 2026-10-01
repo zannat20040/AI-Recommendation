@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -29,7 +30,7 @@ from app.services.display_labels import (
     priority_label,
     review_status_label,
 )
-from app.services.file_storage import resolve_r2_url
+from app.services.file_storage import resolve_crm_url, resolve_r2_url
 from app.services.pdf_sources import load_pdf_bytes
 from app.services.student_submissions import SubmissionNotFoundError
 
@@ -481,9 +482,9 @@ async def get_submission(engine: AsyncEngine, submission_id: str) -> SubmissionD
 
     reviews_by_response: dict[int, dict[str, str]] = {}
     for r in review_rows:
-        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
-            r.review_status
-        )
+        reviews_by_response.setdefault(r.ai_response_id, {})[
+            r.master_university_id
+        ] = r.review_status
 
     data = dict(row)
     ai_responses = []
@@ -529,9 +530,13 @@ async def list_submissions(engine: AsyncEngine) -> list[SubmissionSummary]:
 class SubmissionDocumentLocation:
     """Exactly one of (redirect_url) or (data + media_type) is set --
     redirect_url for a real r2:// row (the caller issues a real redirect
-    to R2 directly, not a proxy), data+media_type for a legacy local://
-    row (streamed the same way this endpoint always has, dual-read, no
-    forced backfill of files uploaded before the 2026-08-06 R2 switch)."""
+    to R2 directly, not a proxy), data+media_type for a crm:// row (proxied
+    -- the CRM gives us no per-object Content-Disposition control, so this
+    backend fetches the bytes itself and serves them under the real
+    original_filename, same as the legacy local:// row handling below) or
+    a legacy local:// row (streamed the same way this endpoint always has,
+    dual-read, no forced backfill of files uploaded before the 2026-08-06
+    R2 switch)."""
 
     filename: str
     redirect_url: str | None = None
@@ -566,6 +571,21 @@ async def get_submission_document_location(
         return SubmissionDocumentLocation(
             filename=row.original_filename,
             redirect_url=resolve_r2_url(settings, row.storage_path),
+        )
+    if row.storage_path.startswith("crm://"):
+        url = resolve_crm_url(row.storage_path)
+        media_type = mimetypes.guess_type(row.original_filename)[0] or "application/octet-stream"
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, timeout=30)
+                resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise DocumentNotFoundError(
+                document_id,
+                detail=f"document {document_id!r} exists but could not be fetched from the CRM",
+            ) from exc
+        return SubmissionDocumentLocation(
+            filename=row.original_filename, data=resp.content, media_type=media_type
         )
     try:
         data = await load_pdf_bytes(settings, row.storage_path)
@@ -741,12 +761,10 @@ async def list_records(engine: AsyncEngine) -> list[RecordListItem]:
         )
     reviews_by_response: dict[int, dict[str, str]] = {}
     for r in review_rows:
-        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
-            r.review_status
-        )
-    return [
-        _record_from_row(r, reviews_by_response.get(r.ai_response_id, {})) for r in rows
-    ]
+        reviews_by_response.setdefault(r.ai_response_id, {})[
+            r.master_university_id
+        ] = r.review_status
+    return [_record_from_row(r, reviews_by_response.get(r.ai_response_id, {})) for r in rows]
 
 
 def _lead_from_row(row: Any) -> LeadListItem:
@@ -1021,9 +1039,9 @@ async def export_leads_csv(
         )
     reviews_by_response: dict[int, dict[str, str]] = {}
     for r in review_rows:
-        reviews_by_response.setdefault(r.ai_response_id, {})[r.master_university_id] = (
-            r.review_status
-        )
+        reviews_by_response.setdefault(r.ai_response_id, {})[
+            r.master_university_id
+        ] = r.review_status
 
     admin_panel_base_url = settings.admin_panel_base_url.rstrip("/")
     buffer = io.StringIO()

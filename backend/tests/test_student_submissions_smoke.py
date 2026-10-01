@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -98,8 +99,13 @@ _DOC_A = DocumentExtraction(
 
 
 async def _scenario() -> None:
-    settings = get_settings()
+    # Forced to "r2" -- this scenario's own assertions are specifically
+    # about the R2 redirect-url behavior (see below); the real CRM path
+    # (now the live default) gets its own dedicated, minimal-footprint
+    # test, test_submit_documents_crm_upload_real_postgres_round_trip.
+    settings = get_settings().model_copy(update={"file_storage_provider": "r2"})
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis = Redis.from_url(settings.redis_url)
 
     async def fake_extract_profile(llm: object, redacted_text: str) -> DocumentExtraction:
         return _DOC_A
@@ -146,7 +152,7 @@ async def _scenario() -> None:
             scholarship_required=False,
         )
         response = await submit_documents(
-            engine, settings, [("transcript.txt", b"some transcript text")], metadata
+            engine, settings, redis, [("transcript.txt", b"some transcript text")], metadata
         )
         submission_id = response.submission_id
 
@@ -204,7 +210,7 @@ async def _scenario() -> None:
         # only finds CURRENT r2:// rows and would otherwise never see this
         # one again.
         r2_key = location.redirect_url.removeprefix(f"{settings.r2_public_base_url.rstrip('/')}/")
-        storage = get_file_storage(settings)
+        storage = get_file_storage(settings, redis)
         await asyncio.to_thread(storage._client.remove_object, settings.r2_bucket_name, r2_key)
 
         # ── legacy dual-read: a pre-R2-switch local:// row (this codebase's
@@ -302,10 +308,110 @@ async def _scenario() -> None:
             for child in storage_dir.glob("doc-*"):
                 child.unlink(missing_ok=True)
         await engine.dispose()
+        await redis.aclose()
 
 
 def test_submit_documents_real_postgres_round_trip() -> None:
     asyncio.run(_scenario())
+
+
+async def _crm_storage_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live default (file_storage_provider="crm") path, real Postgres
+    end to end -- real submission/document rows, real get_submission
+    (dashboard "documents[]" visibility), real get_submission_document_
+    location branching on a real crm:// storage_path. The CRM's own real
+    network contract (POST {crm_api_base_url}/upload, field "file", 200
+    {"data": {"url": ...}}) was independently confirmed live, once, by
+    hand during this session -- not re-verified here on every run, to
+    avoid uploading a new throwaway file to the real production CRM
+    storage on every smoke-test run. What IS mocked: crm_client.
+    upload_file (the one outbound call CrmFileStorage.upload makes) and
+    the download-proxy's outbound GET in get_submission_document_location
+    -- everything else (DB writes/reads, storage_path construction, the
+    crm:// branch selection itself) is real."""
+    from app.services import file_storage as file_storage_module
+
+    settings = get_settings()
+    assert settings.file_storage_provider == "crm"  # the real live default
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis = Redis.from_url(settings.redis_url)
+
+    fake_crm_url = f"https://cdn.example/shabujglobal-website/{uuid4().hex}_transcript.pdf"
+    pdf_bytes = b"%PDF-1.4 fake pdf bytes for this one test\n%%EOF"
+
+    async def fake_crm_upload_file(client, redis_arg, settings_arg, filename, data, content_type):
+        assert filename.endswith(".pdf")
+        assert data == pdf_bytes
+        return fake_crm_url
+
+    async def fake_get(self: httpx.AsyncClient, url: str, timeout: int) -> httpx.Response:
+        assert url == fake_crm_url
+        return httpx.Response(200, content=pdf_bytes, request=httpx.Request("GET", url))
+
+    async def fake_extract_profile(llm: object, redacted_text: str) -> DocumentExtraction:
+        return _DOC_A
+
+    async def fake_merge_documents(llm: object, documents: list[object]) -> MergedProfile:
+        return MergedProfile(
+            profile=ExtractedAlumniProfile(**_DOC_A.model_dump()), field_sources={}
+        )
+
+    monkeypatch.setattr(file_storage_module.crm_client, "upload_file", fake_crm_upload_file)
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    import app.services.student_submissions as module
+
+    original_extract = module.extract_profile
+    original_merge = module.merge_documents
+    module.extract_profile = fake_extract_profile
+    module.merge_documents = fake_merge_documents
+
+    submission_id: str | None = None
+    try:
+        metadata = SubmitDocumentsMetadata(
+            name="Jane Doe",
+            email="jane@example.com",
+            phone="+1 234 567 8900",
+            desired_degree_level="masters",
+        )
+        response = await submit_documents(
+            engine, settings, redis, [("transcript.pdf", pdf_bytes)], metadata
+        )
+        submission_id = response.submission_id
+
+        # ── dashboard visibility: the file shows up on the submission ──
+        detail = await get_submission(engine, submission_id)
+        assert len(detail.documents) == 1
+        assert detail.documents[0].original_filename == "transcript.pdf"
+        assert detail.documents[0].document_id
+        document_id = detail.documents[0].document_id
+
+        # ── download: real bytes, matching what was "uploaded", proxied
+        # (not redirected) and served under the original filename ──
+        location = await get_submission_document_location(
+            engine, settings, submission_id, document_id
+        )
+        assert location.redirect_url is None
+        assert location.data == pdf_bytes
+        assert location.media_type == "application/pdf"
+        assert location.filename == "transcript.pdf"
+    finally:
+        module.extract_profile = original_extract
+        module.merge_documents = original_merge
+        if submission_id is not None:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": submission_id},
+                )
+        await engine.dispose()
+        await redis.aclose()
+
+
+def test_submit_documents_crm_storage_real_postgres_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_crm_storage_scenario(monkeypatch))
 
 
 def test_stale_flag_fires_for_an_old_unverified_submission() -> None:
@@ -359,8 +465,12 @@ def test_submit_documents_with_qualitative_grade_only() -> None:
     requirement on its own, end to end through real Postgres."""
 
     async def scenario() -> None:
-        settings = get_settings()
+        # Forced to "r2" -- unrelated to storage, and this scenario's
+        # fixture is a .txt file, which the real CRM upload API's own
+        # allow-list (PDF/JPG/PNG/DOC/DOCX/XLS/XLSX only) would reject.
+        settings = get_settings().model_copy(update={"file_storage_provider": "r2"})
         engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        redis = Redis.from_url(settings.redis_url)
 
         async def fake_extract_profile(llm: object, redacted_text: str) -> DocumentExtraction:
             return _DOC_QUALITATIVE_ONLY
@@ -397,7 +507,7 @@ def test_submit_documents_with_qualitative_grade_only() -> None:
                 desired_degree_level="masters",
             )
             response = await submit_documents(
-                engine, settings, [("certificate.txt", b"some certificate text")], metadata
+                engine, settings, redis, [("certificate.txt", b"some certificate text")], metadata
             )
             submission_id = response.submission_id
 
@@ -443,6 +553,7 @@ def test_submit_documents_with_qualitative_grade_only() -> None:
                 for child in storage_dir.glob("doc-*"):
                     child.unlink(missing_ok=True)
             await engine.dispose()
+            await redis.aclose()
 
     asyncio.run(scenario())
 
@@ -479,8 +590,12 @@ async def _degraded_extraction_scenario() -> None:
     request. Must now degrade to a real, usable response: the student still
     reaches the review screen with a clear, honest per-document message,
     never a crash."""
-    settings = get_settings()
+    # Forced to "r2" -- unrelated to storage, and this scenario's fixture
+    # is a .txt file, which the real CRM upload API's own allow-list
+    # (PDF/JPG/PNG/DOC/DOCX/XLS/XLSX only) would reject.
+    settings = get_settings().model_copy(update={"file_storage_provider": "r2"})
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis = Redis.from_url(settings.redis_url)
 
     async def fake_extract_profile_raises(llm: object, redacted_text: str) -> DocumentExtraction:
         raise LLMOutputError("gemini returned no parsed DocumentExtraction output")
@@ -508,7 +623,7 @@ async def _degraded_extraction_scenario() -> None:
         # the real assertion: this must NOT raise (it used to, with a raw
         # LLMOutputError propagating as a 500)
         response = await submit_documents(
-            engine, settings, [("transcript.txt", b"some transcript text")], metadata
+            engine, settings, redis, [("transcript.txt", b"some transcript text")], metadata
         )
         submission_id = response.submission_id
 
@@ -539,6 +654,7 @@ async def _degraded_extraction_scenario() -> None:
                     {"id": submission_id},
                 )
         await engine.dispose()
+        await redis.aclose()
 
 
 def test_submit_documents_degrades_gracefully_when_extraction_raises_llm_output_error() -> None:
