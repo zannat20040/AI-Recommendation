@@ -16,7 +16,6 @@ export function ChatTranscript({
   matchError,
   matchPayload,
   onRetry,
-  onUnlocked,
   step,
   onYesNo,
   onSelect,
@@ -30,7 +29,6 @@ export function ChatTranscript({
   matchError: string | null;
   matchPayload: StudentProfilePayload | null;
   onRetry: () => void;
-  onUnlocked: (result: MatchResult) => void;
   step: Step;
   onYesNo: (value: boolean) => void;
   onSelect: (value: string, label: string) => void;
@@ -54,7 +52,6 @@ export function ChatTranscript({
                 error={matchError}
                 onRetry={onRetry}
                 submissionId={matchPayload?.submission_id}
-                onUnlocked={onUnlocked}
               />
             )}
           </div>

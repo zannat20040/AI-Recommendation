@@ -328,7 +328,6 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
         matchError={matchError}
         matchPayload={matchPayload}
         onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
-        onUnlocked={setMatchResult}
         step={step}
         onYesNo={handleYesNo}
         onSelect={handleSelect}

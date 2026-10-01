@@ -128,6 +128,10 @@ export const RankedCandidateSchema = v.object({
   // alumni_id=null) now that a single response can mix all three tiers.
   source: v.picklist(["alumni", "approved_corpus", "fallback"]),
   rank: v.number(),
+  // Shallow depth for a public /matching/search response (the backend's
+  // own select_depth already picked this before the response left the
+  // server -- see app/services/matching.py); the full-depth version is
+  // emailed separately as a PDF once the student requests the full report.
   justification: v.string(),
 });
 export type RankedCandidate = v.InferOutput<typeof RankedCandidateSchema>;
@@ -168,15 +172,6 @@ export const MatchResultSchema = v.object({
   // keyboard-mash rather than real information. Never set for a weak-but-
   // real answer ("Third Class," MOI-only, a blank field).
   data_quality_note: v.nullable(v.string()),
-  // Email-OTP unlock (Sprint 8/9.x): true means the fields above/below have
-  // already been redacted SERVER-SIDE (real gate, not a cosmetic blur --
-  // see otp.redact_for_lock on the backend) -- ranked_candidates is
-  // truncated to just the #1 entry with justification/apply_url stripped,
-  // closing_advice/improvement_advice/data_quality_note are null. default
-  // value so an older cached/stored response_json without this field still
-  // parses.
-  locked: v.optional(v.boolean(), false),
-  locked_candidate_count: v.optional(v.nullable(v.number())),
 });
 export type MatchResult = v.InferOutput<typeof MatchResultSchema>;
 
@@ -395,72 +390,30 @@ export async function reviewSubmission(
   return v.parse(WidgetSubmissionResponseSchema, JSON.parse(body));
 }
 
-// ── email-OTP unlock (Sprint 8/9.x) ────────────────────────────────────
+// ── email-gated full report (2026-10, replacing the Sprint 8/9.x
+// email-OTP unlock) ─────────────────────────────────────────────────
 
-// Distinct from a plain Error -- verify-otp's 422 body carries a small
-// structured shape ({code: "wrong"|"expired", attempts_remaining?}), not
-// just a message string; MatchResults' verify form needs `code` to pick the
-// right inline copy and `attemptsRemaining` to show the budget (only once
-// the backend itself decides to surface it -- see otp.py's own docstring
-// for why that's withheld until 2+ wrong tries).
-export class OtpVerifyError extends Error {
-  code: "wrong" | "expired";
-  attemptsRemaining: number | null;
-  constructor(code: "wrong" | "expired", attemptsRemaining: number | null) {
-    super(`otp verify failed: ${code}`);
-    this.code = code;
-    this.attemptsRemaining = attemptsRemaining;
-  }
-}
+const RequestReportResponseSchema = v.object({
+  queued: v.boolean(),
+  detail: v.string(),
+});
+export type RequestReportResponse = v.InferOutput<typeof RequestReportResponseSchema>;
 
-export async function verifyOtp(submissionId: string, code: string): Promise<MatchResult> {
-  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/verify-otp`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code }),
-  });
-  const body = await response.text();
-  if (!response.ok) {
-    if (response.status === 422) {
-      const detail = JSON.parse(body).detail as
-        | { code: "wrong"; attempts_remaining: number | null }
-        | { code: "expired" };
-      throw new OtpVerifyError(
-        detail.code,
-        detail.code === "wrong" ? detail.attempts_remaining : null,
-      );
-    }
-    throw new Error(`verify-otp failed (${response.status}): ${body}`);
-  }
-  return v.parse(MatchResultSchema, JSON.parse(body));
-}
-
-const ResendOtpResponseSchema = v.object({ sent: v.boolean(), detail: v.string() });
-export type ResendOtpResponse = v.InferOutput<typeof ResendOtpResponseSchema>;
-
-export async function resendOtp(submissionId: string): Promise<ResendOtpResponse> {
-  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/resend-otp`, {
-    method: "POST",
-  });
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(`resend-otp failed (${response.status}): ${body}`);
-  }
-  return v.parse(ResendOtpResponseSchema, JSON.parse(body));
-}
-
-export async function changeContactEmail(
+export async function requestReport(
   submissionId: string,
   email: string,
-): Promise<ResendOtpResponse> {
-  const response = await fetch(`${apiUrl}/widget/submissions/${submissionId}/contact-email`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email }),
-  });
+): Promise<RequestReportResponse> {
+  const response = await fetch(
+    `${apiUrl}/widget/submissions/${submissionId}/request-report`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+  );
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`contact-email change failed (${response.status}): ${body}`);
+    throw new Error(`request-report failed (${response.status}): ${body}`);
   }
-  return v.parse(ResendOtpResponseSchema, JSON.parse(body));
+  return v.parse(RequestReportResponseSchema, JSON.parse(body));
 }

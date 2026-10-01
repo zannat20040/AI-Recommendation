@@ -1,7 +1,6 @@
 import type { MatchResult } from "./api";
 import { CandidateCard } from "./CandidateCard";
-import { GhostAdviceBlock, GhostCandidateCard } from "./GhostPlaceholders";
-import { UnlockPanel } from "./UnlockPanel";
+import { ReportRequestPanel } from "./ReportRequestPanel";
 
 // Complementary to Stage 1's own regex-based gibberish check (widget.py's
 // _looks_like_gibberish, roadmap.md §9.17): a gentle notice, not an error --
@@ -24,25 +23,25 @@ function DataQualityNote({ note }: { note: string }) {
 // (api.ts) already does one silent automatic retry before `error` is ever
 // set here -- this component's own "Try again" is the manual second line
 // of defense if that retry also fails, not a duplicate of it.
+//
+// 2026-10: every real candidate always shows here now (no OTP lock, no
+// hidden/ghost candidates) at a SHALLOW reasoning depth the backend itself
+// already picked (select_depth) -- ReportRequestPanel offers the full-depth
+// PDF report by email instead of an in-page unlock.
 export function MatchResults({
   loading,
   result,
   error,
   onRetry,
   submissionId,
-  onUnlocked,
 }: {
   loading: boolean;
   result: MatchResult | null;
   error: string | null;
   onRetry: () => void;
-  // Email-OTP unlock (Sprint 8/9.x): both null whenever there's no real
-  // submission to unlock against (result.locked is always false in that
-  // case too, per the backend's own "no submission_id -> never locked"
-  // rule) -- the unlock panel only ever renders when both are present AND
-  // result.locked is true.
+  // null/undefined whenever there's no real submission to attach a report
+  // request to -- ReportRequestPanel only renders when present.
   submissionId?: string | null;
-  onUnlocked?: (result: MatchResult) => void;
 }) {
   if (loading) {
     return (
@@ -70,10 +69,7 @@ export function MatchResults({
   }
   if (!result) return null;
 
-  const unlockPanel =
-    result.locked && submissionId && onUnlocked ? (
-      <UnlockPanel submissionId={submissionId} onUnlocked={onUnlocked} />
-    ) : null;
+  const reportPanel = submissionId ? <ReportRequestPanel submissionId={submissionId} /> : null;
 
   if (result.path === "no_match" || result.ranked_candidates.length === 0) {
     return (
@@ -87,10 +83,8 @@ export function MatchResults({
             "No strong match was found among current alumni or university records for this profile."}
         </p>
         {/* Guidance, not a match -- visually distinct (accent border/label)
-            from a ranked-match card so it's never mistaken for one. Real
-            content only when NOT locked; a locked no_match still shows the
-            ghost placeholder + unlock panel instead. */}
-        {!result.locked && result.improvement_advice && (
+            from a ranked-match card so it's never mistaken for one. */}
+        {result.improvement_advice && (
           <div class="tw:mt-3 tw:rounded-lg tw:border tw:border-widget-brand/30 tw:bg-widget-brand/5 tw:p-3">
             <p class="tw:text-[11px] tw:font-bold tw:uppercase tw:tracking-wide tw:text-widget-brand">
               Advisor note
@@ -98,18 +92,10 @@ export function MatchResults({
             <p class="tw:mt-1 tw:text-widget-ink-muted">{result.improvement_advice}</p>
           </div>
         )}
-        {result.locked && (
-          <div class="tw:mt-3 tw:rounded-lg tw:border tw:border-widget-brand/30 tw:bg-widget-brand/5 tw:p-3">
-            <p class="tw:text-[11px] tw:font-bold tw:uppercase tw:tracking-wide tw:text-widget-brand">
-              Advisor note
-            </p>
-            <GhostAdviceBlock />
-          </div>
-        )}
-        {!result.locked && result.closing_advice && (
+        {result.closing_advice && (
           <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
         )}
-        {unlockPanel}
+        {reportPanel}
       </div>
     );
   }
@@ -132,22 +118,11 @@ export function MatchResults({
             candidate={candidate}
           />
         ))}
-        {result.locked &&
-          Array.from({ length: result.locked_candidate_count ?? 0 }).map((_, i) => (
-            <GhostCandidateCard key={`ghost-${i}`} />
-          ))}
       </ul>
-      {result.locked && result.locked_candidate_count ? (
-        <p class="tw:mt-2 tw:text-[11.5px] tw:font-semibold tw:text-widget-ink/50">
-          +{result.locked_candidate_count} more match
-          {result.locked_candidate_count === 1 ? "" : "es"} -- verify your email to see{" "}
-          {result.locked_candidate_count === 1 ? "it" : "them"}.
-        </p>
-      ) : null}
-      {!result.locked && result.closing_advice && (
+      {result.closing_advice && (
         <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
       )}
-      {unlockPanel}
+      {reportPanel}
     </div>
   );
 }

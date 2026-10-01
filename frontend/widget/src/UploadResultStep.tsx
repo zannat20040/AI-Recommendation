@@ -9,7 +9,6 @@ export function UploadResultStep({
   matchError,
   matchPayload,
   onRetry,
-  onUnlocked,
   onBack,
 }: {
   result: WidgetSubmissionResponse;
@@ -18,7 +17,6 @@ export function UploadResultStep({
   matchError: string | null;
   matchPayload: StudentProfilePayload | null;
   onRetry: () => void;
-  onUnlocked: (result: MatchResult) => void;
   onBack: () => void;
 }) {
   return (
@@ -40,7 +38,6 @@ export function UploadResultStep({
             error={matchError}
             onRetry={onRetry}
             submissionId={matchPayload?.submission_id}
-            onUnlocked={onUnlocked}
           />
         )}
       </div>

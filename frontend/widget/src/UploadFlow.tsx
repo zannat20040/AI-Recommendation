@@ -483,7 +483,6 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             matchError={matchError}
             matchPayload={matchPayload}
             onRetry={() => matchPayload && void runMatchSearch(matchPayload)}
-            onUnlocked={setMatchResult}
             onBack={onBack}
           />
         )}
