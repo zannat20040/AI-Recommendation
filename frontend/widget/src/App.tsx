@@ -123,18 +123,17 @@ export function App() {
       }}
     >
       {/* Brand header */}
-      {mode === "choose" && (
+      {/* {mode === "choose" && (
         <header class="tw:mb-[clamp(20px,3vw,30px)] tw:flex tw:w-full tw:max-w-[680px] tw:items-center tw:gap-[11px]">
           <span class="tw:flex tw:h-8 tw:w-8 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-[9px] tw:bg-widget-primary tw:text-[15px] tw:font-bold tw:tracking-[-0.02em] tw:text-white">S</span>
           <div class="tw:min-w-0">
             <div class="tw:text-[14.5px] tw:font-bold tw:tracking-[-0.02em] tw:text-[#0C1730]">ShabujGlobal</div>
-            <div class="tw:mt-px tw:text-[11.5px] tw:text-widget-ink-faint">AI counsellor</div>
           </div>
           <div class="tw:ml-auto tw:flex tw:items-center tw:gap-[7px] tw:text-xs tw:text-widget-ink-muted">
             <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-success-dot" />Counsellors online
           </div>
         </header>
-      )}
+      )} */}
 
       {/* Content area */}
       <div class="tw:flex tw:min-h-0 tw:flex-1 tw:w-full tw:max-w-[680px] tw:flex-col tw:gap-[18px]">
