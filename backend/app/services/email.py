@@ -1,10 +1,14 @@
-"""Resend + EmailJS dispatch for the widget's email-OTP unlock (Sprint 8/9.x)
-and the admin panel's password-reset email (2026-08-06, app.services.
-password_reset). Both go through the SAME email_dispatch._dispatch_email
-provider-precedence chain (EmailJS -> Resend -> log) -- send_otp_email/
-send_password_reset_email are just two different rendered subject/html/text
-triples (email_render.py) handed to it, not two independent implementations
-of the fallback logic.
+"""Resend + EmailJS dispatch for the admin panel's password-reset email
+(2026-08-06, app.services.password_reset) and the widget's email-gated
+full-report link (2026-10, app.services.report_delivery -- replacing the
+Sprint 8/9.x OTP-unlock email this module used to also send). All three
+go through the SAME email_dispatch._dispatch_email provider-precedence
+chain (EmailJS -> Resend -> log) -- each send_* function is just a
+different rendered subject/html/text triple (email_render.py) handed to
+it, not an independent implementation of the fallback logic. EmailJS uses
+ONE shared dashboard template for all of them (settings.emailjs_template_id)
+-- the actual content is driven entirely by the html_body/text_body params
+passed through, not a per-email-type template.
 
 Real state confirmed before this file existed (2026-08-01 investigation): no
 email-provider integration anywhere in this codebase -- docs/roadmap.md lists
@@ -24,34 +28,30 @@ from __future__ import annotations
 from app.core.config import Settings
 from app.services.email_dispatch import _dispatch_email
 from app.services.email_render import (
-    _render_otp_email_html,
-    _render_otp_email_text,
     _render_password_reset_email_html,
     _render_password_reset_email_text,
+    _render_report_ready_email_html,
+    _render_report_ready_email_text,
 )
 
 
-async def send_otp_email(
-    settings: Settings, to_email: str, code: str, expiry_minutes: int = 10
-) -> None:
-    """Never raises -- a delivery failure degrades to a logged warning, same
-    reasoning as persist_ai_response's own "never let this take down the
-    student-facing response" posture. The OTP code itself is still valid in
-    Redis either way; a student who never receives the email can always hit
-    the widget's own Resend-code button once delivery/configuration is
-    fixed (unrelated "resend" -- see otp.py's resend_code, not this
-    Resend-the-provider send). expiry_minutes defaults to 10 (matching
-    otp.CODE_TTL_SECONDS) only for callers outside otp.py -- otp.py's own
-    call site always passes the real value explicitly, see that module's
-    own _send_code."""
+async def send_report_ready_email(settings: Settings, to_email: str, report_url: str) -> None:
+    """Never raises -- same "an email failure must never take down the
+    real feature" posture as send_password_reset_email below. The report
+    itself is still generatable on demand (GET /widget/reports/{token}
+    re-renders fresh every request) -- a student whose email never
+    arrived can request a fresh one via request-report again. A plain
+    link, not an attachment -- EmailJS's free tier (the only provider
+    that currently delivers to real students) has no attachment support
+    at all."""
     await _dispatch_email(
         settings,
         to_email,
-        "Your ShabujGlobal verification code",
-        _render_otp_email_html(code, expiry_minutes),
-        _render_otp_email_text(code, expiry_minutes),
-        dev_fallback_detail=f"OTP code for {to_email} is {code}",
-        extra_emailjs_params={"code": code, "expiry_minutes": expiry_minutes},
+        "Your full ShabujGlobal university report is ready",
+        _render_report_ready_email_html(report_url),
+        _render_report_ready_email_text(report_url),
+        dev_fallback_detail=f"report link for {to_email} is {report_url}",
+        extra_emailjs_params={"report_url": report_url},
     )
 
 
@@ -59,7 +59,7 @@ async def send_password_reset_email(
     settings: Settings, to_email: str, reset_url: str, expiry_minutes: int = 30
 ) -> None:
     """Never raises -- same "an email failure must never take down the real
-    feature" posture as send_otp_email above. The reset token itself is
+    feature" posture as send_report_ready_email above. The reset token itself is
     still valid in Redis either way (app.services.password_reset); an admin
     whose reset email never arrived can just click the icon again to
     generate a fresh one. expiry_minutes defaults to 30, matching

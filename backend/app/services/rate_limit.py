@@ -61,6 +61,13 @@ SUBMIT_DOCUMENTS_WINDOW_SECONDS = 10 * 60
 SUBMIT_PROFILE_LIMIT = 20
 SUBMIT_PROFILE_WINDOW_SECONDS = 10 * 60
 
+# /widget/submissions/{id}/request-report doesn't gate viewing anything (no
+# lock to brute-force) -- this just stops a submission_id from being used
+# to spam one inbox with report emails. A generous per-hour cap, not a
+# strict security boundary.
+REQUEST_REPORT_LIMIT = 3
+REQUEST_REPORT_WINDOW_SECONDS = 60 * 60
+
 RATE_LIMIT_DETAIL = "Too many requests. Please wait a few minutes and try again."
 
 

@@ -545,6 +545,13 @@ Fixed same day, once that decision was made: `components/skeletons/Skeleton.tsx`
 
 ---
 
+**9.27 — the Sprint 8/9.x email-OTP unlock (`app/services/otp.py`) was removed 2026-10 and replaced with a shallow/deep depth split + email-gated PDF report — closer to this document's own original Sprint 9 intent than the OTP flow ever was.**
+This Sprint's own plan (§6 above) always specified "PDF report generation (student + counselor facing)" and "SendGrid integration — email dispatch" as the real delivery mechanism, with Celery doing the background work. What actually got built instead, sometime around Sprint 8/9 (dated from `otp.py`'s own code comments, not from an entry in this document — no record of the pivot's reasoning was ever written here, a real documentation gap) was a different design entirely: an in-browser 6-digit-code unlock gate, with the provider ending up as EmailJS/Resend rather than SendGrid (see `app/services/email_dispatch.py`'s own docstring on that switch).
+
+Product decision (2026-10): replace the OTP gate with something that both matches the new public/CRM dual-context requirement AND genuinely returns to this document's original PDF+email intent for the public side specifically. New shape: `/matching/search` (public, anonymous) now shows every real candidate always — no locking, no hidden count — but each candidate's reasoning is SHALLOW (a short, honest summary; the single reasoning call in `matching_ranking.py` now produces both a shallow and deep version of every justification/opening/closing field in one call, to avoid doubling the already-scarce shared Gemini rate-limit budget). A student who wants the full depth gives their email; `send_match_report` (new Celery task, `app/services/report_delivery.py`) renders the already-persisted full result as a PDF (`app/services/report_pdf.py`) and emails a download link (never an attachment — EmailJS's free tier, the only provider that delivers to real students today, can't attach files) via a time-limited token (`app/services/report_access.py`). Separately, a NEW live-invoke route, `POST /crm/matches` (same shared-secret gate as every other `/crm/*` route), lets the CRM get the full-depth result directly and immediately for its own internal use — something that didn't exist in either the OTP design or the original Sprint 9 plan, since neither anticipated a second, non-public caller of the matcher. `otp.py`/`otp_result_cache.py` and the 3 OTP routes are deleted outright, not left dangling.
+
+---
+
 ## 10. Suggested Team Split (if team size allows)
 
 | Track | Focus | Sprints most active |

@@ -15,7 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services import cutover, scrape_lock, scraping
+from app.services import cutover, report_delivery, scrape_lock, scraping
 
 celery_app = Celery(
     "ai_recom",
@@ -164,3 +164,26 @@ def cutover_university(
     return asyncio.run(
         _run_cutover_with_fresh_engine(master_university_id, self.request.id, verify_consistency)
     )
+
+
+async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        await report_delivery.send_match_report(engine, redis, settings, submission_id)
+        return {"submission_id": submission_id, "sent": True}
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="send_match_report", bind=True)
+def send_match_report(self: Any, submission_id: str) -> dict[str, Any]:
+    """Renders the full-depth match report as a PDF, creates a download
+    token, and emails the student a link (app.services.report_delivery).
+    No distributed lock needed here (unlike scrape_university/
+    cutover_university above) -- this task is short and a duplicate send
+    on a rare retry is a harmless extra email, not a correctness risk the
+    way a double scrape/cutover would be."""
+    return asyncio.run(_run_send_match_report_with_fresh_engine(submission_id))

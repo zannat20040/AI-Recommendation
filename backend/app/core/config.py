@@ -97,14 +97,16 @@ class Settings(BaseSettings):
         ""  # static server-to-server secret gating /crm, /submissions/*/verify,
     )
     # and /admin/submissions* -- must NEVER be sent to a browser; see app/core/auth.py
-    # Email-OTP result unlock (Sprint 8/9.x): Resend's plain HTTPS API, called
-    # directly via the httpx dependency already in this project -- not a
-    # provider SDK package, which would be a second HTTP client for a single
-    # POST this codebase already has the tooling for. Empty api key means
-    # "Resend not configured" (dev/test default): app/services/email.py
-    # degrades to logging the OTP code server-side instead of raising, the
-    # same "don't take down the real feature over an optional integration"
-    # posture search_cache.py already uses for a down Redis.
+    # Email dispatch (originally Sprint 8/9.x's email-OTP unlock, now also
+    # the full-report-link and password-reset emails): Resend's plain
+    # HTTPS API, called directly via the httpx dependency already in this
+    # project -- not a provider SDK package, which would be a second HTTP
+    # client for a single POST this codebase already has the tooling for.
+    # Empty api key means "Resend not configured" (dev/test default):
+    # app/services/email.py degrades to logging the code/link server-side
+    # instead of raising, the same "don't take down the real feature over
+    # an optional integration" posture search_cache.py already uses for a
+    # down Redis.
     #
     # resend_from_email is deliberately Resend's own shared test-mode sender
     # (onboarding@resend.dev), NOT a real @shabujglobal.com address (2026-08-01
@@ -140,6 +142,15 @@ class Settings(BaseSettings):
     emailjs_template_id: str = ""
     emailjs_public_key: str = ""
     emailjs_private_key: str = ""
+
+    # Backend's own real, public base URL (2026-10, full-report email
+    # link) -- same reasoning as admin_panel_base_url above: nothing
+    # before this needed the BACKEND's own public origin (every prior
+    # thing a browser/email referenced was either the admin panel's own
+    # origin or a code typed back into the same page). The report-ready
+    # email needs to build an absolute GET /widget/reports/{token} URL
+    # pointing at this app from outside it.
+    backend_base_url: str = "http://localhost:8000"
 
     # Cloudflare R2 (2026-08-06) -- app/services/file_storage.py, the real
     # backend behind POST /files/upload. S3-compatible (minio, since

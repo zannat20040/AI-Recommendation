@@ -41,6 +41,7 @@ from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
 )
+from app.services.matching import MatchResult, search, select_depth
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     CandidateNotFoundError,
@@ -51,8 +52,10 @@ from app.services.student_submission_admin import (
     ReviewCandidateRequest,
     SubmissionDetail,
     SubmissionSummary,
+    persist_ai_response,
 )
 from app.services.student_submissions import SubmissionNotFoundError
+from app.services.widget import StudentProfilePayload
 
 crm_router = APIRouter(prefix="/crm", tags=["crm"], dependencies=[Depends(require_shared_secret)])
 submissions_router = APIRouter(
@@ -77,6 +80,32 @@ async def crm_get_submission(request: Request, submission_id: str) -> Submission
         return await service.get_submission(request.app.state.clients.engine, submission_id)
     except SubmissionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@crm_router.post("/matches", response_model=MatchResult)
+async def crm_search_matches(
+    request: Request, payload: StudentProfilePayload, background_tasks: BackgroundTasks
+) -> MatchResult:
+    """Live-invoke the matching engine for a CRM-supplied profile and
+    return the FULL-depth result immediately -- no lock, no email gate, no
+    PDF report, no Celery enqueue (see app/api/routes/matching.py's own
+    POST /matching/search for the public, shallow-depth counterpart this
+    mirrors). Not separately rate-limited the way /matching/search is --
+    this route is already behind the shared-secret server-to-server gate,
+    same trust tier as every other /crm/* route.
+
+    Mirrors /matching/search's own conditional persistence exactly: if the
+    CRM supplies a real payload.submission_id, the full result is still
+    persisted to student_submission_ai_responses (so a CRM-originated
+    search shows up in /admin/records and /admin/leads the same way a
+    widget search does) -- optional/ignored otherwise."""
+    clients = request.app.state.clients
+    result = await search(clients.engine, request.app.state.settings, clients.redis, payload)
+    if payload.submission_id is not None:
+        background_tasks.add_task(
+            persist_ai_response, clients.engine, payload.submission_id, result.model_dump_json()
+        )
+    return select_depth(result, "deep")
 
 
 @crm_router.get("/submissions/{submission_id}/documents/{document_id}")

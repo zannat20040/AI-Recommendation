@@ -35,18 +35,19 @@ How they connect:
 - **The widget calls the backend directly from the browser** —
   `frontend/widget/src/api.ts` fetches `/widget/submit-profile`,
   `/matching/search`, `/widget/submit-documents`,
-  `/widget/submissions/{id}/verify-otp`, etc. straight from client code. This
-  is why `ADMIN_CORS_ORIGINS` must include every real host page the widget
-  is embedded on (see `docs/widget-embed-guide.md`) — the admin panel's own
-  proxy setup means CORS is only ever a widget concern.
+  `/widget/submissions/{id}/request-report`, etc. straight from client code.
+  This is why `ADMIN_CORS_ORIGINS` must include every real host page the
+  widget is embedded on (see `docs/widget-embed-guide.md`) — the admin
+  panel's own proxy setup means CORS is only ever a widget concern.
 - **Celery worker** is the identical backend image, just started with
   `celery -A app.worker.celery_app worker` instead of `uvicorn`
   (`docker-compose.prod.yml`'s `celery-worker` service builds the same
   `./backend` context as `backend`). Broker and result backend are both
   Redis (`Celery("ai_recom", broker=redis_url, backend=redis_url)`). Each
-  task (`scrape_university`, `cutover_university`) opens its own fresh async
-  Postgres/Redis clients rather than reusing the FastAPI lifespan's, since
-  those aren't available in a separate worker process.
+  task (`scrape_university`, `cutover_university`, `send_match_report`)
+  opens its own fresh async Postgres/Redis clients rather than reusing the
+  FastAPI lifespan's, since those aren't available in a separate worker
+  process.
 
 ---
 
@@ -147,17 +148,29 @@ every write site above).
    classification into categories A/B/C/D (no I/O), a profile can land in
    more than one category at once.
 3. Widget then calls `/matching/search` — Stage 2 runs the 3-tier flow (§2).
+   `app/services/matching_ranking.py`'s single reasoning call produces BOTH
+   a deep (full itemized breakdown) and shallow (short, honest summary)
+   version of every candidate's justification plus the whole-response
+   opening/closing text — `MatchResult` always carries both.
 4. `app/api/routes/matching.py::search_matches` persists the full,
-   un-redacted AI response and caches it (`otp.cache_full_result`)
-   **unconditionally, before** checking anything OTP-related.
-5. If the student's email isn't yet OTP-verified for this submission, an
-   initial code is emailed (`otp.maybe_send_initial_code`) and the response
-   returned to the widget is redacted
-   (`app/services/otp.py::redact_for_lock` — strips every candidate but the
-   #1 ranked one, blanks `apply_url`/`closing_advice`/`improvement_advice`).
-   The student sees a real but truncated result immediately, and only
-   unlocks the full one after verifying the emailed OTP
-   (`/widget/submissions/{id}/verify-otp`).
+   un-redacted `MatchResult` to `student_submission_ai_responses`
+   unconditionally, then returns `select_depth(result, "shallow")` to the
+   widget — every real candidate shown, always, no hidden/locked ones
+   (replacing the Sprint 8/9.x email-OTP unlock gate, removed 2026-10).
+5. If the student wants the full depth, `POST /widget/submissions/{id}/
+   request-report` saves their email and enqueues the `send_match_report`
+   Celery task (`app/services/report_delivery.py`): it reads the already-
+   persisted full `MatchResult` back, renders it as a PDF
+   (`app/services/report_pdf.py`), creates a time-limited download token
+   (`app/services/report_access.py`), and emails a link — never an
+   attachment, since EmailJS's free tier (the only provider that currently
+   delivers to real students) doesn't support them. `GET /widget/reports/
+   {token}` serves the PDF, re-rendered fresh on every request.
+6. The CRM's own backend can also invoke the matcher directly —
+   `POST /crm/matches` (shared-secret gated, same `crm_router` as
+   `/crm/submissions/*`) runs `search()` on a CRM-supplied profile and
+   returns `select_depth(result, "deep")` immediately: no lock, no email
+   gate, no PDF.
 
 ---
 

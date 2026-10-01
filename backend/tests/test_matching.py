@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import matching, matching_near_miss
-from app.services.matching import MatchResult, search
+from app.services.matching import MatchResult, search, select_depth
 from app.services.matching_advisor import NearMissGap, NearMissUniversity
 from app.services.matching_closeness import (
     _alumni_cgpa_is_close,
@@ -1793,6 +1793,68 @@ def test_finalize_leaves_improvement_advice_none_for_a_multi_candidate_result(
     assert result.improvement_advice is None
 
 
+# ── select_depth ──
+
+
+def _depth_result() -> MatchResult:
+    return MatchResult(
+        path="university_fallback",
+        opening_message="deep opening",
+        opening_message_shallow="shallow opening",
+        closing_advice="deep closing",
+        closing_advice_shallow="shallow closing",
+        ranked_candidates=[
+            RankedCandidate(
+                master_university_id="uni-a",
+                university_name="Uni A",
+                rank=1,
+                justification="deep justification",
+                justification_shallow="shallow justification",
+            )
+        ],
+    )
+
+
+def test_select_depth_shallow_swaps_in_the_shallow_fields() -> None:
+    shallow = select_depth(_depth_result(), "shallow")
+
+    assert shallow.opening_message == "shallow opening"
+    assert shallow.closing_advice == "shallow closing"
+    assert shallow.ranked_candidates[0].justification == "shallow justification"
+    # the _shallow sibling fields are nulled out of the returned copy --
+    # the wire payload carries one depth, not both
+    assert shallow.opening_message_shallow is None
+    assert shallow.closing_advice_shallow is None
+
+
+def test_select_depth_deep_keeps_the_deep_fields_and_nulls_the_siblings() -> None:
+    deep = select_depth(_depth_result(), "deep")
+
+    assert deep.opening_message == "deep opening"
+    assert deep.closing_advice == "deep closing"
+    assert deep.ranked_candidates[0].justification == "deep justification"
+    assert deep.opening_message_shallow is None
+    assert deep.closing_advice_shallow is None
+
+
+def test_select_depth_shallow_falls_back_to_deep_when_no_shallow_variant_exists() -> None:
+    # the true no_match/thin-result advisor path never populates a shallow
+    # variant -- select_depth must fall back to the deep value rather than
+    # returning an empty string, so a no_match response reads identically
+    # regardless of caller depth.
+    result = MatchResult(
+        path="no_match",
+        message="none found",
+        opening_message="advisor opening",
+        closing_advice="advisor closing",
+    )
+
+    shallow = select_depth(result, "shallow")
+
+    assert shallow.opening_message == "advisor opening"
+    assert shallow.closing_advice == "advisor closing"
+
+
 # ── route ──
 
 
@@ -1817,15 +1879,21 @@ def test_search_route_rejects_invalid_payload() -> None:
     assert response.status_code == 422
 
 
-# ── email-OTP unlock (Sprint 8/9.x): the HARD boundary between full
-# persistence and the redacted HTTP response -- required verification per
-# the approved design (2026-08-01): a real assertion on the RAW response
-# body, not a UI-rendering check. ──────────────────────────────
+# ── shallow/deep depth split (2026-10, replacing the Sprint 8/9.x
+# email-OTP unlock): the HARD boundary between full persistence and the
+# SHALLOW HTTP response /matching/search always returns -- required
+# verification per the approved design: a real assertion on the RAW
+# response body, not a UI-rendering check. ──────────────────────────────
 
 
-_SECRET_JUSTIFICATION_1 = "SECRET_JUSTIFICATION_UNI_A_ZQX9"
-_SECRET_JUSTIFICATION_2 = "SECRET_JUSTIFICATION_UNI_B_ZQX9"
-_SECRET_CLOSING_ADVICE = "SECRET_CLOSING_ADVICE_ZQX9"
+_SHALLOW_JUSTIFICATION_1 = "SHALLOW_JUSTIFICATION_UNI_A_ZQX9"
+_DEEP_JUSTIFICATION_1 = "DEEP_JUSTIFICATION_UNI_A_ZQX9"
+_SHALLOW_JUSTIFICATION_2 = "SHALLOW_JUSTIFICATION_UNI_B_ZQX9"
+_DEEP_JUSTIFICATION_2 = "DEEP_JUSTIFICATION_UNI_B_ZQX9"
+_SHALLOW_OPENING = "SHALLOW_OPENING_ZQX9"
+_DEEP_OPENING = "DEEP_OPENING_ZQX9"
+_SHALLOW_CLOSING = "SHALLOW_CLOSING_ZQX9"
+_DEEP_CLOSING = "DEEP_CLOSING_ZQX9"
 _SECRET_IMPROVEMENT_ADVICE = "SECRET_IMPROVEMENT_ADVICE_ZQX9"
 _SECRET_DATA_QUALITY_NOTE = "SECRET_DATA_QUALITY_NOTE_ZQX9"
 
@@ -1833,8 +1901,10 @@ _SECRET_DATA_QUALITY_NOTE = "SECRET_DATA_QUALITY_NOTE_ZQX9"
 def _full_secret_result() -> MatchResult:
     return MatchResult(
         path="university_fallback",
-        opening_message="Here are your best-fit universities.",
-        closing_advice=_SECRET_CLOSING_ADVICE,
+        opening_message=_DEEP_OPENING,
+        opening_message_shallow=_SHALLOW_OPENING,
+        closing_advice=_DEEP_CLOSING,
+        closing_advice_shallow=_SHALLOW_CLOSING,
         improvement_advice=_SECRET_IMPROVEMENT_ADVICE,
         data_quality_note=_SECRET_DATA_QUALITY_NOTE,
         ranked_candidates=[
@@ -1842,7 +1912,8 @@ def _full_secret_result() -> MatchResult:
                 master_university_id="uni-a",
                 university_name="Uni A",
                 rank=1,
-                justification=_SECRET_JUSTIFICATION_1,
+                justification=_DEEP_JUSTIFICATION_1,
+                justification_shallow=_SHALLOW_JUSTIFICATION_1,
                 apply_url="https://uni-a.example.com/apply",
                 meets_threshold=True,
             ),
@@ -1850,14 +1921,15 @@ def _full_secret_result() -> MatchResult:
                 master_university_id="uni-b",
                 university_name="Uni B",
                 rank=2,
-                justification=_SECRET_JUSTIFICATION_2,
+                justification=_DEEP_JUSTIFICATION_2,
+                justification_shallow=_SHALLOW_JUSTIFICATION_2,
                 meets_threshold=False,
             ),
         ],
     )
 
 
-def _patch_search_route(monkeypatch: pytest.MonkeyPatch, *, verified: bool) -> dict[str, Any]:
+def _patch_search_route(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
     async def fake_search(
@@ -1869,121 +1941,68 @@ def _patch_search_route(monkeypatch: pytest.MonkeyPatch, *, verified: bool) -> d
         engine: object, submission_id: str, response_json: str
     ) -> None:
         # Captures exactly what was queued for Postgres -- proves the
-        # persisted payload is the FULL result, independent of whatever the
-        # HTTP response body ends up containing.
+        # persisted payload is the FULL (deep) result, independent of
+        # whatever the HTTP response body ends up containing.
         captured["persisted_submission_id"] = submission_id
         captured["persisted_response_json"] = response_json
 
-    async def fake_cache_full_result(
-        redis: object, submission_id: str, result: MatchResult
-    ) -> None:
-        captured["cached_result"] = result
-
-    async def fake_is_verified(redis: object, submission_id: str) -> bool:
-        return verified
-
-    async def fake_maybe_send_initial_code(
-        redis: object, settings: object, submission_id: str, email: str
-    ) -> object:
-        captured["initial_code_sent_to"] = email
-        return None
-
     monkeypatch.setattr("app.api.routes.matching.search", fake_search)
     monkeypatch.setattr("app.api.routes.matching.persist_ai_response", fake_persist_ai_response)
-    monkeypatch.setattr("app.services.otp.cache_full_result", fake_cache_full_result)
-    monkeypatch.setattr("app.services.otp.is_verified", fake_is_verified)
-    monkeypatch.setattr("app.services.otp.maybe_send_initial_code", fake_maybe_send_initial_code)
     return captured
 
 
-def test_search_route_redacts_gated_fields_for_unverified_submission(
+def test_search_route_returns_shallow_depth_and_persists_the_full_deep_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured = _patch_search_route(monkeypatch, verified=False)
+    captured = _patch_search_route(monkeypatch)
 
     with TestClient(app) as client:
         response = client.post(
-            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-otptest001"}
+            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-depthtest001"}
         )
 
     assert response.status_code == 200
     body_text = response.text
 
-    # The real assertion: none of the STILL-gated content is anywhere in the
-    # raw response body -- not just absent from wherever the UI happens to
-    # render it. A regex/substring search of the whole body, not a
-    # parsed-field check, so this also catches the secret leaking into some
-    # OTHER field by mistake. _SECRET_JUSTIFICATION_1 (rank #1's) is
-    # deliberately NOT in this list -- 2026-08-02 design change: rank #1's
-    # real justification is now shown even while locked (a real, confirmed
-    # bug: blanking it rendered as the client's own unrelated "Details
-    # unavailable" fallback, reading as "we have no data" when data existed
-    # and was simply being withheld). _SECRET_JUSTIFICATION_2 (rank #2) is
-    # still fully absent -- that whole candidate is dropped from the list,
-    # not just its justification.
+    # The real assertion: none of the DEEP content is anywhere in the raw
+    # response body -- not just absent from wherever the UI happens to
+    # render it. A substring search of the whole body, not a parsed-field
+    # check, so this also catches a deep value leaking into some OTHER
+    # field by mistake.
     for secret in (
-        _SECRET_JUSTIFICATION_2,
-        _SECRET_CLOSING_ADVICE,
-        _SECRET_IMPROVEMENT_ADVICE,
-        _SECRET_DATA_QUALITY_NOTE,
+        _DEEP_JUSTIFICATION_1,
+        _DEEP_JUSTIFICATION_2,
+        _DEEP_OPENING,
+        _DEEP_CLOSING,
     ):
         assert secret not in body_text
 
     parsed = response.json()
-    assert parsed["locked"] is True
-    assert parsed["locked_candidate_count"] == 1
-    assert len(parsed["ranked_candidates"]) == 1
-    assert parsed["ranked_candidates"][0]["university_name"] == "Uni A"  # #1 stays visible
-    # #1's real justification is visible even locked (see the comment above)
-    assert parsed["ranked_candidates"][0]["justification"] == _SECRET_JUSTIFICATION_1
-    assert parsed["ranked_candidates"][0]["apply_url"] is None  # apply link stays gated
-    assert parsed["opening_message"] == "Here are your best-fit universities."  # visible
-    assert parsed["closing_advice"] is None
-    assert parsed["improvement_advice"] is None
-    assert parsed["data_quality_note"] is None
+    # every real candidate shows, always -- no locking/hiding by count
+    assert len(parsed["ranked_candidates"]) == 2
+    assert parsed["ranked_candidates"][0]["university_name"] == "Uni A"
+    assert parsed["ranked_candidates"][0]["justification"] == _SHALLOW_JUSTIFICATION_1
+    assert parsed["ranked_candidates"][1]["university_name"] == "Uni B"
+    assert parsed["ranked_candidates"][1]["justification"] == _SHALLOW_JUSTIFICATION_2
+    assert parsed["opening_message"] == _SHALLOW_OPENING
+    assert parsed["closing_advice"] == _SHALLOW_CLOSING
+    # improvement_advice/data_quality_note are single-depth -- still visible
+    assert parsed["improvement_advice"] == _SECRET_IMPROVEMENT_ADVICE
+    assert parsed["data_quality_note"] == _SECRET_DATA_QUALITY_NOTE
 
     # THE hard-constraint proof: Postgres persistence received the FULL,
-    # un-redacted result -- unconditional on lock/verify status, never the
-    # redacted copy the browser received above.
-    assert captured["persisted_submission_id"] == "sub-otptest001"
-    for secret in (
-        _SECRET_JUSTIFICATION_1,
-        _SECRET_JUSTIFICATION_2,
-        _SECRET_CLOSING_ADVICE,
-        _SECRET_IMPROVEMENT_ADVICE,
-        _SECRET_DATA_QUALITY_NOTE,
-    ):
+    # deep result -- never the shallow copy the browser received above.
+    assert captured["persisted_submission_id"] == "sub-depthtest001"
+    for secret in (_DEEP_JUSTIFICATION_1, _DEEP_JUSTIFICATION_2, _DEEP_OPENING, _DEEP_CLOSING):
         assert secret in captured["persisted_response_json"]
-    assert captured["cached_result"].closing_advice == _SECRET_CLOSING_ADVICE
-    assert captured["initial_code_sent_to"] == _CORE_FIELDS["email"]
 
 
-def test_search_route_returns_full_result_when_already_verified(
+def test_search_route_without_submission_id_still_returns_shallow_depth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Proves the gate actually LIFTS post-verification, not just that it's
-    # always locked (which would trivially pass the test above too).
-    _patch_search_route(monkeypatch, verified=True)
-
-    with TestClient(app) as client:
-        response = client.post(
-            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-otptest002"}
-        )
-
-    assert response.status_code == 200
-    parsed = response.json()
-    assert parsed["locked"] is False
-    assert len(parsed["ranked_candidates"]) == 2
-    assert parsed["ranked_candidates"][0]["justification"] == _SECRET_JUSTIFICATION_1
-    assert parsed["closing_advice"] == _SECRET_CLOSING_ADVICE
-
-
-def test_search_route_without_submission_id_is_never_locked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # No submission_id means nothing to gate against (mirrors the existing
-    # persist_ai_response guard) -- must behave exactly as before this
-    # feature existed, untouched.
+    # No submission_id means nothing to persist against (mirrors the
+    # existing persist_ai_response guard) -- depth selection is unaffected
+    # either way, since it no longer depends on any session/verify state.
     async def fake_search(
         engine: object, settings: object, redis: object, payload: StudentProfilePayload
     ) -> MatchResult:
@@ -1996,5 +2015,6 @@ def test_search_route_without_submission_id_is_never_locked(
 
     assert response.status_code == 200
     parsed = response.json()
-    assert parsed["locked"] is False
-    assert parsed["closing_advice"] == _SECRET_CLOSING_ADVICE
+    assert parsed["opening_message"] == _SHALLOW_OPENING
+    assert parsed["closing_advice"] == _SHALLOW_CLOSING
+    assert len(parsed["ranked_candidates"]) == 2

@@ -4,9 +4,10 @@ resolution, admin lead-visibility (records/leads lists), and per-AI-response
 review (approve/flag). Distinct trust boundary from
 app/services/student_submissions.py's core pipeline (submit_documents/
 review_submission, public+unauthenticated) and
-app/services/student_submission_contact.py (the email-OTP unlock flow) --
-every function here is reached only via crm_router/submissions_router's
-shared-secret gate or admin_submissions_router's per-user RBAC
+app/services/student_submission_contact.py (the contact-email flow, used
+by both the report-request flow and, formerly, OTP) -- every function
+here is reached only via crm_router/submissions_router's shared-secret
+gate or admin_submissions_router's per-user RBAC
 (app/api/routes/student_submissions.py)."""
 
 import csv
@@ -31,6 +32,7 @@ from app.services.display_labels import (
     review_status_label,
 )
 from app.services.file_storage import resolve_crm_url, resolve_r2_url
+from app.services.matching import MatchResult
 from app.services.pdf_sources import load_pdf_bytes
 from app.services.student_submissions import SubmissionNotFoundError
 
@@ -630,6 +632,39 @@ async def persist_ai_response(engine: AsyncEngine, submission_id: str, response_
             type(exc).__name__,
             exc,
         )
+
+
+_SELECT_LATEST_AI_RESPONSE = text("""
+    SELECT response_json FROM student_submission_ai_responses
+    WHERE submission_id = :submission_id
+    ORDER BY created_at DESC
+    LIMIT 1
+    """)
+
+
+async def get_latest_ai_response(engine: AsyncEngine, submission_id: str) -> MatchResult | None:
+    """The read-side counterpart to persist_ai_response -- the full-depth
+    result the report-generation flow (report_delivery.py,
+    GET /widget/reports/{token}) renders a PDF from, with no recomputation
+    needed (/matching/search persists the full, un-redacted MatchResult
+    unconditionally, regardless of the shallow depth its own HTTP response
+    shows). None when no AI response row exists yet for this submission.
+
+    model_validate (not model_validate_json): response_json is a JSONB
+    column, and asyncpg/SQLAlchemy already deserializes it into a native
+    Python dict by the time it reaches this row object -- confirmed by
+    every other real reader of this same column in this file (e.g.
+    r.response_json.get("path", ...) a few functions above), and by a
+    real pydantic.ValidationError hit live during manual verification
+    ("JSON input should be string, bytes or bytearray") when this
+    function first tried model_validate_json on it."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(_SELECT_LATEST_AI_RESPONSE, {"submission_id": submission_id})
+        ).first()
+    if row is None:
+        return None
+    return MatchResult.model_validate(row.response_json)
 
 
 async def set_counsellor_verified(

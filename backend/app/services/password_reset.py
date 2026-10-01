@@ -1,12 +1,14 @@
 """Admin-panel password-reset token: real, secure, time-limited, single-use.
 
 Redis-backed, same reasoning as app.core.admin_auth's own session tokens and
-app.services.otp's OTP codes -- this project already leans on Redis for
-exactly this kind of revocable, ephemeral state, and a reset token has no
-reason to be a durable Postgres row (no schema.sql table exists for it, and
-none is added here).
+app.services.otp's OTP codes used to (that module was removed 2026-10 along
+with the email-OTP unlock feature it backed -- see app.services.
+report_access for its own direct descendant of this exact pattern) -- this
+project already leans on Redis for exactly this kind of revocable,
+ephemeral state, and a reset token has no reason to be a durable Postgres
+row (no schema.sql table exists for it, and none is added here).
 
-Key convention mirrors otp.py: `pwreset:{token_hash}` -> JSON
+Key convention mirrors otp.py's own (historical, now removed): `pwreset:{token_hash}` -> JSON
 {"user_id", "email"}, TTL RESET_TOKEN_TTL_SECONDS. Two real differences from
 otp.py's OTP codes, both because this is a link a person clicks rather than
 a 6-digit code they type:

@@ -337,11 +337,17 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Hi there, real opening.",
+            opening_message_shallow="Hi there, shallow opening.",
             ranked=[
-                _RankedIndex(index=1, rank=1, justification="Best fit."),
-                _RankedIndex(index=0, rank=2, justification="Second."),
+                _RankedIndex(
+                    index=1, rank=1, justification="Best fit.", justification_shallow="Best."
+                ),
+                _RankedIndex(
+                    index=0, rank=2, justification="Second.", justification_shallow="2nd."
+                ),
             ],
             closing_advice="Real closing advice.",
+            closing_advice_shallow="Shallow closing advice.",
         )
     )
     candidates = [_candidate(0, "alm-first"), _candidate(1, "alm-second")]
@@ -356,6 +362,7 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
             university_name="University of Greenwich",
             rank=1,
             justification="Best fit.",
+            justification_shallow="Best.",
         ),
         RankedCandidate(
             alumni_id="alm-first",
@@ -364,6 +371,7 @@ def test_rank_candidates_maps_indices_back_to_real_ids() -> None:
             university_name="University of Greenwich",
             rank=2,
             justification="Second.",
+            justification_shallow="2nd.",
         ),
     ]
 
@@ -378,8 +386,14 @@ def test_rank_candidates_threads_extra_fields_onto_ranked_candidate() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Opening.",
-            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            opening_message_shallow="Opening (shallow).",
+            ranked=[
+                _RankedIndex(
+                    index=0, rank=1, justification="Good fit.", justification_shallow="Good."
+                )
+            ],
             closing_advice="Closing.",
+            closing_advice_shallow="Closing (shallow).",
         )
     )
     candidates = [
@@ -426,8 +440,14 @@ def test_rank_candidates_threads_data_quality_note_through() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Opening.",
-            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            opening_message_shallow="Opening (shallow).",
+            ranked=[
+                _RankedIndex(
+                    index=0, rank=1, justification="Good fit.", justification_shallow="Good."
+                )
+            ],
             closing_advice="Closing.",
+            closing_advice_shallow="Closing (shallow).",
             data_quality_note="Some of the information in your profile doesn't look valid.",
         )
     )
@@ -442,8 +462,14 @@ def test_rank_candidates_data_quality_note_defaults_to_none() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Opening.",
-            ranked=[_RankedIndex(index=0, rank=1, justification="Good fit.")],
+            opening_message_shallow="Opening (shallow).",
+            ranked=[
+                _RankedIndex(
+                    index=0, rank=1, justification="Good fit.", justification_shallow="Good."
+                )
+            ],
             closing_advice="Closing.",
+            closing_advice_shallow="Closing (shallow).",
         )
     )
     result = asyncio.run(rank_candidates(llm, _student(), [_candidate(0, "alm-x")]))  # type: ignore[arg-type]
@@ -458,11 +484,20 @@ def test_rank_candidates_skips_a_hallucinated_index() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Opening.",
+            opening_message_shallow="Opening (shallow).",
             ranked=[
-                _RankedIndex(index=0, rank=1, justification="Real."),
-                _RankedIndex(index=99, rank=2, justification="Hallucinated."),
+                _RankedIndex(
+                    index=0, rank=1, justification="Real.", justification_shallow="Real (s)."
+                ),
+                _RankedIndex(
+                    index=99,
+                    rank=2,
+                    justification="Hallucinated.",
+                    justification_shallow="Hallucinated (s).",
+                ),
             ],
             closing_advice="Closing.",
+            closing_advice_shallow="Closing (shallow).",
         )
     )
     candidates = [_candidate(0, "alm-only")]
@@ -481,8 +516,14 @@ def test_rank_candidates_backfills_an_omitted_index() -> None:
     llm = _FakeLLM(
         result=_ReasoningResult(
             opening_message="Opening.",
-            ranked=[_RankedIndex(index=1, rank=1, justification="Best fit.")],
+            opening_message_shallow="Opening (shallow).",
+            ranked=[
+                _RankedIndex(
+                    index=1, rank=1, justification="Best fit.", justification_shallow="Best."
+                )
+            ],
             closing_advice="Closing.",
+            closing_advice_shallow="Closing (shallow).",
         )
     )
     candidates = [
@@ -499,6 +540,7 @@ def test_rank_candidates_backfills_an_omitted_index() -> None:
     backfilled = {r.alumni_id: r for r in ranked[1:]}
     assert set(backfilled) == {"alm-first", "alm-third"}
     assert all(r.justification == "" for r in backfilled.values())
+    assert all(r.justification_shallow == "" for r in backfilled.values())
     assert {r.rank for r in backfilled.values()} == {2, 3}  # no rank collision with the real one
 
 
@@ -547,6 +589,7 @@ def _violating_result(index: int = 0):
 
     return _ReasoningResult(
         opening_message="Opening.",
+        opening_message_shallow="Opening (shallow).",
         ranked=[
             _RankedIndex(
                 index=index,
@@ -555,9 +598,11 @@ def _violating_result(index: int = 0):
                     "Real course line.\nThis is more of a stretch than a confirmed match, "
                     "but genuinely worth knowing about."
                 ),
+                justification_shallow="This is more of a stretch than a confirmed match.",
             )
         ],
         closing_advice="Closing.",
+        closing_advice_shallow="Closing (shallow).",
     )
 
 
@@ -566,14 +611,17 @@ def _compliant_result(index: int = 0):
 
     return _ReasoningResult(
         opening_message="Opening.",
+        opening_message_shallow="Opening (shallow).",
         ranked=[
             _RankedIndex(
                 index=index,
                 rank=1,
                 justification="Real course line.\nThis is a strong, confirmed match for you.",
+                justification_shallow="This is a strong, confirmed match for you.",
             )
         ],
         closing_advice="Closing.",
+        closing_advice_shallow="Closing (shallow).",
     )
 
 
@@ -604,6 +652,20 @@ def test_rank_candidates_corrects_deterministically_after_two_violations() -> No
     assert "more of a stretch" not in justification
     assert "confirmed match" in justification
     assert "Real course line." in justification  # the real grounded content above it is preserved
+
+
+def test_rank_candidates_corrects_the_shallow_field_too_after_two_violations() -> None:
+    # _violating_result's own justification_shallow also contains the
+    # banned "more of a stretch" phrasing -- the deterministic correction
+    # must fix BOTH fields, not just the deep one, since the shallow field
+    # is what a public, unverified response actually shows.
+    llm = _FakeLLM(results=[_violating_result(), _violating_result()])
+    candidates = [_candidate(0, "alm-x")]
+    result = asyncio.run(rank_candidates(llm, _student(), candidates))  # type: ignore[arg-type]
+
+    shallow = result.ranked_candidates[0].justification_shallow
+    assert "more of a stretch" not in shallow
+    assert "confirmed" in shallow.lower()
 
 
 def test_rank_candidates_does_not_retry_when_meets_threshold_false_hedges() -> None:

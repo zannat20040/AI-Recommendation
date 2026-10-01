@@ -8,27 +8,26 @@ from fastapi import (
     Form,
     HTTPException,
     Request,
+    Response,
     UploadFile,
     status,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, EmailStr, ValidationError
 
-from app.services import otp
 from app.services.file_storage import FileRejectedError, FileStorageNotConfiguredError
-from app.services.matching import MatchResult
-from app.services.otp import ResendOtpResponse, VerifyOtpRequest, VerifyOutcome
 from app.services.rate_limit import (
+    REQUEST_REPORT_LIMIT,
+    REQUEST_REPORT_WINDOW_SECONDS,
     SUBMIT_DOCUMENTS_LIMIT,
     SUBMIT_DOCUMENTS_WINDOW_SECONDS,
     SUBMIT_PROFILE_LIMIT,
     SUBMIT_PROFILE_WINDOW_SECONDS,
     rate_limiter,
 )
-from app.services.student_submission_contact import (
-    ChangeContactEmailRequest,
-    get_contact_email,
-    update_contact_email,
-)
+from app.services.report_access import resolve_report_token
+from app.services.report_pdf import render_match_report_pdf
+from app.services.student_submission_admin import get_latest_ai_response
+from app.services.student_submission_contact import update_contact_email
 from app.services.student_submissions import (
     NoDocumentsError,
     ReviewSubmissionRequest,
@@ -40,6 +39,7 @@ from app.services.student_submissions import (
 from app.services.student_submissions import review_submission as review_submission_service
 from app.services.student_submissions import submit_documents as submit_documents_service
 from app.services.widget import StudentProfilePayload, WidgetSubmissionResponse, classify_profile
+from app.worker import send_match_report
 
 router = APIRouter(prefix="/widget", tags=["widget"])
 
@@ -155,90 +155,76 @@ async def review_submission(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-# ── email-OTP unlock (Sprint 8/9.x) -- public, unauthenticated, same trust
-# boundary as the routes above ──────────────────────────────
+# ── email-gated full report (2026-10, replacing the Sprint 8/9.x OTP-
+# unlock flow) -- public, unauthenticated, same trust boundary as the
+# routes above ──────────────────────────────
 
 
-@router.post("/submissions/{submission_id}/verify-otp", response_model=MatchResult)
-async def verify_otp(
-    request: Request, submission_id: str, payload: VerifyOtpRequest
-) -> MatchResult:
-    """Real server-side unlock (Option A, not a cosmetic CSS blur): success
-    returns the FULL, un-redacted MatchResult that /matching/search already
-    cached (otp.cache_full_result) when this submission's result was first
-    computed -- no recomputation, no second search() call. A wrong or
-    expired code is a 422 with a small structured detail (see otp.py's own
-    docstring for why "too many attempts" and "genuinely expired" are
-    reported identically, and why the exact attempts-remaining count is
-    withheld until 2+ wrong tries)."""
-    clients = request.app.state.clients
-    result = await otp.verify_code(clients.redis, submission_id, payload.code)
-    if result.outcome == VerifyOutcome.EXPIRED:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "expired"})
-    if result.outcome == VerifyOutcome.WRONG:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            {"code": "wrong", "attempts_remaining": result.attempts_remaining},
-        )
-    full_result = await otp.get_full_result(clients.redis, submission_id)
-    if full_result is None:
-        # verified, but the 24h result cache already expired (or Redis lost
-        # it) -- a real, if rare, gap: the student's own data was never at
-        # risk (student_submission_ai_responses has it unconditionally), but
-        # there's nothing left here to reveal without a fresh /matching/search.
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "verified, but no cached result remains for this submission -- please search again",
-        )
-    return full_result
+class RequestReportBody(BaseModel):
+    email: EmailStr
 
 
-@router.post("/submissions/{submission_id}/resend-otp", response_model=ResendOtpResponse)
-async def resend_otp(request: Request, submission_id: str) -> ResendOtpResponse:
-    """Always sends to the email already on file (get_contact_email) --
-    never a caller-supplied address, so this endpoint can't be used to spam
-    an arbitrary inbox. Rate-limited by otp.py's own cooldown/daily-limit
-    bookkeeping; a blocked resend is still a 200 (sent=False + a plain
-    detail message), not an error -- this is normal, expected user-facing
-    state, not a failure."""
-    clients = request.app.state.clients
+class RequestReportResponse(BaseModel):
+    queued: bool
+    detail: str
+
+
+request_report_rate_limit = rate_limiter(
+    "request_report", REQUEST_REPORT_LIMIT, REQUEST_REPORT_WINDOW_SECONDS
+)
+
+
+@router.post(
+    "/submissions/{submission_id}/request-report",
+    response_model=RequestReportResponse,
+    dependencies=[Depends(request_report_rate_limit)],
+)
+async def request_report(
+    request: Request, submission_id: str, payload: RequestReportBody
+) -> RequestReportResponse:
+    """Saves/overwrites the contact email on file, then enqueues a Celery
+    task (app.worker.send_match_report) that reads the already-persisted
+    full-depth MatchResult (student_submission_ai_responses, written
+    unconditionally by /matching/search regardless of depth shown), renders
+    it as a PDF, and emails a download link -- never an attachment, since
+    the only email provider that actually delivers to real students today
+    (EmailJS) has no attachment support on its free tier. Returns
+    immediately; the real work happens in the background, same "respond
+    fast, do the slow I/O after" shape as submit-profile's own
+    BackgroundTask, just via Celery since this is genuinely slow (PDF
+    render + an outbound email call) rather than a cheap DB write."""
     try:
-        email = await get_contact_email(clients.engine, submission_id)
+        await update_contact_email(request.app.state.clients.engine, submission_id, payload.email)
     except SubmissionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    outcome = await otp.resend_code(clients.redis, request.app.state.settings, submission_id, email)
-    if outcome == otp.SendOutcome.SENT:
-        return ResendOtpResponse(sent=True, detail="A new code has been sent.")
-    if outcome == otp.SendOutcome.RESEND_LIMIT_REACHED:
-        return ResendOtpResponse(
-            sent=False, detail="Too many codes requested today. Please try again tomorrow."
-        )
-    return ResendOtpResponse(
-        sent=False, detail="Please wait a moment before requesting another code."
+    send_match_report.apply_async(args=[submission_id])
+    return RequestReportResponse(
+        queued=True, detail="Your full report is on its way -- check your email shortly."
     )
 
 
-@router.patch("/submissions/{submission_id}/contact-email", response_model=ResendOtpResponse)
-async def change_contact_email(
-    request: Request, submission_id: str, payload: ChangeContactEmailRequest
-) -> ResendOtpResponse:
-    """Instant DB update, then a fresh code dispatched to the NEW address --
-    any code already sent to the old one is invalidated first (otp.invalidate_code)
-    so it can never verify the new address. Bypasses the resend cooldown
-    (see otp.resend_code_for_new_email's own docstring) but not the daily
-    resend limit."""
+@router.get("/reports/{token}")
+async def get_report(request: Request, token: str) -> Response:
+    """Serves the PDF a report-ready email links to. Token-gated (Redis,
+    report_access.py -- a week-long opaque link, same pattern as
+    password_reset.py's own token, except GET not GETDEL since a report
+    link may legitimately be opened more than once). Always rendered
+    fresh, never cached -- same convention as course_pdf.py's own
+    download route; the underlying data is immutable once persisted, so
+    caching the bytes would only save cheap CPU at the cost of a new
+    binary-storage lifecycle."""
     clients = request.app.state.clients
-    try:
-        await update_contact_email(clients.engine, submission_id, payload.email)
-    except SubmissionNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    await otp.invalidate_code(clients.redis, submission_id)
-    outcome = await otp.resend_code_for_new_email(
-        clients.redis, request.app.state.settings, submission_id, payload.email
-    )
-    if outcome == otp.SendOutcome.RESEND_LIMIT_REACHED:
-        return ResendOtpResponse(
-            sent=False,
-            detail="Email updated, but too many codes requested today -- try again tomorrow.",
+    submission_id = await resolve_report_token(clients.redis, token)
+    if submission_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this report link is invalid or has expired")
+    result = await get_latest_ai_response(clients.engine, submission_id)
+    if result is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "no report data is available for this submission"
         )
-    return ResendOtpResponse(sent=True, detail="Email updated. A new code has been sent.")
+    pdf_bytes = render_match_report_pdf(result)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="university-recommendations.pdf"'},
+    )

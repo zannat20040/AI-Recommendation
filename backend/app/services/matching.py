@@ -155,24 +155,68 @@ class MatchResult(BaseModel):
             "judgment about weak-but-real answers)."
         ),
     )
-    # Email-OTP unlock (Sprint 8/9.x, app/services/otp.py). search()'s own
-    # computation and return value are COMPLETELY UNCHANGED by this field --
-    # every value search() produces always has locked=False; the /matching/search
-    # route is what constructs a SEPARATE, locked=True copy for an unverified
-    # student's HTTP response only (see otp.redact_for_lock), never by mutating
-    # the real result this function returns. False/None are also exactly what
-    # every response persisted before this field existed effectively means
-    # once read back (student_submissions.py's response_json parsing already
-    # tolerates older/missing keys via .get(), same precedent as `source`).
-    locked: bool = False
-    locked_candidate_count: int | None = Field(
+    # Shallow/deep depth split (2026-10, replacing the OTP-unlock gate that
+    # used to live here -- see select_depth below). search()'s own
+    # computation and return value are UNCHANGED by this: every value
+    # search() produces always carries BOTH depths (opening_message/
+    # opening_message_shallow, closing_advice/closing_advice_shallow, and
+    # each RankedCandidate's justification/justification_shallow) --
+    # picking which one an HTTP response actually shows is a route-layer
+    # concern (select_depth), never something search() itself decides.
+    # None exactly when the matching deep field is also None (reasoning
+    # failure, or the true no_match/thin-result advisor path, which never
+    # populates a shallow variant at all -- see _finalize_no_match/
+    # _thin_result_advice; select_depth falls back to the deep value for
+    # those, since there's no per-candidate reasoning to shorten there and
+    # near-miss advice is exactly as useful to a public viewer as anyone
+    # else).
+    opening_message_shallow: str | None = Field(
         default=None,
-        description=(
-            "Only set when locked=True: how many additional real candidates "
-            "exist beyond the single one shown, so the widget can render "
-            "'N more matches -- verify to unlock' without knowing anything "
-            "about their content."
-        ),
+        description="Shorter sibling of opening_message -- see select_depth.",
+    )
+    closing_advice_shallow: str | None = Field(
+        default=None,
+        description="Shorter sibling of closing_advice -- see select_depth.",
+    )
+
+
+def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "MatchResult":
+    """Pure, route-layer depth selection -- the direct replacement for
+    otp.redact_for_lock's role, but never hiding/dropping any candidate
+    (the product decision this replaces OTP with: show every real
+    candidate always, just at a shallower reasoning depth for a caller
+    that hasn't earned/requested full depth yet).
+
+    depth="shallow": each RankedCandidate.justification becomes its own
+    justification_shallow (falling back to the existing deep text if, for
+    some reason, the shallow one is blank -- e.g. the omitted-candidate-
+    index defensive branch in matching_ranking.py, which sets both to the
+    same empty string anyway), same for opening_message/closing_advice at
+    the MatchResult level. The `_shallow` sibling fields are nulled out of
+    the returned copy -- the wire payload a public response actually sends
+    carries one depth, not both.
+
+    depth="deep": returns an equivalent copy with the top-level fields
+    already at full depth (unchanged) and the `_shallow` siblings nulled
+    out too, for the same reason -- a caller that picked a depth has no
+    use for the other one once picked.
+    """
+    shallow_candidates = [
+        c.model_copy(update={"justification": c.justification_shallow or c.justification})
+        for c in result.ranked_candidates
+    ]
+    if depth == "shallow":
+        return result.model_copy(
+            update={
+                "ranked_candidates": shallow_candidates,
+                "opening_message": result.opening_message_shallow or result.opening_message,
+                "closing_advice": result.closing_advice_shallow or result.closing_advice,
+                "opening_message_shallow": None,
+                "closing_advice_shallow": None,
+            }
+        )
+    return result.model_copy(
+        update={"opening_message_shallow": None, "closing_advice_shallow": None}
     )
 
 
@@ -893,6 +937,7 @@ async def _finalize(
                 source=c.source,
                 rank=i + 1,
                 justification="",
+                justification_shallow="",
             )
             for i, c in enumerate(candidates)
         ]
@@ -908,7 +953,9 @@ async def _finalize(
         path=path,
         ranked_candidates=ranking_result.ranked_candidates,
         opening_message=ranking_result.opening_message,
+        opening_message_shallow=ranking_result.opening_message_shallow,
         closing_advice=ranking_result.closing_advice,
+        closing_advice_shallow=ranking_result.closing_advice_shallow,
         improvement_advice=improvement_advice,
         data_quality_note=ranking_result.data_quality_note,
     )

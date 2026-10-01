@@ -1,7 +1,6 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
-from app.services import otp
-from app.services.matching import MatchResult, search
+from app.services.matching import MatchResult, search, select_depth
 from app.services.rate_limit import (
     MATCHING_SEARCH_LIMIT,
     MATCHING_SEARCH_WINDOW_SECONDS,
@@ -45,16 +44,15 @@ async def search_matches(
     means nothing to link it to, so nothing is persisted -- this route's
     own real response is never affected either way.
 
-    Email-OTP unlock (Sprint 8/9.x, HARD BOUNDARY, 2026-08-01 design
-    decision): the persist_ai_response BackgroundTask above is scheduled
-    on the real, un-redacted `result` -- BEFORE otp.is_verified is ever
-    checked, and completely unconditional on its outcome. Nothing below
-    this point can affect what was just queued: the admin /records page
-    and the approved-recommendations corpus both read
-    student_submission_ai_responses directly and must see the full result
-    immediately, regardless of whether this student has verified their
-    email yet. The lock only ever shapes a separate COPY built afterward,
-    for THIS response's own JSON body -- never the persisted row."""
+    Public depth (2026-10, replacing the OTP-unlock gate that used to
+    live here): every real candidate is always shown, at the SHALLOW
+    depth (select_depth(result, "shallow")) -- no locking, no hidden
+    candidates. The persisted row (above) is always the full, un-redacted
+    `result`, same as before -- a student who later requests the full
+    report (POST /widget/submissions/{id}/request-report) gets it
+    rendered from that same persisted full-depth row, with no
+    recomputation needed. The CRM's own live-invoke route
+    (POST /crm/matches) gets full depth directly instead."""
     clients = request.app.state.clients
     result = await search(clients.engine, request.app.state.settings, clients.redis, payload)
     if payload.submission_id is not None:
@@ -64,14 +62,4 @@ async def search_matches(
             payload.submission_id,
             result.model_dump_json(),
         )
-        await otp.cache_full_result(clients.redis, payload.submission_id, result)
-        if not await otp.is_verified(clients.redis, payload.submission_id):
-            background_tasks.add_task(
-                otp.maybe_send_initial_code,
-                clients.redis,
-                request.app.state.settings,
-                payload.submission_id,
-                payload.email,
-            )
-            return otp.redact_for_lock(result)
-    return result
+    return select_depth(result, "shallow")

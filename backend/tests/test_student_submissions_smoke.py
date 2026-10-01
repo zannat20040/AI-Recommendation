@@ -31,6 +31,7 @@ from app.services.student_submission_admin import (
     CandidateNotFoundError,
     DocumentNotFoundError,
     export_leads_csv,
+    get_latest_ai_response,
     get_submission,
     get_submission_document_location,
     list_leads,
@@ -763,6 +764,17 @@ async def _persist_ai_response_scenario() -> None:
         assert stored["opening_message"] == "Real opening."
         assert stored["ranked_candidates"][0]["justification"] == "Real breakdown."
         assert stored["ranked_candidates"][0]["meets_threshold"] is False
+
+        # real regression coverage (found live, 2026-10): response_json is
+        # JSONB, so asyncpg/SQLAlchemy already hands back a dict, not a
+        # JSON string -- get_latest_ai_response must use model_validate,
+        # never model_validate_json, or this raises a real
+        # pydantic.ValidationError against the live DB.
+        result = await get_latest_ai_response(engine, submission_id)
+        assert result is not None
+        assert result.path == "university_fallback"
+        assert result.opening_message == "Real opening."
+        assert result.ranked_candidates[0].justification == "Real breakdown."
     finally:
         async with engine.begin() as conn:
             await conn.execute(

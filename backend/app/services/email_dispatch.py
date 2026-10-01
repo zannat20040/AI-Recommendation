@@ -1,6 +1,6 @@
-"""EmailJS -> Resend -> log provider-precedence chain used by both
-send_otp_email and send_password_reset_email (app/services/email.py) so
-the fallback logic can't drift between the two.
+"""EmailJS -> Resend -> log provider-precedence chain used by
+send_report_ready_email and send_password_reset_email
+(app/services/email.py) so the fallback logic can't drift between them.
 
 EmailJS added 2026-08-06 as the real, WORKING send path: Resend's
 onboarding@resend.dev test-mode sender (below) can only deliver to the
@@ -70,11 +70,11 @@ DELIVER to the account's own signup email, not real students -- real
 delivery to real student addresses doesn't work until the domain is
 verified, tracked as a separate follow-up, not fixed here.
 
-Blank api key degrades to logging the code instead of raising: same "an
-optional integration being unconfigured must never take down the real
-feature" posture as search_cache.py's Redis-down handling, and it's also
-what makes the OTP flow testable (Playwright included) without a real
-account at all.
+Blank api key degrades to logging the link/code instead of raising: same
+"an optional integration being unconfigured must never take down the
+real feature" posture as search_cache.py's Redis-down handling, and it's
+also what makes these flows testable (Playwright included) without a
+real account at all.
 """
 
 from __future__ import annotations
@@ -198,11 +198,11 @@ async def _dispatch_email(
     extra_emailjs_params: dict[str, object] | None = None,
 ) -> None:
     """Shared EmailJS -> Resend -> log provider-precedence chain (see this
-    module's own docstring) -- used by both send_otp_email and
-    send_password_reset_email so the fallback logic can't drift between the
-    two. Never raises. `dev_fallback_detail` is whatever's safe and useful
-    to log when neither provider is configured (an OTP code, or a reset
-    link) -- same dev/test posture as before, just no longer hardcoded to
+    module's own docstring) -- used by both send_report_ready_email and
+    send_password_reset_email so the fallback logic can't drift between
+    them. Never raises. `dev_fallback_detail` is whatever's safe and
+    useful to log when neither provider is configured (a report link, or
+    a reset link) -- same dev/test posture as before, just no longer hardcoded to
     "the code"."""
     if _emailjs_configured(settings):
         if await _send_via_emailjs(

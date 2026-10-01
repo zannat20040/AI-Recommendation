@@ -76,6 +76,7 @@ look at that header at all.
 |---|---|---|---|
 | `GET /crm/submissions/{submission_id}` | Full joined record: personal info, documents, extracted info, AI recommendations | External CRM needs everything about one student in one call | shared secret |
 | `GET /crm/submissions/{submission_id}/documents/{document_id}` | Download one raw uploaded file | Need the actual file bytes (PDF/DOCX/etc.) for one document | shared secret |
+| `POST /crm/matches` | Live-invoke the matching engine on a CRM-supplied profile, full-depth result returned immediately | The CRM wants a real recommendation for a profile right now, not a read of a past widget submission | shared secret |
 | `PATCH /submissions/{submission_id}/verify` | Set `counsellor_verified` on the whole record | Marking a record as counsellor-reviewed at the record level (not per-recommendation) | shared secret |
 | `GET /admin/submissions` | List all submissions, summary view | Building an admin-style submissions list | session, `records:read` |
 | `GET /admin/submissions/{submission_id}` | Same as `GET /crm/submissions/{submission_id}` | Admin-namespace equivalent of the CRM read call | session, `records:read` |
@@ -217,6 +218,65 @@ and the original file's real `Content-Type` (e.g. `application/pdf`).
 
 The `/admin/submissions/{submission_id}/documents/{document_id}` route
 returns the identical shape — same underlying file, different namespace.
+
+---
+
+### `POST /crm/matches`
+
+Runs the live matching engine on a profile the CRM supplies directly
+(same shape `StudentProfilePayload` — see `/widget/submit-profile`'s own
+docs) and returns the result immediately, at **full depth** (every
+candidate's complete, itemized breakdown) — no locking, no email gate, no
+PDF report. This is the only endpoint that runs the matcher live for a
+CRM-originated profile; `GET /crm/submissions/{submission_id}` only reads
+a result the *widget* already computed and stored.
+
+```bash
+curl -X POST -H "X-Shared-Secret: $CRM_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Ayesha Rahman",
+    "email": "ayesha@example.com",
+    "phone": "+8801700000000",
+    "previous_major": "Computer Science",
+    "previous_degree_level": "BSc",
+    "desired_degree_level": "masters",
+    "priority": "high"
+  }' \
+  https://api.example.com/crm/matches
+```
+
+Response (`MatchResult`, full depth):
+
+```json
+{
+  "path": "alumni_precedent",
+  "ranked_candidates": [
+    {
+      "university_name": "University of Wolverhampton",
+      "meets_threshold": true,
+      "rank": 1,
+      "justification": "Your CGPA and IELTS score both clear this program's real requirements...",
+      "alumni_id": "alm-87002b2a7c7d",
+      "source": "alumni",
+      "apply_url": "https://wlv.ac.uk/apply",
+      "scholarship_available": null
+    }
+  ],
+  "opening_message": "Thanks for sharing your background, Ayesha...",
+  "closing_advice": "Focus your applications on the top option below.",
+  "improvement_advice": null,
+  "data_quality_note": null,
+  "reasoning_error": null,
+  "message": null
+}
+```
+
+Optionally supply `submission_id` in the request body to also persist this
+run to `student_submission_ai_responses` (so it shows up in
+`/admin/records`/`/admin/leads` the same way a widget-originated search
+does) — omit it and nothing is persisted, the result is returned and
+forgotten.
 
 ---
 

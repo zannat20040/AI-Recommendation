@@ -31,7 +31,7 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   scraping/cutover/chunking (staging→live pipeline),
 │   │   │                     #   alumni/alumni_extraction/alumni_merge/pii (alumni intake),
 │   │   │                     #   whitelist/excel_import/excel_removal/admin_actions (content lifecycle),
-│   │   │                     #   otp/email (student result-unlock flow), and more
+│   │   │                     #   report_pdf/report_access/report_delivery/email (full-report-by-email flow), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
 │   │                         #   matching, student_submissions, pdfs, tasks, health, admin_auth,
 │   │                         #   admin_management)
@@ -55,7 +55,7 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
         ├── src/               # WidgetShell, ChatFlow, UploadFlow, PhoneCountrySelect,
         │                      #   MatchResults, ClassificationResult, and shared api/steps helpers
         ├── scripts/           # dev-time codegen (generate-phone-countries.mjs)
-        └── e2e/               # Playwright specs (otp-unlock, phone-dropdown)
+        └── e2e/               # Playwright specs (phone-dropdown)
 ```
 
 Conventions:

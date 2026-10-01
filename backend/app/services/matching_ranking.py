@@ -105,6 +105,24 @@ class _RankedIndex(BaseModel):
     rank: int = Field(
         description="1 = best fit, ascending -- rank every candidate given, do not add or omit any"
     )
+    justification_shallow: str = Field(
+        description=(
+            "A SHORT, honest, plain-language summary of ONLY two things for "
+            "this candidate: (1) the specific real course/program name if "
+            "one is named (same 'never flatten to a vague range' rule as "
+            "justification below), or an honest note that none is named, "
+            "and (2) the same calibrated overall-fit line justification "
+            "ends on, following the exact same meets_threshold voice rules "
+            "(true = confident and direct, false = an honest 'worth "
+            "knowing about' option, never a rejection). 2-4 sentences, "
+            "genuinely composed short -- NOT a truncated copy of "
+            "justification, and NEVER including the itemized "
+            "requirement-by-requirement breakdown (entry requirement, "
+            "English score, budget, intake, etc.) that justification "
+            "covers -- this is the version shown to an anonymous public "
+            "visitor who hasn't asked for full depth yet."
+        )
+    )
     justification: str = Field(
         description=(
             "ONLY this candidate's real, itemized BREAKDOWN -- NOT one "
@@ -155,6 +173,14 @@ class _ReasoningResult(BaseModel):
             "warm, honest sentences, not a full paragraph."
         )
     )
+    opening_message_shallow: str = Field(
+        description=(
+            "A SHORTER version of opening_message -- still addresses the "
+            "student by name if given, still warm and honest, but a single "
+            "plain sentence rather than two -- for the anonymous public "
+            "view shown before the student has asked for the full report."
+        )
+    )
     ranked: list[_RankedIndex]
     closing_advice: str = Field(
         description=(
@@ -171,6 +197,19 @@ class _ReasoningResult(BaseModel):
             "directly, strengthening a specific weak point, broadening "
             "their search). Never restate a specific candidate's own "
             "breakdown here -- stay general. One or two sentences."
+        )
+    )
+    closing_advice_shallow: str = Field(
+        description=(
+            "A SHORTER version of closing_advice -- one plain sentence "
+            "with the same honest tone (encourage looking closer at real "
+            "matches, or acknowledge most are meets_threshold=false "
+            "without naming specific weak points) -- for the anonymous "
+            "public view. Never mention a specific requirement category "
+            "to strengthen (that level of detail belongs only in the full "
+            "report) -- keep this general ('look closer at these options' "
+            "/ 'these are worth exploring, though none is a confirmed top "
+            "pick yet')."
         )
     )
     data_quality_note: str | None = Field(
@@ -212,6 +251,11 @@ class RankedCandidate(BaseModel):
     source: Literal["alumni", "approved_corpus", "fallback"] = "fallback"
     rank: int
     justification: str
+    # Default "" (not required) purely for test-fixture ergonomics -- every
+    # REAL construction site (_build_ranked_candidates below, matching.py's
+    # own unranked-fallback branch) always sets this explicitly; nothing in
+    # production code relies on the default.
+    justification_shallow: str = ""
 
 
 REASONING_SYSTEM_PROMPT = """\
@@ -222,13 +266,16 @@ provided for each candidate below.
 Your response has three required parts plus one optional one, each its
 own field, each written EXACTLY ONCE where noted -- never blend them
 together, never repeat opening/closing content inside a candidate's own
-breakdown:
+breakdown. Each of the three required parts also has a SHALLOW sibling
+field (`opening_message_shallow`, `ranked[].justification_shallow`,
+`closing_advice_shallow`) -- see §4 below for what those are:
 1. `opening_message` -- ONCE for the whole response.
 2. `ranked[].justification` -- one real, itemized BREAKDOWN PER candidate.
 3. `closing_advice` -- ONCE for the whole response.
 4. `data_quality_note` -- OPTIONAL, left unset in the normal case. See its
-   own section below -- only about whether the STUDENT'S OWN input text
-   is genuine language, never about how strong or weak real information is.
+   own section (§5) below -- only about whether the STUDENT'S OWN input
+   text is genuine language, never about how strong or weak real
+   information is.
 
 ═══ 1. OPENING MESSAGE (once, whole response) ═══
 One short message. If `student_profile.name` is given, address the
@@ -384,7 +431,32 @@ concrete next step (e.g. reviewing specific requirements directly,
 strengthening a specific weak point, broadening their search). One or
 two sentences, not a full paragraph.
 
-═══ 4. DATA QUALITY NOTE (optional, once, whole response) ═══
+═══ 4. SHALLOW SIBLING FIELDS (`opening_message_shallow`, `ranked[].justification_shallow`,
+`closing_advice_shallow`) ═══
+Shown to an anonymous student who hasn't asked for the full report yet --
+this is their ONLY view until they request the full one by email, so it
+must still be genuinely useful and honest, just shorter and without the
+itemized requirement-by-requirement breakdown.
+- `opening_message_shallow`: one plain sentence, same warmth/honesty as
+  `opening_message`, still addresses the student by name if given.
+- `ranked[].justification_shallow`: 2-4 sentences covering ONLY the real
+  course/program name (same "state it if named, say honestly if not"
+  rule as `justification`) and the calibrated overall-fit line, using the
+  exact same meets_threshold voice rules as `justification`'s own overall-
+  fit line. Never include the entry requirement / English score / budget /
+  intake / other itemized lines -- those stay exclusive to `justification`.
+  This must be composed as its own short, honest text, not a truncated
+  copy of the longer `justification`.
+- `closing_advice_shallow`: one plain sentence, same honest tone as
+  `closing_advice` (encourage looking closer at real matches, or
+  acknowledge honestly that none is a confirmed top pick yet), but never
+  naming a specific requirement category to strengthen -- that level of
+  detail belongs only in the full `closing_advice`.
+All of §2's confidence-calibration rules (never hedge a meets_threshold=
+true candidate, never oversell a false one, ban "perfectly") apply
+identically to the shallow fields.
+
+═══ 5. DATA QUALITY NOTE (optional, once, whole response) ═══
 Leave `data_quality_note` unset in the normal case -- this is the
 exception, not something every response needs.
 
@@ -581,8 +653,13 @@ class RankingResult(BaseModel):
     -- there's no student profile text for the model to have judged."""
 
     opening_message: str
+    # Default "" purely for test-fixture ergonomics -- same reasoning as
+    # RankedCandidate.justification_shallow's own comment above; rank_
+    # candidates' real return always sets this explicitly.
+    opening_message_shallow: str = ""
     ranked_candidates: list[RankedCandidate]
     closing_advice: str
+    closing_advice_shallow: str = ""
     data_quality_note: str | None = None
 
 
@@ -621,7 +698,11 @@ def _violates_confidence_voice(candidate: RankedCandidate) -> bool:
     if not candidate.meets_threshold:
         return False  # this phrasing is correct/expected for a false candidate
     lowered = candidate.justification.lower()
-    return any(phrase in lowered for phrase in _CONFIDENCE_VOICE_VIOLATION_PHRASES)
+    lowered_shallow = candidate.justification_shallow.lower()
+    return any(
+        phrase in lowered or phrase in lowered_shallow
+        for phrase in _CONFIDENCE_VOICE_VIOLATION_PHRASES
+    )
 
 
 def _correct_confidence_voice(candidate: RankedCandidate) -> RankedCandidate:
@@ -632,7 +713,11 @@ def _correct_confidence_voice(candidate: RankedCandidate) -> RankedCandidate:
     finding exact sentence boundaries in free-form model prose is fragile;
     replacing a known, contractually-final line is not. Anchors in real
     alumni precedent when available (same real evidence class the prompt
-    itself asks the model to use), a plain confident statement otherwise."""
+    itself asks the model to use), a plain confident statement otherwise.
+    Applies to both justification and justification_shallow -- the same
+    hedging phrases can leak into either field, and the shallow field's
+    whole point (a public-facing view) makes an incorrect hedge there just
+    as damaging as in the full text."""
     if candidate.alumni_id is not None:
         overall_fit = (
             "This is a confirmed match -- a real student with a similar "
@@ -646,7 +731,9 @@ def _correct_confidence_voice(candidate: RankedCandidate) -> RankedCandidate:
         lines[-1] = overall_fit
     else:
         lines = [overall_fit]
-    return candidate.model_copy(update={"justification": "\n".join(lines)})
+    return candidate.model_copy(
+        update={"justification": "\n".join(lines), "justification_shallow": overall_fit}
+    )
 
 
 def _build_ranked_candidates(
@@ -671,6 +758,7 @@ def _build_ranked_candidates(
                 source=candidate.source,
                 rank=item.rank,
                 justification=item.justification,
+                justification_shallow=item.justification_shallow,
             )
         )
     ranked.sort(key=lambda r: r.rank)
@@ -698,6 +786,7 @@ def _build_ranked_candidates(
                 source=candidate.source,
                 rank=next_rank,
                 justification="",
+                justification_shallow="",
             )
         )
         next_rank += 1
@@ -720,7 +809,13 @@ async def rank_candidates(
     exempt from this codebase's usual narrow-exception-translation
     convention."""
     if not candidates:
-        return RankingResult(opening_message="", ranked_candidates=[], closing_advice="")
+        return RankingResult(
+            opening_message="",
+            opening_message_shallow="",
+            ranked_candidates=[],
+            closing_advice="",
+            closing_advice_shallow="",
+        )
 
     async def _attempt() -> _ReasoningResult:
         try:
@@ -768,7 +863,9 @@ async def rank_candidates(
 
     return RankingResult(
         opening_message=result.opening_message,
+        opening_message_shallow=result.opening_message_shallow,
         ranked_candidates=ranked,
         closing_advice=result.closing_advice,
+        closing_advice_shallow=result.closing_advice_shallow,
         data_quality_note=result.data_quality_note,
     )

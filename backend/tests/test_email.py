@@ -1,9 +1,9 @@
 """app.services.email -- EmailJS (real, working send path) + Resend
-(fallback) + log-the-code (dev fallback) provider precedence for the
-widget's email-OTP unlock. Real HTTP-layer mocking via httpx.MockTransport
-(same technique as test_scraping.py's _patch_firecrawl), not a stub that
-bypasses httpx entirely -- confirms the real request shape/URL, not just
-that some function got called."""
+(fallback) + log-the-link (dev fallback) provider precedence for the
+widget's email-gated full-report link. Real HTTP-layer mocking via
+httpx.MockTransport (same technique as test_scraping.py's
+_patch_firecrawl), not a stub that bypasses httpx entirely -- confirms
+the real request shape/URL, not just that some function got called."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.services.email import send_otp_email, send_password_reset_email
+from app.services.email import send_password_reset_email, send_report_ready_email
 
 # Every field explicit (never relying on Settings()'s bare defaults) --
 # backend/.env has a REAL RESEND_API_KEY in this dev environment, which
@@ -76,7 +76,11 @@ def _patch_httpx(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Re
 def test_prefers_emailjs_when_fully_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _patch_httpx(monkeypatch, lambda req: httpx.Response(200, text="OK"))
 
-    asyncio.run(send_otp_email(_BOTH_SETTINGS, "student@example.com", "123456", 10))
+    asyncio.run(
+        send_report_ready_email(
+            _BOTH_SETTINGS, "student@example.com", "https://x/widget/reports/tok123"
+        )
+    )
 
     assert len(requests) == 1  # EmailJS succeeded -- Resend never attempted
     req = requests[0]
@@ -87,9 +91,8 @@ def test_prefers_emailjs_when_fully_configured(monkeypatch: pytest.MonkeyPatch) 
     assert body["user_id"] == "pub-x"
     assert body["accessToken"] == "priv-x"
     assert body["template_params"]["to_email"] == "student@example.com"
-    assert body["template_params"]["email"] == "student@example.com"
-    assert body["template_params"]["code"] == "123456"
-    assert "123456" in body["template_params"]["html_body"]
+    assert body["template_params"]["report_url"] == "https://x/widget/reports/tok123"
+    assert "tok123" in body["template_params"]["html_body"]
 
 
 def test_falls_back_to_resend_on_emailjs_quota_exceeded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,7 +103,11 @@ def test_falls_back_to_resend_on_emailjs_quota_exceeded(monkeypatch: pytest.Monk
 
     requests = _patch_httpx(monkeypatch, handler)
 
-    asyncio.run(send_otp_email(_BOTH_SETTINGS, "student@example.com", "654321", 10))
+    asyncio.run(
+        send_report_ready_email(
+            _BOTH_SETTINGS, "student@example.com", "https://x/widget/reports/tok456"
+        )
+    )
 
     assert len(requests) == 2
     assert "emailjs" in str(requests[0].url)
@@ -115,7 +122,11 @@ def test_falls_back_to_resend_on_a_real_emailjs_failure(monkeypatch: pytest.Monk
 
     requests = _patch_httpx(monkeypatch, handler)
 
-    asyncio.run(send_otp_email(_BOTH_SETTINGS, "student@example.com", "111111", 10))
+    asyncio.run(
+        send_report_ready_email(
+            _BOTH_SETTINGS, "student@example.com", "https://x/widget/reports/tok789"
+        )
+    )
 
     assert len(requests) == 2
 
@@ -123,22 +134,30 @@ def test_falls_back_to_resend_on_a_real_emailjs_failure(monkeypatch: pytest.Monk
 def test_uses_resend_when_emailjs_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     requests = _patch_httpx(monkeypatch, lambda req: httpx.Response(200, json={"id": "resend-id"}))
 
-    asyncio.run(send_otp_email(_RESEND_SETTINGS, "student@example.com", "222222", 10))
+    asyncio.run(
+        send_report_ready_email(
+            _RESEND_SETTINGS, "student@example.com", "https://x/widget/reports/tok222"
+        )
+    )
 
     assert len(requests) == 1
     assert str(requests[0].url) == "https://api.resend.com/emails"
 
 
-def test_logs_the_code_when_neither_provider_is_configured(
+def test_logs_the_link_when_neither_provider_is_configured(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     requests = _patch_httpx(monkeypatch, lambda req: httpx.Response(200))
 
     with caplog.at_level(logging.WARNING):
-        asyncio.run(send_otp_email(_NEITHER_SETTINGS, "student@example.com", "333333", 10))
+        asyncio.run(
+            send_report_ready_email(
+                _NEITHER_SETTINGS, "student@example.com", "https://x/widget/reports/tok333"
+            )
+        )
 
     assert len(requests) == 0  # no real HTTP call attempted at all
-    assert "333333" in caplog.text
+    assert "tok333" in caplog.text
 
 
 def test_emailjs_quota_exceeded_logs_by_name_not_a_generic_failure(
@@ -147,7 +166,11 @@ def test_emailjs_quota_exceeded_logs_by_name_not_a_generic_failure(
     _patch_httpx(monkeypatch, lambda req: httpx.Response(426))
 
     with caplog.at_level(logging.WARNING):
-        asyncio.run(send_otp_email(_EMAILJS_SETTINGS, "student@example.com", "444444", 10))
+        asyncio.run(
+            send_report_ready_email(
+                _EMAILJS_SETTINGS, "student@example.com", "https://x/widget/reports/tok444"
+            )
+        )
 
     assert "quota" in caplog.text.lower()
 
