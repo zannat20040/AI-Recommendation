@@ -17,6 +17,7 @@ export function UploadContactStep({
   onPhoneChange,
   phoneCountry,
   onPhoneCountryChange,
+  error,
   onSubmit,
 }: {
   name: string;
@@ -27,6 +28,7 @@ export function UploadContactStep({
   onPhoneChange: (value: string) => void;
   phoneCountry: string | null;
   onPhoneCountryChange: (iso2: string) => void;
+  error: string | null;
   onSubmit: (event: Event) => void;
 }) {
   return (
@@ -52,6 +54,11 @@ export function UploadContactStep({
         <span class="tw:text-[10.5px] tw:font-semibold tw:tracking-[0.09em] tw:uppercase tw:text-widget-ink-subtle">Email address</span>
         <input type="email" value={email} onInput={(e) => onEmailChange((e.target as HTMLInputElement).value)} placeholder="you@example.com" class={CONTACT_INPUT_CLASSES} />
       </label>
+      {error && (
+        <div class="tw:rounded-[10px] tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-[14px] tw:py-2.5 tw:text-[12.5px] tw:font-medium tw:leading-[1.5] tw:text-widget-error-tint">
+          {error}
+        </div>
+      )}
       <button type="submit" class="tw:h-[42px] tw:rounded-lg tw:border-0 tw:bg-widget-navy-deep tw:text-[13.5px] tw:font-semibold tw:text-white tw:cursor-pointer tw:hover:bg-widget-primary">Upload and analyse</button>
     </form>
   );

@@ -431,6 +431,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
             onPhoneChange={setPhone}
             phoneCountry={phoneCountry}
             onPhoneCountryChange={setPhoneCountry}
+            error={contactError}
             onSubmit={handleContactSubmit}
           />
         )}
