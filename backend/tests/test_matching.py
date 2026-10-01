@@ -1537,6 +1537,13 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
         key = matching.search_cache.cache_key(
             student.model_dump_json(exclude={"name", "email", "phone"})
         )
+        # Pre-clean, not just post-clean: this fixture's core fields
+        # (Computer Science/BSc/masters/low) are common, realistic demo
+        # data -- a real live call against this same dev Redis (e.g. a
+        # manual /matching/search or /crm/matches test) can leave a real
+        # cache entry under this exact key, which would make the FIRST
+        # call below a false cache hit too, undercounting call_count.
+        await redis.delete(key, "univ:uni-x:index")
         try:
             await search(engine=object(), settings=_FakeSettings(), redis=redis, student=student)  # type: ignore[arg-type]
             await search(engine=object(), settings=_FakeSettings(), redis=redis, student=student)  # type: ignore[arg-type]

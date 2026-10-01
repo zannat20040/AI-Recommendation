@@ -26,15 +26,27 @@ student has asked for the full depth (see report_delivery.py)."""
 import io
 import re
 import unicodedata
+from datetime import date
 from html import escape
 
 from xhtml2pdf import pisa
 
 from app.services.matching import MatchResult
 
+# Matches the widget's own real, current brand tokens (frontend/widget/src/
+# tailwind.css's --color-widget-primary/-brand/-ink/-border/-success, the
+# "Genesis Navy" palette docs/design-tokens.md documents -- NOT the older
+# "Indigo Nightshift" values email_render.py's own constants are still
+# named after; that file is stale, not a style to match here).
 _FONT_STACK = "Helvetica, Arial, sans-serif"
-_HEADING_SIZE = "14pt"
-_BODY_SIZE = "11pt"
+_NAVY = "#17356E"
+_NAVY_DEEP = "#0F2450"
+_TEAL = "#0D9488"
+_INK = "#101B33"
+_INK_MUTED = "#6B7688"
+_INK_SUBTLE = "#9AA3B2"
+_BORDER = "#E4E7EF"
+_SURFACE_SUBTLE = "#FBFCFE"
 
 _PUNCTUATION_REPLACEMENTS = {
     "‘": "'",
@@ -79,19 +91,32 @@ def _section(title: str, text: str | None) -> str:
         return ""
     return f"""
         <div class="section">
-          <div class="heading">{escape(title)}</div>
-          {_paragraphs(text)}
+          <div class="section-title">{escape(title)}</div>
+          <div class="section-body">{_paragraphs(text)}</div>
         </div>"""
 
 
-def _candidate_section(candidate, rank_display: int) -> str:
-    heading = f"{rank_display}. {_sanitize_for_pdf(candidate.university_name)}"
-    apply_line = f"<p>Apply: {escape(candidate.apply_url)}</p>" if candidate.apply_url else ""
+def _candidate_card(candidate, rank_display: int) -> str:
+    name = escape(_sanitize_for_pdf(candidate.university_name))
+    if candidate.meets_threshold:
+        badge = '<span class="badge badge-strong">STRONG MATCH</span>'
+    else:
+        badge = '<span class="badge badge-explore">WORTH EXPLORING</span>'
+    apply_row = (
+        f'<div class="apply-row">Apply: '
+        f'<a href="{escape(candidate.apply_url)}">{escape(candidate.apply_url)}</a></div>'
+        if candidate.apply_url
+        else ""
+    )
     return f"""
-        <div class="section">
-          <div class="heading">{escape(heading)}</div>
-          {_paragraphs(candidate.justification)}
-          {apply_line}
+        <div class="candidate">
+          <div class="candidate-head">
+            <span class="rank-badge">{rank_display}</span>
+            <span class="uni-name">{name}</span><br/>
+            {badge}
+          </div>
+          <div class="candidate-body">{_paragraphs(candidate.justification)}</div>
+          {apply_row}
         </div>"""
 
 
@@ -99,31 +124,93 @@ def build_report_html(result: MatchResult) -> str:
     sections: list[str] = []
     if not result.ranked_candidates and result.message:
         sections.append(_section("Your Recommendations", result.message))
-    sections.append(_section("Your Recommendations", result.opening_message))
-    for candidate in result.ranked_candidates:
-        sections.append(_candidate_section(candidate, candidate.rank))
+    intro_html = _section("", result.opening_message) if result.opening_message else ""
+
+    candidates_html = "".join(
+        _candidate_card(candidate, candidate.rank) for candidate in result.ranked_candidates
+    )
+    universities_section = (
+        f"""
+        <div class="section">
+          <div class="section-title">Your Recommended Universities</div>
+          {candidates_html}
+        </div>"""
+        if result.ranked_candidates
+        else ""
+    )
+
+    sections.append(intro_html)
+    sections.append(universities_section)
     sections.append(_section("Worth Knowing About", result.improvement_advice))
     sections.append(_section("What To Do Next", result.closing_advice))
     section_html = "".join(sections)
+
+    today = date.today().strftime("%d %B %Y")
 
     return f"""\
 <!doctype html>
 <html>
   <head>
     <style>
-      @page {{ size: A4; margin: 1in; }}
+      @page {{ size: A4; margin: 0.7in; }}
       body {{
-        font-family: {_FONT_STACK}; font-size: {_BODY_SIZE}; font-weight: normal;
-        color: #000000; background-color: #ffffff;
+        font-family: {_FONT_STACK}; font-size: 10.5pt; font-weight: normal;
+        color: {_INK}; background-color: #ffffff;
       }}
-      .heading {{ font-size: {_HEADING_SIZE}; font-weight: normal; margin: 0 0 6px 0; }}
-      .section {{ margin: 0 0 16px 0; }}
-      p {{ margin: 0 0 6px 0; line-height: 1.4; text-align: left; }}
+      .masthead {{
+        background-color: {_NAVY}; color: #ffffff; padding: 16px 20px;
+        margin: -0.7in -0.7in 22px -0.7in;
+      }}
+      .masthead .brand {{ font-size: 16pt; font-weight: bold; letter-spacing: -0.2pt; }}
+      .masthead .tagline {{ font-size: 9pt; color: #C7D2E8; margin-top: 2px; }}
+      .title-block {{ margin: 0 0 20px 0; }}
+      .title-block .title {{ font-size: 18pt; font-weight: bold; color: {_NAVY_DEEP}; }}
+      .title-block .date {{ font-size: 9pt; color: {_INK_SUBTLE}; margin-top: 2px; }}
+      .section {{ margin: 0 0 18px 0; }}
+      .section-title {{
+        font-size: 12.5pt; font-weight: bold; color: {_NAVY};
+        border-bottom: 1pt solid {_BORDER}; padding-bottom: 5px; margin: 0 0 10px 0;
+      }}
+      .section-body p {{ margin: 0 0 6px 0; line-height: 1.5; text-align: left; color: {_INK}; }}
+      .candidate {{
+        border: 1pt solid {_BORDER}; border-left: 3pt solid {_TEAL};
+        background-color: {_SURFACE_SUBTLE}; padding: 12px 14px; margin: 0 0 12px 0;
+      }}
+      .candidate-head {{ margin: 0 0 8px 0; }}
+      .rank-badge {{
+        background-color: {_NAVY}; color: #ffffff; font-size: 9pt; font-weight: bold;
+        padding: 2px 7px; margin-right: 8px;
+      }}
+      .uni-name {{ font-size: 12pt; font-weight: bold; color: {_NAVY_DEEP}; }}
+      .badge {{
+        display: inline-block; font-size: 7.5pt; font-weight: bold; letter-spacing: 0.3pt;
+        padding: 2px 7px; margin-top: 3px; border-radius: 2px;
+      }}
+      .badge-strong {{ background-color: #E6F4F1; color: {_TEAL}; }}
+      .badge-explore {{ background-color: #F1F3F8; color: {_INK_MUTED}; }}
+      .candidate-body p {{ margin: 0 0 5px 0; line-height: 1.45; color: {_INK}; font-size: 10pt; }}
+      .apply-row {{ margin-top: 6px; font-size: 9.5pt; color: {_TEAL}; font-weight: bold; }}
+      .apply-row a {{ color: {_TEAL}; }}
+      .footer {{
+        margin-top: 24px; padding-top: 10px; border-top: 1pt solid {_BORDER};
+        font-size: 8pt; color: {_INK_SUBTLE}; text-align: center;
+      }}
     </style>
   </head>
   <body>
-    <div class="heading">Your University Recommendations</div>
+    <div class="masthead">
+      <div class="brand">ShabujGlobal</div>
+      <div class="tagline">University recommendations, matched to your profile</div>
+    </div>
+    <div class="title-block">
+      <div class="title">Your University Recommendation Report</div>
+      <div class="date">Generated {today}</div>
+    </div>
     {section_html}
+    <div class="footer">
+      ShabujGlobal &mdash; your details stay private and are only shared with
+      ShabujGlobal counsellors.
+    </div>
   </body>
 </html>
 """
