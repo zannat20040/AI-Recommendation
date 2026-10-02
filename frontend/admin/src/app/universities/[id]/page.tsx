@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, type UniversityDetail } from "@/lib/api";
+import { ApiError, api, type ScrapeSelection, type UniversityDetail } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import {
   CUTOVER_MAX_POLL_ATTEMPTS,
@@ -35,6 +35,7 @@ import { ChunksCard } from "@/components/universities/ChunksCard";
 import { DeltaCard } from "@/components/universities/DeltaCard";
 import { LinksCard } from "@/components/universities/LinksCard";
 import { PdfsCard } from "@/components/universities/PdfsCard";
+import { SmallButton } from "@/components/universities/SmallButton";
 import { UniversityDetailSkeleton } from "@/components/skeletons/Skeleton";
 
 // text/bg are literal Tailwind classes (not built from a template
@@ -97,6 +98,9 @@ function LoadingState() {
   return <UniversityDetailSkeleton />;
 }
 
+// A single selected source for the sequential-scrape queue below.
+type QueueItem = { kind: "url"; id: number; label: string } | { kind: "pdf"; id: string; label: string };
+
 export default function UniversityDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
@@ -116,6 +120,24 @@ export default function UniversityDetailPage() {
   const [renameBusy, setRenameBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const { setCrumb } = useBreadcrumb();
+
+  // Sequential-scrape queue (2026-10, real request: scraping several
+  // sources in one combined call forced the delta-check LLM to extract one
+  // scalar value from ALL of them concatenated together -- e.g. two PDFs
+  // with different IELTS requirements produced one blended/averaged-looking
+  // number instead of either real value. Scraping sources one at a time
+  // sidesteps this entirely (each delta-check call only ever sees that one
+  // source's content), so a multi-select scrape now runs each selection
+  // through its own real scrape, pausing after each one until its own
+  // Fact-check review (DeltaCard) is fully resolved before moving to the
+  // next -- see docs/roadmap.md §9 for the full writeup.
+  const [scrapeQueue, setScrapeQueue] = useState<{
+    items: QueueItem[];
+    index: number;
+    total: number;
+  } | null>(null);
+  const queueActive = scrapeQueue !== null;
+  const cancelQueueRef = useRef(false);
 
   useEffect(() => {
     // Created HERE, not at useRef-init time: React Strict Mode's dev-only
@@ -279,6 +301,95 @@ export default function UniversityDetailPage() {
     }
   }
 
+  // Waits until this university has no pending Fact-check fields left, i.e.
+  // the admin has resolved everything the current queue item's scrape
+  // proposed. Fetches fresh from the backend on every check (not just reads
+  // from `detail` state) -- resolving a field already refreshes `detail`
+  // via DeltaCard's own `run` call, but a plain state read here would race
+  // against React's own render/effect timing with no guarantee the very
+  // first check sees that update, so this polls the real source of truth
+  // directly instead. `busy` is deliberately left false while this runs so
+  // DeltaCard's Keep/Accept/Edit buttons stay interactive during the pause.
+  async function waitForDeltaFieldsResolved() {
+    while (true) {
+      if (cancelQueueRef.current || abortRef.current?.signal.aborted) return;
+      try {
+        const d = await api.getUniversity(id);
+        setDetail(d);
+        if (d.pending_delta_fields.length === 0) return;
+      } catch (exc) {
+        console.error("checking for pending review fields failed, retrying:", exc);
+      }
+      if (cancelQueueRef.current || abortRef.current?.signal.aborted) return;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+
+  async function scrapeOneQueueItem(item: QueueItem): Promise<void> {
+    setBusy(true);
+    setBusyAction("scrape");
+    setBanner(null);
+    try {
+      const selection: ScrapeSelection =
+        item.kind === "url" ? { url_ids: [item.id] } : { pdf_ids: [item.id] };
+      const { task_id } = await api.scrape(id, selection);
+      const outcome = await pollTaskUntilTerminal(task_id, SCRAPE_MAX_POLL_ATTEMPTS, abortRef.current?.signal);
+      if (outcome.kind === "aborted") return;
+      reportPollOutcome(
+        outcome,
+        `Scraping "${item.label}"`,
+        formatScrapeResult,
+        "This is taking longer than expected — it may still finish in the background.",
+        setBanner,
+      );
+      await refresh();
+    } catch (exc) {
+      // A 409 (another scrape/cutover/purge already running) or any other
+      // failure here just skips this one source -- same resilience as the
+      // bulk course-entry loops (course-entries/[universityId]/page.tsx),
+      // one bad item shouldn't abort the whole queue.
+      console.error(`Scraping "${item.label}" failed:`, exc);
+      setBanner({
+        type: "error",
+        title: `Scraping "${item.label}" failed`,
+        detail: exc instanceof Error ? exc.message : String(exc),
+      });
+    } finally {
+      setBusy(false);
+      setBusyAction(null);
+    }
+  }
+
+  // The real fix for "scraping several at once gives averaged-looking
+  // review values": each selected source gets its OWN scrape + its OWN
+  // Fact-check review, one at a time, instead of one combined scrape whose
+  // delta-check call saw every source's content concatenated together.
+  async function runSequentialScrape(items: QueueItem[]) {
+    if (items.length === 0) return;
+    cancelQueueRef.current = false;
+    setScrapeQueue({ items, index: 0, total: items.length });
+    for (let i = 0; i < items.length; i++) {
+      if (cancelQueueRef.current || abortRef.current?.signal.aborted) break;
+      setScrapeQueue({ items, index: i, total: items.length });
+      await scrapeOneQueueItem(items[i]);
+      if (cancelQueueRef.current || abortRef.current?.signal.aborted) break;
+      await waitForDeltaFieldsResolved();
+    }
+    setScrapeQueue(null);
+    if (!cancelQueueRef.current) {
+      setBanner({
+        type: "success",
+        title: "Sequential scrape complete",
+        detail: `Reviewed ${items.length} source${items.length === 1 ? "" : "s"}, one at a time.`,
+      });
+    }
+  }
+
+  function cancelSequentialScrape() {
+    cancelQueueRef.current = true;
+    setScrapeQueue(null);
+  }
+
   const accent = hashAccent(id);
   const bannerStyle = banner ? bannerAccent(banner.type) : null;
 
@@ -399,39 +510,43 @@ export default function UniversityDetailPage() {
             {selectedCount > 0 && (
               <button
                 type="button"
-                disabled={busy}
-                onClick={() =>
-                  runTask(
-                    "Refresh selected",
-                    "scrape",
-                    async () => {
-                      const result = await api.scrape(id, {
-                        url_ids: [...selectedUrlIds],
-                        pdf_ids: [...selectedPdfIds],
-                      });
-                      setSelectedUrlIds(new Set());
-                      setSelectedPdfIds(new Set());
-                      return result;
-                    },
-                    SCRAPE_MAX_POLL_ATTEMPTS,
-                    formatScrapeResult,
-                  )
-                }
-                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy ? "opacity-50" : "opacity-100"}`}
+                disabled={busy || queueActive}
+                onClick={() => {
+                  const items: QueueItem[] = [
+                    ...[...selectedUrlIds].map(
+                      (urlId): QueueItem => ({
+                        kind: "url",
+                        id: urlId,
+                        label: detail.whitelist.find((w) => w.id === urlId)?.url ?? `url #${urlId}`,
+                      }),
+                    ),
+                    ...[...selectedPdfIds].map(
+                      (pdfId): QueueItem => ({
+                        kind: "pdf",
+                        id: pdfId,
+                        label: detail.pdfs.find((p) => p.pdf_id === pdfId)?.original_filename ?? pdfId,
+                      }),
+                    ),
+                  ];
+                  setSelectedUrlIds(new Set());
+                  setSelectedPdfIds(new Set());
+                  void runSequentialScrape(items);
+                }}
+                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
               >
                 {busyAction === "scrape" ? (
                   <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
                 ) : (
                   <IconRefresh className="h-3.5 w-3.5" />
                 )}
-                Refresh selected ({selectedCount})
+                Scrape selected one by one ({selectedCount})
               </button>
             )}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || queueActive}
               onClick={() => runTask("Refresh data", "scrape", () => api.scrape(id), SCRAPE_MAX_POLL_ATTEMPTS, formatScrapeResult)}
-              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy ? "opacity-50" : "opacity-100"}`}
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
             >
               {busyAction === "scrape" ? (
                 <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
@@ -442,11 +557,11 @@ export default function UniversityDetailPage() {
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || queueActive}
               onClick={() =>
                 runTask("Publish updates", "cutover", () => api.cutover(id), CUTOVER_MAX_POLL_ATTEMPTS, formatCutoverResult)
               }
-              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-transparent bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#17356E] ${busy ? "opacity-50" : "opacity-100"}`}
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-transparent bg-navy-deep text-white font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#17356E] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
               style-hover="box-shadow:0 4px 12px rgba(15,36,80,.28)"
             >
               {busyAction === "cutover" ? (
@@ -459,7 +574,7 @@ export default function UniversityDetailPage() {
             {detail.metadata.data_source === "excel_import" && detail.excel_chunks_live > 0 && (
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || queueActive}
                 onClick={() =>
                   confirmAction({
                     description: `Remove the imported Excel data for ${detail.metadata.university_name}? Its excel-sourced content will be flagged for removal (permanently deleted on the next Clean up) — real scraped content added since then is not affected.`,
@@ -467,7 +582,7 @@ export default function UniversityDetailPage() {
                     onConfirm: () => run("Remove Excel data", () => api.removeExcelData(id)),
                   })
                 }
-                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-[#F2D08A] bg-health-amber/12 text-status-amber font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${busy ? "opacity-50" : "opacity-100"}`}
+                className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-[#F2D08A] bg-health-amber/12 text-status-amber font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
               >
                 <IconCleanUp className="h-3.5 w-3.5" />
                 Remove Excel data
@@ -475,7 +590,7 @@ export default function UniversityDetailPage() {
             )}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || queueActive}
               onClick={() =>
                 confirmAction({
                   description: `Clean up old content for ${detail.metadata.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
@@ -492,7 +607,7 @@ export default function UniversityDetailPage() {
               }
               className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${
                 flaggedCount > 0 ? "border-[#F2D08A] bg-health-amber/12 text-status-amber" : "border-line bg-white text-ink-nav"
-              } ${busy ? "opacity-50" : "opacity-100"}`}
+              } ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
             >
               {busyAction === "purge" ? (
                 <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
@@ -503,7 +618,7 @@ export default function UniversityDetailPage() {
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || queueActive}
               onClick={() =>
                 confirmAction({
                   description: `Permanently delete ${detail.metadata.university_name} and everything stored for it? This can't be undone.`,
@@ -511,12 +626,33 @@ export default function UniversityDetailPage() {
                   onConfirm: () => run("Delete", () => api.deleteUniversity(id), { removesEntity: true }),
                 })
               }
-              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-status-red-line bg-white text-status-red font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[rgba(225,29,72,.06)] ${busy ? "opacity-50" : "opacity-100"}`}
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-status-red-line bg-white text-status-red font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[rgba(225,29,72,.06)] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
             >
               <IconTrash className="h-3.5 w-3.5" />
               Delete
             </button>
           </div>
+        </div>
+      )}
+
+      {scrapeQueue && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary-border bg-[#EEF2FB] py-3.5 px-4">
+          <div className="flex items-center gap-2.5 text-[13px] font-semibold text-primary">
+            <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
+            <span>
+              Reviewing {scrapeQueue.index + 1} of {scrapeQueue.total}:{" "}
+              <span className="font-mono">{scrapeQueue.items[scrapeQueue.index].label}</span>
+              {!busy &&
+                ((detail?.pending_delta_fields.length ?? 0) > 0
+                  ? " — resolve the flagged fields below to continue to the next source"
+                  : " — moving to the next source…")}
+            </span>
+          </div>
+          <SmallButton
+            label="Stop"
+            onClick={cancelSequentialScrape}
+            className="bg-white text-ink-nav border border-line"
+          />
         </div>
       )}
 
