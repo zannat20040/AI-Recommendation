@@ -8,8 +8,23 @@ type Stage = "idle" | "sending";
 // depth report by email instead of an in-page unlock. Owns its own local
 // state; no onUnlocked-style callback since nothing unlocks in-page
 // anymore -- success just shows the server's own confirmation message.
-export function ReportRequestPanel({ submissionId }: { submissionId: string }) {
-  const [email, setEmail] = useState("");
+//
+// initialEmail pre-fills the field with whatever email the student already
+// gave during the contact step (chat flow or upload flow) -- they
+// shouldn't have to retype it. Still a plain editable input: typing a
+// different address and submitting sends the report there instead, and
+// the backend's own request-report route already overwrites the
+// submission's email on file with whatever was actually submitted here
+// (see app/api/routes/widget.py's request_report), so a changed address
+// replaces the old one, not just a one-off send destination.
+export function ReportRequestPanel({
+  submissionId,
+  initialEmail,
+}: {
+  submissionId: string;
+  initialEmail?: string;
+}) {
+  const [email, setEmail] = useState(initialEmail ?? "");
   const [stage, setStage] = useState<Stage>("idle");
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);

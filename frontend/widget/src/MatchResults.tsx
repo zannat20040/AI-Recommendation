@@ -35,6 +35,7 @@ export function MatchResults({
   error,
   onRetry,
   submissionId,
+  initialEmail,
 }: {
   loading: boolean;
   result: MatchResult | null;
@@ -43,6 +44,9 @@ export function MatchResults({
   // null/undefined whenever there's no real submission to attach a report
   // request to -- ReportRequestPanel only renders when present.
   submissionId?: string | null;
+  // The email already collected in the contact step, if any -- pre-fills
+  // ReportRequestPanel's field so the student doesn't retype it.
+  initialEmail?: string;
 }) {
   if (loading) {
     return (
@@ -70,7 +74,9 @@ export function MatchResults({
   }
   if (!result) return null;
 
-  const reportPanel = submissionId ? <ReportRequestPanel submissionId={submissionId} /> : null;
+  const reportPanel = submissionId ? (
+    <ReportRequestPanel submissionId={submissionId} initialEmail={initialEmail} />
+  ) : null;
 
   if (result.path === "no_match" || result.ranked_candidates.length === 0) {
     return (

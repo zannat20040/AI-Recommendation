@@ -70,6 +70,7 @@ export function ChatTranscript({
                 error={matchError}
                 onRetry={onRetry}
                 submissionId={matchPayload?.submission_id}
+                initialEmail={matchPayload?.email}
               />
             )}
           </div>
