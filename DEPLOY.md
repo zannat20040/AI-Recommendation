@@ -144,6 +144,35 @@ the admin panel itself, same page.
 only -- see `nginx.conf`'s own `server_name` lines for the current exact
 values if the Dokploy service is ever recreated.)
 
+## Ongoing deploys: GitHub Actions (2026-10)
+
+`.github/workflows/deploy.yml` SSHes into the VPS and runs the exact
+`docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+--build` command above, automatically on every push to `main` (and
+on-demand via the Actions tab's "Run workflow" button, no new commit
+needed). This replaces Dokploy's own git-webhook deploy -- that webhook's
+payload URL started returning a bare `301` with no usable redirect target
+(confirmed independent of GitHub: `curl` against the exact same URL
+reproduces it), a Dokploy/infra-side failure no code change here could
+fix. The webhook can be left in place (GitHub just shows failed
+deliveries, harmless) or deleted from this repo's Settings > Webhooks --
+either way, this workflow is now the real deploy path.
+
+**One-time setup** (repo Settings > Secrets and variables > Actions > "New
+repository secret" -- paste-only, no server command needed to add these):
+
+| Secret | Value |
+|---|---|
+| `DEPLOY_SSH_HOST` | the VPS's hostname or IP |
+| `DEPLOY_SSH_USER` | the SSH user to connect as |
+| `DEPLOY_SSH_KEY` | that user's private key, full file contents (BEGIN/END lines included) |
+| `DEPLOY_SSH_PORT` | optional, defaults to 22 |
+| `DEPLOY_PATH` | absolute path on the VPS to **the same repo clone Dokploy's own compose project already uses** (must already contain `docker-compose.prod.yml` + `.env.prod`) -- a second, independent clone running the same compose project name would fight the first over container names/ports |
+
+Once these are set, every push to `main` deploys itself -- no one needs
+VPS/Dokploy dashboard access for routine deploys again, only for this
+one-time secret setup.
+
 ## Local deploy-simulation testing (not the real VPS deploy)
 
 Testing `docker-compose.prod.yml` locally on a machine that also runs

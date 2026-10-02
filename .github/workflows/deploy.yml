@@ -1,0 +1,50 @@
+name: Deploy to production
+
+# Replaces the Dokploy git webhook (app settings > Webhooks in this repo),
+# whose payload URL started returning a bare 301 with no usable redirect
+# target -- confirmed independent of GitHub (curl against the exact same
+# URL reproduces it), so it's a Dokploy/infra-side issue, not something a
+# code change here can fix. This workflow deploys the same way DEPLOY.md's
+# own "first deploy" instructions do, just triggered automatically instead
+# of by hand.
+#
+# One-time setup required before this can run (GitHub repo -> Settings ->
+# Secrets and variables -> Actions -> "New repository secret"; paste-only,
+# no server access needed to add them):
+#   DEPLOY_SSH_HOST     the VPS's hostname or IP
+#   DEPLOY_SSH_USER     the SSH user to connect as
+#   DEPLOY_SSH_KEY      the private key for that user (the full contents
+#                        of the .pem/id_rsa file, BEGIN/END lines included)
+#   DEPLOY_SSH_PORT     optional, defaults to 22 if not set
+#   DEPLOY_PATH         absolute path on the VPS to this repo's clone --
+#                        must be the SAME clone Dokploy's own compose
+#                        project already uses (docker-compose.prod.yml +
+#                        .env.prod must already exist there), not a new
+#                        second clone -- two independent clones running the
+#                        same compose project name would fight over
+#                        container names/ports.
+on:
+  push:
+    branches: [main]
+  # Lets anyone with write access to this repo re-run a deploy from the
+  # GitHub Actions tab with no new commit needed -- e.g. after only an
+  # env-file change on the server, or to retry a transient failure.
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH in and redeploy
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_SSH_HOST }}
+          username: ${{ secrets.DEPLOY_SSH_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_SSH_PORT || 22 }}
+          script: |
+            set -e
+            cd "${{ secrets.DEPLOY_PATH }}"
+            git fetch origin main
+            git reset --hard origin/main
+            docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
