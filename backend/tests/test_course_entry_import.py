@@ -666,6 +666,52 @@ def test_create_session_from_crm_persists_a_real_session(tmp_path, monkeypatch) 
 
 
 # ---------------------------------------------------------------------------
+# list_crm_intakes -- real CRM intake picker (2026-10, real user request:
+# scope a sync to specific intakes instead of always pulling everything,
+# including old/closed intakes like 2025).
+# ---------------------------------------------------------------------------
+
+
+def test_list_crm_intakes_maps_real_crm_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch_crm_intakes(client, redis, settings):
+        return [
+            {"id": 65, "name": "September 2027", "status": True, "deadline": None},
+            {"id": 44, "name": "2025", "status": False, "deadline": None},
+        ]
+
+    monkeypatch.setattr(import_service.crm_client, "fetch_crm_intakes", fake_fetch_crm_intakes)
+    redis = FakeRedis()
+
+    async def _run():
+        return await import_service.list_crm_intakes(redis, get_settings())
+
+    intakes = asyncio.run(_run())
+    assert intakes == [
+        import_service.IntakeOption(id=65, name="September 2027", is_open=True),
+        import_service.IntakeOption(id=44, name="2025", is_open=False),
+    ]
+
+
+def test_list_crm_intakes_skips_rows_missing_id_or_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch_crm_intakes(client, redis, settings):
+        return [
+            {"id": 65, "name": "September 2027", "status": True},
+            {"id": None, "name": "broken", "status": True},
+            {"id": 44, "name": "", "status": False},
+        ]
+
+    monkeypatch.setattr(import_service.crm_client, "fetch_crm_intakes", fake_fetch_crm_intakes)
+    redis = FakeRedis()
+
+    async def _run():
+        return await import_service.list_crm_intakes(redis, get_settings())
+
+    intakes = asyncio.run(_run())
+    assert len(intakes) == 1
+    assert intakes[0].id == 65
+
+
+# ---------------------------------------------------------------------------
 # Background CRM sync (start_sync_from_crm / run_sync_from_crm /
 # get_sync_status) -- the real fix for the sync step running inline in the
 # HTTP request (see course_entry_import.py's own comment on these
@@ -701,7 +747,9 @@ def test_start_sync_from_crm_seeds_processing_status() -> None:
 def test_run_sync_from_crm_reports_progress_and_creates_a_session(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
 
-    async def fake_fetch_crm_courses(client, redis, settings, page_size=500, on_progress=None):
+    async def fake_fetch_crm_courses(
+        client, redis, settings, page_size=500, on_progress=None, intake_ids=None
+    ):
         # Simulates 2 real pages, each reporting progress -- run_sync_from_crm
         # must have actually wired on_progress through, not silently dropped it.
         if on_progress is not None:
@@ -752,10 +800,35 @@ def test_run_sync_from_crm_reports_progress_and_creates_a_session(tmp_path, monk
     assert session.total_rows == 2
 
 
+def test_run_sync_from_crm_threads_intake_ids_to_fetch_crm_courses(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
+    captured: dict[str, object] = {}
+
+    async def fake_fetch_crm_courses(
+        client, redis, settings, page_size=500, on_progress=None, intake_ids=None
+    ):
+        captured["intake_ids"] = intake_ids
+        return []
+
+    monkeypatch.setattr(import_service.crm_client, "fetch_crm_courses", fake_fetch_crm_courses)
+    redis = FakeRedis()
+
+    async def _run():
+        await import_service.start_sync_from_crm(redis, "sync-scoped")
+        await import_service.run_sync_from_crm(
+            redis, get_settings(), "sync-scoped", intake_ids=[55, 49]
+        )
+
+    asyncio.run(_run())
+    assert captured["intake_ids"] == [55, 49]
+
+
 def test_run_sync_from_crm_marks_failed_on_crm_error(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(import_service, "_UPLOAD_DIR", tmp_path)
 
-    async def failing_fetch(client, redis, settings, page_size=500, on_progress=None):
+    async def failing_fetch(
+        client, redis, settings, page_size=500, on_progress=None, intake_ids=None
+    ):
         raise httpx.ConnectError("connection refused")
 
     monkeypatch.setattr(import_service.crm_client, "fetch_crm_courses", failing_fetch)
@@ -1621,8 +1694,9 @@ def test_route_start_sync_schedules_background_task(monkeypatch: pytest.MonkeyPa
     commit_session, so it survives the request/tab closing."""
     captured: dict[str, object] = {}
 
-    async def fake_run_sync_from_crm(redis, settings, sync_id):
+    async def fake_run_sync_from_crm(redis, settings, sync_id, intake_ids=None):
         captured["sync_id"] = sync_id
+        captured["intake_ids"] = intake_ids
 
     monkeypatch.setattr(import_service, "run_sync_from_crm", fake_run_sync_from_crm)
 
@@ -1634,6 +1708,41 @@ def test_route_start_sync_schedules_background_task(monkeypatch: pytest.MonkeyPa
     assert body["sync_id"].startswith("sync-")
     # TestClient drives background tasks to completion before returning.
     assert captured["sync_id"] == body["sync_id"]
+    assert captured["intake_ids"] is None  # no body sent -- backward compatible
+
+
+def test_route_start_sync_with_intake_ids_threads_them_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_run_sync_from_crm(redis, settings, sync_id, intake_ids=None):
+        captured["intake_ids"] = intake_ids
+
+    monkeypatch.setattr(import_service, "run_sync_from_crm", fake_run_sync_from_crm)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/course-entries/import/sync", json={"intake_ids": [55, 49]})
+    assert response.status_code == 202
+    assert captured["intake_ids"] == [55, 49]
+
+
+def test_route_list_intakes_returns_real_crm_intakes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_list_crm_intakes(redis, settings):
+        return [
+            import_service.IntakeOption(id=65, name="September 2027", is_open=True),
+            import_service.IntakeOption(id=44, name="2025", is_open=False),
+        ]
+
+    monkeypatch.setattr(import_service, "list_crm_intakes", fake_list_crm_intakes)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/course-entries/import/intakes")
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": 65, "name": "September 2027", "is_open": True},
+        {"id": 44, "name": "2025", "is_open": False},
+    ]
 
 
 def test_route_get_sync_status_returns_current_status(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -534,6 +534,28 @@ class SyncStatus(BaseModel):
     error: str | None = None
 
 
+class IntakeOption(BaseModel):
+    """One real CRM intake (crm_client.fetch_crm_intakes) -- id is what a
+    sync request actually filters by, name/is_open are for the picker UI.
+    is_open mirrors the CRM's own "status" flag (real data: every 2025
+    intake is status=false, current/upcoming ones are true) -- shown, not
+    hidden, since an admin may deliberately want a closed/past intake."""
+
+    id: int
+    name: str
+    is_open: bool
+
+
+async def list_crm_intakes(redis: Redis, settings: Settings) -> list[IntakeOption]:
+    async with httpx.AsyncClient() as client:
+        raw = await crm_client.fetch_crm_intakes(client, redis, settings)
+    return [
+        IntakeOption(id=item["id"], name=item["name"], is_open=bool(item.get("status")))
+        for item in raw
+        if item.get("id") is not None and item.get("name")
+    ]
+
+
 def _sync_status_key(sync_id: str) -> str:
     return f"course_import_sync_status:{sync_id}"
 
@@ -561,12 +583,18 @@ async def start_sync_from_crm(redis: Redis, sync_id: str) -> SyncStatus:
     return status
 
 
-async def run_sync_from_crm(redis: Redis, settings: Settings, sync_id: str) -> None:
+async def run_sync_from_crm(
+    redis: Redis, settings: Settings, sync_id: str, intake_ids: list[int] | None = None
+) -> None:
     """The actual background task (see module comment above). Idempotent
     to poll, not to re-run: a real page-fetch failure marks status=failed
     with the real error, and the admin UI's Retry just starts a brand new
     sync_id -- there's no partial state here worth resuming (unlike
-    commit_session, this step never writes to our own course entries)."""
+    commit_session, this step never writes to our own course entries).
+
+    intake_ids, if given, scopes the pull to just those real CRM intakes
+    (see crm_client.fetch_crm_courses' own docstring) -- None pulls
+    everything, the original behavior."""
     try:
         async with httpx.AsyncClient() as client:
 
@@ -578,7 +606,7 @@ async def run_sync_from_crm(redis: Redis, settings: Settings, sync_id: str) -> N
                 )
 
             rows = await crm_client.fetch_crm_courses(
-                client, redis, settings, on_progress=on_progress
+                client, redis, settings, on_progress=on_progress, intake_ids=intake_ids
             )
         session = await create_session(redis, "crm-sync.csv", _rows_to_csv_bytes(rows))
     except Exception as exc:  # noqa: BLE001 -- last-resort: never leave "processing" stuck forever

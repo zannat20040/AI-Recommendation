@@ -70,12 +70,32 @@ export const SyncStatusSchema = z.object({
 });
 export type SyncStatus = z.infer<typeof SyncStatusSchema>;
 
+// Real CRM intakes (2026-10) -- id is what a sync request actually filters
+// by (GET /course-detail?intakeId=...), name/is_open are for the picker.
+// is_open mirrors the CRM's own "status" flag (real data: every 2025
+// intake is closed, current/upcoming ones are open) -- shown, not hidden,
+// since an admin may deliberately want a closed/past intake.
+export const IntakeOptionSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  is_open: z.boolean(),
+});
+export type IntakeOption = z.infer<typeof IntakeOptionSchema>;
+
 export const courseEntryImportApi = {
   // Starts a real CRM pull in the background and returns immediately with
   // a sync_id -- poll getSyncStatus(sync_id) until status is "done", then
   // getSession(status.session_id) for the resulting ImportSession.
-  startSyncFromCrm: () =>
-    request(SyncStatusSchema, `/course-entries/import/sync`, { method: "POST" }),
+  // intakeIds, if given, scopes the pull to just those real CRM intakes
+  // (see listCrmIntakes) instead of pulling every course ever entered,
+  // including old/closed intakes.
+  startSyncFromCrm: (intakeIds?: number[]) =>
+    request(SyncStatusSchema, `/course-entries/import/sync`, {
+      method: "POST",
+      body: intakeIds && intakeIds.length > 0 ? JSON.stringify({ intake_ids: intakeIds }) : undefined,
+    }),
+  listCrmIntakes: () =>
+    request(z.array(IntakeOptionSchema), `/course-entries/import/intakes`),
   getSyncStatus: (syncId: string) =>
     request(SyncStatusSchema, `/course-entries/import/sync/${syncId}/status`),
   getSession: (sessionId: string) =>

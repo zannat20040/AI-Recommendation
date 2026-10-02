@@ -65,8 +65,10 @@ class _FakeClient:
         self.post_calls.append(json)
         return httpx.Response(200, json=self.login_response, request=httpx.Request("POST", url))
 
-    async def get(self, url: str, params: dict, headers: dict, timeout: int) -> httpx.Response:
-        self.get_calls.append({"params": params, "headers": headers})
+    async def get(
+        self, url: str, headers: dict, timeout: int, params: dict | None = None
+    ) -> httpx.Response:
+        self.get_calls.append({"url": url, "params": params, "headers": headers})
         status = self._next_get_status
         self._next_get_status = 200
         if status == 401:
@@ -329,6 +331,132 @@ def test_fetch_crm_courses_relogs_in_once_on_401_then_retries() -> None:
     assert len(client.get_calls) == 2
     assert len(client.post_calls) == 1  # the one re-login
     assert client.get_calls[1]["headers"] == {"Authorization": "Bearer tok-1"}
+
+
+def test_fetch_crm_courses_with_no_intake_ids_sends_no_intake_param() -> None:
+    """Backward-compat: intake_ids=None (the default) must behave exactly
+    like before this param existed -- no intakeId key at all, not even a
+    blank one."""
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[{"status": True, "data": [_record(id=1)], "total": 1}],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_courses(client, redis, _settings())
+
+    asyncio.run(_run())
+    assert "intakeId" not in client.get_calls[0]["params"]
+
+
+def test_fetch_crm_courses_with_one_intake_id_sends_the_real_intake_param() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[{"status": True, "data": [_record(id=1)], "total": 1}],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_courses(client, redis, _settings(), intake_ids=[55])
+
+    asyncio.run(_run())
+    assert client.get_calls[0]["params"]["intakeId"] == 55
+
+
+def test_fetch_crm_courses_with_multiple_intake_ids_fetches_each_and_merges() -> None:
+    """Real CRM behavior (2026-10, confirmed live): intakeId only supports
+    ONE value per request -- an array-style multi-value request 500s on
+    the CRM's own side. Multiple selected intakes are fetched one real,
+    separately-paginated request chain at a time and merged here."""
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[
+            {"status": True, "data": [_record(id=1)], "total": 1},  # intake 55's one page
+            {"status": True, "data": [_record(id=2)], "total": 1},  # intake 49's one page
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_courses(client, redis, _settings(), intake_ids=[55, 49])
+
+    rows = asyncio.run(_run())
+    assert sorted(r["_crm_course_id"] for r in rows) == ["1", "2"]
+    assert client.get_calls[0]["params"]["intakeId"] == 55
+    assert client.get_calls[1]["params"]["intakeId"] == 49
+
+
+def test_fetch_crm_courses_with_multiple_intake_ids_deduplicates_by_course_id() -> None:
+    """Belt-and-suspenders: if the same course row somehow came back under
+    two different intake ids (shouldn't happen given the CRM's own real
+    filter, but matched by _crm_course_id either way), it must appear
+    once in the merged result, not twice."""
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[
+            {"status": True, "data": [_record(id=1)], "total": 1},
+            {"status": True, "data": [_record(id=1)], "total": 1},
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_courses(client, redis, _settings(), intake_ids=[55, 49])
+
+    rows = asyncio.run(_run())
+    assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# fetch_crm_intakes
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_crm_intakes_hits_the_real_intake_endpoint() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok"}},
+        pages=[
+            {
+                "status": True,
+                "message": "Intakes retrieved successfully",
+                "data": [
+                    {"id": 65, "name": "September 2027", "status": True, "deadline": None},
+                    {"id": 44, "name": "2025", "status": False, "deadline": None},
+                ],
+                "total": 2,
+            }
+        ],
+    )
+    redis = FakeRedis()
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_intakes(client, redis, _settings())
+
+    intakes = asyncio.run(_run())
+    assert intakes == [
+        {"id": 65, "name": "September 2027", "status": True, "deadline": None},
+        {"id": 44, "name": "2025", "status": False, "deadline": None},
+    ]
+    assert client.get_calls[0]["url"] == "https://fake-crm.example/api/intake"
+
+
+def test_fetch_crm_intakes_relogs_in_once_on_401() -> None:
+    client = _FakeClient(
+        login_response={"status": True, "data": {"accessToken": "tok-1"}},
+        pages=[{"status": True, "data": [{"id": 1, "name": "x", "status": True}], "total": 1}],
+    )
+    redis = FakeRedis()
+    redis.store["crm_api:access_token"] = b"expired-tok"
+    client._next_get_status = 401
+
+    async def _run() -> list[dict]:
+        return await crm_client.fetch_crm_intakes(client, redis, _settings())
+
+    intakes = asyncio.run(_run())
+    assert len(intakes) == 1
+    assert len(client.get_calls) == 2
+    assert len(client.post_calls) == 1
 
 
 # ---------------------------------------------------------------------------

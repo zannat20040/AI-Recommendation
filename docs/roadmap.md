@@ -605,6 +605,18 @@ Live-verified against the real Gemini API (`gemini-3.1-flash-lite`), not just mo
 
 ---
 
+**9.33 — CRM course-import can now be scoped to specific intakes instead of always pulling every course ever entered, including old/closed ones (2026-10).**
+Real user request: a bulk import for one upcoming intake was pulling the CRM's entire ~44,630-row dataset every time, including long-closed intakes like "January 2025." The user believed the CRM's own API "probably has a server query option" for this -- rather than assume either way, this was verified empirically against the real live CRM (`app.shabujglobal.com`), the same evidence-over-assumption standard `crm_client.py`'s own module docstring already holds itself to:
+
+- Tried 9 plausible query-param names (`intake`, `intakeName`, `session`, `term`, `intakeId`, etc.) against the real `/course-detail` endpoint. Every unrecognized name silently returned the full unfiltered 44,630-row `total` — the CRM ignores params it doesn't know, it doesn't reject them, so a wrong guess would have looked like "working" while quietly doing nothing. `intakeId` was the one real match: passing a nonsense value (a date-like string) returned `total: 0` — the CRM's genuine empty-result behavior, not a silent no-op.
+- Confirmed `intakeId=55` (the real id for "January 2027") against the live API: total dropped from 44,630 to exactly 2,314, and every single returned row's own `intake.name` was "January 2027" -- a real, working, server-side filter, not a client-side discard-after-fetch.
+- Found a second real, dedicated endpoint the same way: `GET /intake` (not documented anywhere in this repo before now) returns the CRM's full real intake list -- 42 real intakes, each with `id`/`name`/`status` (`status` is the CRM's own open/closed flag; every 2025 intake is real-confirmed `false`, current/upcoming ones `true`) -- exactly what an admin-facing picker needs, with no need to scan course rows just to discover what intake values exist.
+- `intakeId` does NOT reliably support multiple values in one request: array-style (`intakeId[]=a&intakeId[]=b`) gave the CRM's own real `500` server error; comma-joined (`intakeId=a,b`) returned a `total` that matched neither value's own real count (an unreliable, undocumented interpretation, not used). Selecting several intakes instead makes one real, separately-paginated `/course-detail` pull per id and merges the results (de-duplicated by the CRM's own `_crm_course_id`) -- slower than a hypothetical single multi-value request would be, but every number involved was one this was actually confirmed to return.
+
+New `crm_client.fetch_crm_intakes` + `fetch_crm_courses(..., intake_ids=...)` (None keeps the original unfiltered behavior exactly), a new `GET /course-entries/import/intakes` route, and `POST /course-entries/import/sync` now takes an optional `{"intake_ids": [...]}` body (omitted = unchanged). Admin UI (`course-entries/import` page's sync step) gained a real intake picker, open intakes sorted first. Live-verified end-to-end against the real backend + real CRM (not just mocked tests): picking "January 2027" alone produced a real import session with exactly 2,314 rows, matching the earlier manual confirmation exactly, not 44,630. Full suite (1324 tests, 14 new) and a real admin-frontend production build both clean.
+
+---
+
 ## 10. Suggested Team Split (if team size allows)
 
 | Track | Focus | Sprints most active |

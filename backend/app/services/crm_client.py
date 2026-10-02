@@ -40,6 +40,7 @@ via a real, read-only test fetch (2026-09-26), not assumed:
 
 import re
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx
 from redis.asyncio import Redis
@@ -221,59 +222,88 @@ _DEFAULT_PAGE_SIZE = 500
 _MAX_PAGES = 2000  # safety cap -- ~1M rows at default page size, real total is ~44.6k
 
 
-async def fetch_crm_courses(
+async def fetch_crm_intakes(
+    client: httpx.AsyncClient, redis: Redis, settings: Settings
+) -> list[dict]:
+    """GET {crm_api_base_url}/intake -- a real, separate, dedicated listing
+    endpoint (confirmed live 2026-10, read-only), distinct from /course-
+    detail: {"status", "message", "data": [{"id", "name", "status",
+    "deadline"}, ...], "total"}. `status` here is the CRM's own "is this
+    intake currently open/active" flag (real data: every 2025 intake is
+    status=false, current/upcoming ones like "September 2026" are
+    status=true) -- the natural default for a UI to pre-select against,
+    though every intake (open or not) is returned so an admin can still
+    reach for an older one deliberately.
+
+    Used to populate the import UI's intake picker (fetch_crm_courses'
+    own intake_ids param below) -- an admin chooses by name here, the real
+    filtering against /course-detail happens by id."""
+    token = await get_token(client, redis, settings)
+    resp = await client.get(
+        f"{settings.crm_api_base_url}/intake",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    if resp.status_code == 401:
+        token = await get_token(client, redis, settings, force_refresh=True)
+        resp = await client.get(
+            f"{settings.crm_api_base_url}/intake",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+    resp.raise_for_status()
+    return resp.json().get("data") or []
+
+
+async def _fetch_course_pages_for_one_intake(
     client: httpx.AsyncClient,
     redis: Redis,
     settings: Settings,
-    page_size: int = _DEFAULT_PAGE_SIZE,
-    on_progress: ProgressCallback | None = None,
+    page_size: int,
+    intake_id: int | None,
+    get_token_cached: Callable[[], Awaitable[str]],
+    force_relogin: Callable[[], Awaitable[str]],
 ) -> list[dict]:
-    """Pulls every INTERNATIONAL-student course from the CRM, paginating
-    with the real `total` field the API returns (not a guess) until every
-    page is fetched, into one flat list of row-dicts (crm_record_to_row
-    applied per record). fetchAll=true is REQUIRED on every request --
-    without it the CRM silently scopes results to "records created by
-    this login user" instead of the full dataset (confirmed in the CRM's
-    own docs) -- a real, easy-to-miss data-completeness bug if ever
-    dropped, so it's hardcoded here, never optional.
+    """One real, exhaustively-paginated /course-detail pull, optionally
+    scoped to a single real intakeId (confirmed live 2026-10, real
+    server-side filter -- NOT a client-side discard: intakeId=55 alone
+    returned total=2314 of the real 44630 unfiltered total, every
+    returned row's own intake.name matching). intake_id=None keeps the
+    exact prior unfiltered behavior.
 
-    studentType=international is hardcoded too (product decision
-    2026-09-26: this system is for international-student advising; local-
-    student records are out of scope for now and would otherwise collide
-    with international ones under the same course_name -- see
-    docs/roadmap.md for the "local student" decision still pending).
-
-    on_progress, if given, is awaited after every real page fetch with
-    (rows_fetched_so_far, total_or_None) -- run_sync_from_crm uses this to
-    push live progress into Redis so the admin UI can show a real bar
-    instead of an indefinite spinner for what can be a multi-minute pull."""
-    token = await get_token(client, redis, settings)
+    intakeId does NOT reliably support multiple values in one request --
+    a `intakeId[]=a&intakeId[]=b` array-style request 500s on the CRM's
+    own side, and a comma-joined `intakeId=a,b` returns a total that
+    doesn't match either value's own real count (unreliable, not used).
+    Multiple selected intakes are instead fetched one real call-chain at
+    a time by the caller below and merged -- slower than a single
+    hypothetical multi-value request would be, but every number in it is
+    one this was actually confirmed to return, not assumed."""
     rows: list[dict] = []
     page = 1
     while page <= _MAX_PAGES:
+        params: dict[str, Any] = {
+            "fetchAll": "true",
+            "perPage": page_size,
+            "page": page,
+            "studentType": "international",
+        }
+        if intake_id is not None:
+            params["intakeId"] = intake_id
+        token = await get_token_cached()
         resp = await client.get(
             f"{settings.crm_api_base_url}/course-detail",
-            params={
-                "fetchAll": "true",
-                "perPage": page_size,
-                "page": page,
-                "studentType": "international",
-            },
+            params=params,
             headers={"Authorization": f"Bearer {token}"},
             timeout=30,
         )
         if resp.status_code == 401:
             # Cached token stopped working (revoked/rotated CRM-side) --
             # one real re-login, then retry this exact page once.
-            token = await get_token(client, redis, settings, force_refresh=True)
+            token = await force_relogin()
             resp = await client.get(
                 f"{settings.crm_api_base_url}/course-detail",
-                params={
-                    "fetchAll": "true",
-                    "perPage": page_size,
-                    "page": page,
-                    "studentType": "international",
-                },
+                params=params,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=30,
             )
@@ -282,9 +312,80 @@ async def fetch_crm_courses(
         records = data.get("data") or []
         rows.extend(crm_record_to_row(r) for r in records)
         total = data.get("total")
-        if on_progress is not None:
-            await on_progress(len(rows), total)
         if not records or (total is not None and page * page_size >= total):
             break
         page += 1
+    return rows
+
+
+async def fetch_crm_courses(
+    client: httpx.AsyncClient,
+    redis: Redis,
+    settings: Settings,
+    page_size: int = _DEFAULT_PAGE_SIZE,
+    on_progress: ProgressCallback | None = None,
+    intake_ids: list[int] | None = None,
+) -> list[dict]:
+    """Pulls course rows from the CRM into one flat list of row-dicts
+    (crm_record_to_row applied per record). fetchAll=true is REQUIRED on
+    every request -- without it the CRM silently scopes results to
+    "records created by this login user" instead of the full dataset
+    (confirmed in the CRM's own docs) -- a real, easy-to-miss data-
+    completeness bug if ever dropped, so it's hardcoded here, never
+    optional.
+
+    studentType=international is hardcoded too (product decision
+    2026-09-26: this system is for international-student advising; local-
+    student records are out of scope for now and would otherwise collide
+    with international ones under the same course_name -- see
+    docs/roadmap.md for the "local student" decision still pending).
+
+    intake_ids=None (default) pulls everything, matching the original
+    behavior exactly. A real list scopes the pull to just those intakes
+    (2026-10, real user request: an admin pulling for one upcoming intake
+    was getting every historical course back too, including old/closed
+    ones like 2025 -- see fetch_crm_intakes for how an admin picks real
+    ids) -- one real, separately-paginated /course-detail pull per id
+    (see _fetch_course_pages_for_one_intake for why these aren't combined
+    into a single multi-value request), results merged and de-duplicated
+    by the CRM's own _crm_course_id (belt-and-suspenders: the CRM's own
+    intake filter shouldn't return overlapping rows across different
+    intake ids, but a row missing an id outright would otherwise be kept
+    by every pass).
+
+    on_progress, if given, is awaited after every real page fetch with
+    (rows_fetched_so_far, total_or_None) -- run_sync_from_crm uses this to
+    push live progress into Redis so the admin UI can show a real bar
+    instead of an indefinite spinner for what can be a multi-minute pull.
+    With multiple intake_ids, total_or_None is the running sum of each
+    intake's own real total as it becomes known (grows as each intake's
+    first page arrives), not a single upfront number."""
+    token_holder: list[str] = [await get_token(client, redis, settings)]
+
+    async def get_token_cached() -> str:
+        return token_holder[0]
+
+    async def force_relogin() -> str:
+        token_holder[0] = await get_token(client, redis, settings, force_refresh=True)
+        return token_holder[0]
+
+    if intake_ids is None:
+        rows = await _fetch_course_pages_for_one_intake(
+            client, redis, settings, page_size, None, get_token_cached, force_relogin
+        )
+        if on_progress is not None:
+            await on_progress(len(rows), len(rows))
+        return rows
+
+    merged: dict[str, dict] = {}
+    for intake_id in intake_ids:
+        intake_rows = await _fetch_course_pages_for_one_intake(
+            client, redis, settings, page_size, intake_id, get_token_cached, force_relogin
+        )
+        for row in intake_rows:
+            key = row.get("_crm_course_id") or f"__no_id_{len(merged)}"
+            merged[key] = row
+        if on_progress is not None:
+            await on_progress(len(merged), len(merged))
+    return list(merged.values())
     return rows

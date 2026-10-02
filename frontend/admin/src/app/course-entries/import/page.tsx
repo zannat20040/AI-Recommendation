@@ -8,6 +8,7 @@ import {
   type ImportGroup,
   type ImportMapping,
   type ImportSession,
+  type IntakeOption,
   type MappingEntry,
   type SyncStatus,
   type UniversityOption,
@@ -84,6 +85,14 @@ export default function CourseEntryImportPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [mappingError, setMappingError] = useState<string | null>(null);
 
+  // Real CRM intakes to scope a sync to (2026-10) -- an admin picking none
+  // still pulls everything, the original behavior; picking any narrows the
+  // CRM pull itself (a real server-side filter, not a client-side discard
+  // after fetching everything -- see courseEntryImport.ts's own comment).
+  const [intakes, setIntakes] = useState<IntakeOption[] | null>(null);
+  const [intakesError, setIntakesError] = useState<string | null>(null);
+  const [selectedIntakeIds, setSelectedIntakeIds] = useState<Set<number>>(new Set());
+
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [validating, setValidating] = useState(false);
   const [validateError, setValidateError] = useState<string | null>(null);
@@ -96,6 +105,13 @@ export default function CourseEntryImportPage() {
       .listUniversitiesForCourseEntries()
       .then(setUniversities)
       .catch((exc) => setUniversitiesError(errorMessage(exc)));
+  }, []);
+
+  useEffect(() => {
+    api
+      .listCrmIntakes()
+      .then(setIntakes)
+      .catch((exc) => setIntakesError(errorMessage(exc)));
   }, []);
 
   // Resume a still-running sync or commit after a reload/reopened tab --
@@ -143,7 +159,7 @@ export default function CourseEntryImportPage() {
     setSyncError(null);
     setSyncStatus(null);
     try {
-      const started = await api.startSyncFromCrm();
+      const started = await api.startSyncFromCrm(Array.from(selectedIntakeIds));
       setSyncId(started.sync_id);
       saveStoredRun({ syncId: started.sync_id });
     } catch (exc) {
@@ -279,7 +295,23 @@ export default function CourseEntryImportPage() {
       <StepIndicator step={step} />
 
       {step === "sync" && (
-        <SyncStep syncing={syncing} status={syncStatus} error={syncError} onSync={handleSync} />
+        <SyncStep
+          syncing={syncing}
+          status={syncStatus}
+          error={syncError}
+          onSync={handleSync}
+          intakes={intakes}
+          intakesError={intakesError}
+          selectedIntakeIds={selectedIntakeIds}
+          onToggleIntake={(id) =>
+            setSelectedIntakeIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+        />
       )}
 
       {step === "mapping" && session && (
@@ -377,16 +409,32 @@ function SyncStep({
   status,
   error,
   onSync,
+  intakes,
+  intakesError,
+  selectedIntakeIds,
+  onToggleIntake,
 }: {
   syncing: boolean;
   status: SyncStatus | null;
   error: string | null;
   onSync: () => void;
+  intakes: IntakeOption[] | null;
+  intakesError: string | null;
+  selectedIntakeIds: Set<number>;
+  onToggleIntake: (id: number) => void;
 }) {
   // total_rows is unknown until the CRM's first page reply arrives --
   // shown as an indeterminate pulsing bar until then, then a real percentage.
   const known = status && status.total_rows !== null && status.total_rows > 0;
   const pct = known ? Math.min(100, Math.round((status!.fetched_rows / status!.total_rows!) * 100)) : 0;
+
+  // Open (currently active) intakes first, then alphabetical -- real CRM
+  // data has every 2025 intake closed, current/upcoming ones open, so this
+  // puts what an admin actually wants near the top instead of buried in 42
+  // mostly-irrelevant historical entries.
+  const sortedIntakes = intakes
+    ? [...intakes].sort((a, b) => Number(b.is_open) - Number(a.is_open) || a.name.localeCompare(b.name))
+    : null;
 
   return (
     <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
@@ -398,12 +446,56 @@ function SyncStep({
           Sync courses from CRM
         </div>
         <p className="mt-1 max-w-[50ch] text-[13px] text-ink-muted">
-          Pulls every course currently in the CRM and starts a new import session — no file to
-          choose, this always reflects the CRM&apos;s current data. Runs in the background on the
-          server, so it keeps going even if you close this tab — reopen this page any time to see
-          where it's at.
+          Pulls courses from the CRM and starts a new import session — no file to choose, this
+          always reflects the CRM&apos;s current data. Runs in the background on the server, so it
+          keeps going even if you close this tab — reopen this page any time to see where it's at.
         </p>
       </div>
+
+      {!syncing && (
+        <div className="w-full max-w-lg text-left">
+          <div className="text-[12px] font-semibold text-ink-muted">
+            Intakes to pull{" "}
+            <span className="font-normal text-ink-faint">
+              (none selected = pull every course, including old ones)
+            </span>
+          </div>
+          {intakesError ? (
+            <p className="mt-2 text-[12.5px] text-status-red-tint">
+              Couldn&apos;t load intakes: {intakesError}. You can still sync everything below.
+            </p>
+          ) : sortedIntakes === null ? (
+            <p className="mt-2 text-[12.5px] text-ink-faint">Loading intakes…</p>
+          ) : (
+            <div className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-line p-2.5 flex flex-wrap gap-1.5">
+              {sortedIntakes.map((intake) => {
+                const checked = selectedIntakeIds.has(intake.id);
+                return (
+                  <button
+                    key={intake.id}
+                    type="button"
+                    onClick={() => onToggleIntake(intake.id)}
+                    className={`h-7 px-2.5 rounded-full border text-[12px] font-semibold ${
+                      checked
+                        ? "border-primary bg-primary/10 text-primary"
+                        : intake.is_open
+                          ? "border-line bg-white text-ink-strong hover:bg-surface"
+                          : "border-line bg-white text-ink-faint hover:bg-surface"
+                    }`}
+                  >
+                    {intake.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {selectedIntakeIds.size > 0 && (
+            <p className="mt-1.5 text-[12px] text-ink-muted">
+              {selectedIntakeIds.size} intake{selectedIntakeIds.size === 1 ? "" : "s"} selected.
+            </p>
+          )}
+        </div>
+      )}
 
       {syncing ? (
         <div className="w-full max-w-md flex flex-col items-center gap-2">

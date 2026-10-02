@@ -12,6 +12,7 @@ feature, just the bulk-import path instead of the one-at-a-time form.
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
 from app.services import course_entry_import as import_service
@@ -23,6 +24,15 @@ _read = Depends(require_permission("course_entries:read"))
 _write = Depends(require_permission("course_entries:write"))
 
 
+class SyncRequest(BaseModel):
+    # None/omitted body = pull everything, the original behavior. A real
+    # list scopes the pull to just those real CRM intake ids -- see
+    # GET /intakes below for how an admin picks them, and
+    # crm_client.fetch_crm_courses' own docstring for why this is a real
+    # server-side CRM filter, not a client-side discard-after-fetch.
+    intake_ids: list[int] | None = None
+
+
 @router.post(
     "/sync",
     response_model=import_service.SyncStatus,
@@ -30,7 +40,7 @@ _write = Depends(require_permission("course_entries:write"))
     dependencies=[_write],
 )
 async def start_sync(
-    request: Request, background_tasks: BackgroundTasks
+    request: Request, background_tasks: BackgroundTasks, payload: SyncRequest | None = None
 ) -> import_service.SyncStatus:
     """Kicks off a real CRM pull as a background task and returns
     immediately -- a real ~44.5k-row pull is dozens of paginated HTTP
@@ -41,8 +51,13 @@ async def start_sync(
     redis = request.app.state.clients.redis
     sync_id = f"sync-{uuid.uuid4().hex[:12]}"
     initial_status = await import_service.start_sync_from_crm(redis, sync_id)
+    intake_ids = payload.intake_ids if payload is not None else None
     background_tasks.add_task(
-        import_service.run_sync_from_crm, redis, request.app.state.settings, sync_id
+        import_service.run_sync_from_crm,
+        redis,
+        request.app.state.settings,
+        sync_id,
+        intake_ids,
     )
     return initial_status
 
@@ -54,6 +69,18 @@ async def start_sync(
 )
 async def get_sync_status(request: Request, sync_id: str) -> import_service.SyncStatus:
     return await import_service.get_sync_status(request.app.state.clients.redis, sync_id)
+
+
+@router.get(
+    "/intakes",
+    response_model=list[import_service.IntakeOption],
+    dependencies=[_read],
+)
+async def list_intakes(request: Request) -> list[import_service.IntakeOption]:
+    """Real CRM intakes (id/name/is_open) for the sync step's intake
+    picker -- see import_service.list_crm_intakes."""
+    clients = request.app.state.clients
+    return await import_service.list_crm_intakes(clients.redis, request.app.state.settings)
 
 
 @router.get(
