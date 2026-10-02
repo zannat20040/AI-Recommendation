@@ -13,6 +13,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 12;
 
 export function LoginForm() {
+  console.log("deploy check:", new Date().toISOString());
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
