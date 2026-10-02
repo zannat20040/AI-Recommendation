@@ -60,8 +60,16 @@ const NAV_SECTIONS: NavSection[] = [
     heading: "System",
     items: [
       { href: "/activity", label: "Team Activity", icon: IconActivity },
-      { href: "/settings/user-management", label: "User management", icon: IconSettings },
-      { href: "/settings/access-control", label: "Access control", icon: IconLock },
+      {
+        href: "/settings/user-management",
+        label: "User management",
+        icon: IconSettings,
+      },
+      {
+        href: "/settings/access-control",
+        label: "Access control",
+        icon: IconLock,
+      },
     ],
   },
 ];
@@ -78,11 +86,26 @@ const NARROW_BREAKPOINT_PX = 940;
 // 20-row "recently stored" browsing window (see its own comment in
 // api.ts), which would undercount past 20 -- /alumni/count is a real,
 // dedicated backend total instead.
-const COUNT_SOURCES: Record<string, { permission: string; fetch: () => Promise<number> }> = {
-  "/": { permission: "universities:read", fetch: () => api.listUniversities().then((l) => l.length) },
-  "/alumni": { permission: "alumni:read", fetch: () => api.alumniCount().then((r) => r.total) },
-  "/records": { permission: "records:read", fetch: () => api.listRecords().then((l) => l.length) },
-  "/leads": { permission: "leads:read", fetch: () => api.listLeads().then((l) => l.length) },
+const COUNT_SOURCES: Record<
+  string,
+  { permission: string; fetch: () => Promise<number> }
+> = {
+  "/": {
+    permission: "universities:read",
+    fetch: () => api.listUniversities().then((l) => l.length),
+  },
+  "/alumni": {
+    permission: "alumni:read",
+    fetch: () => api.alumniCount().then((r) => r.total),
+  },
+  "/records": {
+    permission: "records:read",
+    fetch: () => api.listRecords().then((l) => l.length),
+  },
+  "/leads": {
+    permission: "leads:read",
+    fetch: () => api.listLeads().then((l) => l.length),
+  },
   "/settings/access-control": {
     permission: "admin:manage_users",
     fetch: () => api.listAdminRoles().then((l) => l.length),
@@ -131,7 +154,12 @@ export function Sidebar() {
   // actually visible, so a forgotten background tab doesn't count as
   // "active" on the Team Activity page.
   useEffect(() => {
-    if (pathname === "/login" || pathname === "/reset-password") return;
+    if (
+      pathname === "/login" ||
+      pathname === "/reset-password" ||
+      pathname === "/forgot-password"
+    )
+      return;
     function ping() {
       if (document.visibilityState !== "visible") return;
       api.sendHeartbeat(pathname ?? "/").catch(() => undefined);
@@ -146,7 +174,13 @@ export function Sidebar() {
   }, [pathname]);
 
   useEffect(() => {
-    if (pathname === "/login" || pathname === "/reset-password" || !permissionKeys) return;
+    if (
+      pathname === "/login" ||
+      pathname === "/reset-password" ||
+      pathname === "/forgot-password" ||
+      !permissionKeys
+    )
+      return;
     let cancelled = false;
     for (const [href, source] of Object.entries(COUNT_SOURCES)) {
       if (!permissionKeys.includes(source.permission)) continue;
@@ -162,7 +196,11 @@ export function Sidebar() {
     };
   }, [pathname, permissionKeys]);
 
-  if (pathname === "/login" || pathname === "/reset-password") {
+  if (
+    pathname === "/login" ||
+    pathname === "/reset-password" ||
+    pathname === "/forgot-password"
+  ) {
     return null;
   }
 
@@ -190,8 +228,9 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`sticky top-0 flex h-screen shrink-0 flex-col gap-[22px] overflow-hidden border-r border-line bg-surface pt-[18px] px-3.5 pb-3.5 ${narrow ? "w-17.5" : "w-62.5"
-        }`}
+      className={`sticky top-0 flex h-screen shrink-0 flex-col gap-[22px] overflow-hidden border-r border-line bg-surface pt-[18px] px-3.5 pb-3.5 ${
+        narrow ? "w-17.5" : "w-62.5"
+      }`}
     >
       <div className="flex items-center gap-[11px] px-1">
         <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-primary font-display text-base font-bold tracking-[-0.02em] text-white">
@@ -202,7 +241,9 @@ export function Sidebar() {
             <div className="truncate font-display text-[14.5px] font-bold tracking-[-0.02em] text-ink-strong">
               AI COUNCELLOR
             </div>
-            <div className="mt-px truncate text-[11px] text-ink-faint">ShabujGlobal Admin console</div>
+            <div className="mt-px truncate text-[11px] text-ink-faint">
+              ShabujGlobal Admin console
+            </div>
           </div>
         )}
       </div>
@@ -217,7 +258,9 @@ export function Sidebar() {
             )}
             {section.items.map((item) => {
               const active =
-                item.href === "/" ? pathname === "/" : (pathname?.startsWith(item.href) ?? false);
+                item.href === "/"
+                  ? pathname === "/"
+                  : (pathname?.startsWith(item.href) ?? false);
               const Icon = item.icon;
               // Icon stroke is a separate color from the link's own text --
               // the reference decouples them (every nav icon defaults to
@@ -240,12 +283,15 @@ export function Sidebar() {
                   key={item.href}
                   href={item.href}
                   title={item.label}
-                  className={`flex items-center gap-[11px] px-2.5 py-[9px] text-[13.5px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary ${active
+                  className={`flex items-center gap-[11px] px-2.5 py-[9px] text-[13.5px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    active
                       ? "rounded-r-lg bg-[#eef2fb] font-semibold text-primary shadow-[inset_2px_0_0_var(--color-primary)]"
                       : "rounded-lg text-ink-nav hover:bg-hover-subtle hover:text-ink"
-                    }`}
+                  }`}
                 >
-                  <Icon className={`h-[17px] w-[17px] shrink-0 ${iconColorClass}`} />
+                  <Icon
+                    className={`h-[17px] w-[17px] shrink-0 ${iconColorClass}`}
+                  />
                   {!narrow && (
                     <>
                       <span className="truncate">{item.label}</span>
@@ -280,8 +326,12 @@ export function Sidebar() {
         </span>
         {!narrow && (
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[12.5px] font-semibold text-ink">{email ?? "…"}</div>
-            <div className="truncate text-[11px] text-ink-faint">{roleId ?? ""}</div>
+            <div className="truncate text-[12.5px] font-semibold text-ink">
+              {email ?? "…"}
+            </div>
+            <div className="truncate text-[11px] text-ink-faint">
+              {roleId ?? ""}
+            </div>
           </div>
         )}
         <button
@@ -297,4 +347,3 @@ export function Sidebar() {
     </aside>
   );
 }
-

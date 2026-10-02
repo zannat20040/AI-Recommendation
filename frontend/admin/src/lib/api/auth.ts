@@ -14,4 +14,14 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ token, new_password: newPassword }),
     }),
+
+  // Public (no session yet) -- the login form's "Forgot password?" link.
+  // Always resolves ok:true regardless of whether the email is real (the
+  // backend never reveals which), so the UI copy must stay generic too --
+  // never render this as confirmation an account with that email exists.
+  forgotPassword: (email: string) =>
+    request(z.object({ ok: z.boolean() }), "/admin-auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
 };

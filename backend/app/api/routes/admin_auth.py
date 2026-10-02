@@ -20,6 +20,7 @@ from app.core.admin_auth import (
 )
 from app.services import admin_roles as roles_service
 from app.services import admin_users as service
+from app.services import email as email_service
 from app.services import password_reset as password_reset_service
 from app.services.rate_limit import rate_limiter
 
@@ -39,6 +40,17 @@ RESET_PASSWORD_LIMIT = 10
 RESET_PASSWORD_WINDOW_SECONDS = 10 * 60
 reset_password_rate_limit = rate_limiter(
     "reset_password", RESET_PASSWORD_LIMIT, RESET_PASSWORD_WINDOW_SECONDS
+)
+
+# /forgot-password is the public self-service entry point into the same
+# reset flow /admin-management/users/{id}/reset-password already triggers
+# -- unauthenticated and email-driven, so it's both a brute-force/spam
+# target (someone hammering real inboxes with reset emails) and an email-
+# enumeration target, hence a tighter limit than login's own.
+FORGOT_PASSWORD_LIMIT = 5
+FORGOT_PASSWORD_WINDOW_SECONDS = 10 * 60
+forgot_password_rate_limit = rate_limiter(
+    "forgot_password", FORGOT_PASSWORD_LIMIT, FORGOT_PASSWORD_WINDOW_SECONDS
 )
 
 
@@ -70,6 +82,14 @@ class ResetPasswordRequest(BaseModel):
 
 class ResetPasswordResponse(BaseModel):
     ok: bool
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ForgotPasswordResponse(BaseModel):
+    ok: bool = True
 
 
 @router.post("/login", response_model=LoginResponse, dependencies=[Depends(admin_login_rate_limit)])
@@ -132,3 +152,32 @@ async def reset_password(request: Request, payload: ResetPasswordRequest) -> Res
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown user: {exc}") from exc
     await revoke_all_sessions(clients.redis, user_id)
     return ResetPasswordResponse(ok=True)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    dependencies=[Depends(forgot_password_rate_limit)],
+)
+async def forgot_password(
+    request: Request, payload: ForgotPasswordRequest
+) -> ForgotPasswordResponse:
+    """Public self-service entry point into the same reset-token+email flow
+    /admin-management/users/{id}/reset-password already triggers for an
+    already-logged-in admin acting on someone else -- this is the version
+    for someone who isn't logged in anywhere at all. Always returns ok=True
+    regardless of whether the email matches a real, active account -- same
+    "never let the response reveal which emails exist" posture verify_login
+    already documents; an attacker probing for valid admin emails must
+    learn nothing from this response."""
+    clients = request.app.state.clients
+    user = await service.get_user_by_email(clients.engine, payload.email)
+    if user is not None:
+        token = await password_reset_service.create_reset_token(
+            clients.redis, user.user_id, user.email
+        )
+        if token is not None:
+            settings = request.app.state.settings
+            reset_url = f"{settings.admin_panel_base_url}/reset-password?token={token}"
+            await email_service.send_password_reset_email(settings, user.email, reset_url)
+    return ForgotPasswordResponse()

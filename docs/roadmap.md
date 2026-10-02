@@ -563,6 +563,15 @@ A third gap in the same investigation, more serious than the first two — a rea
 
 ---
 
+**9.29 — admin panel self-service "Forgot password?" (2026-10): closes a real production lockout gap, where the only recovery path required VPS/Dokploy shell access.**
+Discovered the hard way: a real production admin forgot their password with no other working session anywhere, and the ONLY password-reset path in the code (`POST /admin-management/users/{id}/reset-password`) required already being logged in as a DIFFERENT admin to trigger it for someone else — `LoginForm.tsx`'s own "Forgot password?" button had been a real, deliberately inert control since 2026-08-06 (`onClick`-less, with a comment explaining the self-serve flow didn't exist yet), so there was no way back in without a developer running `backend/scripts/create_admin_user.py` via `docker exec` on the VPS.
+
+Fixed by adding the missing public half of the existing flow, not a new one: `POST /admin-auth/forgot-password` (new, unauthenticated, rate-limited 5/10min/IP — tighter than login's own 10/10min since this is also an email-enumeration target, not just brute-force) looks the email up via a new `admin_users.get_user_by_email`, and on a match, creates a token via the SAME `password_reset.create_reset_token` + emails it via the SAME `send_password_reset_email` the admin-triggered route already used — genuinely one flow with two entry points, not two parallel implementations. Always returns `{"ok": true}` regardless of whether the email matches a real, active account (same enumeration-prevention posture `verify_login` already documents for login itself) — confirmed via a real curl test that both a real and a nonexistent email produce byte-identical responses. New `/forgot-password` page (`frontend/admin/src/app/forgot-password/page.tsx`) wires the previously-inert button; needed updating in 4 separate places that each hardcoded a `"/login" || "/reset-password"` pathname check (`middleware.ts`'s public-route allowlist, `Sidebar.tsx` twice, `TopBar.tsx` once) to add this third pre-auth route, or the new page would have rendered inside the full logged-in app shell (sidebar + topbar) instead of standalone — caught via an actual Playwright screenshot showing exactly that, before the fix.
+
+Live-verified end-to-end against the real local backend (not just the mocked unit tests): a real admin account's forgot-password request actually produced a working Redis reset token, which actually changed that account's real login credential via `/admin-auth/reset-password` — old password rejected (401), new password accepted (200) — before the test account was cleaned up.
+
+---
+
 ## 10. Suggested Team Split (if team size allows)
 
 | Track | Focus | Sprints most active |

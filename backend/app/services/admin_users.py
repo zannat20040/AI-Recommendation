@@ -78,6 +78,25 @@ async def verify_login(engine: AsyncEngine, email: str, password: str) -> AdminU
     )
 
 
+async def get_user_by_email(engine: AsyncEngine, email: str) -> AdminUserRecord | None:
+    """Self-service forgot-password lookup (app.api.routes.admin_auth's
+    /forgot-password) -- same is_active gate as verify_login, no password
+    involved. The route calling this must still return an identical
+    response regardless of whether this returns a user or None, same
+    enumeration-prevention reasoning verify_login's own docstring states."""
+    async with engine.begin() as conn:
+        result = await conn.execute(_SELECT_USER_BY_EMAIL, {"email": email})
+        row = result.mappings().first()
+    if row is None or not row["is_active"]:
+        return None
+    return AdminUserRecord(
+        user_id=row["user_id"],
+        email=row["email"],
+        role_id=row["role_id"],
+        is_active=row["is_active"],
+    )
+
+
 # ── users ──────────────────────────────────────────────────────────────
 
 _SELECT_ALL_USERS = text("""

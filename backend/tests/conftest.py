@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 
 from app.api.routes.admin_auth import (  # noqa: E402
     admin_login_rate_limit,
+    forgot_password_rate_limit,
     reset_password_rate_limit,
 )
 from app.api.routes.matching import matching_search_rate_limit  # noqa: E402
@@ -68,6 +69,7 @@ def _bypass_rate_limits_by_default(request: pytest.FixtureRequest):
     app.dependency_overrides[submit_profile_rate_limit] = _no_rate_limit
     app.dependency_overrides[admin_login_rate_limit] = _no_rate_limit
     app.dependency_overrides[reset_password_rate_limit] = _no_rate_limit
+    app.dependency_overrides[forgot_password_rate_limit] = _no_rate_limit
     app.dependency_overrides[request_report_rate_limit] = _no_rate_limit
     yield
     app.dependency_overrides.pop(matching_search_rate_limit, None)
@@ -75,6 +77,7 @@ def _bypass_rate_limits_by_default(request: pytest.FixtureRequest):
     app.dependency_overrides.pop(submit_profile_rate_limit, None)
     app.dependency_overrides.pop(admin_login_rate_limit, None)
     app.dependency_overrides.pop(reset_password_rate_limit, None)
+    app.dependency_overrides.pop(forgot_password_rate_limit, None)
     app.dependency_overrides.pop(request_report_rate_limit, None)
 
 

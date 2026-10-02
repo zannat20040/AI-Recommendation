@@ -27,7 +27,10 @@ import { SESSION_COOKIE_NAME } from "@/lib/admin-session";
 export function middleware(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
   const isPublic =
-    pathname === "/login" || pathname === "/reset-password" || pathname === "/favicon.ico";
+    pathname === "/login" ||
+    pathname === "/reset-password" ||
+    pathname === "/forgot-password" ||
+    pathname === "/favicon.ico";
   if (isPublic) {
     return NextResponse.next();
   }

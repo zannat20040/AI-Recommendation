@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { IconEye, IconEyeOff } from "@/components/icons";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -116,18 +117,15 @@ export function LoginForm() {
           />
           Keep me signed in
         </label>
-        {/* Still not wired -- a real reset flow exists now (2026-08-06,
-            app/reset-password/page.tsx), but only admin-triggered (the
-            reset icon in /settings/user-management), not self-serve
-            from here. Left as a real, inert control (no onClick)
-            rather than a fake href, so it visibly does nothing instead
-            of misleadingly navigating anywhere. */}
-        <button
-          type="button"
+        {/* Wired 2026-10 -- /forgot-password is the real public self-serve
+            entry point into the same reset-token+email flow the
+            /settings/user-management reset icon already triggers. */}
+        <Link
+          href="/forgot-password"
           className="text-[12.5px] font-medium text-[#1d4ed8] hover:text-primary-hover hover:underline"
         >
           Forgot password?
-        </button>
+        </Link>
       </div>
 
       {error && (

@@ -434,3 +434,57 @@ def test_reset_password_revokes_a_session_created_before_the_reset(test_admin_us
     assert still_works_before_reset.status_code == 200
     assert reset.status_code == 200
     assert broken_after_reset.status_code == 401
+
+
+# ── forgot-password (public self-service entry point) ──────────────────
+
+
+@pytest.mark.enforce_admin_auth
+def test_forgot_password_sends_a_real_working_reset_link(
+    test_admin_user, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: dict[str, str] = {}
+
+    async def fake_send(settings: object, to_email: str, reset_url: str) -> None:
+        sent["to_email"] = to_email
+        sent["reset_url"] = reset_url
+
+    monkeypatch.setattr(
+        "app.api.routes.admin_auth.email_service.send_password_reset_email", fake_send
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/admin-auth/forgot-password", json={"email": test_admin_user.email})
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        assert sent["to_email"] == test_admin_user.email
+
+        token = sent["reset_url"].rsplit("token=", 1)[1]
+        reset = client.post(
+            "/admin-auth/reset-password",
+            json={"token": token, "new_password": "a-brand-new-password-456"},
+        )
+    assert reset.status_code == 200
+
+
+@pytest.mark.enforce_admin_auth
+def test_forgot_password_unknown_email_returns_the_same_response_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    async def fake_send(settings: object, to_email: str, reset_url: str) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(
+        "app.api.routes.admin_auth.email_service.send_password_reset_email", fake_send
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/admin-auth/forgot-password", json={"email": "no-such-admin@example.com"}
+        )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert called is False
