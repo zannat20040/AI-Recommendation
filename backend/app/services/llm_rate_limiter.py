@@ -43,12 +43,23 @@ class AsyncSlidingWindowRateLimiter:
             await asyncio.sleep(max(wait, 0.0))
 
 
-# Conservative headroom below the free tier's per-minute ceiling (Google
-# doesn't publish an exact RPM for every free-tier model/tier combination;
-# ~15 RPM is the common baseline across free-tier Gemini models). 12/min
-# leaves room for the delta-check call and any other concurrent Gemini
-# consumer (alumni extraction, matching's reasoning step) sharing this same
-# key, without needing to coordinate an exact shared budget across them.
+# Headroom below the free tier's per-minute ceiling (Google doesn't publish
+# an exact RPM for every free-tier model/tier combination; ~15 RPM is the
+# common baseline across free-tier Gemini models). Raised from 12 to 14
+# (2026-10, real user request to tighten this now that chunk_tagging.py's
+# own batching (CHUNK_TAGGING_BATCH_SIZE=8) already cut real call volume
+# ~8x -- 12 was headroom sized for a pre-batching world where a single
+# scrape alone could burn the whole per-minute budget; batching already
+# does most of the real work here, this is a smaller, safer second lever
+# on top of it) -- 14 leaves only 1/min of slack below the documented ~15
+# ceiling, intentionally thin: 2 is still enough room for the delta-check
+# call (within the SAME scrape, sharing this exact limiter instance -- see
+# below) to never itself get starved out by a saturated chunk-tagging
+# budget. Do not raise this past 14 without first confirming the real
+# free-tier ceiling for the exact model in use (settings.gemini_model) --
+# going over it trades a smooth, paced wait for real 429s, which cost MORE
+# time overall once RATE_LIMIT_BACKOFF_SECONDS retries kick in (app/
+# services/llm.py), the opposite of what raising this is for.
 #
 # Shared at the adapter level (app/services/llm.py's GeminiStructuredLLM),
 # not just inside chunk_tagging.py's CHUNK_TAGGING_CONCURRENCY semaphore --
@@ -61,5 +72,5 @@ class AsyncSlidingWindowRateLimiter:
 # same moment a scrape task is mid-classification; a Redis-backed version
 # would close that gap at the cost of real complexity this specific
 # incident didn't need.
-GEMINI_CALLS_PER_MINUTE = 12
+GEMINI_CALLS_PER_MINUTE = 14
 _gemini_rate_limiter = AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0)
