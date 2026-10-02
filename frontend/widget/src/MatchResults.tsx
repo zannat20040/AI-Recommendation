@@ -1,5 +1,6 @@
 import type { MatchResult } from "./api";
 import { CandidateCard } from "./CandidateCard";
+import { RegistrationCta } from "./RegistrationCta";
 import { ReportRequestPanel } from "./ReportRequestPanel";
 
 // Complementary to Stage 1's own regex-based gibberish check (widget.py's
@@ -96,6 +97,7 @@ export function MatchResults({
           <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
         )}
         {reportPanel}
+        <RegistrationCta />
       </div>
     );
   }
@@ -123,6 +125,7 @@ export function MatchResults({
         <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
       )}
       {reportPanel}
+      <RegistrationCta />
     </div>
   );
 }
