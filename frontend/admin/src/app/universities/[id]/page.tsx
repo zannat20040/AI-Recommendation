@@ -636,7 +636,7 @@ export default function UniversityDetailPage() {
       )}
 
       {scrapeQueue && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary-border bg-[#EEF2FB] py-3.5 px-4">
+        <div className="sticky top-15.5 z-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary-border bg-[#EEF2FB] py-3.5 px-4 shadow-[0_4px_14px_rgba(15,36,80,.12)]">
           <div className="flex items-center gap-2.5 text-[13px] font-semibold text-primary">
             <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
             <span>
