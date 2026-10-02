@@ -71,6 +71,10 @@ function CourseEntriesForUniversity() {
   const [bulkPushProgress, setBulkPushProgress] = useState<{ done: number; total: number } | null>(
     null,
   );
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
 
   async function refresh() {
     try {
@@ -253,6 +257,42 @@ function CourseEntriesForUniversity() {
     await refresh();
   }
 
+  // Bulk clean-up (2026-10, real request: a wrong/unfiltered CRM sync had
+  // left 1200+/1300+ course entries on a couple of universities when only
+  // a few hundred were actually intake-relevant) -- same real, permanent
+  // per-entry delete the single "Delete" button already uses
+  // (api.deleteCourseEntry), just looped sequentially so one failing row
+  // doesn't abort the rest, same shape as handleBulkPushToScrape above.
+  async function handleBulkDelete() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setBusy(true);
+    setBulkDeleteProgress({ done: 0, total: ids.length });
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const id of ids) {
+      try {
+        await api.deleteCourseEntry(universityId, id);
+        succeeded++;
+      } catch (exc) {
+        const entry = entries.find((e) => e.id === id);
+        failures.push(`${entry?.course_name ?? id}: ${errorMessage(exc)}`);
+      }
+      setBulkDeleteProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
+    }
+    setBulkDeleteProgress(null);
+    setBusy(false);
+    setSelectedIds(new Set());
+    if (failures.length === 0) {
+      toast.success(`${succeeded} course${succeeded === 1 ? "" : "s"} permanently deleted.`);
+    } else {
+      toast.error(
+        `${succeeded} deleted, ${failures.length} failed: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "…" : ""}`,
+      );
+    }
+    await refresh();
+  }
+
   function openAddForm() {
     setEditingEntry(null);
     setFormOpen(true);
@@ -374,6 +414,24 @@ function CourseEntriesForUniversity() {
                     onClick={handleBulkPushToScrape}
                     disabled={busy}
                     className="bg-navy-deep text-white border border-transparent"
+                  />
+                )}
+                {selectedIds.size > 0 && (
+                  <SmallButton
+                    label={
+                      bulkDeleteProgress
+                        ? `Deleting… (${bulkDeleteProgress.done}/${bulkDeleteProgress.total})`
+                        : `Delete ${selectedIds.size} selected`
+                    }
+                    onClick={() =>
+                      confirmAction({
+                        description: `Permanently delete ${selectedIds.size} selected course${selectedIds.size === 1 ? "" : "s"}? This can't be undone.`,
+                        confirmLabel: "Delete",
+                        onConfirm: handleBulkDelete,
+                      })
+                    }
+                    disabled={busy}
+                    className="bg-white text-status-red border border-status-red-line"
                   />
                 )}
               </div>
