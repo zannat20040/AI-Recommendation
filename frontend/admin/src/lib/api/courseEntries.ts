@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { downloadFile, request } from "./client";
+import { request } from "./client";
 
 // Two parallel sets of these schemas, deliberately: this "read" set only
 // enforces what the backend Pydantic models actually enforce (max_length,
@@ -158,6 +158,15 @@ export type CourseEntry = z.infer<typeof CourseEntrySchema>;
 export const CoursePdfStatusValueSchema = z.enum(["pending", "partially_complete", "complete"]);
 export type CoursePdfStatusValue = z.infer<typeof CoursePdfStatusValueSchema>;
 
+// true when this delete also flagged a pushed pdf_source removed (flag-only,
+// per CLAUDE.md's non-negotiable Pinecone-before-Postgres/flag-then-Purge
+// rule) -- callers use this to decide whether a follow-up Purge is needed
+// for the content to actually disappear from the university detail page.
+export const DeleteCourseEntryResponseSchema = z.object({
+  pdf_source_flagged: z.boolean(),
+});
+export type DeleteCourseEntryResponse = z.infer<typeof DeleteCourseEntryResponseSchema>;
+
 // Minimal id+name pair for the standalone /course-entries picker page --
 // deliberately not UniversitySummarySchema (gated on universities:read,
 // carries chunk/pending-field counts a course-entries-only role shouldn't
@@ -166,25 +175,14 @@ export const UniversityOptionSchema = z.object({
   master_university_id: z.string(),
   university_name: z.string(),
   course_pdf_status: CoursePdfStatusValueSchema,
-  course_pdf_downloaded: z.boolean(),
   course_entry_count: z.number().int(),
-  // Live count of courses whose badge is "new" (never downloaded) --
+  // Live count of courses whose badge is "new" (never pushed to scrape) --
   // drives the "(N new courses added)" university-level badge; decrements
-  // per course as each is individually downloaded, not cleared all at
-  // once by merely viewing the page.
+  // per course as each is individually pushed, not cleared all at once by
+  // merely viewing the page.
   new_course_count: z.number().int(),
 });
 export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
-
-// Shared, university-level tracking markers -- not per-user. `status` is
-// fully computed server-side from the current course data (never
-// manually settable); `downloaded` (whole-ZIP-ever-downloaded) is a
-// separate, coarser flag from the per-course badge system above.
-export const CoursePdfSummarySchema = z.object({
-  status: CoursePdfStatusValueSchema,
-  downloaded: z.boolean(),
-});
-export type CoursePdfSummary = z.infer<typeof CoursePdfSummarySchema>;
 
 export const courseEntriesApi = {
   listUniversitiesForCourseEntries: () =>
@@ -204,9 +202,13 @@ export const courseEntriesApi = {
   // Real hard delete -- confirmed design, no chunk/Pinecone cascade exists
   // for this table, so (unlike removePdf/removeUrl) there's no Restore.
   // If this course was pushed to the scrape pipeline, the backend also
-  // flags that pdf_source removed -- no separate call needed here.
+  // flags (never hard-deletes, see CLAUDE.md's non-negotiable Pinecone
+  // rule) that pdf_source removed -- pdf_source_flagged tells the caller
+  // whether a follow-up Purge is needed for the "no trace left" guarantee.
   deleteCourseEntry: (id: string, entryId: number) =>
-    request(z.unknown(), `/universities/${id}/course-entries/${entryId}`, { method: "DELETE" }),
+    request(DeleteCourseEntryResponseSchema, `/universities/${id}/course-entries/${entryId}`, {
+      method: "DELETE",
+    }),
   // Renders this course's PDF fresh and pushes it into the scrape/chunk
   // pipeline, auto-superseding whatever it was last pushed as (no manual
   // download + re-upload round trip, and no risk of a stale duplicate).
@@ -219,14 +221,5 @@ export const courseEntriesApi = {
   dismissRemoval: (id: string, entryId: number) =>
     request(CourseEntrySchema, `/universities/${id}/course-entries/${entryId}/dismiss-removal`, {
       method: "POST",
-    }),
-  downloadCoursePdf: (id: string, entryId: number) =>
-    downloadFile(`/universities/${id}/course-entries/${entryId}/pdf`, "course.pdf"),
-  downloadCoursesZip: (id: string) =>
-    downloadFile(`/universities/${id}/course-entries/zip`, "courses.zip"),
-  setCourseEntriesDownloaded: (id: string, downloaded: boolean) =>
-    request(CoursePdfSummarySchema, `/universities/${id}/course-entries/downloaded`, {
-      method: "PATCH",
-      body: JSON.stringify({ downloaded }),
     }),
 };

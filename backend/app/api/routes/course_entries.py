@@ -202,18 +202,34 @@ async def set_downloaded(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+class DeleteCourseEntryResponse(BaseModel):
+    # True when this course's PDF had been pushed to the scrape pipeline
+    # and its university_pdf_sources row was just flagged removed as a
+    # result -- a real, non-negotiable "flag first, Purge hard-deletes"
+    # design (docs/roadmap.md §9.2), so this delete alone does NOT yet
+    # remove that content from Pinecone/Postgres. The frontend uses this
+    # to decide whether to follow up with a real Purge call so "delete"
+    # actually means no trace left behind, not just "flagged and still
+    # live until someone remembers to clean up."
+    pdf_source_flagged: bool
+
+
+@router.delete("/{entry_id}", response_model=DeleteCourseEntryResponse)
 async def delete_course_entry(
     request: Request,
     university_id: str,
     entry_id: int,
-    user: AdminUser = Depends(require_permission("course_entries:write")),
-) -> None:
+    user: AdminUser = Depends(require_permission("course_entries:delete")),
+) -> DeleteCourseEntryResponse:
     """Hard delete for the row's own fields -- confirmed design. But if this
     course's PDF was ever pushed to the scrape pipeline
     (pushed_pdf_source_id), that university_pdf_sources row is flagged
     removed too, so a deleted course never leaves stale content live in
-    Pinecone forever."""
+    Pinecone forever.
+
+    course_entries:delete (2026-10), not course_entries:write -- delete
+    must stay admin-only even if :write is ever granted to a narrower
+    data-entry role later."""
     engine = request.app.state.clients.engine
     try:
         # fetched first so the activity log can name the deleted course,
@@ -223,6 +239,7 @@ async def delete_course_entry(
         await course_entries_service.delete_course_entry(engine, university_id, entry_id)
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    pdf_source_flagged = False
     if entry.pushed_pdf_source_id is not None:
         try:
             await pdf_sources_service.flag_pdf_removed(
@@ -232,6 +249,7 @@ async def delete_course_entry(
                 university_id,
                 entry.pushed_pdf_source_id,
             )
+            pdf_source_flagged = True
         except pdf_sources_service.PdfNotFoundError:
             # Already removed some other way (e.g. an admin manually
             # removed it) -- nothing left to cascade, not an error here.
@@ -244,6 +262,7 @@ async def delete_course_entry(
         entity_id=university_id,
         detail=entry.course_name,
     )
+    return DeleteCourseEntryResponse(pdf_source_flagged=pdf_source_flagged)
 
 
 @router.get("/{entry_id}/pdf", dependencies=[_read])
@@ -302,6 +321,12 @@ async def push_course_to_scrape(request: Request, university_id: str, entry_id: 
     new_source = await pdf_sources_service.save_pdf(
         engine, settings, university_id, filename, pdf_bytes
     )
+    # Pushing to scrape is now the real "I've acknowledged this course"
+    # action (2026-10, since the manual-download buttons this originally
+    # tracked are gone from the UI) -- reuses the same last_downloaded_at
+    # column/New-Updated-badge logic a manual download used to drive,
+    # rather than adding a second, parallel acknowledgment concept.
+    await course_entries_service.mark_course_downloaded(engine, university_id, entry_id)
     return await course_entries_service.set_pushed_pdf_source(
         engine, university_id, entry_id, new_source.pdf_id
     )

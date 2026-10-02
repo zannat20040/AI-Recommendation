@@ -707,7 +707,8 @@ def test_delete_course_entry_is_a_real_hard_delete(monkeypatch: pytest.MonkeyPat
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    assert response.json() == {"pdf_source_flagged": False}
     assert called["entry_id"] == 1
 
 
@@ -736,7 +737,8 @@ def test_delete_course_entry_flags_pushed_pdf_source(monkeypatch: pytest.MonkeyP
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    assert response.json() == {"pdf_source_flagged": True}
     assert flagged == {"university_id": "uni-x", "pdf_id": "pdf-abc123"}
 
 
@@ -764,7 +766,8 @@ def test_delete_course_entry_without_pushed_pdf_skips_flag_call(
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    assert response.json() == {"pdf_source_flagged": False}
     assert called["flag"] is False
 
 
@@ -792,7 +795,9 @@ def test_delete_course_entry_ignores_already_removed_pdf_source(
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    # Already gone some other way -- never actually flagged just now.
+    assert response.json() == {"pdf_source_flagged": False}
 
 
 def test_delete_course_entry_logs_activity_with_course_name(
@@ -819,7 +824,7 @@ def test_delete_course_entry_logs_activity_with_course_name(
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.delete("/universities/uni-x/course-entries/1")
 
-    assert response.status_code == 204
+    assert response.status_code == 200
     assert logged["action"] == "course_entry_deleted"
     assert logged["detail"] == "MBA"  # the fetched entry's course_name
 
@@ -1130,5 +1135,44 @@ def test_course_entries_read_grants_access_without_universities_read() -> None:
         with TestClient(app) as client:
             response = client.get("/course-entries", headers={"X-Admin-Session": token})
         assert response.status_code == 200
+    finally:
+        _cleanup_restricted_role(role_id, email)
+
+
+@pytest.mark.enforce_admin_auth
+def test_course_entries_write_alone_cannot_delete() -> None:
+    """course_entries:write must NOT be enough to delete -- :delete (2026-10)
+    is a real, deliberately separate, narrower key so a future data-entry
+    role can manage course data without ever getting delete access, even if
+    :write is granted to it."""
+    role_id = f"write-only-{uuid4().hex[:8]}"
+    token, email = _create_restricted_role_session(
+        role_id, ["course_entries:read", "course_entries:write"]
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.delete(
+                "/universities/uni-x/course-entries/1", headers={"X-Admin-Session": token}
+            )
+        assert response.status_code == 403
+    finally:
+        _cleanup_restricted_role(role_id, email)
+
+
+@pytest.mark.enforce_admin_auth
+def test_course_entries_delete_grants_access_to_delete_route() -> None:
+    """The other half: course_entries:delete alone is genuinely sufficient to
+    reach the delete route -- a real 404 for an unknown entry (no
+    monkeypatching here, a real DB lookup) proves the permission dependency
+    passed and the route body itself ran, not just that no 403 happened."""
+    role_id = f"delete-only-{uuid4().hex[:8]}"
+    token, email = _create_restricted_role_session(role_id, ["course_entries:delete"])
+    try:
+        with TestClient(app) as client:
+            response = client.delete(
+                "/universities/uni-missing/course-entries/999999",
+                headers={"X-Admin-Session": token},
+            )
+        assert response.status_code == 404
     finally:
         _cleanup_restricted_role(role_id, email)

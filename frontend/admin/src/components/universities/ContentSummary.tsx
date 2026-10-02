@@ -98,8 +98,13 @@ function chunkCountItems(u: UniversitySummary) {
 export function ContentSummary({ university: u }: { university: UniversitySummary }) {
   const items = chunkCountItems(u);
   if (items.length === 0) {
+    // self-start: the parent row (UniversityRow.tsx) is a flex-col
+    // container, whose default align-items: stretch otherwise expands this
+    // single child to the row's full width -- the other branch below never
+    // showed this because its own wrapping <div> absorbs the stretch
+    // instead of the individual pills inside it.
     return (
-      <span className="inline-flex items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap text-status-red bg-status-red/6 rounded-full py-0.75 px-2.25">
+      <span className="self-start inline-flex items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap text-status-red bg-status-red/6 rounded-full py-0.75 px-2.25">
         No content yet
       </span>
     );

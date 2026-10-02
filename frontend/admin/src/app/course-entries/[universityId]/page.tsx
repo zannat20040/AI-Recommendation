@@ -6,6 +6,8 @@ import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, type CourseEntry, type CourseEntryFields } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
+import { PURGE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
+import { formatPurgeResult } from "@/lib/taskReports";
 import { useBreadcrumb } from "@/components/TopBar";
 import {
   IconArrowLeft,
@@ -18,17 +20,6 @@ import { SmallButton } from "@/components/universities/SmallButton";
 import { CourseEntryForm } from "@/components/universities/CourseEntryForm";
 
 const PER_PAGE = 10;
-
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
 
 function errorMessage(exc: unknown): string {
   return exc instanceof ApiError ? exc.message : exc instanceof Error ? exc.message : String(exc);
@@ -147,12 +138,43 @@ function CourseEntriesForUniversity() {
     await refresh();
   }
 
+  // Delete alone only FLAGS a pushed pdf_source removed (CLAUDE.md's
+  // non-negotiable flag-then-Purge rule, never a direct hard delete) --
+  // this follows up with a real Purge so a course delete genuinely leaves
+  // no trace on the university detail page, not just "flagged and still
+  // live until someone remembers to clean up." Soft-fails on its own: a
+  // 409 (another scrape/cutover/purge already running) just means the
+  // flagged source gets swept on that run, or the next manual Clean up.
+  async function purgeFlaggedPdfSources() {
+    try {
+      const { task_id } = await api.purge(universityId);
+      const outcome = await pollTaskUntilTerminal(task_id, PURGE_MAX_POLL_ATTEMPTS);
+      if (outcome.kind === "success") {
+        const { tier, message } = formatPurgeResult(outcome.result);
+        if (tier === "error") toast.error(`Clean up: ${message}`);
+        else toast.success(`Clean up: ${message}`);
+      } else if (outcome.kind === "failure") {
+        toast.error(`Clean up of the removed PDF failed: ${outcome.error}`);
+      } else if (outcome.kind === "timeout") {
+        toast.message(
+          "Cleaning up the removed PDF is taking longer than expected -- it may still finish in the background.",
+        );
+      }
+    } catch (exc) {
+      toast.error(`Couldn't start clean up for the removed PDF: ${errorMessage(exc)}`);
+    }
+  }
+
   async function handleDelete(entry: CourseEntry) {
     setBusy(true);
     try {
-      await api.deleteCourseEntry(universityId, entry.id);
+      const { pdf_source_flagged } = await api.deleteCourseEntry(universityId, entry.id);
       toast.success(`${entry.course_name} deleted.`);
       await refresh();
+      if (pdf_source_flagged) {
+        toast.message("Cleaning up its removed PDF in the background…");
+        void purgeFlaggedPdfSources();
+      }
     } catch (exc) {
       toast.error(errorMessage(exc));
     } finally {
@@ -168,35 +190,6 @@ function CourseEntriesForUniversity() {
       await refresh();
     } catch (exc) {
       toast.error(errorMessage(exc));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDownloadPdf(entry: CourseEntry) {
-    setBusy(true);
-    try {
-      const { blob, filename } = await api.downloadCoursePdf(universityId, entry.id);
-      triggerDownload(blob, filename);
-      // Backend clears this course's New/Updated badge on download --
-      // refresh so it disappears from the list immediately.
-      await refresh();
-    } catch (exc) {
-      toast.error(`Couldn't generate the PDF: ${errorMessage(exc)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDownloadZip() {
-    setBusy(true);
-    try {
-      const { blob, filename } = await api.downloadCoursesZip(universityId);
-      triggerDownload(blob, filename);
-      // Whole-ZIP download clears the badge on every course it bundled.
-      await refresh();
-    } catch (exc) {
-      toast.error(`Couldn't generate the ZIP: ${errorMessage(exc)}`);
     } finally {
       setBusy(false);
     }
@@ -269,10 +262,12 @@ function CourseEntriesForUniversity() {
     setBusy(true);
     setBulkDeleteProgress({ done: 0, total: ids.length });
     let succeeded = 0;
+    let anyPdfSourceFlagged = false;
     const failures: string[] = [];
     for (const id of ids) {
       try {
-        await api.deleteCourseEntry(universityId, id);
+        const { pdf_source_flagged } = await api.deleteCourseEntry(universityId, id);
+        if (pdf_source_flagged) anyPdfSourceFlagged = true;
         succeeded++;
       } catch (exc) {
         const entry = entries.find((e) => e.id === id);
@@ -291,6 +286,10 @@ function CourseEntriesForUniversity() {
       );
     }
     await refresh();
+    if (anyPdfSourceFlagged) {
+      toast.message("Cleaning up removed PDF(s) in the background…");
+      void purgeFlaggedPdfSources();
+    }
   }
 
   function openAddForm() {
@@ -337,14 +336,6 @@ function CourseEntriesForUniversity() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {entries.length > 0 && (
-            <SmallButton
-              label="Download all as ZIP"
-              onClick={handleDownloadZip}
-              disabled={busy}
-              className="bg-white text-ink-nav border border-line"
-            />
-          )}
           {formOpen && !editingEntry ? (
             <SmallButton
               label="Cancel"
@@ -499,12 +490,6 @@ function CourseEntriesForUniversity() {
                         {entry.fields.course_details.campus}
                       </div>
                     </div>
-                    <SmallButton
-                      label="Download PDF"
-                      onClick={() => handleDownloadPdf(entry)}
-                      disabled={busy}
-                      className="bg-white text-ink-nav border border-line"
-                    />
                     {/* A real link (not a SmallButton/onClick) so ctrl/cmd-click
                         and middle-click open the edit form in a new tab
                         natively -- the "edit" query param is what the url-

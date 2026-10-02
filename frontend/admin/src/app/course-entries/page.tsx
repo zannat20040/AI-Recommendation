@@ -17,8 +17,6 @@ import { TabsBar } from "@/components/TabsBar";
 export default function CourseEntriesPickerPage() {
   const [universities, setUniversities] = useState<UniversityOption[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<
     "all" | "complete" | "partially_complete" | "pending"
@@ -74,53 +72,6 @@ export default function CourseEntriesPickerPage() {
       pending: universities.filter((u) => u.course_pdf_status === "pending").length,
     };
   }, [universities]);
-
-  // Optimistic update, reverted on failure -- shared, university-level
-  // marker (not per-user), so what's on screen should track the server's
-  // own value, not just this tab's click history.
-  async function toggleDownloaded(u: UniversityOption) {
-    const next = !u.course_pdf_downloaded;
-    setUniversities(
-      (prev) =>
-        prev &&
-        prev.map((x) =>
-          x.master_university_id === u.master_university_id
-            ? { ...x, course_pdf_downloaded: next }
-            : x,
-        ),
-    );
-    setBusyId(u.master_university_id);
-    setActionError(null);
-    try {
-      const result = await api.setCourseEntriesDownloaded(u.master_university_id, next);
-      setUniversities(
-        (prev) =>
-          prev &&
-          prev.map((x) =>
-            x.master_university_id === u.master_university_id
-              ? {
-                  ...x,
-                  course_pdf_status: result.status,
-                  course_pdf_downloaded: result.downloaded,
-                }
-              : x,
-          ),
-      );
-    } catch (exc) {
-      setUniversities(
-        (prev) =>
-          prev &&
-          prev.map((x) =>
-            x.master_university_id === u.master_university_id
-              ? { ...x, course_pdf_downloaded: u.course_pdf_downloaded }
-              : x,
-          ),
-      );
-      setActionError(exc instanceof Error ? exc.message : String(exc));
-    } finally {
-      setBusyId(null);
-    }
-  }
 
   return (
     <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
@@ -181,12 +132,6 @@ export default function CourseEntriesPickerPage() {
           </span>
         }
       />
-
-      {actionError && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3.5 text-[13px] font-semibold text-status-red-tint">
-          {actionError}
-        </div>
-      )}
 
       {error ? (
         <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3.5 text-[13px] font-semibold text-status-red-tint">
@@ -271,17 +216,6 @@ export default function CourseEntriesPickerPage() {
                       ? "Partially Complete"
                       : "Pending"}
                 </span>
-
-                <label className="flex flex-none items-center gap-1.5 text-[11.5px] font-medium text-ink-muted cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={u.course_pdf_downloaded}
-                    disabled={busyId === u.master_university_id}
-                    onChange={() => toggleDownloaded(u)}
-                    className="h-4 w-4 accent-primary cursor-pointer disabled:opacity-50"
-                  />
-                  Downloaded
-                </label>
               </div>
             ))}
           </div>
