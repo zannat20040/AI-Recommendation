@@ -8,18 +8,32 @@ a valid, common result: general/university-wide content (how to apply,
 accommodation, fees not tied to one program) names no specific program and
 must never be forced into one.
 
-One LLM call per chunk, mirroring alumni_extraction.py's extract_profile
-pattern (one call per document there; one call per CHUNK here, since a
-single scraped page can mix general and program-specific content across its
-own chunks -- classification genuinely needs to run below page granularity).
+Classification runs below page granularity (mirroring alumni_extraction.py's
+one-call-per-document pattern, just one call per CHUNK here), since a single
+scraped page can mix general and program-specific content across its own
+chunks.
 
 Failure handling deliberately fails open, not closed: a classification
 failure (rate limit exhausted, malformed output) falls back to an empty tag
 list rather than blocking the scrape/chunk-insert pipeline. An untagged
 chunk is already the normal, common case (matching.py never penalizes an
 untagged chunk in its re-rank step) -- it is a safe default, not data loss.
+
+classify_chunk_programs_batch (2026-10, real fix for "scraping a PDF-heavy
+university takes 10-20+ minutes") tags several chunks in ONE LLM call
+instead of one call per chunk -- a PDF prospectus routinely produces
+50-150+ chunks, and the shared Gemini rate limiter (app/services/
+llm_rate_limiter.py) paces calls deliberately slowly to stay under real
+quota, so cutting the NUMBER of calls needed is the only lever that doesn't
+touch the rate limit itself or need more API keys. Batching risks the model
+miscounting/merging/splitting chunks in its response, silently misaligning
+tags to the wrong chunk -- classify_chunk_programs_batch treats a result
+count that doesn't match the input count as a hard signal to distrust the
+whole batch, falling back to classifying each of its chunks individually
+(classify_chunk_programs_or_empty) rather than risk a silent misalignment.
 """
 
+import asyncio
 import logging
 
 from pydantic import BaseModel, Field
@@ -93,3 +107,90 @@ async def classify_chunk_programs_or_empty(llm: StructuredLLM, chunk_text: str) 
         )
         return []
     return result.detected_program_tags
+
+
+class ChunkProgramTagsBatch(BaseModel):
+    results: list[ChunkProgramTags] = Field(
+        description=(
+            "Exactly one entry per input chunk, in the SAME ORDER they were "
+            "given -- never merge two chunks into one entry, never split one "
+            "chunk across two entries, never omit a chunk even if it has no "
+            "programs (give it an empty detected_program_tags list instead)."
+        )
+    )
+
+
+# 8 chunks/call: cuts real LLM-call volume (and therefore real scrape wall-
+# clock time, see module docstring) by ~8x without materially risking the
+# model losing track of which result belongs to which chunk -- each chunk is
+# already capped at MAX_CHUNK_TAGGING_CHARS, so 8 of them is still a modest
+# prompt size for a model this size, and classify_chunk_programs_batch's own
+# count-mismatch fallback catches it if the model ever does lose track.
+CHUNK_TAGGING_BATCH_SIZE = 8
+
+CHUNK_PROGRAM_TAGGING_BATCH_SYSTEM_PROMPT = CHUNK_PROGRAM_TAGGING_SYSTEM_PROMPT + """
+
+You will be given several chunks at once, each one introduced by its own \
+"--- CHUNK N OF M ---" marker. Classify EACH chunk independently using the \
+exact same rules above -- one chunk's content must never influence another \
+chunk's result, even though they came from the same page or document. \
+Return exactly M results, one per chunk, in the same order the chunks were \
+given."""
+
+
+def _format_chunk_batch(chunk_texts: list[str]) -> str:
+    total = len(chunk_texts)
+    return "\n\n".join(
+        f"--- CHUNK {i + 1} OF {total} ---\n{text[:MAX_CHUNK_TAGGING_CHARS]}"
+        for i, text in enumerate(chunk_texts)
+    )
+
+
+async def classify_chunk_programs_batch(
+    llm: StructuredLLM, chunk_texts: list[str]
+) -> list[list[str]]:
+    """Tags every chunk in `chunk_texts` with ONE LLM call instead of one
+    call per chunk -- see the module docstring for why this is the real
+    lever for scrape speed. Always returns exactly len(chunk_texts) lists,
+    in input order, same contract as calling classify_chunk_programs_or_empty
+    once per chunk -- callers never need to know batching happened.
+
+    Fails open at two different levels, matching classify_chunk_programs_or_
+    empty's own posture: a known transient LLM failure (rate limit/bad
+    output) tags the WHOLE batch as untagged rather than retrying chunk by
+    chunk (retrying is already handled one layer down, inside `llm` itself,
+    by RetryingStructuredLLM); a result-count mismatch (the model didn't
+    return exactly one result per chunk) falls back to classifying every
+    chunk in this batch individually instead, since that's the only way to
+    be sure which result belongs to which chunk once the count itself is
+    wrong."""
+    if not chunk_texts:
+        return []
+    if len(chunk_texts) == 1:
+        return [await classify_chunk_programs_or_empty(llm, chunk_texts[0])]
+    try:
+        batch_result = await llm.generate_structured(
+            system=CHUNK_PROGRAM_TAGGING_BATCH_SYSTEM_PROMPT,
+            user=_format_chunk_batch(chunk_texts),
+            schema=ChunkProgramTagsBatch,
+        )
+    except (LLMRateLimitError, LLMOutputError) as exc:
+        logger.warning(
+            "batch chunk classification failed for %d chunks (%s) -- "
+            "tagging the whole batch as untagged/general",
+            len(chunk_texts),
+            exc,
+            exc_info=True,
+        )
+        return [[] for _ in chunk_texts]
+    if len(batch_result.results) != len(chunk_texts):
+        logger.warning(
+            "batch chunk classification returned %d results for %d chunks -- "
+            "falling back to classifying this batch one chunk at a time",
+            len(batch_result.results),
+            len(chunk_texts),
+        )
+        return await asyncio.gather(
+            *(classify_chunk_programs_or_empty(llm, text) for text in chunk_texts)
+        )
+    return [r.detected_program_tags for r in batch_result.results]

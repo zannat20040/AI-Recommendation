@@ -30,10 +30,10 @@ pytestmark = pytest.mark.smoke
 
 
 def _patch_no_tagging(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
-        return []
+    async def fake_classify_batch(llm: object, chunk_texts: list[str]) -> list[list[str]]:
+        return [[] for _ in chunk_texts]
 
-    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_batch", fake_classify_batch)
 
 
 async def _run_cutover_with_fake_pinecone(

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import metadata_delta, universities
-from app.services.chunk_tagging import classify_chunk_programs_or_empty
+from app.services.chunk_tagging import CHUNK_TAGGING_BATCH_SIZE, classify_chunk_programs_batch
 from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
@@ -233,18 +233,29 @@ async def fetch_page_markdown(settings: Settings, url: str) -> str:
 
 
 async def _classify_chunks_bounded(llm: StructuredLLM, chunk_texts: list[str]) -> list[list[str]]:
-    """Program-tag every chunk text concurrently, bounded by
-    CHUNK_TAGGING_CONCURRENCY (Sprint 8 Part B) -- runs entirely before the DB
-    transaction below, since classification only needs the chunk's own text,
-    never a DB connection. Order matches chunk_texts (asyncio.gather preserves
-    input order regardless of completion order)."""
+    """Program-tag every chunk text, grouped into CHUNK_TAGGING_BATCH_SIZE-
+    sized batches (one LLM call tags up to 8 chunks at once -- see
+    chunk_tagging.py's own module docstring for why: this is the real fix
+    for a PDF-heavy university's scrape taking 10-20+ minutes, since it cuts
+    the NUMBER of calls against the shared, deliberately-paced Gemini rate
+    limiter), batches run concurrently bounded by CHUNK_TAGGING_CONCURRENCY
+    (Sprint 8 Part B). Runs entirely before the DB transaction below, since
+    classification only needs each chunk's own text, never a DB connection.
+    Order matches chunk_texts (batches are built from and reassembled back
+    into the original order; asyncio.gather preserves input order
+    regardless of completion order)."""
+    batches = [
+        chunk_texts[i : i + CHUNK_TAGGING_BATCH_SIZE]
+        for i in range(0, len(chunk_texts), CHUNK_TAGGING_BATCH_SIZE)
+    ]
     semaphore = asyncio.Semaphore(CHUNK_TAGGING_CONCURRENCY)
 
-    async def _one(chunk_text: str) -> list[str]:
+    async def _one_batch(batch: list[str]) -> list[list[str]]:
         async with semaphore:
-            return await classify_chunk_programs_or_empty(llm, chunk_text)
+            return await classify_chunk_programs_batch(llm, batch)
 
-    return await asyncio.gather(*(_one(text) for text in chunk_texts))
+    batch_results = await asyncio.gather(*(_one_batch(batch) for batch in batches))
+    return [tags for batch_tags in batch_results for tags in batch_tags]
 
 
 async def insert_staging_chunks(

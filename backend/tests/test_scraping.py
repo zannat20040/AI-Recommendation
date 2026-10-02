@@ -336,12 +336,13 @@ _URL_SOURCE = ChunkSource(
 
 def _patch_no_tagging(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests exercise the supersede/insert SQL selection, not tagging --
-    stub classification to an empty list so no real LLM call is attempted."""
+    stub classification to an empty list per chunk so no real LLM call is
+    attempted."""
 
-    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
-        return []
+    async def fake_classify_batch(llm: object, chunk_texts: list[str]) -> list[list[str]]:
+        return [[] for _ in chunk_texts]
 
-    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_batch", fake_classify_batch)
 
 
 def test_insert_full_scrape_supersedes_whole_batch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,10 +394,10 @@ def test_insert_staging_chunks_tags_each_chunk_and_stores_them(
         data_science_content: [],
     }
 
-    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
-        return tags_by_content[chunk_text]
+    async def fake_classify_batch(llm: object, chunk_texts: list[str]) -> list[list[str]]:
+        return [tags_by_content[text] for text in chunk_texts]
 
-    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_batch", fake_classify_batch)
     engine = _InsertFakeEngine()
     first_source = ChunkSource(
         source_type="url", content=finance_content, source_url="https://x.ac.uk/finance"
@@ -421,23 +422,27 @@ def test_insert_staging_chunks_tags_each_chunk_and_stores_them(
 def test_insert_staging_chunks_bounds_tagging_concurrency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CHUNK_TAGGING_CONCURRENCY caps how many classification calls run at
-    once -- verified by tracking real concurrent-call high-water-mark, not
-    just call count."""
+    """CHUNK_TAGGING_CONCURRENCY caps how many classify_chunk_programs_batch
+    calls (each tagging up to CHUNK_TAGGING_BATCH_SIZE chunks) run at once --
+    verified by tracking real concurrent-call high-water-mark, not just call
+    count. Enough sources to produce more BATCHES than the concurrency cap
+    (one source per chunk here), not just more chunks -- batching collapses
+    many chunks into few calls, so the old chunk-count-based source total
+    would no longer exceed the cap at the call level."""
     in_flight = {"current": 0, "max_seen": 0}
 
-    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
+    async def fake_classify_batch(llm: object, chunk_texts: list[str]) -> list[list[str]]:
         in_flight["current"] += 1
         in_flight["max_seen"] = max(in_flight["max_seen"], in_flight["current"])
         await asyncio.sleep(0)  # yield, so overlapping calls actually interleave
         in_flight["current"] -= 1
-        return []
+        return [[] for _ in chunk_texts]
 
-    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_batch", fake_classify_batch)
     engine = _InsertFakeEngine()
     many_sources = [
         ChunkSource(source_type="url", content=f"content number {i}", source_url=f"https://x/{i}")
-        for i in range(scraping.CHUNK_TAGGING_CONCURRENCY * 3)
+        for i in range(scraping.CHUNK_TAGGING_CONCURRENCY * scraping.CHUNK_TAGGING_BATCH_SIZE * 3)
     ]
 
     asyncio.run(
@@ -625,10 +630,10 @@ def test_insert_staging_chunks_supersedes_previous_batch_first(
         source_url="https://x.ac.uk/fees",
     )
 
-    async def fake_classify(llm: object, chunk_text: str) -> list[str]:
-        return []
+    async def fake_classify_batch(llm: object, chunk_texts: list[str]) -> list[list[str]]:
+        return [[] for _ in chunk_texts]
 
-    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_or_empty", fake_classify)
+    monkeypatch.setattr("app.services.scraping.classify_chunk_programs_batch", fake_classify_batch)
 
     staged, superseded = asyncio.run(
         scraping.insert_staging_chunks(_Engine(), None, "uni-x", [source])  # type: ignore[arg-type]
