@@ -172,8 +172,17 @@ export const CutoverEnqueueResponseSchema = z.object({
 });
 export type CutoverEnqueueResponse = z.infer<typeof CutoverEnqueueResponseSchema>;
 
-// Mirrors backend app/services/admin_actions.py's PurgeReport exactly.
-// Purge is synchronous -- this IS the real, final result, not an enqueue ack.
+export const PurgeEnqueueResponseSchema = z.object({
+  task_id: z.string(),
+  master_university_id: z.string(),
+});
+export type PurgeEnqueueResponse = z.infer<typeof PurgeEnqueueResponseSchema>;
+
+// Mirrors backend app/services/admin_actions.py's PurgeReport exactly -- the
+// real payload a purge_university Celery task returns on success (2026-10:
+// moved off the blocking request/response cycle onto the same enqueue+poll
+// pattern as Scrape/Cutover; this is now the polled task RESULT, not the
+// direct HTTP response -- see PurgeEnqueueResponseSchema above for that).
 export const PurgeReportSchema = z.object({
   master_university_id: z.string(),
   vectors_deleted: z.number(),
@@ -316,10 +325,11 @@ export const universitiesApi = {
   // Delete Entity — Pinecone-first cascade
   deleteUniversity: (id: string) =>
     request(AnyReport, `/universities/${id}`, { method: "DELETE" }),
-  // Clean Up / Purge — hard delete of retired content. Synchronous: this IS
-  // the real, final report, not an enqueue ack.
+  // Clean Up / Purge — hard delete of retired content. Returns only the
+  // enqueue ack (2026-10); poll getTaskStatus(task_id) for the real
+  // PurgeReport, same pattern as Scrape/Cutover.
   purge: (id: string) =>
-    request(PurgeReportSchema, `/universities/${id}/purge`, { method: "POST" }),
+    request(PurgeEnqueueResponseSchema, `/universities/${id}/purge`, { method: "POST" }),
 
   // Discover / Sync Links (both directions: new candidates + stale whitelisted)
   discoverLinks: (id: string, url: string, search: string | null) =>

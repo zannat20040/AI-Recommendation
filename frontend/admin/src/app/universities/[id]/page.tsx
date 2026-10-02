@@ -7,12 +7,18 @@ import { ApiError, api, type UniversityDetail } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import {
   CUTOVER_MAX_POLL_ATTEMPTS,
+  PURGE_MAX_POLL_ATTEMPTS,
   SCRAPE_MAX_POLL_ATTEMPTS,
   formatElapsed,
   pollTaskUntilTerminal,
   type PollOutcome,
 } from "@/lib/pollTask";
-import { formatCutoverResult, formatScrapeResult, type ResultTier } from "@/lib/taskReports";
+import {
+  formatCutoverResult,
+  formatPurgeResult,
+  formatScrapeResult,
+  type ResultTier,
+} from "@/lib/taskReports";
 import {
   IconArrowLeft,
   IconCheck,
@@ -100,7 +106,7 @@ export default function UniversityDetailPage() {
     { type: ResultTier; title: string; detail?: string } | null
   >(null);
   const [busy, setBusy] = useState(false);
-  const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
+  const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | "purge" | null>(null);
   const [gone, setGone] = useState(false);
   const [selectedUrlIds, setSelectedUrlIds] = useState<Set<number>>(new Set());
   const [selectedPdfIds, setSelectedPdfIds] = useState<Set<string>>(new Set());
@@ -216,7 +222,7 @@ export default function UniversityDetailPage() {
 
   async function runTask(
     label: string,
-    actionKind: "scrape" | "cutover",
+    actionKind: "scrape" | "cutover" | "purge",
     enqueue: () => Promise<{ task_id: string }>,
     maxAttempts: number,
     format: (result: unknown) => { tier: ResultTier; message: string },
@@ -474,14 +480,25 @@ export default function UniversityDetailPage() {
                 confirmAction({
                   description: `Clean up old content for ${detail.metadata.university_name}? Content that's already been replaced or removed will be permanently deleted. This can't be undone.`,
                   confirmLabel: "Clean up",
-                  onConfirm: () => run("Clean up", () => api.purge(id)),
+                  onConfirm: () =>
+                    runTask(
+                      "Clean up",
+                      "purge",
+                      () => api.purge(id),
+                      PURGE_MAX_POLL_ATTEMPTS,
+                      formatPurgeResult,
+                    ),
                 })
               }
               className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${
                 flaggedCount > 0 ? "border-[#F2D08A] bg-health-amber/12 text-status-amber" : "border-line bg-white text-ink-nav"
               } ${busy ? "opacity-50" : "opacity-100"}`}
             >
-              <IconCleanUp className="h-3.5 w-3.5" />
+              {busyAction === "purge" ? (
+                <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
+              ) : (
+                <IconCleanUp className="h-3.5 w-3.5" />
+              )}
               Clean up
             </button>
             <button

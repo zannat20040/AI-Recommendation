@@ -21,6 +21,13 @@ export const CUTOVER_MAX_POLL_ATTEMPTS = 60; // 60 * 2s = 2 min
 // running") on a perfectly healthy scrape now that it's correctly paced.
 export const SCRAPE_MAX_POLL_ATTEMPTS = 600;
 
+// 150 * 2s = 5 min. Purge (2026-10, moved off the blocking request/response
+// cycle onto this same enqueue+poll pattern) does a batched Pinecone
+// delete-then-confirm (1000 vectors/batch, confirm backoff up to ~15s/batch)
+// -- much lighter than a full chunk-tagging scrape, but a university with a
+// large flagged/superseded backlog can still take real minutes, not seconds.
+export const PURGE_MAX_POLL_ATTEMPTS = 150;
+
 // Real UX fix (2026-08-05): a lock-conflict 409 now carries how long the
 // in-flight run has actually been going (ApiError.elapsedSeconds) -- this
 // turns that into "started 3m ago" rather than a bare "already running"

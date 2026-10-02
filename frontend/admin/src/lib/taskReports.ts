@@ -1,4 +1,4 @@
-import { CutoverReportSchema, ScrapeReportSchema, type PurgeReport } from "./api";
+import { CutoverReportSchema, PurgeReportSchema, ScrapeReportSchema } from "./api";
 
 // success = real work happened, no problems. pending = nothing broke, but
 // nothing (or only some) of the intended effect happened either -- attention
@@ -104,14 +104,22 @@ export function formatCutoverResult(raw: unknown): FormattedResult {
   return { tier: "success", message: `${parts.join(", ")}.` };
 }
 
-// Purge is synchronous, so this runs directly on the real response -- no
-// polling involved. Same principle as the two above: the tier/message come
-// from the report's own counts, not from the HTTP call merely succeeding.
+// Purge moved off the blocking request/response cycle onto the same
+// enqueue+poll pattern as Scrape/Cutover (2026-10) -- this now parses the
+// polled task result the same way formatScrapeResult/formatCutoverResult
+// do, rather than taking an already-typed PurgeReport straight off the
+// response. Same tier principle as the two above: the tier/message come
+// from the report's own counts, not from the task merely completing.
 // A zero-effect purge (success=true, nothing retired to remove) stays
 // "success" rather than "pending" -- unlike cutover's nothing_staged, there's
 // no follow-up action implied here, it's simply confirmation there was
 // nothing to clean up.
-export function formatPurgeResult(r: PurgeReport): FormattedResult {
+export function formatPurgeResult(raw: unknown): FormattedResult {
+  const parsed = PurgeReportSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { tier: "error", message: "Clean up finished, but the result couldn't be read." };
+  }
+  const r = parsed.data;
   if (!r.success) {
     return { tier: "error", message: r.error ?? "Clean up failed." };
   }

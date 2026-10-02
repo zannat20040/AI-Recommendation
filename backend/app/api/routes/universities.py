@@ -22,7 +22,6 @@ from app.services.admin_actions import (
     AdminActionNotConfiguredError,
     DeleteEntityReport,
     PineconeDeleteError,
-    PurgeReport,
     UniversityHasAlumniError,
 )
 from app.services.countries import InvalidCountryError
@@ -62,7 +61,14 @@ from app.services.whitelist import (
     WhitelistResult,
     WhitelistUrlNotFoundError,
 )
-from app.worker import cutover_university, scrape_university, task_is_alive
+from app.worker import (
+    cutover_university,
+    scrape_university,
+    task_is_alive,
+)
+from app.worker import (
+    purge_university as purge_university_task,
+)
 
 # Per-route require_permission (universities:read vs universities:write),
 # not a blanket router-level dependency -- this router mixes GET (read) and
@@ -137,9 +143,21 @@ class ScrapeEnqueueResponse(BaseModel):
 class CutoverEnqueueResponse(BaseModel):
     task_id: str
     master_university_id: str
-    # a stale lock from a dead task was taken over; the worker will reconcile
-    # PG-vs-Pinecone consistency before flipping
+    # Real pre-existing bug, found and fixed 2026-10 while adding
+    # PurgeEnqueueResponse alongside this class: enqueue_cutover (below)
+    # always computed a real stale_takeover value and passed it to this
+    # model's constructor, but the field was never declared here -- a plain
+    # BaseModel silently drops an unrecognized constructor kwarg rather than
+    # erroring, so every real cutover response was missing this key. The
+    # frontend's CutoverEnqueueResponseSchema (src/lib/api/universities.ts)
+    # has required this field the whole time, so every real "Publish
+    # updates" click's response would fail Zod parsing client-side.
     stale_lock_takeover: bool = False
+
+
+class PurgeEnqueueResponse(BaseModel):
+    task_id: str
+    master_university_id: str
 
 
 @router.get("", response_model=list[UniversitySummary], dependencies=[_read])
@@ -244,14 +262,26 @@ async def delete_university(
     return report
 
 
-@router.post("/{university_id}/purge", response_model=PurgeReport)
+@router.post(
+    "/{university_id}/purge",
+    response_model=PurgeEnqueueResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def purge_university(
     request: Request,
     university_id: str,
     user: AdminUser = Depends(require_permission("universities:write")),
-) -> PurgeReport:
+) -> PurgeEnqueueResponse:
     """Clean Up / Purge — hard-delete retired content (flagged/superseded chunks,
-    removed rows), Pinecone-first, with orphan tracking on partial failure."""
+    removed rows), Pinecone-first, with orphan tracking on partial failure.
+
+    Enqueues the purge_university Celery task; the task id is returned
+    immediately (2026-10: previously awaited directly here, the one admin
+    action still on the blocking request/response cycle -- a university
+    with a large flagged/superseded backlog could make Pinecone's batched
+    delete-then-confirm run long enough to look like the whole site had
+    hung). Poll GET /tasks/{task_id} for real completion, same pattern as
+    Scrape/Cutover."""
     clients = request.app.state.clients
     if not await universities_service.university_exists(clients.engine, university_id):
         raise HTTPException(
@@ -260,21 +290,18 @@ async def purge_university(
     task_id = uuid4().hex
     await _acquire_both_locks_or_409(request, university_id, task_id, "purge")
     try:
-        report = await admin_actions_service.purge_university(
-            clients.engine, request.app.state.settings, clients.redis, university_id
-        )
-    except AdminActionNotConfiguredError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-    finally:
+        purge_university_task.apply_async(args=[university_id], task_id=task_id)
+    except Exception:
         await _release_both_locks(request, university_id, task_id)
+        raise
     await activity_service.log_action(
         clients.engine,
         user.user_id,
-        "university_purged",
+        "purge_started",
         entity_type="university",
         entity_id=university_id,
     )
-    return report
+    return PurgeEnqueueResponse(task_id=task_id, master_university_id=university_id)
 
 
 @router.post("", response_model=UniversityRead, status_code=status.HTTP_201_CREATED)

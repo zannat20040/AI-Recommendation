@@ -17,7 +17,6 @@ from app.services.admin_actions import (
     AlumniProfileNotFoundError,
     DeleteEntityReport,
     PineconeDeleteError,
-    PurgeReport,
     UniversityHasAlumniError,
     _delete_alumni_vector_sync,
     _delete_vectors_sync,
@@ -209,7 +208,9 @@ def _remove_pdf_engine(live_ids: list[int]) -> _FakeEngine:
     return _FakeEngine(
         {
             pdf_sources._FLAG_PDF_REMOVED: _FakeResult(
-                rows=[SimpleNamespace(pdf_id="pdf-x", original_filename="fees.pdf", status="removed")]
+                rows=[
+                    SimpleNamespace(pdf_id="pdf-x", original_filename="fees.pdf", status="removed")
+                ]
             ),
             pdf_sources._SUPERSEDE_PDF_STAGING_CHUNKS: _FakeResult(rowcount=3),
             pdf_sources._SELECT_LIVE_PDF_CHUNKS_FOR_UPDATE: _FakeResult(rows=live_ids),
@@ -983,22 +984,49 @@ def test_delete_route_409_while_scrape_running(monkeypatch: pytest.MonkeyPatch) 
     assert released == ["cutover"]  # the half-taken pair is released
 
 
-def test_purge_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_purge_route_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_exists(monkeypatch)
     calls = _patch_admin_locks(monkeypatch)
+    enqueued: dict[str, Any] = {}
 
-    async def fake_purge(engine: object, settings: object, redis: object, uid: str) -> PurgeReport:
-        return PurgeReport(
-            master_university_id=uid, vectors_deleted=4, chunks_deleted=4, success=True
-        )
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        enqueued["args"] = args
+        enqueued["task_id"] = task_id
+        return SimpleNamespace(id=task_id)
 
-    monkeypatch.setattr("app.services.admin_actions.purge_university", fake_purge)
+    monkeypatch.setattr(
+        "app.api.routes.universities.purge_university_task.apply_async", fake_apply_async
+    )
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         response = client.post("/universities/uni-x/purge")
 
-    assert response.status_code == 200
-    assert response.json()["vectors_deleted"] == 4
+    assert response.status_code == 202
+    body = response.json()
+    assert body["master_university_id"] == "uni-x"
+    assert enqueued["args"] == ["uni-x"]
+    assert enqueued["task_id"] == body["task_id"]
+    assert calls["acquired"] == ["cutover", "scrape"]
+    assert calls["released"] == []  # the worker releases, not the endpoint
+
+
+def test_purge_route_releases_both_locks_when_enqueue_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_exists(monkeypatch)
+    calls = _patch_admin_locks(monkeypatch)
+
+    def fake_apply_async(args: list[str], task_id: str) -> SimpleNamespace:
+        raise RuntimeError("broker unreachable")
+
+    monkeypatch.setattr(
+        "app.api.routes.universities.purge_university_task.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, raise_server_exceptions=False, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/universities/uni-x/purge")
+
+    assert response.status_code == 500
     assert calls["released"] == ["cutover", "scrape"]
 
 

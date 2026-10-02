@@ -15,7 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services import cutover, report_delivery, scrape_lock, scraping
+from app.services import admin_actions, cutover, report_delivery, scrape_lock, scraping
 
 celery_app = Celery(
     "ai_recom",
@@ -164,6 +164,44 @@ def cutover_university(
     return asyncio.run(
         _run_cutover_with_fresh_engine(master_university_id, self.request.id, verify_consistency)
     )
+
+
+async def _run_purge_with_fresh_engine(master_university_id: str, task_id: str) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    renew_task = asyncio.create_task(
+        _renew_locks_periodically(redis, master_university_id, task_id, ("cutover", "scrape"))
+    )
+    try:
+        report = await admin_actions.purge_university(engine, settings, redis, master_university_id)
+        return report.model_dump()
+    finally:
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
+        # the route took both locks (cutover + scrape) under this task id
+        # before enqueueing, same reasoning as cutover's own release above
+        try:
+            await scrape_lock.release(redis, master_university_id, task_id, kind="cutover")
+            await scrape_lock.release(redis, master_university_id, task_id, kind="scrape")
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+
+
+@celery_app.task(name="purge_university", bind=True)
+def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
+    """Clean Up / Purge: hard-delete retired content, Pinecone-first.
+
+    Moved off the request/response cycle (2026-10, real incident: Purge was
+    the one admin action still awaited directly inside its route handler,
+    unlike Scrape/Cutover's enqueue+poll -- for a university with a large
+    backlog of flagged/superseded chunks (exactly what accumulates after
+    repeated PDF scrapes), Pinecone's batched delete-then-confirm could run
+    long enough to look like the whole site had hung, when only this one
+    request was actually blocked)."""
+    return asyncio.run(_run_purge_with_fresh_engine(master_university_id, self.request.id))
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:

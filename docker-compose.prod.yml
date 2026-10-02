@@ -85,7 +85,20 @@ services:
     build:
       context: ./backend
     env_file: .env
-    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+    # --pool=solo matches local dev (docs/local-dev.md) and, more
+    # importantly, matches a real assumption baked into the code itself:
+    # app/services/llm_rate_limiter.py's GEMINI_CALLS_PER_MINUTE limiter is
+    # process-local, not Redis-backed, specifically because its own comment
+    # says "the Celery worker runs a single --pool=solo process." Without
+    # this flag here, Celery defaults to the prefork pool (one child
+    # process per CPU core) -- multiple scrape/cutover tasks can then run
+    # truly concurrently, each with its OWN independent, uncoordinated
+    # 12-calls/minute Gemini budget, pushing real aggregate traffic over
+    # the actual shared quota and triggering real 429s + backoff stacking
+    # on top of the already-slow per-PDF chunk-tagging rate (real incident,
+    # 2026-10: "site gets slow after scraping, cleanup/refresh take
+    # 10-20+ minutes").
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--pool=solo"]
     volumes:
       - pdf_storage_prod_v2:/app/storage/pdfs
     depends_on:
