@@ -42,6 +42,7 @@ _FONT_STACK = "Helvetica, Arial, sans-serif"
 _NAVY = "#17356E"
 _NAVY_DEEP = "#0F2450"
 _TEAL = "#0D9488"
+_TEAL_LIGHT = "#5EEAD4"
 _INK = "#101B33"
 _INK_MUTED = "#6B7688"
 _INK_SUBTLE = "#9AA3B2"
@@ -103,21 +104,34 @@ def _candidate_card(candidate, rank_display: int) -> str:
     else:
         badge = '<span class="badge badge-explore">WORTH EXPLORING</span>'
     apply_row = (
-        f'<div class="apply-row">Apply: '
-        f'<a href="{escape(candidate.apply_url)}">{escape(candidate.apply_url)}</a></div>'
+        f'<p class="apply-row">Apply: '
+        f'<a href="{escape(candidate.apply_url)}">{escape(candidate.apply_url)}</a></p>'
         if candidate.apply_url
         else ""
     )
+    # No div-within-div box here on purpose -- an earlier version wrapped
+    # this whole card in a bordered/background <div>, and xhtml2pdf (a
+    # real, confirmed quirk, not a CSS mistake -- its reportlab-based box
+    # model doesn't cleanly contain a parent's border/background to just
+    # the parent when block children sit inside it) leaked that border
+    # onto EVERY child <p>, rendering each sentence in its own boxed line
+    # instead of one bordered card. A single-row, single-cell <table> is
+    # xhtml2pdf's own well-supported, well-contained way to get a bordered
+    # block (same technique course_pdf.py never needed, since it has no
+    # bordered boxes at all) -- the border lives on the <table>/<td>, and
+    # nothing inside a table cell leaks it back out to the cell's own
+    # children here.
     return f"""
-        <div class="candidate">
-          <div class="candidate-head">
-            <span class="rank-badge">{rank_display}</span>
-            <span class="uni-name">{name}</span><br/>
-            {badge}
-          </div>
-          <div class="candidate-body">{_paragraphs(candidate.justification)}</div>
-          {apply_row}
-        </div>"""
+        <table class="candidate" cellpadding="0" cellspacing="0">
+          <tr><td class="candidate-cell">
+            <p class="candidate-head">
+              <span class="uni-name">{rank_display}. {name}</span><br/>
+              {badge}
+            </p>
+            {_paragraphs(candidate.justification)}
+            {apply_row}
+          </td></tr>
+        </table>"""
 
 
 def build_report_html(result: MatchResult) -> str:
@@ -157,12 +171,14 @@ def build_report_html(result: MatchResult) -> str:
         font-family: {_FONT_STACK}; font-size: 10.5pt; font-weight: normal;
         color: {_INK}; background-color: #ffffff;
       }}
-      .masthead {{
-        background-color: {_NAVY}; color: #ffffff; padding: 16px 20px;
-        margin: -0.7in -0.7in 22px -0.7in;
+      .masthead {{ width: 100%; margin: 0 0 22px 0; }}
+      .masthead-cell {{ background-color: {_NAVY}; color: #ffffff; padding: 18px 22px 16px 22px; }}
+      .brand {{ margin: 0; font-size: 19pt; font-weight: bold; letter-spacing: -0.2pt; }}
+      .assistant-name {{
+        margin: 3pt 0 0 0; font-size: 10.5pt; font-weight: bold; color: {_TEAL_LIGHT};
       }}
-      .masthead .brand {{ font-size: 16pt; font-weight: bold; letter-spacing: -0.2pt; }}
-      .masthead .tagline {{ font-size: 9pt; color: #C7D2E8; margin-top: 2px; }}
+      .tagline {{ margin: 2pt 0 0 0; font-size: 9pt; color: #C7D2E8; }}
+      .contact {{ margin: 8pt 0 0 0; font-size: 8pt; color: #9FB0D1; }}
       .title-block {{ margin: 0 0 20px 0; }}
       .title-block .title {{ font-size: 18pt; font-weight: bold; color: {_NAVY_DEEP}; }}
       .title-block .date {{ font-size: 9pt; color: {_INK_SUBTLE}; margin-top: 2px; }}
@@ -173,14 +189,11 @@ def build_report_html(result: MatchResult) -> str:
       }}
       .section-body p {{ margin: 0 0 6px 0; line-height: 1.5; text-align: left; color: {_INK}; }}
       .candidate {{
-        border: 1pt solid {_BORDER}; border-left: 3pt solid {_TEAL};
-        background-color: {_SURFACE_SUBTLE}; padding: 12px 14px; margin: 0 0 12px 0;
+        width: 100%; border: 1pt solid {_BORDER}; border-left: 3pt solid {_TEAL};
+        background-color: {_SURFACE_SUBTLE}; margin: 0 0 12px 0;
       }}
+      .candidate-cell {{ padding: 12px 14px; }}
       .candidate-head {{ margin: 0 0 8px 0; }}
-      .rank-badge {{
-        background-color: {_NAVY}; color: #ffffff; font-size: 9pt; font-weight: bold;
-        padding: 2px 7px; margin-right: 8px;
-      }}
       .uni-name {{ font-size: 12pt; font-weight: bold; color: {_NAVY_DEEP}; }}
       .badge {{
         display: inline-block; font-size: 7.5pt; font-weight: bold; letter-spacing: 0.3pt;
@@ -188,7 +201,7 @@ def build_report_html(result: MatchResult) -> str:
       }}
       .badge-strong {{ background-color: #E6F4F1; color: {_TEAL}; }}
       .badge-explore {{ background-color: #F1F3F8; color: {_INK_MUTED}; }}
-      .candidate-body p {{ margin: 0 0 5px 0; line-height: 1.45; color: {_INK}; font-size: 10pt; }}
+      .candidate-cell p {{ margin: 0 0 5px 0; line-height: 1.45; color: {_INK}; font-size: 10pt; }}
       .apply-row {{ margin-top: 6px; font-size: 9.5pt; color: {_TEAL}; font-weight: bold; }}
       .apply-row a {{ color: {_TEAL}; }}
       .footer {{
@@ -198,10 +211,14 @@ def build_report_html(result: MatchResult) -> str:
     </style>
   </head>
   <body>
-    <div class="masthead">
-      <div class="brand">ShabujGlobal</div>
-      <div class="tagline">University recommendations, matched to your profile</div>
-    </div>
+    <table class="masthead" cellpadding="0" cellspacing="0">
+      <tr><td class="masthead-cell">
+        <p class="brand">ShabujGlobal</p>
+        <p class="assistant-name">ShabujGlobal AI Counsellor</p>
+        <p class="tagline">Your AI-powered guide to finding the right university abroad</p>
+        <p class="contact">www.shabujglobal.com</p>
+      </td></tr>
+    </table>
     <div class="title-block">
       <div class="title">Your University Recommendation Report</div>
       <div class="date">Generated {today}</div>

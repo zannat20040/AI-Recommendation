@@ -202,7 +202,12 @@ def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "M
     use for the other one once picked.
     """
     shallow_candidates = [
-        c.model_copy(update={"justification": c.justification_shallow or c.justification})
+        c.model_copy(
+            update={
+                "justification": c.justification_shallow or c.justification,
+                "justification_shallow": "",
+            }
+        )
         for c in result.ranked_candidates
     ]
     if depth == "shallow":
@@ -215,8 +220,15 @@ def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "M
                 "closing_advice_shallow": None,
             }
         )
+    deep_candidates = [
+        c.model_copy(update={"justification_shallow": ""}) for c in result.ranked_candidates
+    ]
     return result.model_copy(
-        update={"opening_message_shallow": None, "closing_advice_shallow": None}
+        update={
+            "ranked_candidates": deep_candidates,
+            "opening_message_shallow": None,
+            "closing_advice_shallow": None,
+        }
     )
 
 

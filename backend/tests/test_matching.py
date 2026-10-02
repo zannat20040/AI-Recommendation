@@ -1832,6 +1832,7 @@ def test_select_depth_shallow_swaps_in_the_shallow_fields() -> None:
     # the wire payload carries one depth, not both
     assert shallow.opening_message_shallow is None
     assert shallow.closing_advice_shallow is None
+    assert shallow.ranked_candidates[0].justification_shallow == ""
 
 
 def test_select_depth_deep_keeps_the_deep_fields_and_nulls_the_siblings() -> None:
@@ -1842,6 +1843,7 @@ def test_select_depth_deep_keeps_the_deep_fields_and_nulls_the_siblings() -> Non
     assert deep.ranked_candidates[0].justification == "deep justification"
     assert deep.opening_message_shallow is None
     assert deep.closing_advice_shallow is None
+    assert deep.ranked_candidates[0].justification_shallow == ""
 
 
 def test_select_depth_shallow_falls_back_to_deep_when_no_shallow_variant_exists() -> None:
