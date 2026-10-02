@@ -572,6 +572,13 @@ Live-verified end-to-end against the real local backend (not just the mocked uni
 
 ---
 
+**9.30 — `nginx.conf`'s static `proxy_pass` caused a real, repeated production 502 after every redeploy — fixed to self-heal, 2026-10.**
+Real incident chain: a production redeploy recreated the `backend` container (new internal Docker IP, as every container recreation gives), and the site went to a persistent `502 Bad Gateway` on both the API and admin-panel subdomains. The backend's own logs showed its internal healthcheck passing (`GET /health -> 200 OK`) continuously the whole time — it was never down. The actual cause: `proxy_pass http://backend:8000;` (a literal hostname, not a variable) only resolves DNS ONCE, at nginx's own startup, and caches that IP for nginx's entire process lifetime. `docker compose up --build` only recreates containers whose image/config actually changed — nginx's own image didn't change just because `backend` did, so nginx was never restarted and kept routing to the old container's now-dead IP. The only fix at the time was a manual `docker compose restart nginx` after every single redeploy, a real recurring operational tax discovered because production was down and the postmortem needed a plain-language explanation of why "the backend is fine but the site is still broken."
+
+Permanent fix: `resolver 127.0.0.11 valid=10s;` (Docker's own embedded DNS server, always at this fixed address inside a user-defined bridge network — no external dependency) plus `set $backend_upstream backend:8000; proxy_pass http://$backend_upstream;` (same for `admin-frontend`) — nginx only re-resolves a hostname per a `resolver` directive when it's a variable, never for a literal string, so this is what actually makes the TTL apply. Verified with a real, isolated reproduction (not just reasoning about nginx's docs): stood up nginx + a stand-in "backend" container on a throwaway Docker network with this exact config, confirmed routing worked, then `docker rm -f`'d the backend container and started a brand-new one under the same name/alias — WITHOUT touching nginx — and confirmed a request 12 seconds later still got a real `200`, not a `502`, proving nginx re-resolved to the new container on its own. Every future redeploy now self-heals within ~10 seconds, no manual restart needed.
+
+---
+
 ## 10. Suggested Team Split (if team size allows)
 
 | Track | Focus | Sprints most active |
