@@ -311,6 +311,8 @@ export default function CourseEntryImportPage() {
               return next;
             })
           }
+          onSelectAllIntakes={(ids) => setSelectedIntakeIds(new Set(ids))}
+          onClearIntakes={() => setSelectedIntakeIds(new Set())}
         />
       )}
 
@@ -413,6 +415,8 @@ function SyncStep({
   intakesError,
   selectedIntakeIds,
   onToggleIntake,
+  onSelectAllIntakes,
+  onClearIntakes,
 }: {
   syncing: boolean;
   status: SyncStatus | null;
@@ -422,19 +426,23 @@ function SyncStep({
   intakesError: string | null;
   selectedIntakeIds: Set<number>;
   onToggleIntake: (id: number) => void;
+  onSelectAllIntakes: (ids: number[]) => void;
+  onClearIntakes: () => void;
 }) {
   // total_rows is unknown until the CRM's first page reply arrives --
   // shown as an indeterminate pulsing bar until then, then a real percentage.
   const known = status && status.total_rows !== null && status.total_rows > 0;
   const pct = known ? Math.min(100, Math.round((status!.fetched_rows / status!.total_rows!) * 100)) : 0;
 
-  // Open (currently active) intakes first, then alphabetical -- real CRM
-  // data has every 2025 intake closed, current/upcoming ones open, so this
-  // puts what an admin actually wants near the top instead of buried in 42
-  // mostly-irrelevant historical entries.
-  const sortedIntakes = intakes
-    ? [...intakes].sort((a, b) => Number(b.is_open) - Number(a.is_open) || a.name.localeCompare(b.name))
+  // Only real, currently-open intakes -- real CRM data has 42 total, most
+  // of them closed/historical (every 2025 one, several messy near-
+  // duplicates like "2026 September" vs "September 2026") and never
+  // useful to pick from here, so they're left out entirely rather than
+  // just visually de-emphasized.
+  const openIntakes = intakes
+    ? intakes.filter((i) => i.is_open).sort((a, b) => a.name.localeCompare(b.name))
     : null;
+  const allSelected = openIntakes !== null && openIntakes.every((i) => selectedIntakeIds.has(i.id));
 
   return (
     <section className="bg-white border border-line rounded-xl p-8 flex flex-col items-center gap-4 text-center">
@@ -454,46 +462,64 @@ function SyncStep({
 
       {!syncing && (
         <div className="w-full max-w-lg text-left">
-          <div className="text-[12px] font-semibold text-ink-muted">
-            Intakes to pull{" "}
-            <span className="font-normal text-ink-faint">
-              (none selected = pull every course, including old ones)
-            </span>
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-[13px] font-semibold text-ink-strong">Intakes to pull</div>
+            {openIntakes && openIntakes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => (allSelected ? onClearIntakes() : onSelectAllIntakes(openIntakes.map((i) => i.id)))}
+                className="text-[12px] font-semibold text-primary hover:underline"
+              >
+                {allSelected ? "Clear all" : "Select all"}
+              </button>
+            )}
           </div>
+
           {intakesError ? (
             <p className="mt-2 text-[12.5px] text-status-red-tint">
               Couldn&apos;t load intakes: {intakesError}. You can still sync everything below.
             </p>
-          ) : sortedIntakes === null ? (
+          ) : openIntakes === null ? (
             <p className="mt-2 text-[12.5px] text-ink-faint">Loading intakes…</p>
+          ) : openIntakes.length === 0 ? (
+            <p className="mt-2 text-[12.5px] text-ink-faint">
+              No open intakes found in the CRM right now.
+            </p>
           ) : (
-            <div className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-line p-2.5 flex flex-wrap gap-1.5">
-              {sortedIntakes.map((intake) => {
+            <div className="mt-2 grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-line bg-surface p-2">
+              {openIntakes.map((intake) => {
                 const checked = selectedIntakeIds.has(intake.id);
                 return (
                   <button
                     key={intake.id}
                     type="button"
                     onClick={() => onToggleIntake(intake.id)}
-                    className={`h-7 px-2.5 rounded-full border text-[12px] font-semibold ${
+                    aria-pressed={checked}
+                    className={`flex h-9 items-center gap-2 rounded-lg border px-3 text-left text-[12.5px] font-semibold transition-colors ${
                       checked
                         ? "border-primary bg-primary/10 text-primary"
-                        : intake.is_open
-                          ? "border-line bg-white text-ink-strong hover:bg-surface"
-                          : "border-line bg-white text-ink-faint hover:bg-surface"
+                        : "border-line bg-white text-ink-strong hover:border-primary/40 hover:bg-primary/5"
                     }`}
                   >
-                    {intake.name}
+                    <span
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border ${
+                        checked ? "border-primary bg-primary text-white" : "border-line bg-white"
+                      }`}
+                    >
+                      {checked && <IconCheck className="h-2.5 w-2.5" />}
+                    </span>
+                    <span className="truncate">{intake.name}</span>
                   </button>
                 );
               })}
             </div>
           )}
-          {selectedIntakeIds.size > 0 && (
-            <p className="mt-1.5 text-[12px] text-ink-muted">
-              {selectedIntakeIds.size} intake{selectedIntakeIds.size === 1 ? "" : "s"} selected.
-            </p>
-          )}
+
+          <p className="mt-2 text-[12px] text-ink-faint">
+            {selectedIntakeIds.size === 0
+              ? "Nothing selected — syncing will pull every course, including old ones."
+              : `${selectedIntakeIds.size} intake${selectedIntakeIds.size === 1 ? "" : "s"} selected — only these will be pulled.`}
+          </p>
         </div>
       )}
 
