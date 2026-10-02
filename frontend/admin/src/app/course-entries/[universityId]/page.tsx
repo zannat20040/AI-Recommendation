@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, type CourseEntry, type CourseEntryFields } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
@@ -40,9 +40,23 @@ function errorMessage(exc: unknown): string {
 // switching away never risks losing focus/state the way a floating
 // overlay could, and so a future course_entries-only role can reach a
 // specific university's course data without ever needing universities:read.
+//
+// useSearchParams() requires a Suspense boundary in the App Router even
+// for a fully client-rendered page -- this wrapper is that boundary, same
+// convention reset-password/page.tsx already established.
 export default function CourseEntriesForUniversityPage() {
+  return (
+    <Suspense fallback={null}>
+      <CourseEntriesForUniversity />
+    </Suspense>
+  );
+}
+
+function CourseEntriesForUniversity() {
   const params = useParams<{ universityId: string }>();
   const universityId = params.universityId;
+  const searchParams = useSearchParams();
+  const router = useRouter();
   const { setCrumb } = useBreadcrumb();
 
   const [universityName, setUniversityName] = useState<string | null>(null);
@@ -68,6 +82,23 @@ export default function CourseEntriesForUniversityPage() {
       setLoading(false);
     }
   }
+
+  // Lets the "Edit" link (below) be a real <a> -- ctrl/cmd-click or
+  // middle-click opens the edit form in a new tab natively, since the
+  // entry id round-trips through the URL instead of only living in
+  // in-memory state. A plain click still does an in-page, same-tab
+  // transition (this is the same route, so Next.js doesn't lose scroll
+  // position or re-fetch `entries`) -- this effect is what actually opens
+  // the form once the id is present, whichever way the id arrived.
+  useEffect(() => {
+    const editId = searchParams.get("edit");
+    if (!editId || entries.length === 0) return;
+    const match = entries.find((e) => String(e.id) === editId);
+    if (match && editingEntry?.id !== match.id) {
+      openEditForm(match);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- editingEntry is read, not a trigger; re-running on its own change would fight closeForm's own param clear
+  }, [searchParams, entries]);
 
   useEffect(() => {
     void refresh();
@@ -108,8 +139,7 @@ export default function CourseEntriesForUniversityPage() {
       await api.createCourseEntry(universityId, fields);
       toast.success(`${fields.course_details.course_name} added.`);
     }
-    setFormOpen(false);
-    setEditingEntry(null);
+    closeForm();
     await refresh();
   }
 
@@ -226,6 +256,11 @@ export default function CourseEntriesForUniversityPage() {
   function openAddForm() {
     setEditingEntry(null);
     setFormOpen(true);
+    // Clears a lingering ?edit=<id> so the url-driven effect above doesn't
+    // immediately reopen the edit form and fight this "Add" click.
+    if (searchParams.get("edit")) {
+      router.replace(`/course-entries/${universityId}`, { scroll: false });
+    }
   }
 
   function openEditForm(entry: CourseEntry) {
@@ -236,6 +271,9 @@ export default function CourseEntriesForUniversityPage() {
   function closeForm() {
     setFormOpen(false);
     setEditingEntry(null);
+    if (searchParams.get("edit")) {
+      router.replace(`/course-entries/${universityId}`, { scroll: false });
+    }
   }
 
   return (
@@ -409,12 +447,20 @@ export default function CourseEntriesForUniversityPage() {
                       disabled={busy}
                       className="bg-white text-ink-nav border border-line"
                     />
-                    <SmallButton
-                      label="Edit"
-                      onClick={() => openEditForm(entry)}
-                      disabled={busy}
-                      className="bg-white text-ink-nav border border-line"
-                    />
+                    {/* A real link (not a SmallButton/onClick) so ctrl/cmd-click
+                        and middle-click open the edit form in a new tab
+                        natively -- the "edit" query param is what the url-
+                        driven effect above actually opens, a plain click
+                        still lands on this same route/component. */}
+                    <Link
+                      href={`/course-entries/${universityId}?edit=${entry.id}`}
+                      aria-disabled={busy}
+                      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11.5px] font-semibold font-sans cursor-pointer bg-white text-ink-nav border border-line no-underline ${
+                        busy ? "pointer-events-none opacity-50" : "opacity-100"
+                      }`}
+                    >
+                      Edit
+                    </Link>
                     {entry.pending_removal && (
                       <SmallButton
                         label="Dismiss"
