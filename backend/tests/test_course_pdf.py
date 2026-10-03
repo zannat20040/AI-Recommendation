@@ -96,6 +96,27 @@ def test_academic_requirement_all_caps_is_normalized() -> None:
     assert "Must Have Minimum" in sentences[0]
 
 
+def test_academic_requirement_strips_crm_pasted_html() -> None:
+    """Real, confirmed 2026-10: ~4500 real course entries' academic text
+    contains literal <p>/<strong style="...">/<li> markup (a CRM import
+    artifact), which rendered as garbled literal tags in the PDF and fed
+    noise into the downstream delta-check extraction."""
+    entry = _entry(
+        entry_requirements=EntryRequirements(
+            academic=(
+                '<p><strong style="background-color: rgb(247, 247, 247); '
+                'color: rgb(52, 53, 54);">Showing requirements for Bangladesh</strong></p>'
+                "<p>Bachelors degree (4 years) at 63%-68% in any subject.</p>"
+            ),
+            required_documents=[],
+        )
+    )
+    sentences = course_pdf._entry_requirements_sentences(entry)
+    assert "<" not in sentences[0] and ">" not in sentences[0]
+    assert "Showing requirements for Bangladesh" in sentences[0]
+    assert "Bachelors degree (4 years) at 63%-68% in any subject." in sentences[0]
+
+
 def test_scholarships_absence_sentence_when_empty() -> None:
     entry = _entry(scholarships=[])
     assert course_pdf._scholarship_sentences(entry) == [

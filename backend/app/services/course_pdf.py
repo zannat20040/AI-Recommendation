@@ -29,7 +29,7 @@ import io
 import re
 import zipfile
 from datetime import date
-from html import escape
+from html import escape, unescape
 
 from xhtml2pdf import pisa
 
@@ -54,13 +54,32 @@ class TooManyCoursesForZipError(Exception):
         self.count = count
 
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html(value: str) -> str:
+    """CRM-sourced course text sometimes arrives as raw, rich-text-pasted
+    HTML instead of the clean prose this file's own docstring assumes --
+    confirmed real, 2026-10: ~4500 real course entries' entry_requirements.
+    academic field contain literal <p>/<strong style="...">/<li> markup
+    (a CRM import artifact, not something entered through this app's own
+    form). Left unstripped, that markup both renders as literal garbled
+    tags in the generated PDF and becomes noise fed into the delta-check
+    LLM extraction downstream -- confirmed contributing to it picking up a
+    country-specific/exception percentage threshold instead of leaving
+    min_cgpa_required unset (see metadata_delta.py's own prompt fix)."""
+    text = _HTML_TAG_RE.sub(" ", value)
+    text = unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _normalize_casing(value: str | None) -> str | None:
     """Same ALL-CAPS-artifact fix as alumni_story.py._normalize_casing --
     duplicated rather than imported since this is a separate feature
     domain with no other shared dependency on that module."""
     if value is None:
         return None
-    value = value.strip()
+    value = _strip_html(value)
     letters = [c for c in value if c.isalpha()]
     if not letters:
         return value
@@ -276,7 +295,9 @@ def build_course_html(entry: CourseEntry, university_name: str) -> str:
             </div>"""
 
     programme_period = entry.fields.course_details.programme_period
-    top_heading = f"{university_name} -- {programme_period}" if programme_period else university_name
+    top_heading = (
+        f"{university_name} -- {programme_period}" if programme_period else university_name
+    )
 
     return f"""\
 <!doctype html>

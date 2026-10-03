@@ -71,6 +71,16 @@ Rules:
   report the midpoint rounded to the nearest 100.
 - min_ielts_required is the overall band for standard undergraduate/postgraduate
   entry, not a pre-sessional or department-specific exception.
+- min_cgpa_required is the university's own STANDARD academic requirement, on
+  the scale the university itself states it in (e.g. out of 4.0/5.0/10.0).
+  Many course pages include a country-specific admissions table (e.g.
+  "Showing requirements for Bangladesh... Bachelors degree at 63%-68%...
+  we may sometimes accept... at 58%-63%") -- these are percentage marks
+  from a DIFFERENT country's own grading scale, not a CGPA, and the lower
+  "sometimes accept" figure is an exception, not the standard requirement.
+  Never report a percentage-table figure (from any country-specific
+  section) as min_cgpa_required; leave it null unless the content states
+  an actual CGPA figure directly.
 - The current stored metadata is provided for context only — do not echo it back
   for fields the content does not mention."""
 

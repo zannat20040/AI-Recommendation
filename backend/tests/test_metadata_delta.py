@@ -76,6 +76,21 @@ def test_extract_metadata_requests_schema_validated_output() -> None:
     assert "Never guess" in llm.captured["system"]
 
 
+def test_extract_metadata_prompt_excludes_country_percentage_tables_from_cgpa() -> None:
+    """Real bug (2026-10): a course's country-specific admissions table
+    (e.g. "Showing requirements for Bangladesh... at 63%-68%... we may
+    sometimes accept... at 58%-63%") was getting picked up as
+    min_cgpa_required -- a percentage from a different country's grading
+    scale, and the lower "sometimes accept" exception figure at that, not
+    the university's own standard CGPA requirement. This only guards the
+    prompt wording itself (a fake LLM can't prove real Gemini behavior
+    changed) -- see this session's live Gemini verification for that."""
+    llm = _FakeLLM(ExtractedUniversityMetadata())
+    asyncio.run(extract_metadata(llm, CURRENT, "some content"))
+    assert "country-specific" in llm.captured["system"]
+    assert "min_cgpa_required" in llm.captured["system"]
+
+
 # ── store_staged_delta: one row per field, superseding prior pending ones ──
 
 
