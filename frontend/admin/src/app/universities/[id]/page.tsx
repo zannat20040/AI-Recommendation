@@ -545,7 +545,22 @@ export default function UniversityDetailPage() {
             <button
               type="button"
               disabled={busy || queueActive}
-              onClick={() => runTask("Refresh data", "scrape", () => api.scrape(id), SCRAPE_MAX_POLL_ATTEMPTS, formatScrapeResult)}
+              onClick={() => {
+                // Same real bug as "Scrape selected" (§9.35) -- a no-selection
+                // scrape re-scrapes EVERY active source, and used to combine
+                // all of their content into one delta-check call too, so this
+                // goes through the exact same one-source-at-a-time queue
+                // rather than its own separate combined call.
+                const items: QueueItem[] = [
+                  ...detail.whitelist
+                    .filter((w) => w.status === "active")
+                    .map((w): QueueItem => ({ kind: "url", id: w.id, label: w.url })),
+                  ...detail.pdfs
+                    .filter((p) => p.status === "active")
+                    .map((p): QueueItem => ({ kind: "pdf", id: p.pdf_id, label: p.original_filename })),
+                ];
+                void runSequentialScrape(items);
+              }}
               className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-primary-border bg-white text-primary font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[#EEF2FB] hover:border-[#B9C7E6] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
             >
               {busyAction === "scrape" ? (
