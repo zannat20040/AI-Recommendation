@@ -1,8 +1,7 @@
 import logging
-from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from app.core.admin_auth import AdminUser, require_permission
@@ -10,13 +9,7 @@ from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
 from app.services import course_pdf, scrape_lock
 from app.services import pdf_sources as pdf_sources_service
-from app.services.course_entries import (
-    CourseEntry,
-    CourseEntryFields,
-    CourseEntryNotFoundError,
-    CoursePdfSummary,
-)
-from app.services.course_pdf import TooManyCoursesForZipError
+from app.services.course_entries import CourseEntry, CourseEntryFields, CourseEntryNotFoundError
 from app.services.universities import UniversityNotFoundError
 from app.worker import scrape_university
 
@@ -43,7 +36,6 @@ class UniversityOption(BaseModel):
     master_university_id: str
     university_name: str
     course_pdf_status: str
-    course_pdf_downloaded: bool
     course_entry_count: int
     new_course_count: int
 
@@ -58,15 +50,6 @@ async def list_universities_for_picker(request: Request) -> list[UniversityOptio
         request.app.state.clients.engine
     )
     return [UniversityOption(**row) for row in rows]
-
-
-def _content_disposition(filename: str) -> str:
-    """Plain filename= alone breaks (UnicodeEncodeError from Starlette's
-    latin-1 header encoding) the moment a university/course name has a
-    non-Latin-1 character -- university_name is unrestricted free text,
-    so both an ASCII fallback and the RFC 5987 filename* form are set."""
-    ascii_fallback = filename.encode("ascii", "replace").decode("ascii").replace('"', "'")
-    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
 @router.get("", response_model=list[CourseEntry], dependencies=[_read])
@@ -181,27 +164,6 @@ async def update_course_entry(
     return entry
 
 
-class DownloadedPatch(BaseModel):
-    downloaded: bool
-
-
-@router.patch("/downloaded", response_model=CoursePdfSummary, dependencies=[_write])
-async def set_downloaded(
-    request: Request, university_id: str, payload: DownloadedPatch
-) -> CoursePdfSummary:
-    """Shared, university-level marker -- not per-user. `status` itself is
-    no longer settable here at all (fully-automatic design, 2026-09-26):
-    it's always course_entries_service.compute_university_course_pdf_status
-    over the CURRENT course data, recomputed on every create/update/delete,
-    never a manual override."""
-    try:
-        return await course_entries_service.set_downloaded(
-            request.app.state.clients.engine, university_id, payload.downloaded
-        )
-    except UniversityNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-
 class DeleteCourseEntryResponse(BaseModel):
     # True when this course's PDF had been pushed to the scrape pipeline
     # and its university_pdf_sources row was just flagged removed as a
@@ -263,29 +225,6 @@ async def delete_course_entry(
         detail=entry.course_name,
     )
     return DeleteCourseEntryResponse(pdf_source_flagged=pdf_source_flagged)
-
-
-@router.get("/{entry_id}/pdf", dependencies=[_read])
-async def download_course_pdf(request: Request, university_id: str, entry_id: int) -> Response:
-    """Always rendered fresh from the current row -- never cached or
-    stored, so an edit is reflected on the very next download."""
-    engine = request.app.state.clients.engine
-    try:
-        entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
-        university_name = await course_entries_service.get_university_name(engine, university_id)
-    except CourseEntryNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    except UniversityNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-    pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
-    filename = course_pdf.build_course_pdf_filename(entry)
-    await course_entries_service.mark_course_downloaded(engine, university_id, entry_id)
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": _content_disposition(filename)},
-    )
 
 
 @router.post("/{entry_id}/push-to-scrape", response_model=CourseEntry, dependencies=[_write])
@@ -350,28 +289,3 @@ async def dismiss_removal(request: Request, university_id: str, entry_id: int) -
         )
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-
-@router.get("/zip", dependencies=[_read])
-async def download_courses_zip(request: Request, university_id: str) -> Response:
-    """All of a university's courses, bundled flat (no sub-folders) into
-    one in-memory ZIP, every PDF rendered fresh from current data."""
-    engine = request.app.state.clients.engine
-    try:
-        entries = await course_entries_service.list_course_entries(engine, university_id)
-        university_name = await course_entries_service.get_university_name(engine, university_id)
-    except UniversityNotFoundError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-    try:
-        zip_bytes = course_pdf.render_courses_zip(entries, university_name)
-    except TooManyCoursesForZipError as exc:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
-
-    await course_entries_service.mark_courses_downloaded_bulk(engine, university_id)
-    filename = course_pdf.build_course_zip_filename(university_name)
-    return Response(
-        content=zip_bytes,
-        media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition(filename)},
-    )

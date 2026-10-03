@@ -40,6 +40,12 @@ dist/
 .vscode/
 .DS_Store
 
+# Claude Code's own local session state (worktrees, scheduled-task locks) --
+# previously excluded only via a machine-local .git/info/exclude rule, which
+# never leaves this machine; a real `git add -A` (this repo's own auto-commit
+# policy) on a clone without that local rule would otherwise commit it
+.claude/
+
 # Runtime file storage (uploaded PDFs) — never commit uploads
 backend/storage/
 

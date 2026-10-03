@@ -33,10 +33,6 @@ class WeakPasswordError(Exception):
     pass
 
 
-class CannotDeleteSelfError(Exception):
-    pass
-
-
 @dataclass
 class AdminUserRecord:
     user_id: str

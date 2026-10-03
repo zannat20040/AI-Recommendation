@@ -1,9 +1,7 @@
 """Unit tests for course_pdf.py: sentence templates, filename
-sanitization, and real PDF/ZIP rendering (no DB, no LLM)."""
+sanitization, and real PDF rendering (no DB, no LLM)."""
 
 from datetime import date, datetime
-
-import pytest
 
 from app.services import course_pdf
 from app.services.course_entries import (
@@ -204,16 +202,6 @@ def test_multi_intake_course_uses_first_intake_in_filename() -> None:
     assert course_pdf.build_course_pdf_filename(entry) == "MBA September 2026.pdf"
 
 
-def test_zip_filename_pattern() -> None:
-    assert course_pdf.build_course_zip_filename("Brunel University London") == (
-        "Brunel University London.zip"
-    )
-
-
-def test_zip_filename_sanitized() -> None:
-    assert course_pdf.build_course_zip_filename('Uni: "Best"?') == "Uni- -Best--.zip"
-
-
 # ── heading structure ──
 
 
@@ -248,42 +236,10 @@ def test_every_section_repeats_course_and_degree_in_its_own_heading() -> None:
         assert f"Architecture BA (Hons) {title}" in html
 
 
-# ── real PDF/ZIP generation (xhtml2pdf, in-memory, no disk writes) ──
+# ── real PDF generation (xhtml2pdf, in-memory, no disk writes) ──
 
 
 def test_render_course_pdf_produces_real_pdf_bytes() -> None:
     entry = _entry()
     pdf_bytes = course_pdf.render_course_pdf(entry, "Brunel University London")
     assert pdf_bytes.startswith(b"%PDF")
-
-
-def test_render_courses_zip_is_flat_no_subfolders() -> None:
-    entries = [_entry(course_name="MBA"), _entry(course_name="MSc Data Science")]
-    zip_bytes = course_pdf.render_courses_zip(entries, "Brunel University London")
-
-    import io
-    import zipfile
-
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        names = archive.namelist()
-        assert len(names) == 2
-        assert all("/" not in name for name in names)  # flat, no sub-folders
-
-
-def test_render_courses_zip_deduplicates_identical_filenames() -> None:
-    entries = [_entry(course_name="MBA"), _entry(course_name="MBA")]  # same name+intake
-    zip_bytes = course_pdf.render_courses_zip(entries, "Brunel University London")
-
-    import io
-    import zipfile
-
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        names = archive.namelist()
-        assert len(names) == 2
-        assert len(set(names)) == 2  # never silently overwritten inside the zip
-
-
-def test_zip_rejects_over_max_courses() -> None:
-    entries = [_entry() for _ in range(course_pdf.MAX_COURSES_PER_ZIP + 1)]
-    with pytest.raises(course_pdf.TooManyCoursesForZipError):
-        course_pdf.render_courses_zip(entries, "Brunel University London")

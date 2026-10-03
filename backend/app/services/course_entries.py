@@ -371,12 +371,6 @@ _MARK_DOWNLOADED = text("""
     WHERE id = :id AND master_university_id = :master_university_id
     """)
 
-_MARK_DOWNLOADED_BULK = text("""
-    UPDATE university_pdf_course_entries
-    SET last_downloaded_at = CURRENT_TIMESTAMP
-    WHERE master_university_id = :master_university_id
-    """)
-
 _DELETE_COURSE_ENTRY = text("""
     DELETE FROM university_pdf_course_entries
     WHERE id = :id AND master_university_id = :master_university_id
@@ -425,14 +419,13 @@ _SELECT_UNIVERSITIES_FOR_PICKER = text("""
         um.master_university_id,
         um.university_name,
         um.course_pdf_status,
-        um.course_pdf_downloaded,
         COUNT(ce.id) AS course_entry_count,
         COUNT(ce.id) FILTER (WHERE ce.last_downloaded_at IS NULL) AS new_course_count
     FROM university_metadata um
     LEFT JOIN university_pdf_course_entries ce
         ON ce.master_university_id = um.master_university_id
     GROUP BY
-        um.master_university_id, um.university_name, um.course_pdf_status, um.course_pdf_downloaded
+        um.master_university_id, um.university_name, um.course_pdf_status
     ORDER BY um.university_name
     """)
 
@@ -440,13 +433,6 @@ _UPDATE_COURSE_PDF_STATUS = text("""
     UPDATE university_metadata
     SET course_pdf_status = :status
     WHERE master_university_id = :master_university_id
-    """)
-
-_SET_COURSE_PDF_DOWNLOADED = text("""
-    UPDATE university_metadata
-    SET course_pdf_downloaded = :downloaded
-    WHERE master_university_id = :master_university_id
-    RETURNING course_pdf_status, course_pdf_downloaded
     """)
 
 
@@ -713,15 +699,6 @@ async def mark_course_downloaded(
         )
 
 
-async def mark_courses_downloaded_bulk(engine: AsyncEngine, master_university_id: str) -> None:
-    """Whole-university ZIP download -- clears the New/Updated badge on
-    every course entry it bundled (all of them; the ZIP has no
-    per-course selection), same as downloading each one individually
-    would, in a single statement."""
-    async with engine.begin() as conn:
-        await conn.execute(_MARK_DOWNLOADED_BULK, {"master_university_id": master_university_id})
-
-
 async def get_university_name(engine: AsyncEngine, master_university_id: str) -> str:
     async with engine.connect() as conn:
         row = (
@@ -746,35 +723,8 @@ async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, An
             "master_university_id": row.master_university_id,
             "university_name": row.university_name,
             "course_pdf_status": row.course_pdf_status,
-            "course_pdf_downloaded": row.course_pdf_downloaded,
             "course_entry_count": row.course_entry_count,
             "new_course_count": row.new_course_count,
         }
         for row in rows
     ]
-
-
-class CoursePdfSummary(BaseModel):
-    """Shared, university-level tracking markers for the course-PDF
-    picker page -- not per-user. `status` is fully computed (see
-    compute_university_course_pdf_status), never manually settable;
-    `downloaded` (whole-ZIP-ever-downloaded) is a separate, coarser flag
-    from the per-course last_downloaded_at badge system."""
-
-    status: UniversityCoursePdfStatus
-    downloaded: bool
-
-
-async def set_downloaded(
-    engine: AsyncEngine, master_university_id: str, downloaded: bool
-) -> CoursePdfSummary:
-    async with engine.begin() as conn:
-        row = (
-            await conn.execute(
-                _SET_COURSE_PDF_DOWNLOADED,
-                {"master_university_id": master_university_id, "downloaded": downloaded},
-            )
-        ).first()
-    if row is None:
-        raise universities.UniversityNotFoundError(master_university_id)
-    return CoursePdfSummary(status=row.course_pdf_status, downloaded=row.course_pdf_downloaded)

@@ -131,9 +131,6 @@ async def _crud_and_pdf_scenario() -> None:
         filename = course_pdf.build_course_pdf_filename(updated)
         assert filename == "BSc (Hons) Business Information Technology September 2026.pdf"
 
-        zip_bytes = course_pdf.render_courses_zip([updated], university_name)
-        assert zip_bytes[:2] == b"PK"
-
         # real hard delete -- confirmed design, no status column exists
         await course_entries.delete_course_entry(engine, university_id, created.id)
         async with engine.connect() as conn:
@@ -188,51 +185,6 @@ async def _cascade_delete_scenario() -> None:
 
 def test_deleting_university_cascades_to_course_entries() -> None:
     asyncio.run(_cascade_delete_scenario())
-
-
-async def _completed_downloaded_status_scenario() -> None:
-    """course_pdf_status is fully computed now (2026-09-26 redesign,
-    see test_course_entries_status_smoke.py for the deep status-transition
-    coverage) -- this just proves `downloaded` (the separate, coarser
-    whole-ZIP flag) still round-trips through set_downloaded, and that the
-    picker/list surfaces both fields under their new names."""
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-    university_id = f"uni-course-status-smoke-{uuid4().hex[:8]}"
-    try:
-        await _seed_university(engine, university_id)
-
-        summary = await course_entries.set_downloaded(engine, university_id, True)
-        assert summary == course_entries.CoursePdfSummary(status="pending", downloaded=True)
-
-        summary = await course_entries.set_downloaded(engine, university_id, False)
-        assert summary == course_entries.CoursePdfSummary(status="pending", downloaded=False)
-
-        picker_rows = await course_entries.list_universities_for_picker(engine)
-        row = next(r for r in picker_rows if r["master_university_id"] == university_id)
-        assert row["course_pdf_status"] == "pending"
-        assert row["course_pdf_downloaded"] is False
-        assert row["course_entry_count"] == 0
-        assert row["new_course_count"] == 0
-    finally:
-        await _cleanup_university(engine, university_id)
-
-
-def test_completed_downloaded_status_round_trip() -> None:
-    asyncio.run(_completed_downloaded_status_scenario())
-
-
-async def _set_downloaded_unknown_university_scenario() -> None:
-    engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
-    try:
-        with pytest.raises(course_entries.universities.UniversityNotFoundError):
-            await course_entries.set_downloaded(engine, "uni-does-not-exist-smoke", True)
-    finally:
-        await engine.dispose()
-
-
-def test_set_downloaded_unknown_university_raises() -> None:
-    asyncio.run(_set_downloaded_unknown_university_scenario())
 
 
 async def _status_recomputes_on_mutation_scenario() -> None:

@@ -76,12 +76,10 @@
    * change, not a cross-page one despite the doc's "used everywhere" note. */
   --color-status-green: #0f7a5a;
   --color-status-green-bg: rgb(16 185 129 / 0.1);
-  --color-status-green-line: rgb(16 185 129 / 0.3);
   --color-status-green-dot: #10b981;
 
   --color-status-amber: #96620a;
   --color-status-amber-bg: rgb(245 158 11 / 0.13);
-  --color-status-amber-line: rgb(245 158 11 / 0.3);
   --color-status-red: #e11d48;
   --color-status-red-bg: rgb(225 29 72 / 0.06);
   --color-status-red-line: #f3c7ce;

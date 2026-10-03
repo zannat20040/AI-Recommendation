@@ -85,12 +85,6 @@ _INSERT_PDF = text("""
     RETURNING uploaded_at
     """)
 
-_SELECT_ACTIVE_PDF = text("""
-    SELECT pdf_id, master_university_id, original_filename, status, uploaded_at
-    FROM university_pdf_sources
-    WHERE pdf_id = :pdf_id AND master_university_id = :master_university_id AND status = 'active'
-    """)
-
 # flag, never delete: removed rows stay for audit; only Purge hard-deletes (CLAUDE.md)
 _FLAG_PDF_REMOVED = text("""
     UPDATE university_pdf_sources SET status = 'removed'
@@ -186,25 +180,6 @@ async def save_pdf(
         status="active",
         uploaded_at=row.uploaded_at,
     )
-
-
-async def get_active_pdf(
-    engine: AsyncEngine, master_university_id: str, pdf_id: str
-) -> PdfSourceRead:
-    async with engine.connect() as conn:
-        row = (
-            (
-                await conn.execute(
-                    _SELECT_ACTIVE_PDF,
-                    {"pdf_id": pdf_id, "master_university_id": master_university_id},
-                )
-            )
-            .mappings()
-            .first()
-        )
-    if row is None:
-        raise PdfNotFoundError(pdf_id)
-    return PdfSourceRead(**dict(row))
 
 
 async def flag_pdf_removed(

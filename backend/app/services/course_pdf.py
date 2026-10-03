@@ -27,7 +27,6 @@ before, so an edit is reflected on the very next download.
 
 import io
 import re
-import zipfile
 from datetime import date
 from html import escape, unescape
 
@@ -35,7 +34,6 @@ from xhtml2pdf import pisa
 
 from app.services.course_entries import CourseEntry
 
-MAX_COURSES_PER_ZIP = 600
 _MAX_FILENAME_LENGTH = 200
 _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
@@ -46,13 +44,6 @@ _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 _FONT_STACK = "Helvetica, Arial, sans-serif"
 _HEADING_SIZE = "14pt"
 _BODY_SIZE = "11pt"
-
-
-class TooManyCoursesForZipError(Exception):
-    def __init__(self, count: int) -> None:
-        super().__init__(f"{count} courses requested; the ZIP limit is {MAX_COURSES_PER_ZIP}")
-        self.count = count
-
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -127,12 +118,6 @@ def build_course_pdf_filename(entry: CourseEntry) -> str:
     stem = sanitize_filename_component(f"{entry.course_name} {intake_label}".strip())
     stem = _cap_filename_length(stem, ".pdf")
     return f"{stem}.pdf"
-
-
-def build_course_zip_filename(university_name: str) -> str:
-    stem = sanitize_filename_component(university_name)
-    stem = _cap_filename_length(stem, ".zip")
-    return f"{stem}.zip"
 
 
 def _course_details_sentences(entry: CourseEntry) -> list[str]:
@@ -350,29 +335,4 @@ def render_course_pdf(entry: CourseEntry, university_name: str) -> bytes:
     result = pisa.CreatePDF(html.encode("utf-8"), dest=buffer, encoding="utf-8")
     if result.err:
         raise RuntimeError(f"PDF generation failed for course {entry.id}")
-    return buffer.getvalue()
-
-
-def render_courses_zip(entries: list[CourseEntry], university_name: str) -> bytes:
-    """Flat ZIP (no sub-folders), fully in-memory -- mirrors the
-    zip-bomb-guard discipline from alumni_intake.py's ZIP READING path
-    (bound the amount of work up front) on the write side instead."""
-    if len(entries) > MAX_COURSES_PER_ZIP:
-        raise TooManyCoursesForZipError(len(entries))
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        used_names: dict[str, int] = {}
-        for entry in entries:
-            filename = build_course_pdf_filename(entry)
-            # Two courses can sanitize/truncate to the same filename (e.g.
-            # identical course name + intake) -- de-duplicate rather than
-            # silently overwrite one course's PDF with another's inside the zip.
-            if filename in used_names:
-                used_names[filename] += 1
-                stem, _, ext = filename.rpartition(".")
-                filename = f"{stem} ({used_names[filename]}).{ext}"
-            else:
-                used_names[filename] = 0
-            archive.writestr(filename, render_course_pdf(entry, university_name))
     return buffer.getvalue()

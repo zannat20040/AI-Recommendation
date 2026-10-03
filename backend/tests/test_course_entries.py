@@ -18,7 +18,6 @@ from app.services.course_entries import (
     CourseEntry,
     CourseEntryFields,
     CourseEntryNotFoundError,
-    CoursePdfSummary,
     compute_course_fill_percentage,
     compute_course_fill_status,
     compute_university_course_pdf_status,
@@ -841,87 +840,6 @@ def test_delete_unknown_course_entry_returns_404(monkeypatch: pytest.MonkeyPatch
     assert response.status_code == 404
 
 
-def test_download_course_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
-    marked: dict[str, object] = {}
-
-    async def fake_get(engine: object, university_id: str, entry_id: int) -> CourseEntry:
-        return _entry(entry_id)
-
-    async def fake_name(engine: object, university_id: str) -> str:
-        return "Brunel University London"
-
-    async def fake_mark_downloaded(engine: object, university_id: str, entry_id: int) -> None:
-        marked["university_id"] = university_id
-        marked["entry_id"] = entry_id
-
-    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
-    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_name)
-    monkeypatch.setattr("app.services.course_entries.mark_course_downloaded", fake_mark_downloaded)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.get("/universities/uni-x/course-entries/1/pdf")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/pdf"
-    assert response.content.startswith(b"%PDF")
-    assert "MBA September 2026.pdf" in response.headers["content-disposition"]
-    # Downloading THIS course's PDF clears its own New/Updated badge.
-    assert marked == {"university_id": "uni-x", "entry_id": 1}
-
-
-def test_download_course_pdf_unknown_entry_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get(*args: object) -> CourseEntry:
-        raise CourseEntryNotFoundError(99)
-
-    monkeypatch.setattr("app.services.course_entries.get_course_entry", fake_get)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.get("/universities/uni-x/course-entries/99/pdf")
-
-    assert response.status_code == 404
-
-
-def test_download_courses_zip(monkeypatch: pytest.MonkeyPatch) -> None:
-    marked: dict[str, object] = {}
-
-    async def fake_list(engine: object, university_id: str) -> list[CourseEntry]:
-        return [_entry(1), _entry(2)]
-
-    async def fake_name(engine: object, university_id: str) -> str:
-        return "Brunel University London"
-
-    async def fake_mark_bulk(engine: object, university_id: str) -> None:
-        marked["university_id"] = university_id
-
-    monkeypatch.setattr("app.services.course_entries.list_course_entries", fake_list)
-    monkeypatch.setattr("app.services.course_entries.get_university_name", fake_name)
-    monkeypatch.setattr("app.services.course_entries.mark_courses_downloaded_bulk", fake_mark_bulk)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.get("/universities/uni-x/course-entries/zip")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/zip"
-    assert "Brunel University London.zip" in response.headers["content-disposition"]
-    assert response.content[:2] == b"PK"  # real zip magic bytes
-    # Whole-ZIP download clears the badge on every course it bundled.
-    assert marked == {"university_id": "uni-x"}
-
-
-def test_download_courses_zip_unknown_university_returns_404(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def fake_list(*args: object) -> list[CourseEntry]:
-        raise UniversityNotFoundError("uni-missing")
-
-    monkeypatch.setattr("app.services.course_entries.list_course_entries", fake_list)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.get("/universities/uni-missing/course-entries/zip")
-
-    assert response.status_code == 404
-
-
 # ── auth gating: shares universities.py's real per-user RBAC (app.core.admin_auth) ──
 
 
@@ -949,7 +867,6 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
                 "master_university_id": "uni-a",
                 "university_name": "A University",
                 "course_pdf_status": "pending",
-                "course_pdf_downloaded": False,
                 "course_entry_count": 0,
                 "new_course_count": 0,
             },
@@ -957,7 +874,6 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
                 "master_university_id": "uni-b",
                 "university_name": "B University",
                 "course_pdf_status": "complete",
-                "course_pdf_downloaded": True,
                 "course_entry_count": 4,
                 "new_course_count": 1,
             },
@@ -974,7 +890,6 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             "master_university_id": "uni-a",
             "university_name": "A University",
             "course_pdf_status": "pending",
-            "course_pdf_downloaded": False,
             "course_entry_count": 0,
             "new_course_count": 0,
         },
@@ -982,48 +897,10 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             "master_university_id": "uni-b",
             "university_name": "B University",
             "course_pdf_status": "complete",
-            "course_pdf_downloaded": True,
             "course_entry_count": 4,
             "new_course_count": 1,
         },
     ]
-
-
-# ── Downloaded tracking marker (status itself is fully automatic now --
-# no manual "completed" override, see compute_university_course_pdf_status) ──
-
-
-def test_set_downloaded_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_downloaded(
-        engine: object, university_id: str, downloaded: bool
-    ) -> CoursePdfSummary:
-        assert university_id == "uni-x"
-        assert downloaded is True
-        return CoursePdfSummary(status="complete", downloaded=True)
-
-    monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.patch(
-            "/universities/uni-x/course-entries/downloaded", json={"downloaded": True}
-        )
-
-    assert response.status_code == 200
-    assert response.json() == {"status": "complete", "downloaded": True}
-
-
-def test_set_downloaded_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_set_downloaded(*args: object) -> CoursePdfSummary:
-        raise UniversityNotFoundError("uni-missing")
-
-    monkeypatch.setattr("app.services.course_entries.set_downloaded", fake_set_downloaded)
-
-    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.patch(
-            "/universities/uni-missing/course-entries/downloaded", json={"downloaded": True}
-        )
-
-    assert response.status_code == 404
 
 
 @pytest.mark.enforce_admin_auth
