@@ -849,9 +849,7 @@ def test_bulk_upload_zip_concurrent_uploads_each_resolve_independently(
     simulated) -- one clean ZIP, one hitting Bug 2's failure mode, one
     hitting Bug 1's -- confirms each resolves correctly, independently of
     the others."""
-    llm = _FailOnceExtractionLLM(
-        "BUG2_MARKER", RuntimeError("gemini call failed (500): simulated")
-    )
+    llm = _FailOnceExtractionLLM("BUG2_MARKER", RuntimeError("gemini call failed (500): simulated"))
     _patch_llm(monkeypatch, llm)
     _patch_zip_read_to_fail_for(
         monkeypatch, {"unreadable.pdf": RuntimeError("encrypted, password required")}
@@ -884,6 +882,100 @@ def test_bulk_upload_zip_concurrent_uploads_each_resolve_independently(
     assert bug1_result.documents[0].extraction_error is None
     assert len(bug1_result.skipped_entries) == 1
     assert bug1_result.skipped_entries[0].filename == "unreadable.pdf"
+
+
+# ── /alumni/bulk-upload-zip route: moved off the request cycle (2026-10) ──
+# The service function bulk_upload_zip() tested exhaustively above is
+# completely unchanged; these cover the ROUTE's new enqueue-then-poll
+# contract specifically (202 + attempt_id, staging the temp file, handing
+# off to process_alumni_zip_upload.apply_async), mirroring test_universities
+# .py's own test_scrape_enqueues_task_and_returns_202 pattern.
+
+
+def test_bulk_upload_zip_route_enqueues_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:
+    processing_calls: list[str] = []
+    enqueued: dict[str, object] = {}
+
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        processing_calls.append(attempt_id)
+
+    async def fake_stage_temp_zip(settings: object, zip_bytes: bytes) -> str:
+        assert zip_bytes == b"fake zip bytes"
+        return "/app/storage/pdfs/tmp-alumni-zip-uploads/fake-token.zip"
+
+    def fake_apply_async(args: list[object]) -> SimpleNamespace:
+        enqueued["args"] = args
+        return SimpleNamespace(id="task-fake")
+
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr(
+        "app.api.routes.alumni.alumni_intake_service.stage_temp_zip", fake_stage_temp_zip
+    )
+    monkeypatch.setattr(
+        "app.api.routes.alumni.process_alumni_zip_upload.apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bulk-upload-zip",
+            files={"file": ("students.zip", b"fake zip bytes", "application/zip")},
+            data={"attempt_id": "attempt-123"},
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {"attempt_id": "attempt-123", "status": "processing"}
+    assert processing_calls == ["attempt-123"]
+    assert enqueued["args"] == [
+        "attempt-123",
+        "/app/storage/pdfs/tmp-alumni-zip-uploads/fake-token.zip",
+        "students.zip",
+    ]
+
+
+def test_bulk_upload_zip_route_requires_an_attempt_id() -> None:
+    """Required now (was optional pre-2026-10) -- without one there is
+    nothing for the frontend's primary wait to poll, unlike the old
+    synchronous version where the response body alone was the result."""
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bulk-upload-zip",
+            files={"file": ("students.zip", b"fake zip bytes", "application/zip")},
+        )
+    assert response.status_code == 422
+
+
+def test_bulk_upload_zip_route_marks_failed_if_staging_the_temp_file_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disk-write failure writing the shared temp file must still report
+    through the same upload-status channel the frontend is about to start
+    polling, not just raise a bare 500 with no status update."""
+    failed_calls: list[tuple[str, str]] = []
+
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        pass
+
+    async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:
+        failed_calls.append((attempt_id, error))
+
+    async def fake_stage_temp_zip(settings: object, zip_bytes: bytes) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr("app.services.upload_status.set_failed", fake_set_failed)
+    monkeypatch.setattr(
+        "app.api.routes.alumni.alumni_intake_service.stage_temp_zip", fake_stage_temp_zip
+    )
+
+    with TestClient(app, raise_server_exceptions=False, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bulk-upload-zip",
+            files={"file": ("students.zip", b"fake zip bytes", "application/zip")},
+            data={"attempt_id": "attempt-456"},
+        )
+
+    assert response.status_code == 500
+    assert failed_calls == [("attempt-456", "disk full")]
 
 
 def test_bulk_upload_docx_gets_the_same_pii_strip_as_txt(
@@ -1071,9 +1163,7 @@ def test_bulk_upload_chunks_name_detection_to_catch_a_name_beyond_the_old_cutoff
     filler_before = b"Lorem ipsum filler text. " * 1200  # ~31,200 chars
     filler_after = b"Lorem ipsum filler text. " * 1000  # ~26,000 chars
     doc = (
-        filler_before
-        + b"This letter refers to Fatima Rahman's employment history. "
-        + filler_after
+        filler_before + b"This letter refers to Fatima Rahman's employment history. " + filler_after
     )
     assert len(doc) > CHUNK_SIZE * 2  # spans at least 3 chunks
 
@@ -2040,7 +2130,11 @@ def test_purge_alumni_batch_deletes_a_profile_less_stored_batch() -> None:
     engine = _FakeEngine(
         {
             alumni._SELECT_BATCH_STATUS: _FakeResult(
-                rows=[_batch_row(review_status="stored", alumni_id=None, stored_at=datetime(2026, 7, 18))]
+                rows=[
+                    _batch_row(
+                        review_status="stored", alumni_id=None, stored_at=datetime(2026, 7, 18)
+                    )
+                ]
             ),
             alumni._COUNT_BATCH_DOCUMENTS: _FakeResult(scalar=2),
             alumni._PURGE_BATCH: _FakeResult(rows=[SimpleNamespace(batch_id="bat-abc123")]),
@@ -2071,7 +2165,9 @@ def test_purge_alumni_batch_blocked_while_profile_still_linked() -> None:
             alumni._SELECT_BATCH_STATUS: _FakeResult(
                 rows=[
                     _batch_row(
-                        review_status="stored", alumni_id="alm-existing", stored_at=datetime(2026, 7, 18)
+                        review_status="stored",
+                        alumni_id="alm-existing",
+                        stored_at=datetime(2026, 7, 18),
                     )
                 ]
             ),

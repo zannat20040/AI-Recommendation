@@ -84,23 +84,21 @@ export const StagedBatchSchema = z.object({
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 
-// One zip entry that couldn't be read at all (encrypted, corrupted,
-// unsupported compression method) -- never became a document row, since
-// there was no real byte content to stage. Distinct from an unsupported
-// file TYPE (.jpg/.png/etc.), which IS a real row already visible in
-// `documents` with its own extraction_error.
-export const SkippedZipEntrySchema = z.object({
-  filename: z.string(),
-  reason: z.string(),
+// bulk-upload-zip moved off the request/response cycle (2026-10, real
+// incident: a zip with several documents needing OCR/LLM extraction could
+// take longer than a reverse proxy in front of this backend was willing to
+// wait -- the connection got cut with a client-visible error even though
+// the backend kept working and the batch was created successfully anyway).
+// This is now just the enqueue ack -- poll checkUploadStatus(attemptId)
+// (below) for the real outcome, same pattern pollTask.ts's Scrape/Cutover
+// polling already uses, just reusing the upload-status Redis record this
+// page's "resume after a reload" flow already had, rather than a second
+// generic GET /tasks/{id} poll.
+export const BulkUploadZipQueuedResponseSchema = z.object({
+  attempt_id: z.string(),
+  status: z.literal("processing"),
 });
-export type SkippedZipEntry = z.infer<typeof SkippedZipEntrySchema>;
-
-export const BulkUploadZipResultSchema = z.object({
-  batch_id: z.string(),
-  documents: z.array(BatchDocumentStatusSchema),
-  skipped_entries: z.array(SkippedZipEntrySchema),
-});
-export type BulkUploadZipResult = z.infer<typeof BulkUploadZipResultSchema>;
+export type BulkUploadZipQueuedResponse = z.infer<typeof BulkUploadZipQueuedResponseSchema>;
 
 export const DiscardedBatchSchema = z.object({
   batch_id: z.string(),
@@ -165,24 +163,23 @@ export type OutcomePayload = {
 
 export const alumniApi = {
   // ── alumni pipeline ──
-  // attemptId is a caller-generated correlation token (crypto.randomUUID()),
-  // never an idempotency key -- a retry with the same or a different
-  // attemptId still fully re-runs and can still create a duplicate batch.
-  // It only lets checkUploadStatus look up THIS specific attempt if the
-  // connection drops before this synchronous call's response arrives --
-  // see app/services/upload_status.py. Omit it to skip tracking entirely.
-  // One ZIP = one student's full document folder = one new batch -- same
-  // real pipeline as alumniBulkUpload above, just unzipped server-side
-  // first. Uploading N zips means N separate calls to this (mirrored by
-  // the caller's own Promise.allSettled), never N zips in one request.
-  // skipped_entries: zip entries that couldn't be read at all (encrypted,
-  // corrupted, unsupported compression) -- distinct from an unsupported
-  // file type, which is already a normal row in `documents`.
-  alumniBulkUploadZip: (file: File, attemptId?: string): Promise<BulkUploadZipResult> => {
+  // attemptId is REQUIRED now (2026-10, was optional) -- the real work now
+  // runs in the background (a Celery task, see app/worker.py's
+  // process_alumni_zip_upload), so attemptId is the only handle the caller
+  // has to find out what happened; there is no longer a synchronous
+  // response body with the real result. Still never an idempotency key --
+  // a retry still fully re-runs and can still create a duplicate batch,
+  // same accepted risk as before (app/services/upload_status.py's own
+  // docstring). One ZIP = one student's full document folder = one new
+  // batch -- same real pipeline as alumniBulkUpload above, just unzipped
+  // server-side first. Uploading N zips means N separate calls to this
+  // (mirrored by the caller's own Promise.allSettled), never N zips in one
+  // request.
+  alumniBulkUploadZip: (file: File, attemptId: string): Promise<BulkUploadZipQueuedResponse> => {
     const form = new FormData();
     form.append("file", file);
-    if (attemptId) form.append("attempt_id", attemptId);
-    return request(BulkUploadZipResultSchema, "/alumni/bulk-upload-zip", {
+    form.append("attempt_id", attemptId);
+    return request(BulkUploadZipQueuedResponseSchema, "/alumni/bulk-upload-zip", {
       method: "POST",
       body: form,
     });

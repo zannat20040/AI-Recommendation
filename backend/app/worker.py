@@ -7,6 +7,7 @@ available in the worker process.
 
 import asyncio
 import contextlib
+from pathlib import Path
 from typing import Any
 
 from celery import Celery
@@ -15,7 +16,15 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.services import admin_actions, cutover, report_delivery, scrape_lock, scraping
+from app.services import (
+    admin_actions,
+    alumni_intake,
+    cutover,
+    report_delivery,
+    scrape_lock,
+    scraping,
+    upload_status,
+)
 
 celery_app = Celery(
     "ai_recom",
@@ -225,3 +234,48 @@ def send_match_report(self: Any, submission_id: str) -> dict[str, Any]:
     on a rare retry is a harmless extra email, not a correctness risk the
     way a double scrape/cutover would be."""
     return asyncio.run(_run_send_match_report_with_fresh_engine(submission_id))
+
+
+async def _run_alumni_zip_upload_with_fresh_engine(
+    attempt_id: str, temp_zip_path: str, zip_filename: str
+) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        try:
+            zip_bytes = await asyncio.to_thread(Path(temp_zip_path).read_bytes)
+        finally:
+            # Always clear the temp file once it's been read (or an attempt
+            # was made to) -- it holds real PII for as short a window as
+            # possible, same reasoning as every other "raw content is never
+            # persisted" rule in the alumni pipeline (app/services/
+            # alumni_intake.py's own module docstring).
+            await asyncio.to_thread(Path(temp_zip_path).unlink, missing_ok=True)
+        result = await alumni_intake.bulk_upload_zip(engine, settings, zip_filename, zip_bytes)
+        await upload_status.set_done(redis, attempt_id, result.batch_id)
+        return result.model_dump()
+    except Exception as exc:
+        await upload_status.set_failed(redis, attempt_id, str(exc))
+        raise
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="process_alumni_zip_upload", bind=True)
+def process_alumni_zip_upload(
+    self: Any, attempt_id: str, temp_zip_path: str, zip_filename: str
+) -> dict[str, Any]:
+    """Real OCR/PII-redaction/LLM processing for one uploaded alumni ZIP,
+    moved off the request/response cycle (2026-10, see bulk_upload_zip's
+    own route docstring). No distributed lock -- unlike scrape/cutover,
+    different alumni ZIPs have no cross-call conflict to guard against, and
+    this preserves the exact same accepted at-least-once risk profile the
+    old synchronous endpoint already had (app/services/upload_status.py's
+    own docstring: a retried/duplicated call can still create a duplicate
+    batch -- a known, deliberately deferred limitation, not made any worse
+    by this move)."""
+    return asyncio.run(
+        _run_alumni_zip_upload_with_fresh_engine(attempt_id, temp_zip_path, zip_filename)
+    )

@@ -1,11 +1,14 @@
 import { api } from "./api";
 
 // Same fixed-interval, bounded-attempts, never-poll-forever philosophy as
-// pollTask.ts -- but this is NOT waiting for a Celery task to reach a
-// terminal state. bulk_upload/add_documents are synchronous; this only
-// answers "what happened to the request I started before the connection
-// dropped, now that the page has reloaded" from the short-lived Redis key
-// those endpoints set (app/services/upload_status.py).
+// pollTask.ts. bulk_upload/add_documents are still synchronous (small/fast
+// enough not to need this); bulk-upload-zip is NOT (2026-10) -- its real
+// OCR/redaction/LLM work runs in a background Celery task, reported
+// through this same short-lived Redis key (app/services/upload_status.py)
+// the "resumed after a reload" case already polled. resumeUploadStatus
+// itself is unchanged (still a short, bounded window); watchUploadUntilSettled
+// below just calls it repeatedly for a much longer ceiling, for the zip
+// upload's new PRIMARY wait, not only the after-reload fallback.
 export const UPLOAD_STATUS_POLL_INTERVAL_MS = 3000;
 export const UPLOAD_STATUS_MAX_POLL_ATTEMPTS = 5; // ~15s of active checking after a reload
 
@@ -37,6 +40,28 @@ export async function resumeUploadStatus(
     if (result.status === "unknown") return { kind: "unknown" };
     if (signal?.aborted) return { kind: "aborted" };
     await new Promise((resolve) => setTimeout(resolve, UPLOAD_STATUS_POLL_INTERVAL_MS));
+  }
+  return { kind: "processing" };
+}
+
+// 40 rounds x resumeUploadStatus's own ~15s window = ~10 minutes -- matches
+// the generous budget nginx.conf (proxy_read_timeout 600s) and llm.py
+// (TOTAL_CALL_DEADLINE_SECONDS, times a batch's real document count) were
+// both given this same session, for the same real zip-upload-timeout
+// incident. Past this ceiling, the attempt is left exactly where
+// resumeUploadStatus always left it on its own "processing" result --
+// still in localStorage, picked up by the existing after-reload resume
+// flow whenever the admin next loads this page -- genuinely nothing is
+// lost, this just stops actively watching it from THIS page load.
+const WATCH_MAX_ROUNDS = 40;
+
+export async function watchUploadUntilSettled(
+  attemptId: string,
+  signal?: AbortSignal,
+): Promise<ResumeOutcome> {
+  for (let round = 0; round < WATCH_MAX_ROUNDS; round++) {
+    const outcome = await resumeUploadStatus(attemptId, signal);
+    if (outcome.kind !== "processing") return outcome;
   }
   return { kind: "processing" };
 }

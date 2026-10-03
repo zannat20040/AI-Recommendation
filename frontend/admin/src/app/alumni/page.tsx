@@ -1,18 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  api,
-  type BulkUploadZipResult,
-  type StagedBatch,
-  type StoredAlumni,
-  type UniversitySummary,
-} from "@/lib/api";
+import { api, type StagedBatch, type StoredAlumni, type UniversitySummary } from "@/lib/api";
 import {
   listPendingAttempts,
   recordAttemptSettled,
   recordAttemptStart,
   resumeUploadStatus,
+  watchUploadUntilSettled,
 } from "@/lib/uploadStatus";
 import { Banner } from "@/components/alumni/Banner";
 import { UploadDropzone } from "@/components/alumni/UploadDropzone";
@@ -131,60 +126,77 @@ export default function AlumniPage() {
         }),
       );
       try {
-        const settled = await Promise.allSettled(
+        // 2026-10: the real OCR/redaction/LLM work now runs in the
+        // background (app/worker.py's process_alumni_zip_upload) -- this
+        // Promise.allSettled only waits on the fast upload+enqueue step
+        // (a disk write), never the real processing time, so it resolves
+        // in seconds regardless of how many documents are inside each zip.
+        const enqueued = await Promise.allSettled(
           files.map((file, i) => api.alumniBulkUploadZip(file, attemptIds[i])),
         );
-        attemptIds.forEach((id) => recordAttemptSettled(id));
 
-        const succeeded: BulkUploadZipResult[] = [];
-        const failures: { file: File; raw: string }[] = [];
-        settled.forEach((outcome, i) => {
+        const enqueueFailures: { file: File; raw: string }[] = [];
+        const watching: { file: File; attemptId: string }[] = [];
+        enqueued.forEach((outcome, i) => {
           if (outcome.status === "fulfilled") {
-            succeeded.push(outcome.value);
+            watching.push({ file: files[i], attemptId: attemptIds[i] });
           } else {
-            const raw = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-            failures.push({ file: files[i], raw });
+            recordAttemptSettled(attemptIds[i]);
+            const raw =
+              outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            enqueueFailures.push({ file: files[i], raw });
           }
         });
 
-        if (failures.length === 0) {
-          // skipped_entries: zip entries that couldn't be read at all
-          // (encrypted, corrupted, unsupported compression) -- distinct
-          // from an unsupported file type, which is already a normal row
-          // counted in `documents` with its own extraction_error, so it
-          // needs no separate mention here.
-          const totalDocs = succeeded.reduce((sum, r) => sum + r.documents.length, 0);
-          const skippedEntries = succeeded.flatMap((r) => r.skipped_entries);
+        if (watching.length > 0) {
           setMessage({
-            title:
-              `${succeeded.length} batch${succeeded.length === 1 ? "" : "es"} created from ` +
-              `${succeeded.length} ZIP${succeeded.length === 1 ? "" : "s"} — ` +
-              `${totalDocs} document${totalDocs === 1 ? "" : "s"} staged`,
+            title: `Processing ${watching.length} ZIP${watching.length === 1 ? "" : "s"} in the background…`,
             detail:
-              skippedEntries.length > 0
-                ? `${skippedEntries.length} zip entr${skippedEntries.length === 1 ? "y" : "ies"} skipped ` +
-                  `(couldn't be read): ` +
-                  skippedEntries.map((s) => `${s.filename} (${s.reason})`).join("; ")
-                : undefined,
-            hasFailures: skippedEntries.length > 0,
+              "This can take a few minutes for scanned documents — feel free to keep working, each batch will appear below once it's ready.",
+            hasFailures: false,
           });
-        } else if (succeeded.length === 0) {
-          setError({
-            title: "ZIP upload failed",
-            detail:
-              files.length === 1
-                ? failures[0].raw
-                : `All ${files.length} ZIPs failed: ` +
-                  failures.map(({ file, raw }) => `${file.name}: ${raw}`).join("; "),
-          });
+        }
+
+        // Wait for every successfully-enqueued zip to actually finish --
+        // same bounded-poll building block the page-load "resume" flow
+        // already used, just as the PRIMARY wait now, not only the
+        // after-reload fallback.
+        const watched = await Promise.all(
+          watching.map(async ({ file, attemptId }) => {
+            const outcome = await watchUploadUntilSettled(attemptId);
+            recordAttemptSettled(attemptId);
+            return { file, outcome };
+          }),
+        );
+
+        const succeededCount = watched.filter((w) => w.outcome.kind === "done").length;
+        const stillProcessing = watched.filter((w) => w.outcome.kind === "processing");
+        const hardFailures = watched.filter(
+          (w) => w.outcome.kind === "failed" || w.outcome.kind === "unknown",
+        );
+
+        const parts: string[] = [];
+        if (succeededCount > 0) {
+          parts.push(`${succeededCount} batch${succeededCount === 1 ? "" : "es"} ready for review`);
+        }
+        if (stillProcessing.length > 0) {
+          parts.push(
+            `${stillProcessing.length} still processing (check back in a few minutes)`,
+          );
+        }
+        const totalFailed = hardFailures.length + enqueueFailures.length;
+        if (totalFailed > 0) parts.push(`${totalFailed} failed`);
+
+        if (totalFailed === 0) {
+          setMessage({ title: parts.join(", "), detail: undefined, hasFailures: false });
         } else {
-          setMessage({
-            title: `${succeeded.length} of ${files.length} ZIPs processed`,
-            detail:
-              `${failures.length} failed: ` +
-              failures.map(({ file, raw }) => `${file.name}: ${raw}`).join("; "),
-            hasFailures: true,
-          });
+          const details = [
+            ...hardFailures.map(
+              (w) => `${w.file.name}: ${w.outcome.kind === "failed" ? w.outcome.error : "status unclear — check Awaiting Review"}`,
+            ),
+            ...enqueueFailures.map(({ file, raw }) => `${file.name}: ${raw}`),
+          ].join("; ");
+          setError({ title: parts.join(", "), detail: details });
         }
         await refresh();
       } finally {

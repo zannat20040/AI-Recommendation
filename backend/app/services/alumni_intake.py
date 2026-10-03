@@ -34,6 +34,7 @@ import io
 import logging
 import posixpath
 import zipfile
+from pathlib import Path
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -78,6 +79,28 @@ MAX_ZIP_BYTES = 40 * 1024 * 1024  # the uploaded zip file's own (compressed) siz
 # declared bomb is rejected before any decompression happens.
 MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_FILES_PER_ZIP = 30
+
+# Background-processing handoff (2026-10, real incident: bulk_upload_zip's
+# synchronous OCR+redaction+LLM pipeline for a many-document zip could
+# easily exceed any reverse proxy's own timeout -- the request got cut off
+# with a client-visible error even though the backend kept working and the
+# batch was created successfully regardless). Moved off the request/response
+# cycle the same way Purge was (see cutover.py/admin_actions.py): the route
+# writes the upload to this shared directory (same volume backend and
+# celery-worker both mount, settings.pdf_storage_dir -- see
+# docker-compose.prod.yml) and enqueues process_alumni_zip_upload
+# (app/worker.py), which reads it back, deletes it immediately, then calls
+# bulk_upload_zip below completely unchanged. A temp zip never outlives one
+# task run; nothing here is a permanent store the way R2/the CRM are.
+_TEMP_ZIP_UPLOAD_SUBDIR = "tmp-alumni-zip-uploads"
+
+
+async def stage_temp_zip(settings: Settings, zip_bytes: bytes) -> str:
+    directory = Path(settings.pdf_storage_dir) / _TEMP_ZIP_UPLOAD_SUBDIR
+    await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+    path = directory / f"{uuid4().hex}.zip"
+    await asyncio.to_thread(path.write_bytes, zip_bytes)
+    return str(path)
 
 
 class ZipValidationError(Exception):
@@ -132,9 +155,7 @@ def _is_safe_zip_entry_name(name: str) -> bool:
         return False
     normalized = posixpath.normpath(name)
     return (
-        normalized != ".."
-        and not normalized.startswith("../")
-        and not posixpath.isabs(normalized)
+        normalized != ".." and not normalized.startswith("../") and not posixpath.isabs(normalized)
     )
 
 
@@ -504,9 +525,7 @@ async def bulk_upload_zip(
     return BulkUploadZipResult(
         batch_id=result.batch_id,
         documents=result.documents,
-        skipped_entries=[
-            SkippedZipEntry(filename=name, reason=reason) for name, reason in skipped
-        ],
+        skipped_entries=[SkippedZipEntry(filename=name, reason=reason) for name, reason in skipped],
     )
 
 

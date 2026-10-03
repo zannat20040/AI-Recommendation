@@ -29,7 +29,7 @@ from app.services.alumni import (
     StagedBatch,
     StoredAlumni,
 )
-from app.services.alumni_intake import BulkUploadResult, BulkUploadZipResult, ZipValidationError
+from app.services.alumni_intake import BulkUploadResult
 from app.services.retry_sync import (
     AlumniNotRetryableError,
     AlumniRetrySyncReport,
@@ -38,6 +38,7 @@ from app.services.retry_sync import (
     AlumniProfileNotFoundError as AlumniRetryProfileNotFoundError,
 )
 from app.services.universities import UniversityNotFoundError
+from app.worker import process_alumni_zip_upload
 
 router = APIRouter(prefix="/alumni", tags=["alumni"])
 
@@ -93,17 +94,22 @@ async def bulk_upload(
     return result
 
 
+class BulkUploadZipQueuedResponse(BaseModel):
+    attempt_id: str
+    status: Literal["processing"] = "processing"
+
+
 @router.post(
     "/bulk-upload-zip",
-    response_model=BulkUploadZipResult,
-    status_code=status.HTTP_201_CREATED,
+    response_model=BulkUploadZipQueuedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[_write],
 )
 async def bulk_upload_zip(
     request: Request,
     file: UploadFile,
-    attempt_id: str | None = Form(None),
-) -> BulkUploadZipResult:
+    attempt_id: str = Form(...),
+) -> BulkUploadZipQueuedResponse:
     """One ZIP = one student's full document folder = one new batch --
     same real pipeline as /bulk-upload (this just unzips server-side
     first, see alumni_intake.bulk_upload_zip's own docstring), so uploading
@@ -111,35 +117,34 @@ async def bulk_upload_zip(
     mirroring /bulk-upload's own "one call = one new batch" contract
     rather than accepting N zips in one request.
 
-    skipped_entries (2026-08-16) lists any zip entry that couldn't be read
-    at all (encrypted, corrupted, unsupported compression method) -- a
-    genuinely different, unstaged category from an unsupported file type,
-    which already appears as a normal per-document extraction_error in
-    `documents`.
-
-    Same attempt_id/upload-status polling mechanism as /bulk-upload."""
+    Moved off the request/response cycle (2026-10, real incident: a zip
+    with several documents needing OCR/LLM extraction could take longer
+    than any reverse proxy in front of this backend was willing to wait --
+    the connection got cut with a client-visible error even though the
+    backend kept working and the batch was created successfully anyway).
+    Same real enqueue-then-poll pattern Scrape/Cutover/Purge already use,
+    just reusing the EXISTING upload-status Redis record (app/services/
+    upload_status.py) and its already-built polling UI instead of the
+    generic GET /tasks/{id} these other actions use -- that polling code
+    previously only handled "did this finish while the tab was closed
+    after a reload"; it's now the primary wait, not just that fallback.
+    attempt_id is required now (was optional) -- without one there would
+    be nothing for the frontend to poll, unlike the old synchronous
+    version where the response body alone was the whole result."""
     redis = request.app.state.clients.redis
-    if attempt_id is not None:
-        await upload_status_service.set_processing(redis, attempt_id)
+    await upload_status_service.set_processing(redis, attempt_id)
     zip_bytes = await file.read()
     try:
-        result = await alumni_intake_service.bulk_upload_zip(
-            request.app.state.clients.engine,
-            request.app.state.settings,
-            file.filename or "upload.zip",
-            zip_bytes,
+        temp_zip_path = await alumni_intake_service.stage_temp_zip(
+            request.app.state.settings, zip_bytes
         )
-    except ZipValidationError as exc:
-        if attempt_id is not None:
-            await upload_status_service.set_failed(redis, attempt_id, str(exc))
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except Exception as exc:
-        if attempt_id is not None:
-            await upload_status_service.set_failed(redis, attempt_id, str(exc))
+        await upload_status_service.set_failed(redis, attempt_id, str(exc))
         raise
-    if attempt_id is not None:
-        await upload_status_service.set_done(redis, attempt_id, result.batch_id)
-    return result
+    process_alumni_zip_upload.apply_async(
+        args=[attempt_id, temp_zip_path, file.filename or "upload.zip"]
+    )
+    return BulkUploadZipQueuedResponse(attempt_id=attempt_id)
 
 
 # NOTE: /pending, /stored, /count, and /upload-status must stay declared
@@ -330,9 +335,7 @@ async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumn
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
 
-@router.post(
-    "/{alumni_id}/retry-sync", response_model=AlumniRetrySyncReport, dependencies=[_write]
-)
+@router.post("/{alumni_id}/retry-sync", response_model=AlumniRetrySyncReport, dependencies=[_write])
 async def retry_alumni_sync(request: Request, alumni_id: str) -> AlumniRetrySyncReport:
     """Retry Pinecone Sync for one orphaned alumni profile -- re-embeds and
     re-upserts its already-stored raw_success_story_text. Rejects anything
