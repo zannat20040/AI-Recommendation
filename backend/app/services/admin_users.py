@@ -33,6 +33,10 @@ class WeakPasswordError(Exception):
     pass
 
 
+class CannotDeleteSelfError(Exception):
+    pass
+
+
 @dataclass
 class AdminUserRecord:
     user_id: str
@@ -174,6 +178,21 @@ async def update_user(
         role_id=row["role_id"],
         is_active=row["is_active"],
     )
+
+
+_DELETE_USER = text("DELETE FROM admin_users WHERE user_id = :user_id")
+
+
+async def delete_user(engine: AsyncEngine, user_id: str) -> None:
+    """Real hard delete -- admin_action_log/admin_daily_activity both cascade
+    on this FK (docs/schema.sql), so this also clears that user's own
+    activity/audit history, not just the account row. Self-delete (deleting
+    the account you're currently logged in as) is rejected one layer up, in
+    the route, where the acting user's own identity is available."""
+    async with engine.begin() as conn:
+        result = await conn.execute(_DELETE_USER, {"user_id": user_id})
+    if result.rowcount == 0:
+        raise UserNotFoundError(user_id)
 
 
 async def get_user(engine: AsyncEngine, user_id: str) -> AdminUserRecord | None:

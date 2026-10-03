@@ -61,6 +61,11 @@ export const adminManagementApi = {
   // real safety check, not just the frontend's own pre-check below.
   deleteAdminRole: (roleId: string) =>
     request(z.null(), `/admin-management/roles/${roleId}`, { method: "DELETE" }),
+  // The "Remove account" trash icon's own action (2026-10, real gap: the
+  // button existed with no handler and no backend route at all until now).
+  // 204 on success; a 409 means you tried to delete your own account.
+  deleteAdminUser: (userId: string) =>
+    request(z.null(), `/admin-management/users/${userId}`, { method: "DELETE" }),
   listAllPermissions: () => request(z.array(z.string()), "/admin-management/permissions"),
 
   // The reset icon next to a user (2026-08-06) -- an authenticated admin

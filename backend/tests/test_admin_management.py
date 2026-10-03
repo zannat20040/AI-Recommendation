@@ -154,6 +154,44 @@ def test_update_user_can_disable_the_account(cleanup_user) -> None:
     assert update.json()["is_active"] is False
 
 
+# ── Remove account (DELETE .../users/{id}) ────────────────────────────────
+
+
+def test_delete_user_removes_the_account(cleanup_user) -> None:
+    with TestClient(app) as client:
+        create = client.post(
+            "/admin-management/users",
+            json={
+                "email": f"delete-test-{uuid4().hex[:8]}@example.com",
+                "password": "a-real-password-123",
+                "role_id": "admin",
+            },
+        )
+        user_id = create.json()["user_id"]
+        cleanup_user(user_id)
+
+        delete = client.delete(f"/admin-management/users/{user_id}")
+        assert delete.status_code == 204
+
+        listed = client.get("/admin-management/users")
+    assert not any(u["user_id"] == user_id for u in listed.json())
+
+
+def test_delete_user_rejects_an_unknown_user() -> None:
+    with TestClient(app) as client:
+        response = client.delete("/admin-management/users/usr-does-not-exist")
+    assert response.status_code == 404
+
+
+def test_delete_user_rejects_deleting_your_own_account() -> None:
+    """The default bypass fixture (conftest.py) acts as usr-test-fixture01
+    on every request -- deleting that exact id must be rejected before the
+    service even runs (no real row needs to exist for this check)."""
+    with TestClient(app) as client:
+        response = client.delete("/admin-management/users/usr-test-fixture01")
+    assert response.status_code == 409
+
+
 # ── reset-password icon (POST .../reset-password) ────────────────────────
 
 

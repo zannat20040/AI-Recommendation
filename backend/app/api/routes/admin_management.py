@@ -10,7 +10,7 @@ includes both).
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 
-from app.core.admin_auth import require_permission
+from app.core.admin_auth import AdminUser, require_permission
 from app.services import admin_users as service
 from app.services import email as email_service
 from app.services import password_reset as password_reset_service
@@ -81,6 +81,29 @@ async def update_user(
     except service.UserNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown user: {exc}") from exc
     return AdminUserResponse(**user.__dict__)
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_user(
+    request: Request,
+    user_id: str,
+    user: AdminUser = Depends(require_permission("admin:manage_users")),
+) -> None:
+    """The "Remove account" trash icon on /settings/user-management -- was
+    present in the UI with no handler wired up at all and no backend route
+    (confirmed real gap, 2026-10: Suspend/Activate always worked via
+    update_user, Delete never did anything). Self-delete (deleting the
+    account you're currently acting as) is rejected here, before the
+    service even runs, since that's a real, easy-to-hit accidental-lockout
+    mistake a confirm dialog alone doesn't fully guard against."""
+    if user_id == user.user_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "you can't delete the account you're currently logged in as"
+        )
+    try:
+        await service.delete_user(request.app.state.clients.engine, user_id)
+    except service.UserNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown user: {exc}") from exc
 
 
 @router.post("/users/{user_id}/reset-password", response_model=ResetPasswordTriggerResponse)
