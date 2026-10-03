@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { FieldSource } from "@/lib/api";
 
 export function FieldSourceTag({ source }: { source: FieldSource | null }) {
@@ -109,30 +110,141 @@ export function LabeledNumber({
   );
 }
 
+// Type-to-filter combobox, not a plain <select> -- with 100+ universities a
+// scrollable dropdown meant hunting through the whole list by eye every
+// time. Selection is only committed by picking a suggestion (click or
+// Enter); editing the text after a pick clears the committed value so a
+// half-typed search can never be mistaken for a real selection.
 export function LabeledSelect({
   label,
   value,
   onChange,
   options,
+  placeholder = "Type a university name...",
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
+  placeholder?: string;
 }) {
+  const selected = options.find((o) => o.value === value) ?? null;
+  const [query, setQuery] = useState(selected?.label ?? "");
+  const [open, setOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Set right before this component calls onChange itself (pick, or the
+  // typing-clears-the-stale-selection case below) so the sync effect can
+  // tell "value changed because the parent re-rendered with new data" apart
+  // from "value changed because we just told the parent to change it" --
+  // without this, clearing the selection while typing a fresh search
+  // immediately wiped the just-typed text back to empty, since the clear
+  // itself re-ran the sync effect before the next keystroke landed.
+  const selfInitiatedChange = useRef(false);
+
+  // Keeps the visible text in sync when the selected value changes from
+  // outside this component -- e.g. an existing outcome's university_id is
+  // already set before the (async-loaded) university list arrives.
+  useEffect(() => {
+    if (selfInitiatedChange.current) {
+      selfInitiatedChange.current = false;
+      return;
+    }
+    setQuery(selected?.label ?? "");
+  }, [selected?.label]);
+
+  useEffect(() => {
+    function onClickOutside(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setQuery(selected?.label ?? "");
+      }
+    }
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, [selected?.label]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(q));
+  }, [query, options]);
+
+  function pick(option: { value: string; label: string }) {
+    selfInitiatedChange.current = true;
+    onChange(option.value);
+    setQuery(option.label);
+    setOpen(false);
+  }
+
+  function handleInputChange(v: string) {
+    setQuery(v);
+    setOpen(true);
+    setHighlighted(0);
+    if (value) {
+      selfInitiatedChange.current = true;
+      onChange("");
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      setOpen(true);
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHighlighted((i) => Math.min(i + 1, filtered.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHighlighted((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Enter") {
+      if (open && filtered[highlighted]) {
+        e.preventDefault();
+        pick(filtered[highlighted]);
+      }
+    } else if (e.key === "Escape") {
+      setOpen(false);
+      setQuery(selected?.label ?? "");
+    }
+  }
+
   return (
-    <label className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1 relative" ref={rootRef}>
       <span className="text-[11px] font-semibold text-ink-muted">{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full h-9 px-2 rounded-[7px] border border-line bg-white font-sans text-[13px] text-ink outline-none cursor-pointer box-border focus:border-primary focus:shadow-focus-ring"
-      >
-        <option value="">Select a university</option>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>{o.label}</option>
-        ))}
-      </select>
-    </label>
+      <input
+        type="text"
+        value={query}
+        placeholder={placeholder}
+        onChange={(e) => handleInputChange(e.target.value)}
+        onFocus={() => setOpen(true)}
+        onKeyDown={handleKeyDown}
+        className="w-full h-9 px-2.5 rounded-[7px] border border-line bg-white font-sans text-[13px] text-ink outline-none box-border focus:border-primary focus:shadow-focus-ring"
+      />
+      {open && (
+        <div className="absolute top-full left-0 right-0 mt-1 z-20 max-h-56 overflow-auto rounded-[7px] border border-line bg-white shadow-md">
+          {filtered.length === 0 ? (
+            <div className="px-2.5 py-2 text-[12.5px] text-ink-muted">
+              No universities match &quot;{query}&quot;
+            </div>
+          ) : (
+            filtered.map((o, i) => (
+              <button
+                key={o.value}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(o)}
+                onMouseEnter={() => setHighlighted(i)}
+                className={`block w-full text-left px-2.5 py-1.5 text-[13px] font-sans cursor-pointer ${
+                  i === highlighted ? "bg-surface-subtle" : "bg-white"
+                } ${o.value === value ? "font-semibold text-ink" : "font-normal text-ink"}`}
+              >
+                {o.label}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
   );
 }
