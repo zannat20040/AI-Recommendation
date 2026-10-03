@@ -44,6 +44,20 @@ RATE_LIMIT_STATUS_CODES = {429, 503, 529}
 RATE_LIMIT_BACKOFF_SECONDS = (8.0, 25.0, 60.0)  # waits between the 4 total attempts
 RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
 
+# Real gap (2026-10): with a multi-key deployment, RetryingStructuredLLM's 4
+# attempts each retry the WHOLE RotatingStructuredLLM rotation (every key,
+# tried once per attempt) -- a genuinely stalled call (not a fast 429, a
+# slow/hung one, each eating its own full LLM_CALL_TIMEOUT_SECONDS) on every
+# key, on every attempt, compounds to 4 x N_KEYS x 90s, which for 5 keys is
+# ~30 minutes for ONE logical call -- with nothing above it bounding total
+# request duration (confirmed: no FastAPI/Starlette deadline anywhere),
+# directly contributing to the alumni bulk-upload-zip 504 investigated this
+# session. This caps the WHOLE retry+rotation attempt, not any individual
+# call (LLM_CALL_TIMEOUT_SECONDS/RATE_LIMIT_BACKOFF_SECONDS/rotation itself
+# are unchanged) -- a deliberate outer ceiling, not a retuning of the
+# existing, already-incident-driven backoff/rotation behavior.
+TOTAL_CALL_DEADLINE_SECONDS = 180.0
+
 # Real incident (2026-08-05): neither provider client had an explicit
 # timeout, so a stalled/quota-exhausted call could hang indefinitely instead
 # of raising a catchable error -- a scrape task stuck like that blocks the
@@ -157,6 +171,18 @@ class RetryingStructuredLLM:
         return self.inner.model
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
+        try:
+            return await asyncio.wait_for(
+                self._generate_with_retries(system=system, user=user, schema=schema),
+                timeout=TOTAL_CALL_DEADLINE_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise LLMRateLimitError(
+                f"gemini call did not complete within the {TOTAL_CALL_DEADLINE_SECONDS}s "
+                "overall deadline (across every retry/key)"
+            ) from exc
+
+    async def _generate_with_retries(self, *, system: str, user: str, schema: type[T]) -> T:
         for backoff in RATE_LIMIT_BACKOFF_SECONDS:
             try:
                 return await self.inner.generate_structured(system=system, user=user, schema=schema)

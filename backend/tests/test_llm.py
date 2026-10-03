@@ -261,6 +261,34 @@ def test_retry_wrapper_gives_up_after_all_attempts(monkeypatch: pytest.MonkeyPat
     assert len(waits) == len(RATE_LIMIT_BACKOFF_SECONDS)
 
 
+class _HangingLLM:
+    """Never returns within the test's patched deadline -- a stand-in for a
+    genuinely stalled call (not a fast 429), the case that used to compound
+    through every retry x every rotated key with nothing bounding the total
+    (real gap, 2026-10, see TOTAL_CALL_DEADLINE_SECONDS's own comment)."""
+
+    model = "hanging-model"
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        await asyncio.sleep(10.0)  # real sleep -- deliberately not patched
+        raise AssertionError("should have been cancelled by the overall deadline first")
+
+
+def test_retry_wrapper_enforces_an_overall_deadline_across_every_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A genuinely stalled inner call (not a fast LLMRateLimitError) must
+    still raise within a bounded time, even though RetryingStructuredLLM's
+    own retry loop has no per-attempt timeout of its own -- this is what
+    stops a stuck RotatingStructuredLLM pass (every key, every retry) from
+    running for tens of minutes with nothing above it to cut it short."""
+    monkeypatch.setattr("app.services.llm.TOTAL_CALL_DEADLINE_SECONDS", 0.05)
+    llm = RetryingStructuredLLM(_HangingLLM())
+
+    with pytest.raises(LLMRateLimitError, match="overall deadline"):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+
 def test_retry_wrapper_does_not_retry_output_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     waits = _patch_sleep(monkeypatch)
 

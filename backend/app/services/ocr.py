@@ -46,6 +46,15 @@ NEAR_EMPTY_CHARS = 20
 
 _RENDER_DPI = 200  # good OCR accuracy without producing huge images
 
+# A real, confirmed gap (2026-10): pytesseract.image_to_string has no
+# timeout by default, so a malformed or unusually dense page can hang the
+# underlying tesseract subprocess indefinitely -- this request is
+# synchronous end to end (alumni bulk-upload-zip), so a single stuck page
+# stalls the whole upload with nothing above it to cut it short. 60s is
+# generous for one page (a real OCR pass normally takes low single-digit
+# seconds) while still bounding the worst case.
+_TESSERACT_TIMEOUT_SECONDS = 60
+
 
 class OcrError(Exception):
     def __init__(self, detail: str) -> None:
@@ -107,7 +116,17 @@ class TesseractPdfOcr:
                 bitmap = page.render(scale=_RENDER_DPI / 72)
                 image = bitmap.to_pil()
                 try:
-                    pages.append(pytesseract.image_to_string(image))
+                    pages.append(
+                        pytesseract.image_to_string(image, timeout=_TESSERACT_TIMEOUT_SECONDS)
+                    )
+                except RuntimeError as exc:
+                    # pytesseract's own timeout path raises a bare
+                    # RuntimeError("Tesseract process timeout") -- caught
+                    # separately only so OcrError's message names it as a
+                    # timeout specifically, not a generic tesseract failure.
+                    raise OcrError(
+                        f"tesseract timed out after {_TESSERACT_TIMEOUT_SECONDS}s: {exc}"
+                    ) from exc
                 except Exception as exc:
                     raise OcrError(f"tesseract call failed: {exc}") from exc
         finally:

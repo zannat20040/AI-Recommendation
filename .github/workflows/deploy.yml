@@ -48,3 +48,15 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
             docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+            # nginx.conf is bind-mounted, not baked into nginx's image (see
+            # nginx/Dockerfile's own comment) -- Compose only recreates a
+            # container when its IMAGE changes, so a nginx.conf-only change
+            # (the widget-build stage's output is unaffected, same image
+            # digest) silently does NOT reach the already-running nginx
+            # process; it keeps serving whatever config it loaded at its own
+            # last start. Confirmed real incident (2026-10): a proxy-timeout
+            # fix to nginx.conf alone did not take effect after a normal
+            # deploy for exactly this reason. Explicit restart every deploy
+            # guarantees the current nginx.conf is always what's live,
+            # whether or not Compose decided the image itself changed.
+            docker compose -f docker-compose.prod.yml --env-file .env.prod restart nginx

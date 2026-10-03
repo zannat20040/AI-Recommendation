@@ -97,3 +97,37 @@ def test_extract_text_runs_real_tesseract_on_a_rendered_page() -> None:
 
     assert "bachelor" in result.lower()
     assert "computer science" in result.lower()
+
+
+@pytest.mark.skipif(
+    not TESSERACT_INSTALLED, reason="tesseract binary not installed on this machine"
+)
+def test_extract_text_reports_a_clear_error_on_tesseract_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real gap fixed 2026-10: pytesseract.image_to_string had no timeout,
+    so a single stuck page could hang the whole (synchronous) alumni
+    bulk-upload request indefinitely. A timeout must surface as a clear
+    OcrError, not an unhandled hang or a generic failure message."""
+    import pytesseract
+
+    def fake_image_to_string(image: object, timeout: int = 0) -> str:
+        raise RuntimeError("Tesseract process timeout")
+
+    monkeypatch.setattr(pytesseract, "image_to_string", fake_image_to_string)
+
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Anything", fontsize=24)
+    pixmap = page.get_pixmap(dpi=150)
+    image_doc = fitz.open()
+    image_page = image_doc.new_page(width=pixmap.width, height=pixmap.height)
+    image_page.insert_image(image_page.rect, pixmap=pixmap)
+    data = image_doc.tobytes()
+    image_doc.close()
+    doc.close()
+
+    with pytest.raises(OcrError, match="timed out"):
+        TesseractPdfOcr(_configured_cmd).extract_text(data)
