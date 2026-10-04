@@ -1,6 +1,6 @@
 """Smoke test against real services. Excluded from the default run; use `pytest -m smoke`.
 
-Requires: docker compose up -d (Postgres/Redis/Mongo) and PINECONE_API_KEY in backend/.env.
+Requires: docker compose up -d (Postgres/Redis) and PINECONE_API_KEY in backend/.env.
 """
 
 import pytest
@@ -10,10 +10,10 @@ from app.main import app
 
 pytestmark = pytest.mark.smoke
 
-SERVICES = ("postgres", "redis", "pinecone", "mongodb")
+SERVICES = ("postgres", "redis", "pinecone")
 
 
-def test_all_four_services_connect() -> None:
+def test_all_three_services_connect() -> None:
     with TestClient(app) as client:
         response = client.get("/health")
 

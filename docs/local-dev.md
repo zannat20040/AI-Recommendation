@@ -12,7 +12,7 @@ For production deployment (Dokploy/nginx/docker-compose.prod.yml), see
 
 ## 1. Prerequisites
 
-- Docker Desktop running (it owns Postgres/Redis/Mongo).
+- Docker Desktop running (it owns Postgres/Redis).
 - `backend/.env` — copy from `backend/.env.example` and fill in real keys
   (Pinecone, Firecrawl, Gemini/Anthropic — see that file's own comments for
   which ones gate which features). `ENVIRONMENT=development` is fine to
@@ -34,8 +34,8 @@ For production deployment (Dokploy/nginx/docker-compose.prod.yml), see
 docker compose up -d
 ```
 
-Starts Postgres, Redis, and Mongo only (`docker-compose.yml`). Confirm with
-`docker ps` — all three should show `healthy`.
+Starts Postgres and Redis only (`docker-compose.yml`). Confirm with
+`docker ps` — both should show `healthy`.
 
 ## 3. Start the backend
 
@@ -46,7 +46,7 @@ cd backend
 ```
 
 Verify: `curl http://127.0.0.1:8000/health` — should report `postgres`,
-`redis`, `pinecone`, and `mongodb` all `"connected": true`. Interactive docs
+`redis`, and `pinecone` all `"connected": true`. Interactive docs
 at `http://127.0.0.1:8000/docs`.
 
 **Never trust `--reload` after a schema/migration change** — kill the

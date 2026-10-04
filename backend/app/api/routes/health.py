@@ -19,7 +19,7 @@ class HealthResponse(BaseModel):
 async def health(request: Request, response: Response) -> HealthResponse:
     clients = request.app.state.clients
     settings = request.app.state.settings
-    postgres, redis, pinecone, mongodb = await asyncio.gather(
+    postgres, redis, pinecone = await asyncio.gather(
         health_service.run_check(health_service.check_postgres(clients.engine)),
         health_service.run_check(health_service.check_redis(clients.redis)),
         health_service.run_check(
@@ -28,9 +28,8 @@ async def health(request: Request, response: Response) -> HealthResponse:
                 [settings.pinecone_university_index, settings.pinecone_alumni_index],
             )
         ),
-        health_service.run_check(health_service.check_mongo(clients.mongo)),
     )
-    services = {"postgres": postgres, "redis": redis, "pinecone": pinecone, "mongodb": mongodb}
+    services = {"postgres": postgres, "redis": redis, "pinecone": pinecone}
     overall: Literal["ok", "degraded"] = (
         "ok" if all(s.connected for s in services.values()) else "degraded"
     )

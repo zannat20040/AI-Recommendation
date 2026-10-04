@@ -90,7 +90,7 @@ unmounted; nothing reads from it anymore.
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-This builds and starts: `postgres`, `redis`, `mongo`, `backend` (runs
+This builds and starts: `postgres`, `redis`, `backend` (runs
 `alembic upgrade head` on boot — which creates the `admin_roles`/
 `admin_role_permissions`/`admin_users` tables, seeds the `admin` role's
 permissions, and seeds the one bootstrap account from the env vars above —
@@ -176,11 +176,11 @@ one-time secret setup.
 ## Local deploy-simulation testing (not the real VPS deploy)
 
 Testing `docker-compose.prod.yml` locally on a machine that also runs
-`docker-compose.yml` (the lightweight Postgres/Redis/Mongo-only dev infra
+`docker-compose.yml` (the lightweight Postgres/Redis-only dev infra
 file `make dev` uses) needs one extra flag the real VPS deploy above never
 needs: **always pass an explicit project name.**
 
-Both files define services literally named `postgres`/`redis`/`mongo`, and
+Both files define services literally named `postgres`/`redis`, and
 neither sets a `container_name` or an explicit project name — Compose's
 default project name (derived from the directory, `ai-recom` either way)
 makes them collide on the exact same container names. Whichever file you

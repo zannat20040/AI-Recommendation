@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.health import ServiceStatus, check_pinecone
 
-CHECKS = ("check_postgres", "check_redis", "check_pinecone", "check_mongo")
+CHECKS = ("check_postgres", "check_redis", "check_pinecone")
 
 
 async def _connected(*args: object, **kwargs: object) -> ServiceStatus:
@@ -27,14 +27,13 @@ def test_health_ok_when_all_services_connected(monkeypatch: pytest.MonkeyPatch) 
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert set(body["services"]) == {"postgres", "redis", "pinecone", "mongodb"}
+    assert set(body["services"]) == {"postgres", "redis", "pinecone"}
     assert all(service["connected"] for service in body["services"].values())
 
 
 def test_health_degraded_when_a_service_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.health.check_postgres", _connected)
     monkeypatch.setattr("app.services.health.check_pinecone", _connected)
-    monkeypatch.setattr("app.services.health.check_mongo", _connected)
     monkeypatch.setattr("app.services.health.check_redis", _down)
 
     with TestClient(app) as client:

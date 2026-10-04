@@ -4,7 +4,6 @@ from typing import Any
 
 from pinecone import Pinecone
 from pydantic import BaseModel
-from pymongo import AsyncMongoClient
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -25,11 +24,6 @@ async def check_postgres(engine: AsyncEngine) -> ServiceStatus:
 
 async def check_redis(redis: Redis) -> ServiceStatus:
     await redis.ping()
-    return ServiceStatus(connected=True)
-
-
-async def check_mongo(mongo: AsyncMongoClient) -> ServiceStatus:
-    await mongo.admin.command("ping")
     return ServiceStatus(connected=True)
 
 

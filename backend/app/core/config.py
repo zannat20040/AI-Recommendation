@@ -24,8 +24,6 @@ class Settings(BaseSettings):
     crm_api_base_url: str = "https://app.shabujglobal.com/api"
     crm_api_email: str = ""
     crm_api_password: str = ""
-    mongo_url: str = "mongodb://localhost:27017"
-    mongo_db: str = "ai_recom_logs"
     pinecone_api_key: str = ""
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"

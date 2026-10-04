@@ -1,6 +1,6 @@
 # Single-VPS production deploy (Hostinger or equivalent, one server, Docker
 # already installed). Deliberately a SEPARATE file from docker-compose.yml --
-# that file is dev-only (bare Postgres/Redis/Mongo containers for `make dev`,
+# that file is dev-only (bare Postgres/Redis containers for `make dev`,
 # which runs uvicorn on the host with --reload); overwriting it would break
 # that existing local workflow instead of adding a new one.
 #
@@ -10,7 +10,7 @@
 #
 # LOCAL TESTING ONLY -- being a separate FILE from docker-compose.yml does
 # NOT make them separate Compose PROJECTS: both define services named
-# postgres/redis/mongo, neither sets container_name, and neither sets an
+# postgres/redis, neither sets container_name, and neither sets an
 # explicit project name, so both default to the same project name (the
 # directory name, "ai-recom") and therefore the exact same container names.
 # Running this file locally on a machine that also has `make dev`'s
@@ -55,17 +55,6 @@ services:
       retries: 10
     restart: unless-stopped
 
-  mongo:
-    image: mongo:7
-    volumes:
-      - mongodata_prod:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-
   backend:
     build:
       context: ./backend
@@ -76,8 +65,6 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      mongo:
         condition: service_healthy
     restart: unless-stopped
 
@@ -105,8 +92,6 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      mongo:
         condition: service_healthy
     restart: unless-stopped
 
@@ -138,7 +123,6 @@ services:
 volumes:
   pgdata_prod:
   redisdata_prod:
-  mongodata_prod:
   # Uploaded alumni/PDF documents (app/services/pdf_sources.py's local://
   # storage_path scheme) -- the same persistence concern as the databases
   # above, just easy to overlook since it's plain local disk under the hood.

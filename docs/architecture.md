@@ -20,7 +20,7 @@ this file and `docs/schema.sql` are authoritative.
 
 How they connect:
 
-- **Backend** owns Postgres, Redis, Pinecone (3 indexes — see §2), and Mongo
+- **Backend** owns Postgres, Redis, and Pinecone (3 indexes — see §2)
   connections, built once in `app/core/clients.py` during FastAPI's
   `lifespan()` and exposed on `app.state.clients`. Routers: `health`,
   `admin_auth`, `admin_management`, `tasks`, `universities`, `pdfs`,

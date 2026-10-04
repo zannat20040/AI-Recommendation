@@ -63,9 +63,9 @@ class StudentProfilePayload(BaseModel):
     stored (app/services/pii.py), this is the live student deliberately
     giving their own contact info so the system can reach them back --
     the opposite privacy shape, not an oversight. Nothing here persists
-    it yet (classify_profile() is pure, no DB/Mongo write) -- whoever
-    builds Sprint 9's session logging should be aware this PII would then
-    land in Mongo verbatim, unlike alumni records."""
+    it yet (classify_profile() is pure, no DB write) -- whoever builds
+    Sprint 9's session logging should be aware this PII would then land
+    in that store verbatim, unlike alumni records."""
 
     name: str = Field(max_length=255)
     email: EmailStr

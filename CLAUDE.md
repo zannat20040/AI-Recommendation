@@ -1,7 +1,7 @@
 # ShabujGlobal AI University Recommendation System
 
 ## Stack
-- Backend: FastAPI (Python), PostgreSQL, Pinecone (3 indexes: university, alumni, approved-recommendations), Redis, Celery, MongoDB (logs only)
+- Backend: FastAPI (Python), PostgreSQL, Pinecone (3 indexes: university, alumni, approved-recommendations), Redis, Celery
 - Frontend: Next.js + Tailwind, admin panel and student widget are separate apps in the same repo
 - See /docs/schema.sql for the full database schema — don't regenerate it, extend it.
 
@@ -51,6 +51,6 @@ Read the relevant one before re-deriving something from code that's already docu
 - `.env.prod.example` — production environment variable reference.
 
 ## Commands
-- `make dev` — Postgres/Redis/Mongo containers + backend only. Does **not** start the Celery worker or either frontend — see `docs/local-dev.md` for the full local stack.
+- `make dev` — Postgres/Redis containers + backend only. Does **not** start the Celery worker or either frontend — see `docs/local-dev.md` for the full local stack.
 - `make test` — full test suite
 - `make migrate` — run Alembic migrations

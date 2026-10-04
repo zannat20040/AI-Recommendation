@@ -7,8 +7,8 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 ├── CLAUDE.md
 ├── DEPLOY.md                 # production deploy (Dokploy, docker-compose.prod.yml, nginx)
 ├── Makefile                  # dev / test / migrate / lint targets (local only, see docs/local-dev.md)
-├── docker-compose.yml        # local Postgres + Redis + Mongo
-├── docker-compose.prod.yml   # production stack: postgres/redis/mongo/backend/celery-worker/admin-frontend/nginx
+├── docker-compose.yml        # local Postgres + Redis
+├── docker-compose.prod.yml   # production stack: postgres/redis/backend/celery-worker/admin-frontend/nginx
 ├── nginx.conf                # production reverse proxy config (real Dokploy sslip.io hostnames)
 ├── nginx/Dockerfile          # multi-stage build: bakes frontend/widget's built dist/ into the nginx image
 ├── .env.prod / .env.prod.example   # production env vars (see DEPLOY.md)

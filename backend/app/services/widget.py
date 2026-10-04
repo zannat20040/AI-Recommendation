@@ -41,7 +41,9 @@ __all__ = [
 def classify_profile(profile: StudentProfilePayload) -> WidgetSubmissionResponse:
     """The full Stage 1 pipeline: threshold check, then (only if it
     passes) the category matrix. Pure function, no I/O -- Stage 2's
-    search and Sprint 9's Mongo session logging are separate concerns."""
+    search and Sprint 9's still-unbuilt session logging are separate
+    concerns (no logging store is currently provisioned -- MongoDB was
+    removed 2026-10 after sitting unused since it was first wired in)."""
     threshold = check_minimum_threshold(profile)
     if not threshold.passed:
         return WidgetSubmissionResponse(status="incomplete", problems=threshold.problems)
