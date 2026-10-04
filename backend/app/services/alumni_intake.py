@@ -511,6 +511,16 @@ async def _stage_documents(
     return documents, filename_key_hash
 
 
+def _resolve_password(settings: Settings, password: str | None) -> str | None:
+    """2026-10: CRM-exported documents are password-protected with one
+    fixed, CRM-wide convention, never a per-upload secret an admin types in
+    -- an explicitly given password still wins (e.g. a one-off manual
+    upload that used a different password), but when none is given, the
+    configured CRM convention is tried automatically. A blank setting
+    resolves to None, same as no password at all."""
+    return password or (settings.alumni_default_document_password or None)
+
+
 async def bulk_upload(
     engine: AsyncEngine,
     settings: Settings,
@@ -518,6 +528,7 @@ async def bulk_upload(
     password: str | None = None,
 ) -> BulkUploadResult:
     """One call = one new batch (one review per real student)."""
+    password = _resolve_password(settings, password)
     batch_id = f"bat-{uuid4().hex[:12]}"
     async with engine.begin() as conn:
         await conn.execute(_INSERT_BATCH, {"batch_id": batch_id})
@@ -560,8 +571,13 @@ async def bulk_upload_zip(
     (_extract_zip_entries' zip_password) AND, for whichever entries that
     unlocks, any individual PDF/DOCX among them that's ALSO itself
     password-protected (bulk_upload -> _stage_documents ->
-    extract_document_text). One admin-entered string, tried everywhere it
-    could apply; a layer that isn't actually encrypted just ignores it."""
+    extract_document_text). Resolved once here via _resolve_password (an
+    explicit password wins; otherwise the configured CRM-wide convention,
+    settings.alumni_default_document_password, is tried automatically --
+    no admin typing needed for the normal CRM-export case) and the SAME
+    resolved value is reused for both layers; a layer that isn't actually
+    encrypted just ignores it."""
+    password = _resolve_password(settings, password)
     entries, skipped = _extract_zip_entries(zip_filename, zip_bytes, zip_password=password)
     result = await bulk_upload(engine, settings, entries, password=password)
     return BulkUploadZipResult(
@@ -590,6 +606,7 @@ async def add_documents(
     text from the earlier call no longer exists to re-scan. Flag this
     permanently on the batch (has_late_append) so the Review Modal can warn
     staff to double-check the newly added document(s) by hand."""
+    password = _resolve_password(settings, password)
     status_row = await _batch_status_row(engine, batch_id)
     if status_row.review_status != "pending_review":
         async with engine.begin() as conn:

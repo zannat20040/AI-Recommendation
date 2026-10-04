@@ -709,6 +709,13 @@ Fixed by adding `pyzipper` to `pyproject.toml`'s `dependencies` (the actual miss
 
 Pushed immediately as its own commit once confirmed, triggering a fresh auto-deploy. Worth remembering: a package manually `pip install`ed into a dev venv during active feature work is invisible to this exact failure mode until something forces a truly clean install — `deptry` (or an equivalent check) run before pushing, not just a passing local test suite, is the real guard against it; add it to pre-push habits for any commit that introduces a new import.
 
+**9.45 — §9.43's admin-typed password field replaced with one fixed, automatic, CRM-wide password (2026-10).**
+Product owner's decision: no admin should ever manually type a password for alumni uploads — CRM-exported documents always use one fixed convention, so the system should just apply it automatically. New setting `ALUMNI_DEFAULT_DOCUMENT_PASSWORD` (`app/core/config.py`); a new `_resolve_password(settings, password)` helper in `alumni_intake.py` is called at the top of `bulk_upload`/`bulk_upload_zip`/`add_documents` — an explicitly given `password` still wins (kept for a genuine one-off override, e.g. a manually-protected document that used a different password), but when none is given, the configured default is tried automatically, exactly the same way an explicit password already was (same decrypt code paths, both layers, unchanged). A blank setting resolves to no password at all, same as before this existed.
+
+Removed the manual `<input type="password">` the admin UI gained in §9.43 — the alumni page's dropzone and "Add files" action no longer send any password at all; the backend default does the work. The route-level `password` form field and the frontend API client's optional `password` parameter were deliberately left in place (not deleted) — they're a real, already-tested override path, just unused by the current UI, not dead code.
+
+Verified: two new tests confirm the real behavior — one with ONLY the configured default set and no caller password, using a real AES-encrypted zip (`pyzipper`) built with that same password, confirming it unlocks with zero password argument from the caller; one confirming an explicit caller password still overrides a (deliberately wrong) configured default. Full suite (1341) + smoke suite (60) green; `deptry` re-run clean (no repeat of §9.44's missing-dependency mistake); admin `tsc --noEmit` clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

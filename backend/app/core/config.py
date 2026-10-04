@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     crm_api_base_url: str = "https://app.shabujglobal.com/api"
     crm_api_email: str = ""
     crm_api_password: str = ""
+    # CRM-exported alumni documents are password-protected with one fixed,
+    # CRM-wide convention (2026-10) -- never a per-upload secret an admin
+    # types in, so this is applied automatically as the fallback whenever
+    # an upload doesn't supply its own `password` (app/services/
+    # alumni_intake.py's bulk_upload/bulk_upload_zip/add_documents). Blank
+    # by default -- a blank fallback is simply never tried, same as no
+    # password being given at all.
+    alumni_default_document_password: str = ""
     pinecone_api_key: str = ""
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"

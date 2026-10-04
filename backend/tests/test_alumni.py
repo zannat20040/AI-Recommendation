@@ -973,8 +973,9 @@ def test_bulk_upload_zip_unencrypted_archive_is_unaffected_by_a_password_being_g
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A password given for a zip that doesn't need one must be a no-op,
-    not an error -- an admin who always fills the password field shouldn't
-    have to leave it blank for the (still common) unprotected zip case."""
+    not an error -- the default CRM password is tried on EVERY upload
+    automatically, so the normal unprotected-zip case must stay completely
+    unaffected by that."""
     _patch_llm(monkeypatch, _FakeLLM())
     zip_bytes = _make_zip({"cv.txt": b"A plain, unencrypted student profile."})
 
@@ -986,6 +987,53 @@ def test_bulk_upload_zip_unencrypted_archive_is_unaffected_by_a_password_being_g
 
     assert len(result.documents) == 1
     assert result.documents[0].extraction_error is None
+    assert result.skipped_entries == []
+
+
+def test_bulk_upload_zip_default_crm_password_applies_automatically_with_no_caller_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-10, real decision: no admin ever types a password in -- CRM
+    exports use one fixed, CRM-wide convention
+    (ALUMNI_DEFAULT_DOCUMENT_PASSWORD), applied automatically whenever the
+    caller doesn't supply its own. This is the real path the admin UI
+    exercises now; the explicit-password tests above cover the override
+    case instead."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    settings_with_default = _SETTINGS.model_copy(
+        update={"alumni_default_document_password": "Mysecret1234"}
+    )
+    zip_bytes = _make_aes_encrypted_zip(
+        {"cv.txt": b"Computer Science graduate, CGPA 3.8."}, password="Mysecret1234"
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            _new_engine(), settings_with_default, "crm-export.zip", zip_bytes
+        )
+    )
+
+    assert len(result.documents) == 1
+    assert result.documents[0].extraction_error is None
+    assert result.skipped_entries == []
+
+
+def test_bulk_upload_zip_an_explicit_password_overrides_the_configured_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_llm(monkeypatch, _FakeLLM())
+    settings_with_default = _SETTINGS.model_copy(
+        update={"alumni_default_document_password": "the-wrong-one"}
+    )
+    zip_bytes = _make_aes_encrypted_zip({"cv.txt": b"A student profile."}, password="the-real-one")
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            _new_engine(), settings_with_default, "one-off.zip", zip_bytes, password="the-real-one"
+        )
+    )
+
+    assert len(result.documents) == 1
     assert result.skipped_entries == []
 
 
