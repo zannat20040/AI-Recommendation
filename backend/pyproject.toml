@@ -23,6 +23,14 @@ dependencies = [
     # open an encrypted OOXML package at all. pypdf handles the PDF side
     # of this natively (PdfReader.decrypt), no extra dependency needed.
     "msoffcrypto-tool>=5.4",
+    # Reading an AES-encrypted ZIP ARCHIVE (an admin's zip tool encrypting
+    # the whole archive, not just a file inside it) -- the stdlib zipfile
+    # module cannot decrypt AES zip entries at all, with any password, only
+    # the older ZipCrypto method. pyzipper reads a plain unencrypted zip
+    # identically to zipfile, so this replaces that import unconditionally
+    # in app/services/alumni_intake.py's _extract_zip_entries, not just on
+    # an encrypted-only path.
+    "pyzipper>=0.3",
     "python-multipart>=0.0.9",
     "pypdfium2>=5.0",
     "pytesseract>=0.3.10",
