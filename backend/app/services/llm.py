@@ -58,6 +58,22 @@ RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
 # existing, already-incident-driven backoff/rotation behavior.
 TOTAL_CALL_DEADLINE_SECONDS = 180.0
 
+# Real gap found 2026-10, investigating a real, recurring alumni extraction
+# failure (same document failed 3 of 4 real upload attempts across
+# different days): LLMOutputError (Gemini's response didn't parse against
+# the schema) was never retried at all -- "schema/output failures are not
+# transient" was the original assumption, but reproducing the EXACT same
+# document/prompt against the SAME rotation moments later, on a different
+# key, returned a perfectly valid, schema-conforming response (finish_reason
+# STOP, clean JSON) -- proving the content was never the problem, just a
+# one-off generation hiccup on whichever single attempt happened to run.
+# Bounded and short on purpose: unlike a rate limit, there's no quota
+# window to wait out, so a couple of quick extra attempts either fixes a
+# real transient hiccup or confirms a genuinely bad response fast, never
+# silently masking an actually-broken document behind an unbounded retry.
+OUTPUT_ERROR_MAX_RETRIES = 2
+OUTPUT_ERROR_RETRY_DELAY_SECONDS = 2.0
+
 # Real incident (2026-08-05): neither provider client had an explicit
 # timeout, so a stalled/quota-exhausted call could hang indefinitely instead
 # of raising a catchable error -- a scrape task stuck like that blocks the
@@ -158,9 +174,15 @@ class GeminiStructuredLLM:
 class RetryingStructuredLLM:
     """Backoff-and-retry decorator for any StructuredLLM adapter.
 
-    Only LLMRateLimitError is retried — schema/output failures are not
-    transient and must surface immediately. Waits honour a server-provided
-    retry hint when it exceeds the scheduled backoff step.
+    LLMRateLimitError gets the full backoff ladder (RATE_LIMIT_BACKOFF_SECONDS,
+    waits honour a server-provided retry hint when it exceeds the scheduled
+    backoff step). LLMOutputError (2026-10, real incident: the same real
+    document failed 3 of 4 real upload attempts, then parsed perfectly on
+    a bare retry moments later -- proven a one-off generation hiccup, not a
+    content problem) gets its own short, separate retry budget
+    (OUTPUT_ERROR_MAX_RETRIES) -- independent of the rate-limit ladder, since
+    there's no quota window to wait out here, just a couple of quick extra
+    attempts.
     """
 
     def __init__(self, inner: StructuredLLM) -> None:
@@ -183,14 +205,25 @@ class RetryingStructuredLLM:
             ) from exc
 
     async def _generate_with_retries(self, *, system: str, user: str, schema: type[T]) -> T:
-        for backoff in RATE_LIMIT_BACKOFF_SECONDS:
+        rate_limit_attempt = 0
+        output_error_attempt = 0
+        while True:
             try:
                 return await self.inner.generate_structured(system=system, user=user, schema=schema)
             except LLMRateLimitError as exc:
-                wait = min(max(backoff, exc.retry_after or 0.0), RATE_LIMIT_MAX_WAIT_SECONDS)
+                if rate_limit_attempt >= len(RATE_LIMIT_BACKOFF_SECONDS):
+                    raise
+                wait = min(
+                    max(RATE_LIMIT_BACKOFF_SECONDS[rate_limit_attempt], exc.retry_after or 0.0),
+                    RATE_LIMIT_MAX_WAIT_SECONDS,
+                )
                 await asyncio.sleep(wait)
-        # final attempt: a rate limit here has exhausted every retry — propagate
-        return await self.inner.generate_structured(system=system, user=user, schema=schema)
+                rate_limit_attempt += 1
+            except LLMOutputError:
+                if output_error_attempt >= OUTPUT_ERROR_MAX_RETRIES:
+                    raise
+                await asyncio.sleep(OUTPUT_ERROR_RETRY_DELAY_SECONDS)
+                output_error_attempt += 1
 
 
 class RotatingStructuredLLM:

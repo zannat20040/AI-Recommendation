@@ -12,6 +12,8 @@ from app.core.config import Settings
 from app.services.llm import (
     GEMINI_CALLS_PER_MINUTE,
     LLM_CALL_TIMEOUT_SECONDS,
+    OUTPUT_ERROR_MAX_RETRIES,
+    OUTPUT_ERROR_RETRY_DELAY_SECONDS,
     RATE_LIMIT_BACKOFF_SECONDS,
     RATE_LIMIT_MAX_WAIT_SECONDS,
     AsyncSlidingWindowRateLimiter,
@@ -289,26 +291,85 @@ def test_retry_wrapper_enforces_an_overall_deadline_across_every_retry(
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
 
 
-def test_retry_wrapper_does_not_retry_output_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+class _FlakyOutputLLM:
+    """Fails with LLMOutputError a fixed number of times, then succeeds --
+    the real shape found 2026-10: the exact same document/prompt parsed
+    fine moments later, proving a one-off generation hiccup, not a real
+    content problem."""
+
+    model = "flaky-output-model"
+
+    def __init__(self, failures: int) -> None:
+        self._failures = failures
+        self.calls = 0
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        self.calls += 1
+        if self.calls <= self._failures:
+            raise LLMOutputError("gemini returned no parsed _Extraction output")
+        return _Extraction(min_ielts_required=7.0)
+
+
+def test_retry_wrapper_retries_output_errors_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyOutputLLM(failures=OUTPUT_ERROR_MAX_RETRIES)
+    llm = RetryingStructuredLLM(inner)
+
+    result = asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert result.min_ielts_required == 7.0
+    assert inner.calls == OUTPUT_ERROR_MAX_RETRIES + 1
+    assert waits == [OUTPUT_ERROR_RETRY_DELAY_SECONDS] * OUTPUT_ERROR_MAX_RETRIES
+
+
+def test_retry_wrapper_gives_up_after_exhausting_output_error_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _patch_sleep(monkeypatch)
+    inner = _FlakyOutputLLM(failures=99)
+    llm = RetryingStructuredLLM(inner)
+
+    with pytest.raises(LLMOutputError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert inner.calls == OUTPUT_ERROR_MAX_RETRIES + 1
+    assert len(waits) == OUTPUT_ERROR_MAX_RETRIES
+
+
+def test_retry_wrapper_output_error_retries_are_independent_of_rate_limit_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rate-limit failure followed by output-error failures must not
+    share -- or prematurely exhaust -- either retry budget; each failure
+    type gets its own full allowance."""
     waits = _patch_sleep(monkeypatch)
 
-    class _BrokenLLM:
-        model = "broken-model"
+    class _MixedFailureLLM:
+        model = "mixed-model"
         calls = 0
 
         async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
             self.calls += 1
-            raise LLMOutputError("bad output")
+            if self.calls == 1:
+                raise LLMRateLimitError("rate limited")
+            if self.calls <= 1 + OUTPUT_ERROR_MAX_RETRIES:
+                raise LLMOutputError("bad output")
+            return _Extraction(min_ielts_required=7.0)
 
-    inner = _BrokenLLM()
-    with pytest.raises(LLMOutputError):
-        asyncio.run(
-            RetryingStructuredLLM(inner).generate_structured(
-                system="s", user="u", schema=_Extraction
-            )
-        )
-    assert inner.calls == 1
-    assert waits == []
+    inner = _MixedFailureLLM()
+    result = asyncio.run(
+        RetryingStructuredLLM(inner).generate_structured(system="s", user="u", schema=_Extraction)
+    )
+
+    assert result.min_ielts_required == 7.0
+    assert inner.calls == 2 + OUTPUT_ERROR_MAX_RETRIES
+    assert (
+        waits
+        == [RATE_LIMIT_BACKOFF_SECONDS[0]]
+        + [OUTPUT_ERROR_RETRY_DELAY_SECONDS] * OUTPUT_ERROR_MAX_RETRIES
+    )
 
 
 # ── RotatingStructuredLLM: multi-key rotation (2026-09-27 real request --
