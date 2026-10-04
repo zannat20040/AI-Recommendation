@@ -28,11 +28,15 @@ class ChunkCounts(BaseModel):
     # bookkeeping visibility -- not the Retry Sync action's own scope, see below)
     purge_failed: int = 0  # stamped purge_failed_at — a Purge's Pinecone delete
     # failed and needs a retry; never silent, always visible on the university
-    retryable_orphaned: int = 0  # status='scraped' AND pinecone_status='orphaned'
-    # specifically -- the Retry Sync action's exact eligibility scope
-    # (app.services.retry_sync.retry_chunk_sync). Deliberately narrower than
-    # `orphaned` above: a staging/flagged orphaned chunk already has a working
-    # remedy (re-scrape, or Purge) and is never retry-sync-eligible.
+    retryable_orphaned: int = 0  # pinecone_status='orphaned' AND (status='scraped'
+    # OR (status='staging' AND superseded_at IS NULL)) -- the Retry Sync
+    # action's exact eligibility scope (app.services.retry_sync.
+    # retry_chunk_sync). Deliberately narrower than `orphaned` above:
+    # flagged chunks, and staging chunks already superseded, have a working
+    # remedy instead (Purge, since they're retired content either way).
+    # staging-and-not-superseded is included here (2026-10, real production
+    # incident) specifically BECAUSE it's what blocks cutover's own
+    # completeness check for the whole batch, and Purge never touches it.
 
 
 class UniversitySummary(BaseModel):

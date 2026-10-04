@@ -772,10 +772,13 @@ async def retry_chunk_sync(
     chunk_id: int,
     user: AdminUser = Depends(require_permission("universities:write")),
 ) -> ChunkRetrySyncReport:
-    """Retry Pinecone Sync for one live, orphaned chunk -- re-embeds and
-    re-upserts its already-stored raw_chunked_data, no re-scrape. Rejects
-    anything other than status='scraped' AND pinecone_status='orphaned'
-    (staging/flagged rows already have a working remedy: re-scrape or Purge).
+    """Retry Pinecone Sync for one orphaned chunk -- re-embeds and
+    re-upserts its already-stored raw_chunked_data, no re-scrape. Eligible:
+    a live chunk (status='scraped'), or a staging chunk not yet superseded
+    by a later scrape -- the exact condition that otherwise blocks
+    cutover's completeness check for the WHOLE batch over just one or two
+    bad embeds (2026-10). Rejects flagged rows and already-superseded
+    staging rows -- those have a working remedy already (Purge).
     university_id is part of the URL for a predictable admin-panel route
     shape; the row lookup itself is scoped by chunk_id alone, same as every
     other chunk_id = ANY(...)-style query elsewhere in this codebase."""

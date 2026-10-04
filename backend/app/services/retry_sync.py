@@ -1,12 +1,20 @@
-"""Retry Pinecone Sync: a small, additive admin action for the two confirmed
+"""Retry Pinecone Sync: a small, additive admin action for confirmed
 stuck-sync states that have no other remedy path -- a live university chunk
-whose vector failed to embed, and an alumni profile whose story-embedding
-upsert failed. Reuses the existing embed+upsert functions for a single
-row in isolation; never touches scrape/cutover/purge/delete.
+whose vector failed to embed, a NOT-YET-superseded staging chunk whose
+vector failed to embed (2026-10, real production incident: this was
+assumed to "already have a working remedy" -- re-scrape -- but a staging
+chunk's own orphaned status is exactly what BLOCKS cutover's own
+completeness check for the WHOLE batch, and Purge deliberately never
+touches a staging row that isn't superseded yet, see admin_actions.py's
+_SELECT_PURGEABLE_CHUNKS -- so a single bad embed could only ever be fixed
+by re-scraping the entire university, real, needless cost for what's
+often a one-or-two-chunk problem), and an alumni profile whose
+story-embedding upsert failed. Reuses the existing embed+upsert functions
+for a single row in isolation; never touches scrape/cutover/purge/delete.
 
 Deliberately excludes:
-  - staging/flagged chunks -- those already have a working remedy (re-scrape,
-    or Purge for retired content), see docs/roadmap.md's own investigation.
+  - flagged chunks, and staging chunks already superseded -- those already
+    have a working remedy (Purge, since they're retired content either way).
   - approved_recommendations -- pinecone_status='orphaned' there has TWO
     meanings (failed embed, OR deliberately disavowed because the source
     recommendation was later flagged -- app.services.approved_corpus's
@@ -39,9 +47,10 @@ class ChunkNotRetryableError(Exception):
     def __init__(self, chunk_id: int, status: str, pinecone_status: str) -> None:
         super().__init__(
             f"chunk {chunk_id} is status={status!r}/pinecone_status={pinecone_status!r} — "
-            "only a live (status='scraped') chunk with pinecone_status='orphaned' "
-            "can be retried; staging/flagged chunks already have a working remedy "
-            "(re-scrape, or Purge for retired content)"
+            "only a live (status='scraped') chunk, or a not-yet-superseded staging "
+            "chunk, with pinecone_status='orphaned' can be retried; flagged chunks "
+            "and already-superseded staging chunks have a working remedy instead "
+            "(Purge, since they're retired content either way)"
         )
 
 
@@ -73,8 +82,8 @@ class AlumniRetrySyncReport(BaseModel):
 
 
 _SELECT_CHUNK_FOR_RETRY = text("""
-    SELECT chunk_id, master_university_id, status, pinecone_status, source_type,
-           source_url, pdf_id, data_type, raw_chunked_data,
+    SELECT chunk_id, master_university_id, status, pinecone_status, superseded_at,
+           source_type, source_url, pdf_id, data_type, raw_chunked_data,
            COALESCE(detected_program_tags, '{}') AS detected_program_tags
     FROM university_chunks WHERE chunk_id = :chunk_id
     """)
@@ -96,15 +105,23 @@ _MARK_ALUMNI_SYNCED_RETRY = text("""
 async def retry_chunk_sync(
     engine: AsyncEngine, settings: Settings, chunk_id: int
 ) -> ChunkRetrySyncReport:
-    """Re-embed and re-upsert a single live, orphaned chunk's already-stored
-    raw_chunked_data -- no re-scrape, no re-chunking. Writes ONLY
-    pinecone_status on this one row on success; on failure, leaves it
-    'orphaned' and returns the real error rather than swallowing it."""
+    """Re-embed and re-upsert a single orphaned chunk's already-stored
+    raw_chunked_data -- no re-scrape, no re-chunking. Eligible: a live
+    (status='scraped') chunk, OR a staging chunk not yet superseded by a
+    later scrape (status='staging' AND superseded_at IS NULL) -- the exact
+    condition cutover.py's own completeness check blocks the WHOLE batch
+    on (see this module's docstring). Writes ONLY pinecone_status on this
+    one row on success; on failure, leaves it 'orphaned' and returns the
+    real error rather than swallowing it."""
     async with engine.connect() as conn:
-        row = (await conn.execute(_SELECT_CHUNK_FOR_RETRY, {"chunk_id": chunk_id})).mappings().first()
+        row = (
+            (await conn.execute(_SELECT_CHUNK_FOR_RETRY, {"chunk_id": chunk_id})).mappings().first()
+        )
     if row is None:
         raise ChunkNotFoundError(chunk_id)
-    if row["status"] != "scraped" or row["pinecone_status"] != "orphaned":
+    is_live = row["status"] == "scraped"
+    is_pending_staging = row["status"] == "staging" and row["superseded_at"] is None
+    if not (is_live or is_pending_staging) or row["pinecone_status"] != "orphaned":
         raise ChunkNotRetryableError(chunk_id, row["status"], row["pinecone_status"])
 
     chunk = StagedChunk(
@@ -119,16 +136,18 @@ async def retry_chunk_sync(
     try:
         await upsert_chunk_embeddings(settings, row["master_university_id"], [chunk])
         # upsert_chunk_embeddings' own _vector_metadata() always writes
-        # "status": "staging" (correct at real scrape-insert time, when
-        # cutover hasn't promoted it yet) -- this chunk is already live
-        # (status='scraped', the precondition checked above), so patch the
-        # metadata to match, the same confirmed public seam cutover.py's own
-        # flip uses, or this retry would be the first thing in the codebase
-        # to leave Pinecone metadata genuinely stale (Postgres <-> Pinecone
-        # drift, confirmed absent everywhere else this session).
-        await asyncio.to_thread(
-            cutover.apply_vector_statuses_sync, settings, {chunk_id: "scraped"}, True
-        )
+        # "status": "staging" -- correct as-is for the staging-retry case
+        # (real content status really is staging, awaiting cutover), but
+        # WRONG for the live-chunk case: that chunk is already status=
+        # 'scraped' in Postgres, so patch Pinecone's metadata to match, the
+        # same confirmed public seam cutover.py's own flip uses, or this
+        # retry would be the first thing in the codebase to leave Pinecone
+        # metadata genuinely stale (Postgres <-> Pinecone drift, confirmed
+        # absent everywhere else this session).
+        if is_live:
+            await asyncio.to_thread(
+                cutover.apply_vector_statuses_sync, settings, {chunk_id: "scraped"}, True
+            )
     except Exception as exc:
         return ChunkRetrySyncReport(chunk_id=chunk_id, success=False, error=str(exc))
 
@@ -148,8 +167,10 @@ async def retry_alumni_sync(
     on success; on failure, leaves it 'orphaned' and returns the real error."""
     async with engine.connect() as conn:
         row = (
-            await conn.execute(_SELECT_ALUMNI_FOR_RETRY, {"alumni_id": alumni_id})
-        ).mappings().first()
+            (await conn.execute(_SELECT_ALUMNI_FOR_RETRY, {"alumni_id": alumni_id}))
+            .mappings()
+            .first()
+        )
     if row is None:
         raise AlumniProfileNotFoundError(alumni_id)
     if row["pinecone_status"] != "orphaned" or row["delete_initiated_at"] is not None:

@@ -61,10 +61,16 @@ class PdfRow(BaseModel):
 
 
 class RetryableChunkRow(BaseModel):
-    """One status='scraped'/pinecone_status='orphaned' chunk -- exactly
-    app.services.retry_sync.retry_chunk_sync's eligibility scope. preview is
-    a short excerpt so the admin can tell which real content this is without
-    opening anything else; the actual retry POSTs chunk_id alone."""
+    """One orphaned chunk eligible for a sync retry -- exactly
+    app.services.retry_sync.retry_chunk_sync's eligibility scope: live
+    (status='scraped'), or staging and not yet superseded (2026-10: this is
+    the exact condition that blocks cutover's own completeness check for
+    the WHOLE batch, and that Purge deliberately never touches -- see
+    retry_sync.py's own docstring for why re-scraping the whole university
+    just to fix one bad embed is the thing this specifically avoids).
+    preview is a short excerpt so the admin can tell which real content
+    this is without opening anything else; the actual retry POSTs chunk_id
+    alone."""
 
     chunk_id: int
     data_type: str | None
@@ -133,7 +139,8 @@ _SELECT_RETRYABLE_CHUNKS = text("""
     SELECT chunk_id, data_type, LEFT(raw_chunked_data, 160) AS preview
     FROM university_chunks
     WHERE master_university_id = :master_university_id
-      AND status = 'scraped' AND pinecone_status = 'orphaned'
+      AND pinecone_status = 'orphaned'
+      AND (status = 'scraped' OR (status = 'staging' AND superseded_at IS NULL))
     ORDER BY chunk_id
     """)
 

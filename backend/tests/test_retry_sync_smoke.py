@@ -42,17 +42,31 @@ async def _seed_university(engine: AsyncEngine, university_id: str) -> None:
         )
 
 
-async def _seed_chunk(engine: AsyncEngine, university_id: str, status: str, pinecone_status: str) -> int:
+async def _seed_chunk(
+    engine: AsyncEngine,
+    university_id: str,
+    status: str,
+    pinecone_status: str,
+    superseded: bool = False,
+) -> int:
     async with engine.begin() as conn:
         row = (
             await conn.execute(
                 text(
                     "INSERT INTO university_chunks "
-                    "(master_university_id, raw_chunked_data, status, pinecone_status) "
-                    "VALUES (:uid, 'Smoke test chunk content: fees are 10,000 GBP.', :status, :pinecone_status) "
+                    "(master_university_id, raw_chunked_data, status, pinecone_status, "
+                    " superseded_at) "
+                    "VALUES (:uid, 'Smoke test chunk content: fees are 10,000 GBP.', :status, "
+                    " :pinecone_status, "
+                    " CASE WHEN :superseded THEN CURRENT_TIMESTAMP ELSE NULL END) "
                     "RETURNING chunk_id"
                 ),
-                {"uid": university_id, "status": status, "pinecone_status": pinecone_status},
+                {
+                    "uid": university_id,
+                    "status": status,
+                    "pinecone_status": pinecone_status,
+                    "superseded": superseded,
+                },
             )
         ).one()
     return row.chunk_id
@@ -83,6 +97,7 @@ async def _chunk_scenario() -> None:
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     university_id = f"uni-retry-smoke-{uuid4().hex[:8]}"
     synced_chunk_id = None
+    pending_staging_id = None
     try:
         await _seed_university(engine, university_id)
 
@@ -95,10 +110,13 @@ async def _chunk_scenario() -> None:
         with pytest.raises(ChunkNotRetryableError):
             await retry_chunk_sync(engine, settings, flagged_id)
 
-        # rejected: staging (not live yet)
-        staging_id = await _seed_chunk(engine, university_id, "staging", "orphaned")
+        # rejected: staging AND already superseded -- that's Purge's job
+        # (admin_actions.py's _SELECT_PURGEABLE_CHUNKS), not a sync retry
+        superseded_id = await _seed_chunk(
+            engine, university_id, "staging", "orphaned", superseded=True
+        )
         with pytest.raises(ChunkNotRetryableError):
-            await retry_chunk_sync(engine, settings, staging_id)
+            await retry_chunk_sync(engine, settings, superseded_id)
 
         # rejected: live but already synced (nothing to retry)
         synced_already_id = await _seed_chunk(engine, university_id, "scraped", "synced")
@@ -127,9 +145,39 @@ async def _chunk_scenario() -> None:
         # retry path must not become the first thing that does.
         pinecone_status = _fetch_vector_statuses_sync(settings, [synced_chunk_id])
         assert pinecone_status[synced_chunk_id] == "scraped"
+
+        # success: NOT-yet-superseded staging + orphaned -- real embed +
+        # upsert (2026-10, real production incident: this exact state is
+        # what blocks cutover's own completeness check for the WHOLE batch,
+        # see cutover.py's _COUNT_ORPHANED_STAGING -- and Purge never
+        # touches it since superseded_at is still NULL. This is the actual
+        # admin-facing fix for that incident.)
+        pending_staging_id = await _seed_chunk(engine, university_id, "staging", "orphaned")
+        report = await retry_chunk_sync(engine, settings, pending_staging_id)
+        assert report.success is True
+        assert report.error is None
+
+        async with engine.connect() as conn:
+            pg_status = (
+                await conn.execute(
+                    text("SELECT pinecone_status FROM university_chunks WHERE chunk_id = :id"),
+                    {"id": pending_staging_id},
+                )
+            ).scalar_one()
+        assert pg_status == "synced"
+
+        # Real Pinecone metadata must read 'staging' here -- this chunk is
+        # genuinely still staging (not promoted by this retry), and
+        # upsert_chunk_embeddings' own default metadata already writes
+        # 'staging' correctly; the live-chunk 'scraped' patch must NOT
+        # apply to this case.
+        pinecone_status = _fetch_vector_statuses_sync(settings, [pending_staging_id])
+        assert pinecone_status[pending_staging_id] == "staging"
     finally:
         if synced_chunk_id is not None:
             await asyncio.to_thread(_delete_chunk_vector, settings, synced_chunk_id)
+        if pending_staging_id is not None:
+            await asyncio.to_thread(_delete_chunk_vector, settings, pending_staging_id)
         await _cleanup_university(engine, university_id)
         await engine.dispose()
 
