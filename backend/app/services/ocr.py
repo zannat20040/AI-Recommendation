@@ -1,4 +1,5 @@
-"""Local Tesseract OCR fallback for scanned/image-only PDFs.
+"""Local Tesseract OCR: the scanned/image-only-PDF fallback, AND (2026-10)
+direct OCR for a raw .jpg/.png upload.
 
 extract_pdf_text() (app/services/pdf_section_splitting.py) returns an empty string
 for a PDF page with no embedded text layer — pypdf's extract_text() only
@@ -20,8 +21,16 @@ SAME redact_pii() pass as every other text source before any LLM call —
 nothing here is exempt from that rule, and a scanned passport/certificate's
 OCR'd text is, if anything, MORE PII-dense than a typed resume. This
 module only ever returns plain text; the caller (app/services/
-alumni_extraction.py's extract_document_text) is responsible for funneling
-it into the same pipeline as PDF/TXT/DOCX text.
+document_text.py's extract_document_text) is responsible for funneling it
+into the same pipeline as PDF/TXT/DOCX text.
+
+extract_text_from_image() (2026-10, real CRM-export gap: a genuine passport/
+certificate photo uploaded directly as a .jpg/.png, not wrapped in a PDF --
+previously rejected outright with UnsupportedDocumentError, 100% manual
+entry required every time) skips the PDF-render step entirely and hands
+the image straight to the SAME Tesseract call/timeout/error handling the
+PDF path already uses — this is genuinely the same OCR operation, just
+without a PDF page to render first.
 
 Requires the Tesseract-OCR system binary to be installed separately —
 pytesseract is only a thin wrapper that shells out to it. See the Windows
@@ -29,14 +38,18 @@ install command in the project docs/README. Settings.tesseract_cmd (env
 var TESSERACT_CMD) points pytesseract at the binary when it isn't on PATH;
 Settings.ocr_enabled (env var OCR_ENABLED) is a hard on/off switch for
 environments without Tesseract installed at all — get_pdf_ocr() then
-returns None, and callers must decide how to surface that (alumni_
-extraction.py raises OcrNotConfiguredError so staff see an explicit,
-actionable reason instead of a silently-empty document).
+returns None, and callers must decide how to surface that (document_text.py
+raises OcrNotConfiguredError so staff see an explicit, actionable reason
+instead of a silently-empty document).
 """
 
-from typing import Protocol
+import io
+from typing import TYPE_CHECKING, Protocol
 
 from app.core.config import Settings
+
+if TYPE_CHECKING:
+    from PIL.Image import Image as PilImage
 
 # below this character count, a PDF's extracted text is treated as "no
 # real content" and triggers the OCR fallback — some scanned pages carry a
@@ -63,6 +76,7 @@ class OcrError(Exception):
 
 class PdfOcr(Protocol):
     def extract_text(self, data: bytes) -> str: ...
+    def extract_text_from_image(self, data: bytes) -> str: ...
 
 
 def is_near_empty(text: str) -> bool:
@@ -93,9 +107,24 @@ class TesseractPdfOcr:
             raise OcrError(f"tesseract binary not found or not runnable: {exc}") from exc
         self._verified = True
 
+    def _ocr_one_image(self, image: "PilImage") -> str:
+        import pytesseract
+
+        try:
+            return pytesseract.image_to_string(image, timeout=_TESSERACT_TIMEOUT_SECONDS)
+        except RuntimeError as exc:
+            # pytesseract's own timeout path raises a bare
+            # RuntimeError("Tesseract process timeout") -- caught
+            # separately only so OcrError's message names it as a
+            # timeout specifically, not a generic tesseract failure.
+            raise OcrError(
+                f"tesseract timed out after {_TESSERACT_TIMEOUT_SECONDS}s: {exc}"
+            ) from exc
+        except Exception as exc:
+            raise OcrError(f"tesseract call failed: {exc}") from exc
+
     def extract_text(self, data: bytes) -> str:
         import pypdfium2 as pdfium  # deferred, only needed on this path
-        import pytesseract
 
         # cheap, local, no subprocess -- fail on an unrenderable PDF before
         # ever shelling out to tesseract
@@ -114,25 +143,29 @@ class TesseractPdfOcr:
                 # image directly, no PNG round-trip needed (unlike the
                 # PyMuPDF pixmap.tobytes("png") this replaced).
                 bitmap = page.render(scale=_RENDER_DPI / 72)
-                image = bitmap.to_pil()
-                try:
-                    pages.append(
-                        pytesseract.image_to_string(image, timeout=_TESSERACT_TIMEOUT_SECONDS)
-                    )
-                except RuntimeError as exc:
-                    # pytesseract's own timeout path raises a bare
-                    # RuntimeError("Tesseract process timeout") -- caught
-                    # separately only so OcrError's message names it as a
-                    # timeout specifically, not a generic tesseract failure.
-                    raise OcrError(
-                        f"tesseract timed out after {_TESSERACT_TIMEOUT_SECONDS}s: {exc}"
-                    ) from exc
-                except Exception as exc:
-                    raise OcrError(f"tesseract call failed: {exc}") from exc
+                pages.append(self._ocr_one_image(bitmap.to_pil()))
         finally:
             pdf.close()
 
         return "\n\n".join(page_text for page_text in pages if page_text.strip())
+
+    def extract_text_from_image(self, data: bytes) -> str:
+        """A real photo/scan uploaded directly as .jpg/.png (2026-10, real
+        CRM-export gap: a passport/certificate photo not wrapped in a PDF),
+        not a PDF page -- same Tesseract call as extract_text's per-page
+        loop, just no PDF render step first."""
+        from PIL import Image
+
+        try:
+            image = Image.open(io.BytesIO(data))
+            image.load()  # force full decode now -- a truncated/corrupt
+            # image file can otherwise pass Image.open()'s lazy header-only
+            # check and only fail later, deep inside the tesseract call.
+        except Exception as exc:
+            raise OcrError(f"could not open image: {exc}") from exc
+
+        self._verify_binary_once()
+        return self._ocr_one_image(image)
 
 
 def get_pdf_ocr(settings: Settings) -> PdfOcr | None:

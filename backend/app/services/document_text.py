@@ -1,9 +1,10 @@
-"""Generic file->text extraction: raw bytes to plain text for .pdf/.txt/.docx,
-with an OCR fallback for a scanned PDF (no embedded text layer). Zero
-knowledge of alumni profiles, LLMs, or any extraction schema -- shared
-document-ingestion infrastructure, used by both the alumni pipeline
-(app/services/alumni_intake.py) and the student document-upload pipeline
-(app/services/student_submissions.py)."""
+"""Generic file->text extraction: raw bytes to plain text for
+.pdf/.txt/.docx/.jpg/.jpeg/.png, with OCR for a scanned PDF (no embedded
+text layer) or a directly-uploaded image. Zero knowledge of alumni
+profiles, LLMs, or any extraction schema -- shared document-ingestion
+infrastructure, used by both the alumni pipeline (app/services/
+alumni_intake.py) and the student document-upload pipeline (app/services/
+student_submissions.py)."""
 
 import io
 
@@ -14,8 +15,8 @@ from app.services.pdf_section_splitting import extract_pdf_text
 class UnsupportedDocumentError(Exception):
     def __init__(self, filename: str) -> None:
         super().__init__(
-            f"{filename!r}: only .pdf, .txt, and .docx documents are supported "
-            "(export CRM documents to one of these first)"
+            f"{filename!r}: only .pdf, .txt, .docx, .jpg, .jpeg, and .png documents are "
+            "supported (export CRM documents to one of these first)"
         )
 
 
@@ -37,9 +38,9 @@ class DocxPasswordRequiredError(Exception):
 class OcrNotConfiguredError(Exception):
     def __init__(self, filename: str) -> None:
         super().__init__(
-            f"{filename!r} has no extractable text (likely a scanned image) and OCR is "
+            f"{filename!r} needs OCR to read (a scanned/photographed document) and OCR is "
             "disabled — install Tesseract-OCR and set OCR_ENABLED=true to enable OCR for "
-            "scanned documents"
+            "scanned documents and image uploads"
         )
 
 
@@ -76,25 +77,30 @@ def extract_docx_text(
     return "\n".join(part for part in parts if part.strip())
 
 
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+
+
 def extract_document_text(
     filename: str, data: bytes, pdf_ocr: PdfOcr | None, password: str | None = None
 ) -> str:
-    """Raw bytes -> text. Supports .pdf, .txt, and .docx; anything else is
-    rejected. A PDF that extracts to empty/near-empty text — the proven
-    signature of a scanned image with no embedded text layer, not a
-    filename-based guess — falls back to OCR on the same bytes via pdf_ocr.
-    pdf_ocr is None when OCR is disabled; that PDF then fails loudly
-    (OcrNotConfiguredError) rather than silently staying empty with no
-    explanation.
+    """Raw bytes -> text. Supports .pdf, .txt, .docx, .jpg, .jpeg, and
+    .png; anything else is rejected. A PDF that extracts to empty/near-empty
+    text — the proven signature of a scanned image with no embedded text
+    layer, not a filename-based guess — falls back to OCR on the same bytes
+    via pdf_ocr. A .jpg/.png always goes straight to OCR (2026-10, real
+    CRM-export gap: a passport/certificate photo uploaded directly, not
+    wrapped in a PDF) -- there's no "extractable text layer" to check
+    first, it's just a photo. pdf_ocr is None when OCR is disabled; a PDF
+    needing it, or any image, then fails loudly (OcrNotConfiguredError)
+    rather than silently staying empty with no explanation.
 
     password (2026-10, real admin workflow: PDFs/DOCX password-protected
     before upload for transfer safety) is tried against ANY encrypted PDF
     or DOCX in this call's files -- one shared password per upload, not
-    per-file. A .txt file is never "password-protected" in any standard,
-    library-recognized sense (unlike PDF/DOCX, it's not a container format
-    with its own encryption feature), so password has no effect there;
-    an admin-side tool that produces an encrypted .txt-named file would
-    just decode as garbage here, same as before this feature existed."""
+    per-file. A .txt/.jpg/.png file is never "password-protected" in any
+    standard, library-recognized sense (unlike PDF/DOCX, these aren't
+    container formats with their own encryption feature), so password has
+    no effect there."""
     lowered = filename.lower()
     if lowered.endswith(".pdf"):
         text = extract_pdf_text(data, filename, password)
@@ -107,4 +113,8 @@ def extract_document_text(
         return data.decode("utf-8", errors="replace")
     if lowered.endswith(".docx"):
         return extract_docx_text(data, filename, password)
+    if lowered.endswith(_IMAGE_EXTENSIONS):
+        if pdf_ocr is None:
+            raise OcrNotConfiguredError(filename)
+        return pdf_ocr.extract_text_from_image(data)
     raise UnsupportedDocumentError(filename)

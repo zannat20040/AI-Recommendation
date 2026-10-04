@@ -1,5 +1,6 @@
-"""Local Tesseract OCR fallback for scanned/image-only PDFs."""
+"""Local Tesseract OCR: scanned/image-only PDFs, and direct .jpg/.png uploads."""
 
+import io
 import os
 import shutil
 
@@ -94,6 +95,52 @@ def test_extract_text_runs_real_tesseract_on_a_rendered_page() -> None:
     doc.close()
 
     result = TesseractPdfOcr(_configured_cmd).extract_text(data)
+
+    assert "bachelor" in result.lower()
+    assert "computer science" in result.lower()
+
+
+def test_extract_text_from_image_fails_on_an_unopenable_image_before_touching_the_binary() -> None:
+    """Mirrors extract_text's own PDF-open check -- a corrupt/truncated
+    image must fail with a clear, local error before ever shelling out to
+    tesseract, not a confusing tesseract-side failure."""
+    ocr = TesseractPdfOcr("/definitely/does/not/exist/tesseract.exe")
+
+    with pytest.raises(OcrError, match="could not open image"):
+        ocr.extract_text_from_image(b"this is not an image")
+
+    assert ocr._verified is False  # still never touched
+
+
+def test_extract_text_from_image_reports_a_clear_error_for_a_missing_binary() -> None:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10), color="white").save(buf, format="PNG")
+
+    ocr = TesseractPdfOcr("/definitely/does/not/exist/tesseract.exe")
+
+    with pytest.raises(OcrError, match="tesseract binary not found or not runnable"):
+        ocr.extract_text_from_image(buf.getvalue())
+
+
+@pytest.mark.skipif(
+    not TESSERACT_INSTALLED, reason="tesseract binary not installed on this machine"
+)
+def test_extract_text_from_image_runs_real_tesseract_on_a_real_jpg() -> None:
+    """No mocking -- a real .jpg (2026-10, real CRM-export gap: a
+    passport/certificate photo uploaded directly, not wrapped in a PDF),
+    run through the actual tesseract binary, same as a real scanned
+    document would be."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (600, 100), color="white")
+    draw = ImageDraw.Draw(image)
+    draw.text((10, 30), "Bachelor of Science in Computer Science", fill="black")
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+
+    result = TesseractPdfOcr(_configured_cmd).extract_text_from_image(buf.getvalue())
 
     assert "bachelor" in result.lower()
     assert "computer science" in result.lower()

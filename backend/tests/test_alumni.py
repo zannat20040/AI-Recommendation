@@ -388,12 +388,14 @@ def test_bulk_upload_stages_unsupported_files_instead_of_rejecting(
         bulk_upload(
             engine,  # type: ignore[arg-type]
             _SETTINGS,
-            [("photo.jpg", b"binary"), ("resume.txt", RESUME_TXT)],
+            [("video.mp4", b"binary"), ("resume.txt", RESUME_TXT)],
         )
     )
 
     assert result.documents[0].upload_id is not None  # no longer None/dropped
-    assert ".pdf, .txt, and .docx" in (result.documents[0].extraction_error or "")
+    assert "only .pdf, .txt, .docx, .jpg, .jpeg, and .png" in (
+        result.documents[0].extraction_error or ""
+    )
     assert result.documents[1].upload_id is not None  # the good file still went through
     assert result.documents[1].extraction_error is None
 
