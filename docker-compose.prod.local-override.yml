@@ -1,0 +1,24 @@
+# LOCAL TESTING ONLY -- never referenced by .github/workflows/deploy.yml or
+# DEPLOY.md's real VPS deploy command. docker-compose.prod.yml's nginx
+# service deliberately has no host port published -- on the real VPS,
+# Dokploy's own Traefik owns 80/443 and routes to it internally. There is
+# no Traefik running on a local machine, so this override adds just enough
+# to open the stack in a browser during local deploy-simulation testing
+# (see DEPLOY.md's "Local deploy-simulation testing" section).
+#
+# Usage: add this as a SECOND -f after docker-compose.prod.yml, same -p
+# project name as that section documents:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.prod.local-override.yml \
+#     --env-file .env -p ai-recom-prodsim up -d
+#
+# nginx.conf routes by Host header (api-hema.studyuk.today /
+# aicounsellor.studyuk.today / widget-hema.studyuk.today), not by path --
+# hitting plain http://localhost:8080 won't match any of those server_name
+# lines, so nginx falls through to its default behavior for an unmatched
+# Host. Add a hosts-file entry (127.0.0.1 aicounsellor.studyuk.today, etc.)
+# matching whichever subdomain you need to test, or query with an explicit
+# Host header (curl -H "Host: aicounsellor.studyuk.today" ...) instead.
+services:
+  nginx:
+    ports:
+      - "8080:80"

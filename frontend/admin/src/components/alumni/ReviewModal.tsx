@@ -176,9 +176,23 @@ export function ReviewModal({
         {failedDocs.length > 0 && (
           <div className="mb-4 flex items-start gap-2 py-3 px-3.5 rounded-badge border border-status-red/28 bg-status-red/8 text-status-red-tint">
             <IconAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <p className="m-0 text-[12.5px] font-semibold leading-[1.5]">
-              Extraction failed for {failedDocs.map((d) => d.original_filename).join(", ")} — the file may be corrupted or password-protected. Retry the upload or enter its fields manually below.
-            </p>
+            <div className="min-w-0 flex-1 text-[12.5px] leading-[1.5]">
+              <p className="m-0 font-semibold">
+                Extraction failed for {failedDocs.length} document{failedDocs.length === 1 ? "" : "s"} — enter its fields manually below, or re-upload after fixing the cause:
+              </p>
+              {/* Real per-file reason, not a guess -- "corrupted or
+                  password-protected" used to be shown for every failure
+                  regardless of cause, including an unsupported file type
+                  (.jpg/.png/etc, a completely different, non-password
+                  issue) -- confusing and simply wrong for that case. */}
+              <ul className="m-0 mt-1 pl-4 [word-break:break-word]">
+                {failedDocs.map((d) => (
+                  <li key={d.upload_id}>
+                    <span className="font-semibold">{d.original_filename}</span>: {d.extraction_error}
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         )}
         {batch.has_late_append && (

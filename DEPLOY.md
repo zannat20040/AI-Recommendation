@@ -207,6 +207,24 @@ This only matters for local testing — the real VPS has no separate dev
 compose file running alongside it, so the "Bring up the full stack" command
 above (no `-p` flag) is correct as-is for the actual deploy.
 
+**To actually open the result in a browser** (2026-10): `nginx` has no host
+port published in `docker-compose.prod.yml` by design — on the real VPS,
+Dokploy's own Traefik owns 80/443 and routes to it internally, and there's
+no Traefik running on a bare local machine. `docker-compose.prod.local-override.yml`
+(never referenced by `deploy.yml` or the real deploy command above) adds
+just a host port for this case:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.prod.local-override.yml \
+  --env-file .env -p ai-recom-prodsim up -d
+```
+
+`nginx.conf` routes by `Host` header, not by path, so `http://localhost:8080`
+alone won't match any of the real `server_name` lines — add a hosts-file
+entry for whichever real subdomain you need (e.g. `127.0.0.1
+aicounsellor.studyuk.today`) and visit `http://aicounsellor.studyuk.today:8080`,
+or pass an explicit `Host:` header with `curl`.
+
 ## Known gaps, out of scope for this deploy pass
 
 - ~~No TLS/HTTPS termination configured yet~~ -- resolved 2026-08-03: all three real domains now have HTTPS via Let's Encrypt, provisioned per-domain in Dokploy's Domains tab (Traefik terminates TLS in front of the `nginx` container; `nginx.conf` itself still only listens on plain port 80).
