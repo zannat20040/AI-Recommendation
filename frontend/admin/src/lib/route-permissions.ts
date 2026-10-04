@@ -19,6 +19,9 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   // future narrow data-entry role can be granted course_entries:* WITHOUT
   // also getting university management/scrape/PDF-upload/delete access.
   { prefix: "/course-entries", permission: "course_entries:read" },
+  // Same gate the backend's /pipeline-agent/* routes themselves require
+  // (universities:read/write) -- no dedicated permission key for this yet.
+  { prefix: "/pipeline-agent", permission: "universities:read" },
   { prefix: "/universities", permission: "universities:read" },
 ];
 

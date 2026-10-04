@@ -109,6 +109,7 @@ export const UniversityMetadataSchema = z
     available_intakes: z.array(z.string()).nullable(),
     available_degrees: z.array(z.string()).nullable(),
     apply_url: z.string().nullable(),
+    official_website_url: z.string().nullable(),
     last_updated: z.string(),
   })
   .passthrough();

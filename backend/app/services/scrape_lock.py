@@ -24,10 +24,16 @@ keys. A cutover additionally takes the scrape lock for its duration so a
 scrape can never insert staging chunks mid-flip (and vice versa).
 """
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 
 from redis.asyncio import Redis
+
+# 4x this module's own renewal interval -- enough margin that a single
+# missed beat (GC pause, a brief Redis blip) can't false-positive a live
+# task as dead, while still catching a real crash in ~2 min instead of 30.
+_LOCK_RENEW_INTERVAL_SECONDS = 30.0
 
 # 4x worker.py's default 30s renewal interval -- enough margin that a single
 # missed beat (GC pause, a brief Redis blip) can't false-positive a live task
@@ -180,3 +186,24 @@ async def acquire_with_stale_takeover(
         return await acquire(redis, master_university_id, task_id, kind), False
     await release(redis, master_university_id, owner, kind)
     return await acquire(redis, master_university_id, task_id, kind), True
+
+
+async def renew_locks_periodically(
+    redis: Redis, master_university_id: str, task_id: str, kinds: tuple[str, ...]
+) -> None:
+    """Background heartbeat for the lock(s) a task holds -- relocated here
+    from worker.py (2026-10, for the autonomous pipeline agent) so a plain
+    service module (app.services.pipeline_agent) can reuse it without
+    importing app.worker (which would be a circular import: worker.py
+    calls into pipeline_agent.py, not the other way around). Behavior is
+    unchanged from the original worker.py._renew_locks_periodically --
+    worker.py's own scrape/cutover/purge tasks now call this directly too.
+
+    Runs concurrently with the real pipeline call; cancelled by the caller
+    once that call returns or raises. A crashed process simply stops
+    renewing -- the lock then expires on its own short TTL rather than
+    needing this loop to notice anything."""
+    while True:
+        await asyncio.sleep(_LOCK_RENEW_INTERVAL_SECONDS)
+        for kind in kinds:
+            await renew(redis, master_university_id, task_id, kind=kind)
