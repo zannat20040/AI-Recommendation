@@ -23,6 +23,13 @@ export default function AlumniPage() {
   const [message, setMessage] = useState<{ title: string; detail?: string; hasFailures: boolean } | null>(null);
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
   const [uploadingZips, setUploadingZips] = useState(false);
+  // 2026-10: an admin password-protects documents (and/or the whole zip
+  // archive) before upload for transfer safety -- one shared password
+  // field, tried at every layer the upload could actually be protected at
+  // (see alumniBulkUploadZip's own docstring). Session-only state, never
+  // persisted; stays set across uploads on this page so it isn't retyped
+  // for every batch.
+  const [uploadPassword, setUploadPassword] = useState("");
   const [addingBatchIds, setAddingBatchIds] = useState<Set<string>>(new Set());
   const [resumeNotice, setResumeNotice] = useState<{ type: "success" | "error" | "pending"; title: string; detail?: string } | null>(null);
   const [reviewing, setReviewing] = useState<StagedBatch | null>(null);
@@ -132,7 +139,9 @@ export default function AlumniPage() {
         // (a disk write), never the real processing time, so it resolves
         // in seconds regardless of how many documents are inside each zip.
         const enqueued = await Promise.allSettled(
-          files.map((file, i) => api.alumniBulkUploadZip(file, attemptIds[i])),
+          files.map((file, i) =>
+            api.alumniBulkUploadZip(file, attemptIds[i], uploadPassword || undefined),
+          ),
         );
 
         const enqueueFailures: { file: File; raw: string }[] = [];
@@ -203,7 +212,7 @@ export default function AlumniPage() {
         setUploadingZips(false);
       }
     },
-    [refresh],
+    [refresh, uploadPassword],
   );
 
   const addDocuments = useCallback(
@@ -211,7 +220,7 @@ export default function AlumniPage() {
       if (!fileList || fileList.length === 0) return;
       setAddingBatchIds((prev) => new Set(prev).add(batch.batch_id));
       try {
-        await api.alumniAddDocuments(batch.batch_id, Array.from(fileList));
+        await api.alumniAddDocuments(batch.batch_id, Array.from(fileList), uploadPassword || undefined);
         setMessage({ title: "Documents added", detail: "Reopened for review", hasFailures: false });
         await refresh();
       } catch (exc) {
@@ -224,7 +233,7 @@ export default function AlumniPage() {
         });
       }
     },
-    [refresh],
+    [refresh, uploadPassword],
   );
 
   const discardBatch = useCallback(
@@ -409,6 +418,23 @@ export default function AlumniPage() {
       {/* Drop zone -- ZIP upload is the only path: one ZIP per student's
           full document folder, each ZIP becomes its own batch */}
       <UploadDropzone uploading={uploadingZips} onFilesSelected={(fileList) => void uploadZips(fileList)} />
+
+      {/* 2026-10: optional, one shared password tried at every layer a zip
+          upload could be protected at (archive itself + any individual
+          PDF/DOCX inside it) -- a no-op if nothing is actually encrypted,
+          so safe to leave filled in across uploads. */}
+      <label className="flex flex-col gap-1 max-w-80">
+        <span className="text-[11px] font-semibold text-ink-muted">
+          Document password (only if your files are password-protected)
+        </span>
+        <input
+          type="password"
+          value={uploadPassword}
+          onChange={(e) => setUploadPassword(e.target.value)}
+          placeholder="Leave blank if not protected"
+          className="w-full h-9 px-2.5 rounded-[7px] border border-line bg-white font-sans text-[13px] text-ink outline-none box-border focus:border-primary focus:shadow-focus-ring"
+        />
+      </label>
 
       {/* Banners */}
       {resumeNotice && (

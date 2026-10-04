@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import pyzipper
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -428,6 +429,17 @@ def test_bulk_upload_oversized_file_gets_a_row_too(monkeypatch: pytest.MonkeyPat
 # same (filename, bytes) list bulk_upload() already takes ──
 
 
+def _make_aes_encrypted_zip(entries: dict[str, bytes], password: str) -> bytes:
+    buf = io.BytesIO()
+    with pyzipper.AESZipFile(
+        buf, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES
+    ) as zf:
+        zf.setpassword(password.encode("utf-8"))
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
 def _make_zip(entries: dict[str, bytes]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -552,15 +564,28 @@ def test_bulk_upload_zip_rejects_an_oversized_zip_file() -> None:
 def _patch_zip_read_to_fail_for(
     monkeypatch: pytest.MonkeyPatch, failures: dict[str, Exception]
 ) -> None:
-    real_read = zipfile.ZipFile.read
+    # Patches pyzipper.AESZipFile, not zipfile.ZipFile -- _extract_zip_entries
+    # (app/services/alumni_intake.py) switched to pyzipper 2026-10 so it can
+    # read AES-encrypted zip ARCHIVES (zipfile can't decrypt those at all,
+    # even with the right password); pyzipper.AESZipFile is the class
+    # actually instantiated now, a plain unencrypted-zip read path included.
+    real_read = pyzipper.AESZipFile.read
 
-    def fake_read(self: zipfile.ZipFile, name: object, *args: object, **kwargs: object) -> bytes:
-        info = name if isinstance(name, zipfile.ZipInfo) else self.getinfo(name)  # type: ignore[arg-type]
+    def fake_read(
+        self: pyzipper.AESZipFile, name: object, *args: object, **kwargs: object
+    ) -> bytes:
+        # pyzipper.ZipInfo, not zipfile.ZipInfo -- pyzipper vendors its own
+        # full fork (AESZipInfo doesn't inherit from the stdlib class at
+        # all), so the stdlib isinstance check silently always took the
+        # getinfo() branch below, passing it a ZipInfo OBJECT instead of a
+        # filename string -- getinfo() then failed with its own confusing
+        # "There is no item named <AESZipInfo ...> in the archive".
+        info = name if isinstance(name, pyzipper.ZipInfo) else self.getinfo(name)  # type: ignore[arg-type]
         if info.filename in failures:
             raise failures[info.filename]
         return real_read(self, name, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", fake_read)
+    monkeypatch.setattr(pyzipper.AESZipFile, "read", fake_read)
 
 
 def test_bulk_upload_zip_isolates_an_encrypted_entry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -884,6 +909,118 @@ def test_bulk_upload_zip_concurrent_uploads_each_resolve_independently(
     assert bug1_result.skipped_entries[0].filename == "unreadable.pdf"
 
 
+# ── zip-archive password protection (2026-10): a real admin incident -- a
+# zip tool AES-encrypting the WHOLE archive before upload, for transfer
+# safety, not the stdlib zipfile module's legacy ZipCrypto. Real, not
+# mocked: built with pyzipper.AESZipFile exactly like a real zip tool
+# would, read back through the real _extract_zip_entries/bulk_upload_zip
+# path -- this is the actual mechanism, not a simulation of it. ──
+
+
+def test_bulk_upload_zip_reads_an_aes_encrypted_archive_with_the_right_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_llm(monkeypatch, _FakeLLM())
+    engine = _new_engine()
+    zip_bytes = _make_aes_encrypted_zip(
+        {"cv.txt": b"Computer Science graduate, CGPA 3.8."}, password="hunter2"
+    )
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            engine, _SETTINGS, "protected.zip", zip_bytes, password="hunter2"
+        )
+    )
+
+    assert len(result.documents) == 1
+    assert result.documents[0].extraction_error is None
+    assert result.skipped_entries == []
+
+
+def test_bulk_upload_zip_aes_encrypted_archive_with_wrong_password_rejects_the_whole_zip() -> None:
+    """Matches the existing every-entry-fails contract
+    (test_bulk_upload_zip_rejects_when_every_entry_fails_to_read above) --
+    a single-file zip where that one file fails to read means NOTHING
+    real to stage, so this raises rather than returning a soft empty
+    result."""
+    zip_bytes = _make_aes_encrypted_zip({"cv.txt": b"A student profile."}, password="hunter2")
+
+    with pytest.raises(alumni_intake.NoReadableZipEntriesError) as exc_info:
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+                _new_engine(), _SETTINGS, "protected.zip", zip_bytes, password="wrong-password"
+            )
+        )
+    assert "cv.txt" in str(exc_info.value)
+    assert "password" in str(exc_info.value).lower()
+
+
+def test_bulk_upload_zip_aes_encrypted_archive_with_no_password_given_rejects_the_whole_zip() -> (
+    None
+):
+    zip_bytes = _make_aes_encrypted_zip({"cv.txt": b"A student profile."}, password="hunter2")
+
+    with pytest.raises(alumni_intake.NoReadableZipEntriesError) as exc_info:
+        asyncio.run(
+            alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+                _new_engine(), _SETTINGS, "protected.zip", zip_bytes
+            )
+        )
+    assert "cv.txt" in str(exc_info.value)
+
+
+def test_bulk_upload_zip_unencrypted_archive_is_unaffected_by_a_password_being_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A password given for a zip that doesn't need one must be a no-op,
+    not an error -- an admin who always fills the password field shouldn't
+    have to leave it blank for the (still common) unprotected zip case."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    zip_bytes = _make_zip({"cv.txt": b"A plain, unencrypted student profile."})
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            _new_engine(), _SETTINGS, "plain.zip", zip_bytes, password="irrelevant-here"
+        )
+    )
+
+    assert len(result.documents) == 1
+    assert result.documents[0].extraction_error is None
+    assert result.skipped_entries == []
+
+
+def test_bulk_upload_zip_one_shared_password_unlocks_both_the_archive_and_a_pdf_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real reported workflow: the whole zip is AES-encrypted AND the
+    PDF inside it is independently password-protected, both with the same
+    one password the admin types once."""
+    _patch_llm(monkeypatch, _FakeLLM())
+    from pypdf import PdfReader, PdfWriter
+
+    from tests.test_pdf_sources_smoke import _minimal_pdf
+
+    plain_pdf = _minimal_pdf(["Computer Science graduate."])
+    writer = PdfWriter()
+    for page in PdfReader(io.BytesIO(plain_pdf)).pages:
+        writer.add_page(page)
+    writer.encrypt(user_password="shared-pass", owner_password="shared-pass")
+    pdf_buf = io.BytesIO()
+    writer.write(pdf_buf)
+
+    zip_bytes = _make_aes_encrypted_zip({"cv.pdf": pdf_buf.getvalue()}, password="shared-pass")
+
+    result = asyncio.run(
+        alumni_intake.bulk_upload_zip(  # type: ignore[arg-type]
+            _new_engine(), _SETTINGS, "double-locked.zip", zip_bytes, password="shared-pass"
+        )
+    )
+
+    assert len(result.documents) == 1
+    assert result.skipped_entries == []
+    assert result.documents[0].extraction_error is None
+
+
 # ── /alumni/bulk-upload-zip route: moved off the request cycle (2026-10) ──
 # The service function bulk_upload_zip() tested exhaustively above is
 # completely unchanged; these cover the ROUTE's new enqueue-then-poll
@@ -929,6 +1066,7 @@ def test_bulk_upload_zip_route_enqueues_and_returns_202(monkeypatch: pytest.Monk
         "attempt-123",
         "/app/storage/pdfs/tmp-alumni-zip-uploads/fake-token.zip",
         "students.zip",
+        None,
     ]
 
 
@@ -2427,7 +2565,9 @@ def test_outcome_is_not_repeatable_without_a_new_document(
 def test_bulk_upload_route(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+    async def fake_bulk(
+        engine: object, settings: object, files: list, password: object = None
+    ) -> BulkUploadResult:
         captured["files"] = files
         return BulkUploadResult(
             batch_id="bat-abc123",
@@ -2518,7 +2658,9 @@ def test_count_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_add_documents_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+    async def fake_add(
+        engine: object, settings: object, batch_id: str, files: list, password: object = None
+    ) -> StagedBatch:
         return _fake_staged_batch(batch_id=batch_id)
 
     monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
@@ -2534,7 +2676,9 @@ def test_add_documents_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_add_documents_route_not_found_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+    async def fake_add(
+        engine: object, settings: object, batch_id: str, files: list, password: object = None
+    ) -> StagedBatch:
         raise BatchNotFoundError(batch_id)
 
     monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
@@ -2791,7 +2935,9 @@ def test_purge_batch_route_still_linked_returns_409(monkeypatch: pytest.MonkeyPa
 def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+    async def fake_bulk(
+        engine: object, settings: object, files: list, password: object = None
+    ) -> BulkUploadResult:
         return BulkUploadResult(batch_id="bat-abc123", documents=[])
 
     async def fake_set_processing(redis: object, attempt_id: str) -> None:
@@ -2818,7 +2964,9 @@ def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPa
 def test_bulk_upload_route_without_attempt_id_skips_tracking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+    async def fake_bulk(
+        engine: object, settings: object, files: list, password: object = None
+    ) -> BulkUploadResult:
         return BulkUploadResult(batch_id="bat-abc123", documents=[])
 
     async def fail_if_called(*args: object, **kwargs: object) -> None:
@@ -2842,7 +2990,9 @@ def test_bulk_upload_route_records_failure_and_still_raises(
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fake_bulk(engine: object, settings: object, files: list) -> BulkUploadResult:
+    async def fake_bulk(
+        engine: object, settings: object, files: list, password: object = None
+    ) -> BulkUploadResult:
         raise RuntimeError("db connection lost")
 
     async def fake_set_processing(redis: object, attempt_id: str) -> None:
@@ -2870,7 +3020,9 @@ def test_bulk_upload_route_records_failure_and_still_raises(
 def test_add_documents_route_tracks_status_by_batch_id(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+    async def fake_add(
+        engine: object, settings: object, batch_id: str, files: list, password: object = None
+    ) -> StagedBatch:
         return _fake_staged_batch(batch_id=batch_id)
 
     async def fake_set_processing(redis: object, attempt_id: str) -> None:
@@ -2898,7 +3050,9 @@ def test_add_documents_route_not_found_still_returns_404_and_records_failure(
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fake_add(engine: object, settings: object, batch_id: str, files: list) -> StagedBatch:
+    async def fake_add(
+        engine: object, settings: object, batch_id: str, files: list, password: object = None
+    ) -> StagedBatch:
         raise BatchNotFoundError(batch_id)
 
     async def fake_set_failed(redis: object, attempt_id: str, error: str) -> None:

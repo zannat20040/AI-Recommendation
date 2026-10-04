@@ -237,7 +237,7 @@ def send_match_report(self: Any, submission_id: str) -> dict[str, Any]:
 
 
 async def _run_alumni_zip_upload_with_fresh_engine(
-    attempt_id: str, temp_zip_path: str, zip_filename: str
+    attempt_id: str, temp_zip_path: str, zip_filename: str, password: str | None = None
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -252,7 +252,9 @@ async def _run_alumni_zip_upload_with_fresh_engine(
             # persisted" rule in the alumni pipeline (app/services/
             # alumni_intake.py's own module docstring).
             await asyncio.to_thread(Path(temp_zip_path).unlink, missing_ok=True)
-        result = await alumni_intake.bulk_upload_zip(engine, settings, zip_filename, zip_bytes)
+        result = await alumni_intake.bulk_upload_zip(
+            engine, settings, zip_filename, zip_bytes, password=password
+        )
         await upload_status.set_done(redis, attempt_id, result.batch_id)
         return result.model_dump()
     except Exception as exc:
@@ -265,7 +267,11 @@ async def _run_alumni_zip_upload_with_fresh_engine(
 
 @celery_app.task(name="process_alumni_zip_upload", bind=True)
 def process_alumni_zip_upload(
-    self: Any, attempt_id: str, temp_zip_path: str, zip_filename: str
+    self: Any,
+    attempt_id: str,
+    temp_zip_path: str,
+    zip_filename: str,
+    password: str | None = None,
 ) -> dict[str, Any]:
     """Real OCR/PII-redaction/LLM processing for one uploaded alumni ZIP,
     moved off the request/response cycle (2026-10, see bulk_upload_zip's
@@ -275,7 +281,14 @@ def process_alumni_zip_upload(
     old synchronous endpoint already had (app/services/upload_status.py's
     own docstring: a retried/duplicated call can still create a duplicate
     batch -- a known, deliberately deferred limitation, not made any worse
-    by this move)."""
+    by this move).
+
+    password (2026-10) opens any password-protected PDF/DOCX among this
+    zip's files -- travels through Celery's own Redis broker as a plain
+    task argument for the few seconds until this task picks it up, same
+    transient-exposure window the zip's own raw PII bytes already get via
+    temp_zip_path above; never logged, never persisted anywhere past this
+    one call."""
     return asyncio.run(
-        _run_alumni_zip_upload_with_fresh_engine(attempt_id, temp_zip_path, zip_filename)
+        _run_alumni_zip_upload_with_fresh_engine(attempt_id, temp_zip_path, zip_filename, password)
     )

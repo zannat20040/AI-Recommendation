@@ -175,10 +175,22 @@ export const alumniApi = {
   // server-side first. Uploading N zips means N separate calls to this
   // (mirrored by the caller's own Promise.allSettled), never N zips in one
   // request.
-  alumniBulkUploadZip: (file: File, attemptId: string): Promise<BulkUploadZipQueuedResponse> => {
+  // password (2026-10, real incident: an admin's zip tool AES-encrypts the
+  // whole archive, and/or individual PDFs/DOCX inside it are themselves
+  // password-protected, both for transfer safety before upload) is tried
+  // at every layer this upload could be protected at -- see
+  // alumni_intake.bulk_upload_zip's own docstring. One shared string per
+  // upload, not per-file; omitted from the form entirely when blank so an
+  // unprotected zip is completely unaffected.
+  alumniBulkUploadZip: (
+    file: File,
+    attemptId: string,
+    password?: string,
+  ): Promise<BulkUploadZipQueuedResponse> => {
     const form = new FormData();
     form.append("file", file);
     form.append("attempt_id", attemptId);
+    if (password) form.append("password", password);
     return request(BulkUploadZipQueuedResponseSchema, "/alumni/bulk-upload-zip", {
       method: "POST",
       body: form,
@@ -187,9 +199,10 @@ export const alumniApi = {
   // add_documents already knows batch_id before its slow work starts, so it
   // tracks status under attemptId = batchId itself -- no separate token
   // needed here, just poll checkUploadStatus(batchId) if this is interrupted.
-  alumniAddDocuments: (batchId: string, files: File[]): Promise<StagedBatch> => {
+  alumniAddDocuments: (batchId: string, files: File[], password?: string): Promise<StagedBatch> => {
     const form = new FormData();
     for (const file of files) form.append("files", file);
+    if (password) form.append("password", password);
     return request(StagedBatchSchema, `/alumni/${batchId}/documents`, {
       method: "POST",
       body: form,

@@ -66,6 +66,7 @@ async def bulk_upload(
     request: Request,
     files: list[UploadFile],
     attempt_id: str | None = Form(None),
+    password: str | None = Form(None),
 ) -> BulkUploadResult:
     """One call = one new batch (one review per real student). Each file is
     PII-stripped deterministically BEFORE the LLM extraction pass; raw content
@@ -76,14 +77,21 @@ async def bulk_upload(
     fully re-runs and can still create a duplicate batch; see
     app/services/upload_status.py). It only lets the frontend poll
     GET /alumni/upload-status/{attempt_id} for this specific attempt if the
-    connection drops before this synchronous call's response arrives."""
+    connection drops before this synchronous call's response arrives.
+
+    `password`, if given, is tried against any password-protected PDF/DOCX
+    among `files` (app/services/document_text.py) -- one shared password
+    for the whole call."""
     redis = request.app.state.clients.redis
     if attempt_id is not None:
         await upload_status_service.set_processing(redis, attempt_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
         result = await alumni_intake_service.bulk_upload(
-            request.app.state.clients.engine, request.app.state.settings, payload
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            payload,
+            password=password,
         )
     except Exception as exc:
         if attempt_id is not None:
@@ -109,6 +117,7 @@ async def bulk_upload_zip(
     request: Request,
     file: UploadFile,
     attempt_id: str = Form(...),
+    password: str | None = Form(None),
 ) -> BulkUploadZipQueuedResponse:
     """One ZIP = one student's full document folder = one new batch --
     same real pipeline as /bulk-upload (this just unzips server-side
@@ -130,7 +139,15 @@ async def bulk_upload_zip(
     after a reload"; it's now the primary wait, not just that fallback.
     attempt_id is required now (was optional) -- without one there would
     be nothing for the frontend to poll, unlike the old synchronous
-    version where the response body alone was the whole result."""
+    version where the response body alone was the whole result.
+
+    `password`, if given (2026-10, real incident: an admin's zip tool
+    AES-encrypts the whole archive before upload, for transfer safety), is
+    tried at every layer this upload could be protected at -- the zip
+    archive itself and any individual PDF/DOCX inside it -- see
+    alumni_intake.bulk_upload_zip's own docstring. Travels through
+    Celery's Redis broker as a plain task argument for the few seconds
+    until the worker picks it up; never logged, never persisted."""
     redis = request.app.state.clients.redis
     await upload_status_service.set_processing(redis, attempt_id)
     zip_bytes = await file.read()
@@ -142,7 +159,7 @@ async def bulk_upload_zip(
         await upload_status_service.set_failed(redis, attempt_id, str(exc))
         raise
     process_alumni_zip_upload.apply_async(
-        args=[attempt_id, temp_zip_path, file.filename or "upload.zip"]
+        args=[attempt_id, temp_zip_path, file.filename or "upload.zip", password]
     )
     return BulkUploadZipQueuedResponse(attempt_id=attempt_id)
 
@@ -229,7 +246,12 @@ async def purge_batch(request: Request, batch_id: str) -> PurgedBatch:
     status_code=status.HTTP_201_CREATED,
     dependencies=[_write],
 )
-async def add_documents(request: Request, batch_id: str, files: list[UploadFile]) -> StagedBatch:
+async def add_documents(
+    request: Request,
+    batch_id: str,
+    files: list[UploadFile],
+    password: str | None = Form(None),
+) -> StagedBatch:
     """Append late files to a batch at any review stage — including after
     it's been reviewed or stored, which reopens it for amendment rather than
     creating a duplicate record.
@@ -240,13 +262,20 @@ async def add_documents(request: Request, batch_id: str, files: list[UploadFile]
     "finished while the tab was away" after a page reload — see
     app/services/upload_status.py. Note: two concurrent add_documents calls
     against the SAME batch share this one status key; whichever call's
-    terminal write lands last wins. Accepted limitation, not fixed here."""
+    terminal write lands last wins. Accepted limitation, not fixed here.
+
+    `password`, if given, is tried against any password-protected PDF/DOCX
+    among `files` — same mechanism as /bulk-upload's own password field."""
     redis = request.app.state.clients.redis
     await upload_status_service.set_processing(redis, batch_id)
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
         result = await alumni_intake_service.add_documents(
-            request.app.state.clients.engine, request.app.state.settings, batch_id, payload
+            request.app.state.clients.engine,
+            request.app.state.settings,
+            batch_id,
+            payload,
+            password=password,
         )
     except BatchNotFoundError as exc:
         await upload_status_service.set_failed(redis, batch_id, str(exc))

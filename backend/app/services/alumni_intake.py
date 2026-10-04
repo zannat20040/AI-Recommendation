@@ -33,10 +33,10 @@ import hashlib
 import io
 import logging
 import posixpath
-import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+import pyzipper
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -160,7 +160,7 @@ def _is_safe_zip_entry_name(name: str) -> bool:
 
 
 def _extract_zip_entries(
-    zip_filename: str, zip_bytes: bytes
+    zip_filename: str, zip_bytes: bytes, zip_password: str | None = None
 ) -> tuple[list[tuple[str, bytes]], list[tuple[str, str]]]:
     """Validates BEFORE decompressing anything: entry names, total declared
     uncompressed size, and entry count are all checked from the zip's own
@@ -168,25 +168,43 @@ def _extract_zip_entries(
     this read a single entry's actual bytes.
 
     Returns (entries, skipped). skipped is (basename, reason) pairs for any
-    entry that couldn't actually be READ at all -- encrypted, a corrupted
-    DEFLATE stream, an unsupported compression method (2026-08-16, real bug
-    fix: archive.read() previously ran with no try/except here, so any one
-    such entry crashed the WHOLE request with a raw, unhandled exception,
-    even though every other entry -- and every entry the shared
-    bulk_upload()/_stage_documents() pipeline itself ever sees -- is
-    isolated per-item). This is a genuinely different category from an
-    unsupported file TYPE (.jpg/.png/etc.): that case has real, readable
-    bytes, just an extension extract_document_text() doesn't parse, and
-    already becomes a normal per-document extraction_error row via
-    _stage_documents()'s own existing handling -- unaffected by this fix.
-    An entry that can't be read at all never has bytes to stage in the
-    first place, so it's reported here instead, never reaching
-    bulk_upload()."""
+    entry that couldn't actually be READ at all -- encrypted (password
+    missing/wrong, see zip_password below), a corrupted DEFLATE stream, an
+    unsupported compression method (2026-08-16, real bug fix: archive.read()
+    previously ran with no try/except here, so any one such entry crashed
+    the WHOLE request with a raw, unhandled exception, even though every
+    other entry -- and every entry the shared bulk_upload()/
+    _stage_documents() pipeline itself ever sees -- is isolated per-item).
+    This is a genuinely different category from an unsupported file TYPE
+    (.jpg/.png/etc.): that case has real, readable bytes, just an extension
+    extract_document_text() doesn't parse, and already becomes a normal
+    per-document extraction_error row via _stage_documents()'s own existing
+    handling -- unaffected by this fix. An entry that can't be read at all
+    never has bytes to stage in the first place, so it's reported here
+    instead, never reaching bulk_upload().
+
+    zip_password (2026-10, real incident: an admin's zip tool AES-encrypts
+    the WHOLE archive, not individual documents inside it -- ZipInfo shows
+    compress_type=99, the WinZip AE-x marker, with the real method hidden
+    in that extra field) uses pyzipper instead of the stdlib zipfile, since
+    zipfile cannot decrypt AES zip entries at all (only legacy ZipCrypto),
+    even given the right password -- it would raise NotImplementedError on
+    every entry regardless of zip_password. pyzipper reads a normal,
+    unencrypted zip exactly the same as zipfile (confirmed: same ZipInfo
+    fields, same .read() behavior), so this applies unconditionally, not
+    just when zip_password is given -- there is no unencrypted-only fast
+    path to preserve here. This is a SEPARATE password from the one
+    _stage_documents() below tries against an individual encrypted
+    PDF/DOCX -- a zip can have either kind of protection, both, or
+    neither, and this function only ever concerns itself with the archive
+    layer."""
     if len(zip_bytes) > MAX_ZIP_BYTES:
         raise ZipTooLargeError(len(zip_bytes))
     try:
-        archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
-    except zipfile.BadZipFile as exc:
+        archive = pyzipper.AESZipFile(io.BytesIO(zip_bytes))
+        if zip_password is not None:
+            archive.setpassword(zip_password.encode("utf-8"))
+    except pyzipper.BadZipFile as exc:
         raise InvalidZipError(str(exc)) from exc
 
     file_infos = [info for info in archive.infolist() if not info.is_dir()]
@@ -326,6 +344,7 @@ async def _stage_documents(
     files: list[tuple[str, bytes]],
     start_index: int,
     filename_key_hash: str | None,
+    password: str | None = None,
 ) -> tuple[list[BatchDocumentStatus], str | None]:
     """Three stages for this call's files. EVERY outcome — oversized,
     unsupported type, text-extraction failure, LLM failure, or success —
@@ -363,7 +382,13 @@ async def _stage_documents(
     redacted and stored in an earlier call — their raw text no longer
     exists to re-redact, and persisting the shared name list itself across
     calls would mean storing raw PII in a new column, which defeats the
-    point of this module."""
+    point of this module.
+
+    password (2026-10) is tried against every encrypted PDF/DOCX in this
+    call's files -- one shared password for the whole call, matching the
+    real admin workflow (documents protected before upload for transfer
+    safety, all with the same password). Never persisted anywhere; used
+    in-memory only, for the one extract_document_text() call per file."""
     # ── stage 1: extract raw text for every file; nothing redacted yet ──
     pdf_ocr = get_pdf_ocr(settings)  # None -> a scanned PDF fails loudly, not silently
     raw_texts: list[str | None] = []
@@ -377,7 +402,7 @@ async def _stage_documents(
             continue
         try:
             raw_texts.append(
-                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr)
+                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr, password)
             )
             text_extraction_errors.append(None)
         except Exception as exc:
@@ -487,14 +512,17 @@ async def _stage_documents(
 
 
 async def bulk_upload(
-    engine: AsyncEngine, settings: Settings, files: list[tuple[str, bytes]]
+    engine: AsyncEngine,
+    settings: Settings,
+    files: list[tuple[str, bytes]],
+    password: str | None = None,
 ) -> BulkUploadResult:
     """One call = one new batch (one review per real student)."""
     batch_id = f"bat-{uuid4().hex[:12]}"
     async with engine.begin() as conn:
         await conn.execute(_INSERT_BATCH, {"batch_id": batch_id})
     documents, filename_key_hash = await _stage_documents(
-        engine, settings, batch_id, files, start_index=0, filename_key_hash=None
+        engine, settings, batch_id, files, start_index=0, filename_key_hash=None, password=password
     )
     if filename_key_hash is not None:
         async with engine.begin() as conn:
@@ -507,7 +535,11 @@ async def bulk_upload(
 
 
 async def bulk_upload_zip(
-    engine: AsyncEngine, settings: Settings, zip_filename: str, zip_bytes: bytes
+    engine: AsyncEngine,
+    settings: Settings,
+    zip_filename: str,
+    zip_bytes: bytes,
+    password: str | None = None,
 ) -> BulkUploadZipResult:
     """One ZIP = one student's full document folder = one new batch.
     Unzips server-side (_extract_zip_entries, real safety checks before
@@ -516,12 +548,22 @@ async def bulk_upload_zip(
     extraction; review/merge/store are completely untouched.
 
     skipped_entries (2026-08-16) surfaces any zip entry _extract_zip_entries
-    couldn't read at all (encrypted, corrupted, unsupported compression) --
-    distinct from an unsupported file type, which already appears as a
-    normal per-document extraction_error in `documents` via bulk_upload()'s
-    own existing handling."""
-    entries, skipped = _extract_zip_entries(zip_filename, zip_bytes)
-    result = await bulk_upload(engine, settings, entries)
+    couldn't read at all (corrupted, unsupported compression, or still
+    encrypted after the password attempt below) -- distinct from an
+    unsupported file type, which already appears as a normal per-document
+    extraction_error in `documents` via bulk_upload()'s own existing
+    handling.
+
+    password (2026-10, real incident: an admin's zip tool AES-encrypts the
+    whole archive before upload, for transfer safety) is tried at BOTH
+    layers this zip could be protected at -- the archive itself
+    (_extract_zip_entries' zip_password) AND, for whichever entries that
+    unlocks, any individual PDF/DOCX among them that's ALSO itself
+    password-protected (bulk_upload -> _stage_documents ->
+    extract_document_text). One admin-entered string, tried everywhere it
+    could apply; a layer that isn't actually encrypted just ignores it."""
+    entries, skipped = _extract_zip_entries(zip_filename, zip_bytes, zip_password=password)
+    result = await bulk_upload(engine, settings, entries, password=password)
     return BulkUploadZipResult(
         batch_id=result.batch_id,
         documents=result.documents,
@@ -530,7 +572,11 @@ async def bulk_upload_zip(
 
 
 async def add_documents(
-    engine: AsyncEngine, settings: Settings, batch_id: str, files: list[tuple[str, bytes]]
+    engine: AsyncEngine,
+    settings: Settings,
+    batch_id: str,
+    files: list[tuple[str, bytes]],
+    password: str | None = None,
 ) -> StagedBatch:
     """Append late files to a batch at ANY review stage. Reopens a
     reviewed/stored batch to 'pending_review' without touching
@@ -565,6 +611,7 @@ async def add_documents(
         files,
         start_index=next_index,
         filename_key_hash=status_row.filename_key_hash,
+        password=password,
     )
     if filename_key_hash != status_row.filename_key_hash:
         async with engine.begin() as conn:

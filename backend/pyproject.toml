@@ -18,6 +18,11 @@ dependencies = [
     "google-genai>=1.0",
     "pypdf>=5.0",
     "python-docx>=1.1",
+    # Decrypting a password-protected DOCX (Word's own "Encrypt with
+    # Password") before handing it to python-docx -- that library can't
+    # open an encrypted OOXML package at all. pypdf handles the PDF side
+    # of this natively (PdfReader.decrypt), no extra dependency needed.
+    "msoffcrypto-tool>=5.4",
     "python-multipart>=0.0.9",
     "pypdfium2>=5.0",
     "pytesseract>=0.3.10",
