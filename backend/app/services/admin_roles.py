@@ -61,6 +61,15 @@ ALL_PERMISSION_KEYS = [
     # from universities:read so who can see per-run stage timing/progress
     # is its own Access Control toggle, not bundled into general
     # university-viewing access. Migration 35a0a061ee7c grants 'admin' only.
+    "pipeline_agent:read",  # GET /pipeline-agent/runs(/{run_id}) + the
+    # admin's Pipeline Agent page -- who can see what the fully-autonomous
+    # agent did. Migration b2e74f1a9c06 grants 'admin' only.
+    "pipeline_agent:write",  # POST /pipeline-agent/run -- who can actually
+    # TRIGGER a run (CRM sync -> web research -> scrape -> cutover ->
+    # cleanup, zero human checkpoint once started). Deliberately its own
+    # key, separate even from pipeline_agent:read -- viewing past runs and
+    # starting a new zero-review one are very different levels of trust.
+    # Migration b2e74f1a9c06 grants 'admin' only.
 ]
 
 

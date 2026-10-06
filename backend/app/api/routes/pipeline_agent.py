@@ -11,7 +11,7 @@ from app.worker import run_pipeline_agent_task
 
 router = APIRouter(prefix="/pipeline-agent", tags=["pipeline-agent"])
 
-_read = Depends(require_permission("universities:read"))
+_read = Depends(require_permission("pipeline_agent:read"))
 
 
 class RunPipelineAgentRequest(BaseModel):
@@ -31,7 +31,7 @@ class PipelineAgentEnqueueResponse(BaseModel):
 async def trigger_pipeline_agent(
     request: Request,
     payload: RunPipelineAgentRequest,
-    user: AdminUser = Depends(require_permission("universities:write")),
+    user: AdminUser = Depends(require_permission("pipeline_agent:write")),
 ) -> PipelineAgentEnqueueResponse:
     """Enqueue a fully autonomous, zero-human-checkpoint run of the whole
     CRM-sync -> mapping -> missing-field research -> scrape -> cutover ->
