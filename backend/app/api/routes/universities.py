@@ -13,7 +13,7 @@ from app.services import link_discovery as link_discovery_service
 from app.services import metadata_delta as metadata_delta_service
 from app.services import overview as overview_service
 from app.services import retry_sync as retry_sync_service
-from app.services import scrape_lock
+from app.services import scrape_lock, scrape_progress
 from app.services import scraping as scraping_service
 from app.services import universities as universities_service
 from app.services import university_detail as university_detail_service
@@ -569,6 +569,29 @@ async def enqueue_scrape(
     return ScrapeEnqueueResponse(
         task_id=task_id, master_university_id=university_id, stale_lock_takeover=stale_takeover
     )
+
+
+@router.get(
+    "/{university_id}/scrape-runs",
+    response_model=list[scrape_progress.ScrapeRun],
+    dependencies=[_read],
+)
+async def list_scrape_runs(
+    request: Request, university_id: str, limit: int = 20
+) -> list[scrape_progress.ScrapeRun]:
+    """Recent scrape runs for this university, newest first -- a currently
+    running one (if any) is always first, with its live current_stage/
+    current_stage_started_at; finished ones carry their full stages
+    breakdown so a slow run can still be diagnosed after the fact. Backs
+    the admin's scrape-activity tracking page (2026-10, real production
+    report: scraping went slow with no way to see where the time went
+    short of SSH/container log access)."""
+    clients = request.app.state.clients
+    if not await universities_service.university_exists(clients.engine, university_id):
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"university {university_id!r} does not exist"
+        )
+    return await scrape_progress.list_runs_for_university(clients.engine, university_id, limit)
 
 
 @router.post(

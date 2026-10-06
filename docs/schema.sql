@@ -761,3 +761,29 @@ CREATE TABLE admin_action_log (
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX ix_admin_action_log_user_created ON admin_action_log (user_id, created_at);
+
+-- One row per scrape_university Celery run (migration 5124349c4d23). Written
+-- by app.services.scraping.run_scrape at each of its own four stage
+-- boundaries (fetch_pages, chunk_and_tag, pinecone_upsert, delta_check) via
+-- app.services.scrape_progress. current_stage/current_stage_started_at give
+-- live "which stage is a running scrape on right now"; stages (one
+-- completed-stage object appended per finished stage) gives the per-stage
+-- duration breakdown for diagnosing a run after it's already finished.
+CREATE TABLE scrape_run_log (
+    id                        BIGSERIAL PRIMARY KEY,
+    task_id                   VARCHAR(64) NOT NULL UNIQUE,
+    master_university_id      VARCHAR(50) NOT NULL
+                               REFERENCES university_metadata(master_university_id)
+                               ON DELETE CASCADE,
+    scrape_type               VARCHAR(20) NOT NULL DEFAULT 'full',
+    status                    VARCHAR(20) NOT NULL DEFAULT 'running',
+    started_at                TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at               TIMESTAMP,
+    current_stage             VARCHAR(40),
+    current_stage_started_at  TIMESTAMP,
+    stages                    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    error                     TEXT,
+    result                    JSONB
+);
+CREATE INDEX ix_scrape_run_log_university_started
+ON scrape_run_log (master_university_id, started_at DESC);

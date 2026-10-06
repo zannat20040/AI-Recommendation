@@ -22,6 +22,7 @@ from app.services import (
     cutover,
     report_delivery,
     scrape_lock,
+    scrape_progress,
     scraping,
     upload_status,
 )
@@ -97,11 +98,22 @@ async def _run_scrape_with_fresh_engine(
     renew_task = asyncio.create_task(
         _renew_locks_periodically(redis, master_university_id, task_id, ("scrape",))
     )
+    scrape_type = "selective" if (url_ids is not None or pdf_ids is not None) else "full"
+    await scrape_progress.start_run(engine, master_university_id, task_id, scrape_type)
     try:
         report = await scraping.run_scrape(
-            engine, settings, master_university_id, url_ids=url_ids, pdf_ids=pdf_ids
+            engine,
+            settings,
+            master_university_id,
+            url_ids=url_ids,
+            pdf_ids=pdf_ids,
+            task_id=task_id,
         )
+        await scrape_progress.finish_run(engine, task_id, "success", result=report.model_dump())
         return report.model_dump()
+    except Exception as exc:
+        await scrape_progress.finish_run(engine, task_id, "failed", error=str(exc)[:2000])
+        raise
     finally:
         renew_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings, get_settings
+from app.services import scrape_progress
 from app.services.chunk_tagging import ChunkProgramTags
 from app.services.llm import StructuredLLM
 from app.services.metadata_delta import ExtractedUniversityMetadata
@@ -173,3 +174,81 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_scrape_pipeline_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(_scenario(monkeypatch))
+
+
+async def _progress_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_scrape's task_id-driven progress logging (app.services.scrape_progress)
+    end-to-end -- not just scrape_progress.py's own functions in isolation
+    (covered separately in test_scrape_progress_smoke.py), but the real
+    wiring: run_scrape actually calling begin_stage/end_stage at its own
+    four real stage boundaries, against real Postgres."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-smoke-progress-{uuid4().hex[:8]}"
+    task_id = uuid4().hex
+    try:
+        await _seed(engine, university_id)
+
+        async def fake_fetch(settings: Settings, url: str) -> str:
+            return FEES_PAGE
+
+        async def fake_upsert(settings: Settings, university_id: str, chunks: list) -> None:
+            return None
+
+        class _FakeLLM:
+            model = "fake-model"
+
+            async def generate_structured(self, **kwargs: Any) -> Any:
+                if kwargs["schema"] is ChunkProgramTags:
+                    return ChunkProgramTags()
+                raise AssertionError("extract_metadata is patched; the LLM is never called")
+
+        def fake_get_llm(settings: Settings) -> StructuredLLM:
+            return _FakeLLM()
+
+        async def fake_extract(
+            llm: StructuredLLM, current: dict[str, Any], content: str
+        ) -> ExtractedUniversityMetadata:
+            return ExtractedUniversityMetadata(average_tuition_fee_annual_gbp=15000)
+
+        monkeypatch.setattr("app.services.scraping.fetch_page_markdown", fake_fetch)
+        monkeypatch.setattr("app.services.scraping.upsert_chunk_embeddings", fake_upsert)
+        monkeypatch.setattr("app.services.scraping.get_structured_llm", fake_get_llm)
+        monkeypatch.setattr("app.services.metadata_delta.extract_metadata", fake_extract)
+
+        # run_scrape only ever UPDATEs an existing scrape_run_log row (via
+        # begin_stage/end_stage) -- creating it is the CALLER's job (real
+        # production: app.worker._run_scrape_with_fresh_engine, before it
+        # calls run_scrape), mirrored here rather than inside run_scrape
+        # itself so a task_id-less caller (tests, this file's other
+        # scenario) never has to care about this table at all.
+        await scrape_progress.start_run(engine, university_id, task_id, "full")
+        await run_scrape(engine, settings, university_id, task_id=task_id)
+
+        run = await scrape_progress.get_run(engine, task_id)
+        assert run is not None
+        assert run.current_stage is None  # no stage left dangling once run_scrape returns
+        assert [s.stage for s in run.stages] == [
+            "fetch_pages",
+            "chunk_and_tag",
+            "pinecone_upsert",
+            "delta_check",
+        ]
+        assert all(s.duration_seconds >= 0 for s in run.stages)
+        fetch_stage = next(s for s in run.stages if s.stage == "fetch_pages")
+        assert fetch_stage.detail == {
+            "urls_attempted": 1,
+            "pages_scraped": 1,
+            "pages_failed": 0,
+        }
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                {"id": university_id},
+            )
+        await engine.dispose()
+
+
+def test_scrape_pipeline_records_stage_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_progress_scenario(monkeypatch))

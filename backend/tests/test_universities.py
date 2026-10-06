@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services import universities
+from app.services import scrape_progress, universities
 from app.services.countries import InvalidCountryError, validate_country_name
 from app.services.link_discovery import (
     DiscoveredLink,
@@ -627,6 +627,66 @@ def _patch_scrape_lock(
     # same reasoning as test_cutover.py's _patch_cutover_locks
     monkeypatch.setattr("app.api.routes.universities.task_is_alive", lambda task_id: holder_alive)
     return lock_calls
+
+
+def test_scrape_runs_returns_recent_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return True
+
+    async def fake_list_runs(
+        engine: object, university_id: str, limit: int
+    ) -> list[scrape_progress.ScrapeRun]:
+        return [
+            scrape_progress.ScrapeRun(
+                id=1,
+                task_id="task-1",
+                master_university_id=university_id,
+                scrape_type="full",
+                status="running",
+                started_at=datetime(2026, 10, 6, 10, 0, 0),
+                finished_at=None,
+                current_stage="chunk_and_tag",
+                current_stage_label="Chunking + program tagging",
+                current_stage_started_at=datetime(2026, 10, 6, 10, 2, 0),
+                stages=[
+                    scrape_progress.StageEvent(
+                        stage="fetch_pages",
+                        label="Fetching whitelist pages",
+                        started_at=datetime(2026, 10, 6, 10, 0, 0),
+                        finished_at=datetime(2026, 10, 6, 10, 2, 0),
+                        duration_seconds=120.0,
+                        detail={"pages_scraped": 5, "pages_failed": 0},
+                    )
+                ],
+                error=None,
+                result=None,
+            )
+        ]
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+    monkeypatch.setattr("app.services.scrape_progress.list_runs_for_university", fake_list_runs)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities/uni-x/scrape-runs")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["status"] == "running"
+    assert body[0]["current_stage"] == "chunk_and_tag"
+    assert body[0]["stages"][0]["duration_seconds"] == 120.0
+
+
+def test_scrape_runs_unknown_university_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exists(engine: object, university_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr("app.services.universities.university_exists", fake_exists)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities/uni-missing/scrape-runs")
+
+    assert response.status_code == 404
 
 
 def test_scrape_enqueues_task_and_returns_202(monkeypatch: pytest.MonkeyPatch) -> None:

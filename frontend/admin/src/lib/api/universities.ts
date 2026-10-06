@@ -68,6 +68,37 @@ export const ChunkRetrySyncReportSchema = z.object({
 });
 export type ChunkRetrySyncReport = z.infer<typeof ChunkRetrySyncReportSchema>;
 
+// One completed stage of a scrape run -- mirrors app/services/scrape_progress.py's StageEvent.
+export const StageEventSchema = z.object({
+  stage: z.string(),
+  label: z.string(),
+  started_at: z.string(),
+  finished_at: z.string(),
+  duration_seconds: z.number(),
+  detail: z.record(z.string(), z.unknown()),
+});
+export type StageEvent = z.infer<typeof StageEventSchema>;
+
+// One scrape_university run -- mirrors app/services/scrape_progress.py's ScrapeRun.
+// current_stage/current_stage_started_at are set only while status='running';
+// stages carries every already-finished stage's own timing, oldest first.
+export const ScrapeRunSchema = z.object({
+  id: z.number(),
+  task_id: z.string(),
+  master_university_id: z.string(),
+  scrape_type: z.string(),
+  status: z.string(),
+  started_at: z.string(),
+  finished_at: z.string().nullable(),
+  current_stage: z.string().nullable(),
+  current_stage_label: z.string().nullable(),
+  current_stage_started_at: z.string().nullable(),
+  stages: z.array(StageEventSchema),
+  error: z.string().nullable(),
+  result: z.record(z.string(), z.unknown()).nullable(),
+});
+export type ScrapeRun = z.infer<typeof ScrapeRunSchema>;
+
 // One pending field-row awaiting an explicit keep/accept/edit decision --
 // "new" (current === null) or "conflict" (a real live value being challenged).
 export const PendingDeltaFieldSchema = z.object({
@@ -303,6 +334,10 @@ export const universitiesApi = {
       method: "POST",
       ...(selection ? { body: JSON.stringify(selection) } : {}),
     }),
+  // Recent scrape runs (live + historical) -- backs the scrape-activity
+  // tracking page's "which stage is it on / where did the time go" view.
+  getScrapeRuns: (id: string, limit = 20) =>
+    request(z.array(ScrapeRunSchema), `/universities/${id}/scrape-runs?limit=${limit}`),
   // Cutover (promotes staged chunks + auto-applies non-conflicting metadata
   // fields). Returns only the enqueue ack; poll getTaskStatus(task_id) for
   // the real CutoverReport once the task finishes.

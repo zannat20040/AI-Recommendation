@@ -149,7 +149,7 @@ async def _failure_scenario() -> None:
         status = await upload_status.get_status(redis, attempt_id)
         assert status is not None
         assert status["status"] == "failed"
-        assert "30" in status["error"]  # names the real limit
+        assert str(alumni_intake.MAX_FILES_PER_ZIP) in status["error"]  # names the real limit
     finally:
         await redis.aclose()
         await _cleanup(None, attempt_id)

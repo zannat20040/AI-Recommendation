@@ -20,6 +20,7 @@ import {
   type ResultTier,
 } from "@/lib/taskReports";
 import {
+  IconActivity,
   IconArrowLeft,
   IconCheck,
   IconCleanUp,
@@ -570,6 +571,13 @@ export default function UniversityDetailPage() {
               )}
               Get latest data
             </button>
+            <Link
+              href={`/scrape-activity/${id}`}
+              className="inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-line bg-white text-ink-muted font-sans text-[12.5px] font-semibold no-underline cursor-pointer hover:bg-hover-subtle"
+            >
+              <IconActivity className="h-3.5 w-3.5" />
+              Scrape activity
+            </Link>
             <button
               type="button"
               disabled={busy || queueActive}

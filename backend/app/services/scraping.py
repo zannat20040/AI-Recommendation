@@ -25,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import metadata_delta, universities
+from app.services import metadata_delta, scrape_progress, universities
 from app.services.chunk_tagging import CHUNK_TAGGING_BATCH_SIZE, classify_chunk_programs_batch
 from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
@@ -514,13 +514,30 @@ async def run_scrape(
     master_university_id: str,
     url_ids: list[int] | None = None,
     pdf_ids: list[str] | None = None,
+    task_id: str | None = None,
 ) -> ScrapeReport:
     """Scrape the university's sources and stage the results.
 
     url_ids/pdf_ids select specific sources (per-item re-scrape): only
     those are fetched, and only their previous staging chunks are superseded.
     Both None = full scrape (every active source, whole-batch supersede).
+
+    task_id is optional (tests call this with engine=None and no task_id,
+    unaffected by the progress-logging below) -- when given, the real
+    Celery task id, used to record this run's stage timing into
+    scrape_run_log (app.services.scrape_progress) at each of this
+    function's own natural stage boundaries, so an admin can see live
+    (and after the fact) which stage a scrape actually spent its time in.
     """
+
+    async def _begin_stage(stage: str) -> None:
+        if task_id is not None:
+            await scrape_progress.begin_stage(engine, task_id, stage)
+
+    async def _end_stage(stage: str, detail: dict[str, Any] | None = None) -> None:
+        if task_id is not None:
+            await scrape_progress.end_stage(engine, task_id, stage, detail)
+
     current = await get_current_metadata(engine, master_university_id)
 
     selective = url_ids is not None or pdf_ids is not None
@@ -551,6 +568,7 @@ async def run_scrape(
 
     # each page fetches independently: a page that fails after retries is
     # marked retry-needed on its whitelist row and never blocks the others
+    await _begin_stage("fetch_pages")
     fetch_results = await asyncio.gather(
         *(fetch_page_markdown(settings, url) for url in urls), return_exceptions=True
     )
@@ -566,6 +584,14 @@ async def run_scrape(
 
     await record_page_outcomes(
         engine, master_university_id, [url for url, _ in pages], failed_pages
+    )
+    await _end_stage(
+        "fetch_pages",
+        {
+            "urls_attempted": len(urls),
+            "pages_scraped": len(pages),
+            "pages_failed": len(failed_pages),
+        },
     )
 
     page_sources = [
@@ -596,10 +622,16 @@ async def run_scrape(
     # per settings.llm_provider, no reason to construct two separate clients
     llm = get_structured_llm(settings)
 
+    await _begin_stage("chunk_and_tag")
     chunks, chunks_superseded = await insert_staging_chunks(
         engine, llm, master_university_id, sources, replace_whole_batch=not selective
     )
+    await _end_stage(
+        "chunk_and_tag",
+        {"chunks_created": len(chunks), "chunks_superseded": chunks_superseded},
+    )
 
+    await _begin_stage("pinecone_upsert")
     pinecone_upserted = True
     pinecone_error: str | None = None
     try:
@@ -613,9 +645,18 @@ async def run_scrape(
             len(chunks),
         )
         await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
+    await _end_stage(
+        "pinecone_upsert",
+        {
+            "chunk_count": len(chunks),
+            "pinecone_upserted": pinecone_upserted,
+            "error": pinecone_error,
+        },
+    )
 
     # same URL-noise strip as chunking: more real content fits under the LLM char cap;
     # selected PDF sections feed the delta check alongside the scraped pages
+    await _begin_stage("delta_check")
     combined_content = "\n\n".join(strip_link_targets(source.content) for source in sources)
     delta: dict[str, dict[str, Any]] = {}
     delta_check_error: str | None = None
@@ -635,6 +676,10 @@ async def run_scrape(
             if delta
             else []
         )
+    await _end_stage(
+        "delta_check",
+        {"delta_fields": sorted(delta), "delta_check_error": delta_check_error},
+    )
 
     return ScrapeReport(
         master_university_id=master_university_id,
