@@ -56,6 +56,11 @@ ALL_PERMISSION_KEYS = [
     # (heartbeat itself needs no permission -- any logged-in admin can
     # report their own presence). Migration fe1a42d9531f grants 'admin'
     # only -- staff activity data is sensitive, not a default-on grant.
+    "scrape_activity:read",  # GET /universities/{id}/scrape-runs + the
+    # admin's "Scrape activity" page (2026-10) -- deliberately separate
+    # from universities:read so who can see per-run stage timing/progress
+    # is its own Access Control toggle, not bundled into general
+    # university-viewing access. Migration 35a0a061ee7c grants 'admin' only.
 ]
 
 

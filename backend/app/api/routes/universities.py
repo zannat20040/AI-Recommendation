@@ -79,6 +79,9 @@ router = APIRouter(prefix="/universities", tags=["universities"])
 
 _read = Depends(require_permission("universities:read"))
 _write = Depends(require_permission("universities:write"))
+# Deliberately its own key, not universities:read -- who can see per-run
+# stage timing/progress is its own Access Control toggle (2026-10).
+_scrape_activity_read = Depends(require_permission("scrape_activity:read"))
 
 
 class WhitelistRequest(BaseModel):
@@ -574,7 +577,7 @@ async def enqueue_scrape(
 @router.get(
     "/{university_id}/scrape-runs",
     response_model=list[scrape_progress.ScrapeRun],
-    dependencies=[_read],
+    dependencies=[_scrape_activity_read],
 )
 async def list_scrape_runs(
     request: Request, university_id: str, limit: int = 20

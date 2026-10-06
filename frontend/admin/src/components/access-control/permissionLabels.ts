@@ -19,6 +19,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   "leads:review": "Review and approve leads",
   "admin:manage_users": "Manage users and roles",
   "files:write": "Upload files",
+  "scrape_activity:read": "View scrape activity",
 };
 
 // Thematic, not prefix-based -- "Workspace" spans both universities:* and
@@ -36,6 +37,7 @@ const GROUP_OF: Record<string, string> = {
   "leads:review": "data",
   "admin:manage_users": "admin",
   "files:write": "admin",
+  "scrape_activity:read": "workspace",
 };
 
 const GROUP_LABELS: Record<string, string> = {

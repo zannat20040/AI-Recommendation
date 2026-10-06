@@ -19,9 +19,10 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   // future narrow data-entry role can be granted course_entries:* WITHOUT
   // also getting university management/scrape/PDF-upload/delete access.
   { prefix: "/course-entries", permission: "course_entries:read" },
-  // Backs GET /universities/{id}/scrape-runs, gated the same way as every
-  // other universities:read route -- no separate permission key needed.
-  { prefix: "/scrape-activity", permission: "universities:read" },
+  // Its own permission key (2026-10, real request), separate from
+  // universities:read -- who can see per-run stage timing/progress is its
+  // own Access Control toggle.
+  { prefix: "/scrape-activity", permission: "scrape_activity:read" },
   { prefix: "/universities", permission: "universities:read" },
 ];
 
