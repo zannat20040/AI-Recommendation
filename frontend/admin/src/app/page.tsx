@@ -19,7 +19,7 @@ import { SearchFilterBar } from "@/components/universities/SearchFilterBar";
 import { PaginationBar } from "@/components/universities/PaginationBar";
 import { SkeletonUniversityRow } from "@/components/skeletons/Skeleton";
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 10;
 
 function toTitleCase(value: string): string {
   return value
