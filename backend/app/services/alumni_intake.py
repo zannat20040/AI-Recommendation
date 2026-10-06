@@ -78,7 +78,7 @@ MAX_ZIP_BYTES = 40 * 1024 * 1024  # the uploaded zip file's own (compressed) siz
 # decompressing a single byte -- checked before any .read() call, so a
 # declared bomb is rejected before any decompression happens.
 MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
-MAX_FILES_PER_ZIP = 30
+MAX_FILES_PER_ZIP = 35
 
 # Background-processing handoff (2026-10, real incident: bulk_upload_zip's
 # synchronous OCR+redaction+LLM pipeline for a many-document zip could
