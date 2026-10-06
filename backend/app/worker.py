@@ -20,6 +20,7 @@ from app.services import (
     admin_actions,
     alumni_intake,
     cutover,
+    pipeline_agent,
     report_delivery,
     scrape_lock,
     scrape_progress,
@@ -37,25 +38,10 @@ celery_app.conf.task_track_started = True
 _TERMINAL_STATES = {"SUCCESS", "FAILURE", "REVOKED"}
 _INSPECT_TIMEOUT_SECONDS = 2.0
 
-# 4x under SCRAPE_LOCK_TTL_SECONDS (scrape_lock.py) -- keeps a genuinely-alive
-# task's lock(s) from ever lapsing, however long the real work takes.
-_LOCK_RENEW_INTERVAL_SECONDS = 30.0
-
-
-async def _renew_locks_periodically(
-    redis: Redis, master_university_id: str, task_id: str, kinds: tuple[str, ...]
-) -> None:
-    """Background heartbeat for the lock(s) this task holds.
-
-    Runs concurrently with the real pipeline call below; cancelled in the
-    caller's finally block once that call returns or raises. A crashed
-    process simply stops renewing -- the lock then expires on its own short
-    TTL rather than needing this loop to notice anything.
-    """
-    while True:
-        await asyncio.sleep(_LOCK_RENEW_INTERVAL_SECONDS)
-        for kind in kinds:
-            await scrape_lock.renew(redis, master_university_id, task_id, kind=kind)
+# Lock-renewal heartbeat (scrape_lock.renew_locks_periodically) lives in
+# app.services.scrape_lock now, not here -- relocated 2026-10 so the new
+# pipeline_agent service module can reuse it without a worker->service->
+# worker circular import. Every call site below was updated to match.
 
 
 def task_is_alive(task_id: str) -> bool:
@@ -96,7 +82,7 @@ async def _run_scrape_with_fresh_engine(
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
     renew_task = asyncio.create_task(
-        _renew_locks_periodically(redis, master_university_id, task_id, ("scrape",))
+        scrape_lock.renew_locks_periodically(redis, master_university_id, task_id, ("scrape",))
     )
     scrape_type = "selective" if (url_ids is not None or pdf_ids is not None) else "full"
     await scrape_progress.start_run(engine, master_university_id, task_id, scrape_type)
@@ -150,7 +136,9 @@ async def _run_cutover_with_fresh_engine(
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
     renew_task = asyncio.create_task(
-        _renew_locks_periodically(redis, master_university_id, task_id, ("cutover", "scrape"))
+        scrape_lock.renew_locks_periodically(
+            redis, master_university_id, task_id, ("cutover", "scrape")
+        )
     )
     try:
         report = await cutover.run_cutover(
@@ -192,7 +180,9 @@ async def _run_purge_with_fresh_engine(master_university_id: str, task_id: str) 
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
     renew_task = asyncio.create_task(
-        _renew_locks_periodically(redis, master_university_id, task_id, ("cutover", "scrape"))
+        scrape_lock.renew_locks_periodically(
+            redis, master_university_id, task_id, ("cutover", "scrape")
+        )
     )
     try:
         report = await admin_actions.purge_university(engine, settings, redis, master_university_id)
@@ -303,4 +293,46 @@ def process_alumni_zip_upload(
     one call."""
     return asyncio.run(
         _run_alumni_zip_upload_with_fresh_engine(attempt_id, temp_zip_path, zip_filename, password)
+    )
+
+
+async def _run_pipeline_agent_with_fresh_engine(
+    run_id: str, task_id: str, target_university_ids: list[str], requested_by_user_id: str
+) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        report = await pipeline_agent.run_pipeline_agent(
+            engine,
+            settings,
+            redis,
+            task_id,
+            run_id,
+            target_university_ids,
+            requested_by_user_id,
+            task_is_alive=lambda owner: asyncio.to_thread(task_is_alive, owner),
+        )
+        return report.model_dump()
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="run_pipeline_agent", bind=True)
+def run_pipeline_agent_task(
+    self: Any, run_id: str, target_university_ids: list[str], requested_by_user_id: str
+) -> dict[str, Any]:
+    """Fully autonomous, on-demand, zero-human-checkpoint run of the whole
+    CRM-sync -> mapping -> missing-field research -> scrape -> cutover ->
+    cleanup pipeline for the given universities (app.services.pipeline_agent).
+
+    No distributed lock is taken HERE -- unlike scrape_university/
+    cutover_university above, this task acquires each university's own
+    scrape+cutover locks itself, one university at a time, as it reaches
+    it (see pipeline_agent.run_pipeline_agent), not all up front."""
+    return asyncio.run(
+        _run_pipeline_agent_with_fresh_engine(
+            run_id, self.request.id, target_university_ids, requested_by_user_id
+        )
     )

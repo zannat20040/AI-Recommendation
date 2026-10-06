@@ -41,7 +41,13 @@ const ARRAY_REQUIREMENT_FIELDS = [
   { key: "available_degrees", label: "Available degrees" },
 ] as const;
 
-const TEXT_REQUIREMENT_FIELDS = [{ key: "apply_url", label: "Apply URL" }] as const;
+const TEXT_REQUIREMENT_FIELDS = [
+  { key: "apply_url", label: "Apply URL" },
+  {
+    key: "official_website_url",
+    label: "Official website (used by the pipeline agent's web research)",
+  },
+] as const;
 
 const ALL_REQUIREMENT_FIELD_KEYS = [
   ...NUMERIC_REQUIREMENT_FIELDS.map((f) => f.key),
@@ -99,6 +105,7 @@ export function RequirementsCard({
         available_intakes: metadata.available_intakes?.join(", ") ?? "",
         available_degrees: metadata.available_degrees?.join(", ") ?? "",
         apply_url: metadata.apply_url ?? "",
+        official_website_url: metadata.official_website_url ?? "",
       });
       setTouched(new Set());
       setFormError(null);

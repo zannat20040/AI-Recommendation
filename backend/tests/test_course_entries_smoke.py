@@ -307,3 +307,85 @@ async def _picker_course_entry_count_scenario() -> None:
 
 def test_picker_course_entry_count_tracks_real_rows() -> None:
     asyncio.run(_picker_course_entry_count_scenario())
+
+
+async def _consecutive_missed_syncs_scenario() -> None:
+    """The pipeline agent's cleanup-threshold counter: increments on every
+    sync that misses this row, resets to 0 the instant a sync sees it
+    again -- real SQL, not something a mocked-service test can verify."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-miss-counter-smoke-{uuid4().hex[:8]}"
+    try:
+        await _seed_university(engine, university_id)
+        crm_course_id = 918273
+        created = await course_entries.create_course_entry(
+            engine, university_id, _fields(), source="crm", crm_course_id=crm_course_id
+        )
+        assert created.consecutive_missed_syncs == 0
+
+        # miss #1
+        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids=set())
+        entry = await course_entries.get_course_entry(engine, university_id, created.id)
+        assert entry.pending_removal is True
+        assert entry.consecutive_missed_syncs == 1
+
+        # miss #2
+        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids=set())
+        entry = await course_entries.get_course_entry(engine, university_id, created.id)
+        assert entry.consecutive_missed_syncs == 2
+
+        # seen again -- resets, and un-flags pending_removal
+        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids={crm_course_id})
+        entry = await course_entries.get_course_entry(engine, university_id, created.id)
+        assert entry.pending_removal is False
+        assert entry.consecutive_missed_syncs == 0
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_consecutive_missed_syncs_increments_and_resets_real_postgres() -> None:
+    asyncio.run(_consecutive_missed_syncs_scenario())
+
+
+async def _needing_scrape_push_scenario() -> None:
+    """The pipeline agent's push-to-scrape selection: updated_at > pushed_at
+    (or pushed_at IS NULL) -- the real DB-state query that makes a
+    post-crash re-run of the agent cheap (see its own docstring)."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-needs-push-smoke-{uuid4().hex[:8]}"
+    try:
+        await _seed_university(engine, university_id)
+        entry = await course_entries.create_course_entry(engine, university_id, _fields())
+
+        # never pushed -- needs it
+        needing = await course_entries.list_entries_needing_scrape_push(engine, university_id)
+        assert [e.id for e in needing] == [entry.id]
+
+        pdf_id = "pdf-fake-smoke-01"
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO university_pdf_sources "
+                    "(pdf_id, master_university_id, original_filename, extracted_text) "
+                    "VALUES (:pdf_id, :uid, 'fake.pdf', 'fake')"
+                ),
+                {"pdf_id": pdf_id, "uid": university_id},
+            )
+        await course_entries.set_pushed_pdf_source(engine, university_id, entry.id, pdf_id)
+        needing = await course_entries.list_entries_needing_scrape_push(engine, university_id)
+        assert needing == []  # just pushed, nothing changed since -- not re-selected
+
+        # edited again after that push -- needs it again
+        edited = entry.fields.model_copy(deep=True)
+        edited.fees.tuition_annual_gbp = 99999
+        await course_entries.update_course_entry(engine, university_id, entry.id, edited)
+        needing = await course_entries.list_entries_needing_scrape_push(engine, university_id)
+        assert [e.id for e in needing] == [entry.id]
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_entries_needing_scrape_push_real_postgres() -> None:
+    asyncio.run(_needing_scrape_push_scenario())

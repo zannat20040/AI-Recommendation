@@ -84,6 +84,11 @@ class UniversityCreate(BaseModel):
     city: str | None = Field(default=None, max_length=100)
     data_source: Literal["scraped", "excel_import"] = "scraped"
     apply_url: str | None = None
+    # migration f1a9c3d7e825 -- explicit source of truth for the domain the
+    # autonomous pipeline agent's missing-field web research restricts its
+    # searches to (see app.services.course_field_research). Falls back to
+    # guessing a domain from an active whitelist URL when unset.
+    official_website_url: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityCreate":
@@ -133,6 +138,7 @@ _REQUIREMENT_FIELDS = (
     "available_intakes",
     "available_degrees",
     "apply_url",
+    "official_website_url",
 )
 
 # TEXT[] columns need an explicit CAST when bound as a query parameter --
@@ -170,6 +176,7 @@ class UniversityRequirementsPatch(BaseModel):
     available_intakes: list[str] | None = None
     available_degrees: list[str] | None = None
     apply_url: str | None = None
+    official_website_url: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "UniversityRequirementsPatch":
@@ -190,7 +197,8 @@ _INSERT_UNIVERSITY = text("""
         min_cgpa_required, moi_allowed, ielts_equivalent_allowed,
         average_tuition_fee_annual_gbp, average_living_cost_annual_gbp,
         scholarship_available, max_study_gap_years,
-        available_intakes, available_degrees, country, city, data_source, apply_url
+        available_intakes, available_degrees, country, city, data_source, apply_url,
+        official_website_url
     ) VALUES (
         :master_university_id, :university_name,
         :min_ielts_required, :min_pte_required, :min_ielts_equivalent_required,
@@ -198,7 +206,7 @@ _INSERT_UNIVERSITY = text("""
         :average_tuition_fee_annual_gbp, :average_living_cost_annual_gbp,
         :scholarship_available, :max_study_gap_years,
         CAST(:available_intakes AS TEXT[]), CAST(:available_degrees AS TEXT[]), :country,
-        :city, :data_source, :apply_url
+        :city, :data_source, :apply_url, :official_website_url
     )
     RETURNING last_updated
     """)

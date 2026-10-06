@@ -23,6 +23,9 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   // universities:read -- who can see per-run stage timing/progress is its
   // own Access Control toggle.
   { prefix: "/scrape-activity", permission: "scrape_activity:read" },
+  // Same gate the backend's /pipeline-agent/* routes themselves require
+  // (universities:read/write) -- no dedicated permission key for this yet.
+  { prefix: "/pipeline-agent", permission: "universities:read" },
   { prefix: "/universities", permission: "universities:read" },
 ];
 
