@@ -1,8 +1,14 @@
 """add pipeline agent tables, miss counter, and official_website_url
 
 Revision ID: f1a9c3d7e825
-Revises: 36ea5bdbdff3
+Revises: 35a0a061ee7c
 Create Date: 2026-10-04 00:00:00.000000
+
+Rebased (2026-10-06) onto 35a0a061ee7c (originally 36ea5bdbdff3) -- main grew
+one independent migration (5124349c4d23/35a0a061ee7c, scrape-run-log +
+permission key) on the same branch point while this was in progress on its
+own feature branch. No schema overlap with that migration, so this is a
+plain down_revision rebase, not a real merge migration.
 
 Three independent additions for the autonomous "pipeline agent" feature
 (on-demand, zero-checkpoint CRM-to-live automation):
@@ -36,7 +42,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "f1a9c3d7e825"
-down_revision: str | None = "36ea5bdbdff3"
+down_revision: str | None = "35a0a061ee7c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
