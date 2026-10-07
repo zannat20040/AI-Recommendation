@@ -17,8 +17,10 @@ export function SearchFilterBar({
   countryFilter: string;
   onCountryFilterChange: (value: string) => void;
   countryOptions: { value: string; label: string }[];
-  sort: "name" | "country" | "live" | "flagged";
-  onSortChange: (value: "name" | "country" | "live" | "flagged") => void;
+  sort: "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape";
+  onSortChange: (
+    value: "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape",
+  ) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -65,13 +67,21 @@ export function SearchFilterBar({
         <select
           value={sort}
           onChange={(e) => onSortChange(e.target.value as typeof sort)}
-          aria-label="Sort universities"
+          aria-label="Sort or filter universities"
           className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
         >
-          <option value="name">Sort: name (A–Z)</option>
-          <option value="country">Sort: country</option>
-          <option value="live">Sort: most live records</option>
-          <option value="flagged">Sort: most flagged</option>
+          <optgroup label="Sort">
+            <option value="name">Sort: name (A–Z)</option>
+            <option value="country">Sort: country</option>
+            <option value="live">Sort: most live records</option>
+            <option value="flagged">Sort: most flagged</option>
+          </optgroup>
+          {/* Real filters, not sorts -- hide everything that doesn't match,
+              not just reorder (see page.tsx's filteredUniversities). */}
+          <optgroup label="Show only">
+            <option value="no_content">No content yet</option>
+            <option value="needs_scrape">Needs scrape</option>
+          </optgroup>
         </select>
         <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
       </span>

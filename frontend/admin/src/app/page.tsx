@@ -45,8 +45,9 @@ export default function UniversitiesPage() {
   const [search, setSearch] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
   const [onlyNeedsSyncRetry, setOnlyNeedsSyncRetry] = useState(false);
-  const [onlyNeedsScrape, setOnlyNeedsScrape] = useState(false);
-  const [sort, setSort] = useState<"name" | "country" | "live" | "flagged">("name");
+  const [sort, setSort] = useState<
+    "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape"
+  >("name");
   const [addOpen, setAddOpen] = useState(false);
   const [page, setPage] = useState(1);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -117,14 +118,6 @@ export default function UniversitiesPage() {
     [universities],
   );
 
-  // Universities with at least one course entry edited since it was last
-  // pushed to scrape -- new/updated CRM-sync courses land here
-  // automatically (course_entry_import.py auto-uploads them).
-  const needsScrapeCount = useMemo(
-    () => (universities ?? []).filter((u) => u.courses_pending_scrape > 0).length,
-    [universities],
-  );
-
   const filteredUniversities = useMemo(() => {
     if (!universities) return null;
     const query = search.trim().toLowerCase();
@@ -136,8 +129,16 @@ export default function UniversitiesPage() {
       const matchesCountry =
         countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
       const matchesSyncRetry = !onlyNeedsSyncRetry || u.chunks.retryable_orphaned > 0;
-      const matchesNeedsScrape = !onlyNeedsScrape || u.courses_pending_scrape > 0;
-      return matchesSearch && matchesCountry && matchesSyncRetry && matchesNeedsScrape;
+      // "no_content"/"needs_scrape" are real filters (hide everything that
+      // doesn't match), not just a reorder -- the other 4 values below are
+      // pure sorts and never hide anything. Both live in the same dropdown
+      // (SearchFilterBar) since that's where the data team actually looks
+      // for "what needs my attention" first.
+      const matchesNoContent = sort !== "no_content" || u.chunks.scraped === 0;
+      const matchesNeedsScrape = sort !== "needs_scrape" || u.courses_pending_scrape > 0;
+      return (
+        matchesSearch && matchesCountry && matchesSyncRetry && matchesNoContent && matchesNeedsScrape
+      );
     });
     const sorted = [...filtered];
     if (sort === "country") {
@@ -146,18 +147,20 @@ export default function UniversitiesPage() {
       sorted.sort((a, b) => b.chunks.scraped - a.chunks.scraped);
     } else if (sort === "flagged") {
       sorted.sort((a, b) => b.chunks.flagged - a.chunks.flagged);
+    } else if (sort === "needs_scrape") {
+      sorted.sort((a, b) => b.courses_pending_scrape - a.courses_pending_scrape);
     } else {
       sorted.sort((a, b) => a.university_name.localeCompare(b.university_name));
     }
     return sorted;
-  }, [universities, search, countryFilter, sort, onlyNeedsSyncRetry, onlyNeedsScrape]);
+  }, [universities, search, countryFilter, sort, onlyNeedsSyncRetry]);
 
   // A new search/filter/sort result set invalidates whatever page the user
   // was on -- always land back on page 1 rather than risk showing an empty
   // page 4 of a now-3-page result.
   useEffect(() => {
     setPage(1);
-  }, [search, countryFilter, sort, onlyNeedsSyncRetry, onlyNeedsScrape]);
+  }, [search, countryFilter, sort, onlyNeedsSyncRetry]);
 
   const totalPages = Math.max(1, Math.ceil((filteredUniversities?.length ?? 0) / PAGE_SIZE));
   // Clamps without a render loop: only fires when the list shrinks out from
@@ -356,22 +359,6 @@ export default function UniversitiesPage() {
         >
           {needsSyncRetryCount} {needsSyncRetryCount === 1 ? "university" : "universities"} need
           {needsSyncRetryCount === 1 ? "s" : ""} sync retry
-        </button>
-      )}
-
-      {needsScrapeCount > 0 && (
-        <button
-          type="button"
-          onClick={() => setOnlyNeedsScrape((v) => !v)}
-          aria-pressed={onlyNeedsScrape}
-          className={`self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-semibold cursor-pointer whitespace-nowrap ${
-            onlyNeedsScrape
-              ? "border-[#F2D08A] bg-health-amber/15 text-status-amber"
-              : "border-[#F2D08A] bg-health-amber/10 text-status-amber"
-          }`}
-        >
-          {needsScrapeCount} {needsScrapeCount === 1 ? "university has" : "universities have"} new/updated
-          courses ready for scrape
         </button>
       )}
 
