@@ -51,6 +51,11 @@ class UniversitySummary(BaseModel):
     chunks: ChunkCounts = ChunkCounts()
     pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
+    courses_pending_scrape: int = 0  # course entries edited since their last push
+    # to scrape (course_entries.list_entries_needing_scrape_push's own WHERE
+    # clause) -- new/updated-via-CRM-sync courses land here automatically
+    # (course_entry_import.py auto-uploads them), so the data team can see,
+    # per university, what's ready to review and scrape.
 
 
 _SELECT_ALL_UNIVERSITIES = text("""
@@ -100,6 +105,16 @@ _PENDING_FIELD_COUNTS_BY_UNIVERSITY = text("""
     GROUP BY master_university_id
     """)
 
+# Same WHERE clause as course_entries.list_entries_needing_scrape_push's own
+# per-university query, just grouped across every university in one pass
+# instead of queried one at a time.
+_PENDING_SCRAPE_COUNTS_BY_UNIVERSITY = text("""
+    SELECT master_university_id, COUNT(*) AS pending_count
+    FROM university_pdf_course_entries
+    WHERE pushed_at IS NULL OR updated_at > pushed_at
+    GROUP BY master_university_id
+    """)
+
 # The absolute newest row overall (any field, or the field_name-IS-NULL
 # marker for a run that failed before extracting anything) tells us whether
 # the MOST RECENT delta-check attempt is currently a failure. Once a later
@@ -143,6 +158,10 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             row.master_university_id: row.pending_count
             for row in (await conn.execute(_PENDING_FIELD_COUNTS_BY_UNIVERSITY)).all()
         }
+        pending_scrape_counts = {
+            row.master_university_id: row.pending_count
+            for row in (await conn.execute(_PENDING_SCRAPE_COUNTS_BY_UNIVERSITY)).all()
+        }
         latest_rows = {
             row.master_university_id: row
             for row in (await conn.execute(_LATEST_STAGING_ROW_BY_UNIVERSITY)).all()
@@ -168,6 +187,7 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
                 chunks=_chunk_counts(chunks) if chunks else ChunkCounts(),
                 pending_field_count=pending_counts.get(university_id, 0),
                 delta_check_failed=latest is not None and latest.error is not None,
+                courses_pending_scrape=pending_scrape_counts.get(university_id, 0),
             )
         )
     return summaries

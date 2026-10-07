@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
-from app.services import course_pdf, scrape_lock
+from app.services import course_entry_scrape_push, course_pdf, scrape_lock
 from app.services import pdf_sources as pdf_sources_service
 from app.services.course_entries import CourseEntry, CourseEntryFields, CourseEntryNotFoundError
 from app.services.universities import UniversityNotFoundError
@@ -230,45 +230,19 @@ async def delete_course_entry(
 @router.post("/{entry_id}/push-to-scrape", response_model=CourseEntry, dependencies=[_write])
 async def push_course_to_scrape(request: Request, university_id: str, entry_id: int) -> CourseEntry:
     """Renders this course's PDF fresh and pushes it straight into the
-    scrape/chunk pipeline (university_pdf_sources) -- no manual download +
-    re-upload round trip, which is exactly the workflow that made it easy
-    for a stale duplicate to silently coexist with an updated one. If this
-    course was already pushed before, that OLD pdf_source is auto-flagged
-    removed first (same cascade as the manual Remove action), so a re-push
-    always replaces rather than duplicates."""
+    scrape/chunk pipeline -- see course_entry_scrape_push.push_entry_to_scrape
+    (shared with the CRM-sync auto-upload hook) for the real logic."""
     engine = request.app.state.clients.engine
     settings = request.app.state.settings
     redis = request.app.state.clients.redis
     try:
-        entry = await course_entries_service.get_course_entry(engine, university_id, entry_id)
-        university_name = await course_entries_service.get_university_name(engine, university_id)
+        return await course_entry_scrape_push.push_entry_to_scrape(
+            engine, settings, redis, university_id, entry_id
+        )
     except CourseEntryNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except UniversityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-    if entry.pushed_pdf_source_id is not None:
-        try:
-            await pdf_sources_service.flag_pdf_removed(
-                engine, settings, redis, university_id, entry.pushed_pdf_source_id
-            )
-        except pdf_sources_service.PdfNotFoundError:
-            pass  # already removed some other way -- nothing to supersede
-
-    pdf_bytes = course_pdf.render_course_pdf(entry, university_name)
-    filename = course_pdf.build_course_pdf_filename(entry)
-    new_source = await pdf_sources_service.save_pdf(
-        engine, settings, university_id, filename, pdf_bytes
-    )
-    # Pushing to scrape is now the real "I've acknowledged this course"
-    # action (2026-10, since the manual-download buttons this originally
-    # tracked are gone from the UI) -- reuses the same last_downloaded_at
-    # column/New-Updated-badge logic a manual download used to drive,
-    # rather than adding a second, parallel acknowledgment concept.
-    await course_entries_service.mark_course_downloaded(engine, university_id, entry_id)
-    return await course_entries_service.set_pushed_pdf_source(
-        engine, university_id, entry_id, new_source.pdf_id
-    )
 
 
 @router.get("/pending-removal", response_model=list[CourseEntry], dependencies=[_read])

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, type ScrapeSelection, type UniversityDetail } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
@@ -105,7 +105,6 @@ type QueueItem = { kind: "url"; id: number; label: string } | { kind: "pdf"; id:
 export default function UniversityDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
-  const router = useRouter();
   const [detail, setDetail] = useState<UniversityDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<
@@ -639,34 +638,6 @@ export default function UniversityDetailPage() {
                 <IconCleanUp className="h-3.5 w-3.5" />
               )}
               Clean up
-            </button>
-            <button
-              type="button"
-              disabled={busy || queueActive}
-              onClick={() =>
-                confirmAction({
-                  title: "Run the pipeline agent?",
-                  description: `This will autonomously sync from the CRM, research missing course data from the web, scrape, publish, and clean up old data for ${detail.metadata.university_name} -- all automatically, with no further confirmation at any step. You'll be able to review exactly what it did afterward.`,
-                  confirmLabel: "Run agent",
-                  destructive: false,
-                  onConfirm: async () => {
-                    try {
-                      const { run_id } = await api.runPipelineAgent([id]);
-                      router.push(`/pipeline-agent/${run_id}`);
-                    } catch (exc) {
-                      setBanner({
-                        type: "error",
-                        title: "Run agent failed",
-                        detail: exc instanceof Error ? exc.message : String(exc),
-                      });
-                    }
-                  },
-                })
-              }
-              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-line bg-white text-ink-nav font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
-            >
-              <IconActivity className="h-3.5 w-3.5" />
-              Run agent
             </button>
             <button
               type="button"

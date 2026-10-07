@@ -20,8 +20,6 @@ const PERMISSION_LABELS: Record<string, string> = {
   "admin:manage_users": "Manage users and roles",
   "files:write": "Upload files",
   "scrape_activity:read": "View scrape activity",
-  "pipeline_agent:read": "View pipeline agent runs",
-  "pipeline_agent:write": "Run the pipeline agent",
 };
 
 // Thematic, not prefix-based -- "Workspace" spans both universities:* and
@@ -40,8 +38,6 @@ const GROUP_OF: Record<string, string> = {
   "admin:manage_users": "admin",
   "files:write": "admin",
   "scrape_activity:read": "workspace",
-  "pipeline_agent:read": "workspace",
-  "pipeline_agent:write": "workspace",
 };
 
 const GROUP_LABELS: Record<string, string> = {

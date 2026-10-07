@@ -56,6 +56,7 @@ columns.
 import csv
 import io
 import json
+import logging
 import tempfile
 import uuid
 from collections import Counter
@@ -70,7 +71,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import course_import_lock, crm_client, pdf_sources
+from app.services import course_entry_scrape_push, course_import_lock, crm_client, pdf_sources
 from app.services.course_entries import (
     Accommodation,
     CourseDetails,
@@ -85,9 +86,12 @@ from app.services.course_entries import (
     dedup_key,
     delete_crm_sourced_entries_by_crm_university_id,
     list_course_entries,
+    list_entries_needing_scrape_push,
     sync_crm_seen,
     update_course_entry,
 )
+
+logger = logging.getLogger(__name__)
 
 # Generous -- manually mapping 300+ (university, campus) groups through the
 # UI can span well beyond a single sitting; self-expiring is still a safety
@@ -1202,7 +1206,9 @@ async def _set_commit_status(redis: Redis, session_id: str, status: CommitStatus
 _PROGRESS_UPDATE_EVERY = 50
 
 
-async def commit_session(engine: AsyncEngine, redis: Redis, session_id: str) -> None:
+async def commit_session(
+    engine: AsyncEngine, settings: Settings, redis: Redis, session_id: str
+) -> None:
     """Meant to be scheduled as a FastAPI BackgroundTask -- a real run is
     tens of thousands of sequential awaited DB calls, too slow to hold an
     HTTP request open for. Idempotent across retries: a row's outcome
@@ -1217,12 +1223,47 @@ async def commit_session(engine: AsyncEngine, redis: Redis, session_id: str) -> 
     (success, a caught failure, or an unexpected exception), so the lock
     can never outlive the run that holds it."""
     try:
-        await _commit_session_impl(engine, redis, session_id)
+        await _commit_session_impl(engine, settings, redis, session_id)
     finally:
         await course_import_lock.release(redis, session_id)
 
 
-async def _commit_session_impl(engine: AsyncEngine, redis: Redis, session_id: str) -> None:
+async def _auto_upload_touched_universities_for_scrape(
+    engine: AsyncEngine, settings: Settings, redis: Redis, master_university_ids: set[str]
+) -> int:
+    """After a commit, push every course entry edited since it was last
+    pushed (course_entries.list_entries_needing_scrape_push -- real
+    DB-state, not just what this run happened to touch, so it also catches
+    up on anything a human edited but never pushed) for each university
+    this run actually saw data for. Real request (2026-10): new/updated
+    courses should be ready for the data team to scrape/review the moment
+    a CRM sync finishes, without a separate manual push step per course.
+
+    One course entry's push failing (a bad PDF render, a transient PDF-
+    storage error) is logged and skipped, never aborting the rest -- the
+    commit's own real work is already fully done by the time this runs."""
+    pushed = 0
+    for master_university_id in master_university_ids:
+        entries = await list_entries_needing_scrape_push(engine, master_university_id)
+        for entry in entries:
+            try:
+                await course_entry_scrape_push.push_entry_to_scrape(
+                    engine, settings, redis, master_university_id, entry.id
+                )
+                pushed += 1
+            except Exception:  # noqa: BLE001 -- one course's push failure must never block the rest
+                logger.warning(
+                    "auto-upload-for-scrape failed for course entry %s (university %s)",
+                    entry.id,
+                    master_university_id,
+                    exc_info=True,
+                )
+    return pushed
+
+
+async def _commit_session_impl(
+    engine: AsyncEngine, settings: Settings, redis: Redis, session_id: str
+) -> None:
     try:
         record = await _load_session_record(redis, session_id)
     except SessionNotFoundError as exc:
@@ -1302,6 +1343,10 @@ async def _commit_session_impl(engine: AsyncEngine, redis: Redis, session_id: st
         # manually-corrected harm than mass-flagging real, current data.
         for master_university_id, seen_crm_ids in seen_crm_ids_cache.items():
             await sync_crm_seen(engine, master_university_id, seen_crm_ids)
+
+        await _auto_upload_touched_universities_for_scrape(
+            engine, settings, redis, set(seen_crm_ids_cache)
+        )
     except Exception as exc:  # noqa: BLE001 -- last-resort: never leave "processing" stuck forever
         await _set_commit_status(
             redis,

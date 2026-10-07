@@ -42,13 +42,6 @@ CREATE TABLE university_metadata (
                                                     -- Excel-imported row instead of creating a duplicate.
     apply_url                               TEXT,  -- nullable; staff-entered, surfaced as an
                                                     -- "Apply now" link on a ranked match when present.
-    official_website_url                    VARCHAR(500),  -- nullable; staff-entered (migration
-                                                    -- f1a9c3d7e825). Explicit source of truth for the
-                                                    -- domain the pipeline agent's missing-field web
-                                                    -- research restricts its searches to -- falls back
-                                                    -- to guessing a domain from an active whitelist URL
-                                                    -- when this is unset, and skips research entirely
-                                                    -- (logged) if neither is available.
     course_pdf_status                       VARCHAR(20) NOT NULL DEFAULT 'pending',  -- pending |
                                                     -- partially_complete | complete -- migration
                                                     -- 9fc5c57fc33c, replacing the old course_pdf_completed
@@ -174,18 +167,7 @@ CREATE TABLE university_pdf_course_entries (
     -- to a different university -- a fresh sync/commit recreates them
     -- properly under the right one. NULL for source='manual' rows, never
     -- touched by that cleanup.
-    crm_university_id     INTEGER,
-    -- migration f1a9c3d7e825. How many CONSECUTIVE syncs in a row have
-    -- marked this row pending_removal without it reappearing -- reset to 0
-    -- the moment a sync sees it again (_MARK_CRM_SEEN), incremented on
-    -- every miss (_MARK_CRM_MISSING). pending_removal alone can't tell "CRM
-    -- genuinely dropped this course" apart from "one transient/partial
-    -- sync" since it's overwritten in place with no history -- this counter
-    -- is what the autonomous pipeline agent's cleanup stage reads to only
-    -- auto-delete after 3 consecutive misses. The existing manual
-    -- "human confirms, never auto-deletes" flow is unaffected; nothing
-    -- else reads this column.
-    consecutive_missed_syncs INT NOT NULL DEFAULT 0
+    crm_university_id     INTEGER
 );
 CREATE INDEX ix_course_entries_crm_course_id
     ON university_pdf_course_entries (crm_course_id) WHERE crm_course_id IS NOT NULL;
@@ -215,71 +197,6 @@ CREATE TABLE course_import_university_mapping (
     skipped                BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-
--- ─────────────────────────────────────────────
--- Autonomous pipeline agent audit trail (migration f1a9c3d7e825). An
--- admin-triggered, on-demand run with ZERO human checkpoint anywhere in
--- it (CRM sync -> mapping -> missing-field web research -> scrape ->
--- cutover -> cleanup, app/services/pipeline_agent.py) -- these 4 tables
--- are the only way to review what it actually did, after the fact, since
--- nothing reviews it during the run itself. Append-only; nothing else in
--- this schema reads from them except the agent's own admin-facing
--- GET /pipeline-agent/runs(/{run_id}) routes.
--- ─────────────────────────────────────────────
-CREATE TABLE pipeline_agent_runs (
-    run_id                 VARCHAR(50) PRIMARY KEY,
-    celery_task_id         VARCHAR(64) NOT NULL,
-    requested_by           VARCHAR(50) NOT NULL REFERENCES admin_users(user_id),
-    target_university_ids  TEXT[] NOT NULL,
-    status                 VARCHAR(20) NOT NULL DEFAULT 'running',  -- running | done | failed
-    error                  TEXT,     -- top-level crash (uncaught exception), if any
-    started_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    finished_at            TIMESTAMP
-);
-
--- One row per (run, target university) -- the per-university summary.
-CREATE TABLE pipeline_agent_university_runs (
-    id                    SERIAL PRIMARY KEY,
-    run_id                VARCHAR(50) NOT NULL REFERENCES pipeline_agent_runs(run_id) ON DELETE CASCADE,
-    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    status                VARCHAR(20) NOT NULL DEFAULT 'running',  -- running | done | failed | skipped_locked
-    summary               JSONB,    -- e.g. {"touched": 4, "cutover_applied": true, "cleaned_up": 1}
-    error                 TEXT,
-    started_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    finished_at           TIMESTAMP
-);
-
--- Chronological per-stage events: mapping decisions, scrape/cutover
--- outcomes, cleanup deletions, lock conflicts -- one flexible table rather
--- than one per stage type, since each stage's "detail" shape differs.
-CREATE TABLE pipeline_agent_stage_log (
-    id                    SERIAL PRIMARY KEY,
-    run_id                VARCHAR(50) NOT NULL REFERENCES pipeline_agent_runs(run_id) ON DELETE CASCADE,
-    master_university_id  VARCHAR(50) REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    stage                 VARCHAR(30) NOT NULL,  -- crm_sync | mapping | research | scrape | cutover | cleanup | lock
-    outcome               VARCHAR(20) NOT NULL,  -- ok | skipped | error
-    detail                JSONB NOT NULL DEFAULT '{}',
-    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX ix_pipeline_agent_stage_log_run ON pipeline_agent_stage_log (run_id, created_at);
-
--- Per-field web-research results -- high-volume, fixed shape, own table.
--- The provenance (source_url/evidence/confidence) an admin reviews after
--- the fact, since this is the one stage with zero human review at write time.
-CREATE TABLE pipeline_agent_field_research_log (
-    id                    SERIAL PRIMARY KEY,
-    run_id                VARCHAR(50) NOT NULL REFERENCES pipeline_agent_runs(run_id) ON DELETE CASCADE,
-    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
-    course_entry_id       INT REFERENCES university_pdf_course_entries(id) ON DELETE SET NULL,
-    field_path            VARCHAR(100) NOT NULL,   -- e.g. "fees.tuition_annual_gbp"
-    outcome               VARCHAR(20) NOT NULL,    -- filled | not_found | search_error | extract_error
-    value_json            JSONB,
-    source_url            TEXT,
-    evidence              TEXT,
-    confidence            FLOAT,
-    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX ix_pipeline_agent_field_research_log_run ON pipeline_agent_field_research_log (run_id);
 
 -- ─────────────────────────────────────────────
 -- Chunks — source-agnostic (URL or PDF)

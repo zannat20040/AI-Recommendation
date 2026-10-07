@@ -143,6 +143,51 @@ def test_list_summary_pending_field_count_reflects_all_pending_fields_not_just_n
     assert summaries[0].delta_check_failed is False
 
 
+def test_list_summary_courses_pending_scrape_counts_real_rows() -> None:
+    engine = _DetailEngine(
+        {
+            overview._SELECT_ALL_UNIVERSITIES: _Result(
+                [
+                    SimpleNamespace(
+                        master_university_id="uni-x",
+                        university_name="University of X",
+                        country=None,
+                        last_updated=datetime(2026, 7, 23),
+                    )
+                ]
+            ),
+            overview._PENDING_SCRAPE_COUNTS_BY_UNIVERSITY: _Result(
+                [SimpleNamespace(master_university_id="uni-x", pending_count=3)]
+            ),
+        }
+    )
+
+    summaries = asyncio.run(overview.list_universities(engine))  # type: ignore[arg-type]
+
+    assert summaries[0].courses_pending_scrape == 3
+
+
+def test_list_summary_courses_pending_scrape_defaults_to_zero() -> None:
+    engine = _DetailEngine(
+        {
+            overview._SELECT_ALL_UNIVERSITIES: _Result(
+                [
+                    SimpleNamespace(
+                        master_university_id="uni-x",
+                        university_name="University of X",
+                        country=None,
+                        last_updated=datetime(2026, 7, 23),
+                    )
+                ]
+            ),
+        }
+    )
+
+    summaries = asyncio.run(overview.list_universities(engine))  # type: ignore[arg-type]
+
+    assert summaries[0].courses_pending_scrape == 0
+
+
 def test_detail_surfaces_live_excel_chunk_count() -> None:
     engine = _DetailEngine(
         {

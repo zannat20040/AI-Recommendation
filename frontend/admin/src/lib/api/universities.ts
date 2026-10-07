@@ -26,6 +26,7 @@ export const UniversitySummarySchema = z.object({
   chunks: ChunkCountsSchema,
   pending_field_count: z.number(),
   delta_check_failed: z.boolean(),
+  courses_pending_scrape: z.number(),
 });
 export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
 
@@ -140,7 +141,6 @@ export const UniversityMetadataSchema = z
     available_intakes: z.array(z.string()).nullable(),
     available_degrees: z.array(z.string()).nullable(),
     apply_url: z.string().nullable(),
-    official_website_url: z.string().nullable(),
     last_updated: z.string(),
   })
   .passthrough();

@@ -143,12 +143,6 @@ class CourseEntry(BaseModel):
     # ever wrong). Lets a corrected mapping find and remove exactly the
     # right stale rows -- see delete_crm_sourced_entries_by_crm_university_id.
     crm_university_id: int | None = None
-    # migration f1a9c3d7e825 -- how many CONSECUTIVE syncs in a row have
-    # marked this row pending_removal without it reappearing (see
-    # sync_crm_seen below). Read only by the autonomous pipeline agent's
-    # cleanup stage to decide on auto-delete; the existing manual
-    # "human confirms, never auto-deletes" flow is unaffected by this field.
-    consecutive_missed_syncs: int = 0
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -289,100 +283,6 @@ def compute_course_fill_percentage(fields: CourseEntryFields) -> int:
     return round(100 * filled / _COUNTED_FIELD_COUNT)
 
 
-def list_missing_course_fields(fields: CourseEntryFields) -> dict[str, list[str]]:
-    """Which of the 25 counted sub-fields (see _COUNTED_FIELD_COUNT above)
-    are currently blank, grouped by CourseEntryFields' own 6 sub-categories
-    -- the autonomous pipeline agent's missing-field research batches one
-    search+fetch+extract call per category rather than per leaf field (a
-    university's tuition page typically covers deposit+tuition together),
-    so the grouping is the useful unit here, not just a flat list. Mirrors
-    _course_details_filled/_entry_requirements_filled/etc.'s conditions
-    exactly, inverted. Deliberately excludes scholarships/no_scholarship --
-    see app.services.course_field_research's own docstring for why a
-    negative search result must never set no_scholarship=True."""
-    missing: dict[str, list[str]] = {}
-
-    cd = fields.course_details
-    cd_missing: list[str] = []
-    if not cd.duration.strip():
-        cd_missing.append("course_details.duration")
-    if not cd.intakes or cd.intakes == ["Not specified"]:
-        cd_missing.append("course_details.intakes")
-    if not cd.study_mode.strip():
-        cd_missing.append("course_details.study_mode")
-    if not cd.campus.strip():
-        cd_missing.append("course_details.campus")
-    if not cd.programme_period.strip():
-        cd_missing.append("course_details.programme_period")
-    if cd_missing:
-        missing["course_details"] = cd_missing
-
-    er = fields.entry_requirements
-    er_missing: list[str] = []
-    if not er.academic.strip():
-        er_missing.append("entry_requirements.academic")
-    if not er.english_test_type:
-        er_missing.append("entry_requirements.english_test_type")
-    if er.english_min_score is None:
-        er_missing.append("entry_requirements.english_min_score")
-    if not er.english_notes:
-        er_missing.append("entry_requirements.english_notes")
-    if not er.country_specific_requirements:
-        er_missing.append("entry_requirements.country_specific_requirements")
-    if not er.required_documents:
-        er_missing.append("entry_requirements.required_documents")
-    if not er.additional_requirements:
-        er_missing.append("entry_requirements.additional_requirements")
-    if er_missing:
-        missing["entry_requirements"] = er_missing
-
-    fees = fields.fees
-    fees_missing: list[str] = []
-    if fees.tuition_annual_gbp <= 0:
-        fees_missing.append("fees.tuition_annual_gbp")
-    if fees.deposit_amount_gbp is None:
-        fees_missing.append("fees.deposit_amount_gbp")
-    if not fees.deposit_notes:
-        fees_missing.append("fees.deposit_notes")
-    if fees_missing:
-        missing["fees"] = fees_missing
-
-    acc = fields.accommodation
-    acc_missing: list[str] = []
-    if not acc.university_accommodation:
-        acc_missing.append("accommodation.university_accommodation")
-    if not acc.private_accommodation:
-        acc_missing.append("accommodation.private_accommodation")
-    if acc_missing:
-        missing["accommodation"] = acc_missing
-
-    dates = fields.important_dates
-    dates_missing: list[str] = []
-    if dates.application_deadline is None:
-        dates_missing.append("important_dates.application_deadline")
-    if dates.scholarship_deadline is None:
-        dates_missing.append("important_dates.scholarship_deadline")
-    if dates.deposit_deadline is None:
-        dates_missing.append("important_dates.deposit_deadline")
-    if dates.cas_deadline is None:
-        dates_missing.append("important_dates.cas_deadline")
-    if dates_missing:
-        missing["important_dates"] = dates_missing
-
-    enrolment = fields.enrolment
-    enrolment_missing: list[str] = []
-    if enrolment.induction_date is None:
-        enrolment_missing.append("enrolment.induction_date")
-    if enrolment.course_start_date is None:
-        enrolment_missing.append("enrolment.course_start_date")
-    if enrolment.latest_arrival_date is None:
-        enrolment_missing.append("enrolment.latest_arrival_date")
-    if enrolment_missing:
-        missing["enrolment"] = enrolment_missing
-
-    return missing
-
-
 def compute_course_fill_status(fields: CourseEntryFields) -> CourseFillStatus:
     pct = compute_course_fill_percentage(fields)
     if pct <= 0:
@@ -429,7 +329,7 @@ def dedup_key(course_name: str, degree_level: str) -> tuple[str, str]:
 _COURSE_ENTRY_COLUMNS = """
     id, master_university_id, course_name, degree_level, fields, created_at, updated_at,
     source, crm_last_seen_at, pending_removal, pushed_pdf_source_id, pushed_at,
-    crm_course_id, last_downloaded_at, crm_university_id, consecutive_missed_syncs
+    crm_course_id, last_downloaded_at, crm_university_id
     """
 
 _INSERT_COURSE_ENTRY = text(f"""
@@ -499,14 +399,13 @@ _DISMISS_PENDING_REMOVAL = text(f"""
 
 _MARK_CRM_SEEN = text("""
     UPDATE university_pdf_course_entries
-    SET crm_last_seen_at = CURRENT_TIMESTAMP, pending_removal = FALSE,
-        consecutive_missed_syncs = 0
+    SET crm_last_seen_at = CURRENT_TIMESTAMP, pending_removal = FALSE
     WHERE id = :id
     """)
 
 _MARK_CRM_MISSING = text("""
     UPDATE university_pdf_course_entries
-    SET pending_removal = TRUE, consecutive_missed_syncs = consecutive_missed_syncs + 1
+    SET pending_removal = TRUE
     WHERE id = :id
     """)
 
@@ -567,7 +466,6 @@ def _row_to_entry(row: Any) -> CourseEntry:
         crm_course_id=row.crm_course_id,
         last_downloaded_at=row.last_downloaded_at,
         crm_university_id=row.crm_university_id,
-        consecutive_missed_syncs=row.consecutive_missed_syncs,
     )
 
 
@@ -775,13 +673,10 @@ async def list_entries_needing_scrape_push(
     engine: AsyncEngine, master_university_id: str
 ) -> list[CourseEntry]:
     """Entries edited since they were last pushed to scrape (pushed_at NULL
-    or older than updated_at) -- the autonomous pipeline agent's push
-    selection, deliberately a real DB-state query rather than an in-memory
-    "what did this run just touch" set. This is what makes a post-crash
-    re-run of the agent cheap: an entry whose fields got filled by a
-    crashed run but never reached scrape is still correctly picked up here
-    (updated_at moved, pushed_at didn't), while an entry already pushed and
-    unchanged since is correctly left alone (no wasted re-scrape cost)."""
+    or older than updated_at) -- used to show the data team which
+    universities have new/updated courses still waiting to be scraped
+    (app.services.overview's courses_pending_scrape count) and to drive
+    the CRM-sync auto-upload step (course_entry_import.py)."""
     async with engine.connect() as conn:
         rows = (
             await conn.execute(

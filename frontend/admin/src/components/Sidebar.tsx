@@ -59,7 +59,6 @@ const NAV_SECTIONS: NavSection[] = [
   {
     heading: "System",
     items: [
-      { href: "/pipeline-agent", label: "Pipeline Agent", icon: IconActivity },
       { href: "/activity", label: "Team Activity", icon: IconActivity },
       {
         href: "/settings/user-management",

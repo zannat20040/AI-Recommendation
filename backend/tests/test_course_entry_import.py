@@ -1496,7 +1496,7 @@ def test_commit_session_updates_status_to_done(tmp_path, monkeypatch) -> None:
             await import_service.update_mapping(
                 engine, {key_a: import_service.MappingEntry(master_university_id=real_id)}
             )
-            await import_service.commit_session(engine, redis, session.session_id)
+            await import_service.commit_session(engine, get_settings(), redis, session.session_id)
             return await import_service.get_commit_status(redis, session.session_id)
         finally:
             await _cleanup_mapping(engine, key_a)
@@ -1591,7 +1591,7 @@ def test_commit_session_never_flags_removal_for_a_university_this_run_never_saw(
                     key_b: import_service.MappingEntry(master_university_id=real_id_b),
                 },
             )
-            await import_service.commit_session(engine, redis, session.session_id)
+            await import_service.commit_session(engine, get_settings(), redis, session.session_id)
             return real_id_a, real_id_b
         finally:
             await _cleanup_mapping(engine, key_a, key_b)
@@ -1607,7 +1607,9 @@ def test_commit_session_missing_session_sets_failed_status() -> None:
     redis = FakeRedis()
 
     async def _run():
-        await import_service.commit_session(_RecordingEngine(), redis, "imp-missing")
+        await import_service.commit_session(
+            _RecordingEngine(), get_settings(), redis, "imp-missing"
+        )
         return await import_service.get_commit_status(redis, "imp-missing")
 
     status = asyncio.run(_run())
@@ -1667,8 +1669,8 @@ def test_commit_session_retry_is_idempotent_via_dedup(tmp_path, monkeypatch) -> 
             await import_service.update_mapping(
                 engine, {key_a: import_service.MappingEntry(master_university_id=real_id)}
             )
-            await import_service.commit_session(engine, redis, session.session_id)
-            await import_service.commit_session(engine, redis, session.session_id)
+            await import_service.commit_session(engine, get_settings(), redis, session.session_id)
+            await import_service.commit_session(engine, get_settings(), redis, session.session_id)
             return await import_service.get_commit_status(redis, session.session_id)
         finally:
             await _cleanup_mapping(engine, key_a)
@@ -1878,7 +1880,7 @@ def test_route_commit_session_schedules_background_task(monkeypatch: pytest.Monk
 
     captured = {}
 
-    async def fake_commit_session(engine, redis, session_id):
+    async def fake_commit_session(engine, settings, redis, session_id):
         captured["session_id"] = session_id
         # The real commit_session releases course_import_lock itself in a
         # finally block (app/services/course_entry_import.py) -- this fake
@@ -1954,3 +1956,114 @@ def test_route_get_commit_status_returns_current_status(monkeypatch: pytest.Monk
         response = client.get("/course-entries/import/sessions/imp-1/commit-status")
     assert response.status_code == 200
     assert response.json()["processed"] == 5
+
+
+# ── Auto-upload-for-scrape after CRM sync (2026-10 replacement for the
+# removed autonomous agent) -- every course entry edited since its last
+# push gets auto-pushed, for every university this commit run touched. ──
+
+
+def test_auto_upload_pushes_every_entry_needing_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import course_entry_scrape_push
+
+    entry_a = CourseEntry(
+        id=1,
+        master_university_id="uni-a",
+        course_name="MBA",
+        degree_level="Postgraduate",
+        fields=CourseEntryFields.model_validate(
+            {
+                "course_details": {
+                    "course_name": "MBA",
+                    "degree_level": "Postgraduate",
+                    "duration": "1 year",
+                    "intakes": ["Sept 2026"],
+                    "study_mode": "Full-time",
+                    "campus": "Main",
+                },
+                "entry_requirements": {"academic": "2:2"},
+                "fees": {"tuition_annual_gbp": 20000},
+                "accommodation": {},
+                "important_dates": {},
+                "enrolment": {},
+            }
+        ),
+        created_at=datetime(2026, 10, 7),
+        updated_at=datetime(2026, 10, 7),
+    )
+
+    async def fake_list_needing_push(engine, master_university_id):
+        return [entry_a] if master_university_id == "uni-a" else []
+
+    pushed_calls: list[tuple[str, int]] = []
+
+    async def fake_push(engine, settings, redis, master_university_id, entry_id):
+        pushed_calls.append((master_university_id, entry_id))
+
+    monkeypatch.setattr(import_service, "list_entries_needing_scrape_push", fake_list_needing_push)
+    monkeypatch.setattr(course_entry_scrape_push, "push_entry_to_scrape", fake_push)
+
+    pushed_count = asyncio.run(
+        import_service._auto_upload_touched_universities_for_scrape(
+            None, None, None, {"uni-a", "uni-b"}
+        )
+    )
+    assert pushed_count == 1
+    assert pushed_calls == [("uni-a", 1)]
+
+
+def test_auto_upload_one_failure_does_not_block_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import course_entry_scrape_push
+
+    entry_fields = CourseEntryFields.model_validate(
+        {
+            "course_details": {
+                "course_name": "MBA",
+                "degree_level": "Postgraduate",
+                "duration": "1 year",
+                "intakes": ["Sept 2026"],
+                "study_mode": "Full-time",
+                "campus": "Main",
+            },
+            "entry_requirements": {"academic": "2:2"},
+            "fees": {"tuition_annual_gbp": 20000},
+            "accommodation": {},
+            "important_dates": {},
+            "enrolment": {},
+        }
+    )
+    entries = [
+        CourseEntry(
+            id=1,
+            master_university_id="uni-a",
+            course_name="MBA",
+            degree_level="Postgraduate",
+            fields=entry_fields,
+            created_at=datetime(2026, 10, 7),
+            updated_at=datetime(2026, 10, 7),
+        ),
+        CourseEntry(
+            id=2,
+            master_university_id="uni-a",
+            course_name="MSc",
+            degree_level="Postgraduate",
+            fields=entry_fields,
+            created_at=datetime(2026, 10, 7),
+            updated_at=datetime(2026, 10, 7),
+        ),
+    ]
+
+    async def fake_list_needing_push(engine, master_university_id):
+        return entries
+
+    async def fake_push(engine, settings, redis, master_university_id, entry_id):
+        if entry_id == 1:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(import_service, "list_entries_needing_scrape_push", fake_list_needing_push)
+    monkeypatch.setattr(course_entry_scrape_push, "push_entry_to_scrape", fake_push)
+
+    pushed_count = asyncio.run(
+        import_service._auto_upload_touched_universities_for_scrape(None, None, None, {"uni-a"})
+    )
+    assert pushed_count == 1  # entry 2 still succeeded despite entry 1's failure

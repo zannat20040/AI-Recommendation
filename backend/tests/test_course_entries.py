@@ -21,7 +21,6 @@ from app.services.course_entries import (
     compute_course_fill_percentage,
     compute_course_fill_status,
     compute_university_course_pdf_status,
-    list_missing_course_fields,
 )
 from app.services.universities import UniversityNotFoundError
 from tests.conftest import ADMIN_AUTH_HEADERS
@@ -238,48 +237,6 @@ def test_compute_course_fill_percentage_zero_tuition_is_unfilled() -> None:
     from one with no fee data at all, by design."""
     fields = _fields_with(fees={"tuition_annual_gbp": 0})
     assert compute_course_fill_percentage(fields) == 0
-
-
-# ── list_missing_course_fields -- the pipeline agent's missing-field
-# detection (plain code, no AI). Inverts compute_course_fill_percentage's
-# own per-field conditions, grouped by category. ──
-
-
-def test_list_missing_course_fields_bare_minimum_lists_every_category() -> None:
-    fields = CourseEntryFields.model_validate(_BARE_MINIMUM_FIELDS)
-    missing = list_missing_course_fields(fields)
-    assert set(missing) == {
-        "course_details",
-        "entry_requirements",
-        "fees",
-        "accommodation",
-        "important_dates",
-        "enrolment",
-    }
-    assert "fees.tuition_annual_gbp" in missing["fees"]
-
-
-def test_list_missing_course_fields_fully_filled_is_empty() -> None:
-    fields = _fully_filled_fields()
-    assert list_missing_course_fields(fields) == {}
-
-
-def test_list_missing_course_fields_never_lists_scholarships() -> None:
-    """scholarships/no_scholarship is deliberately excluded -- a negative
-    web-research result must never set no_scholarship=True (see
-    app.services.course_field_research's own docstring)."""
-    fields = CourseEntryFields.model_validate(_BARE_MINIMUM_FIELDS)
-    missing = list_missing_course_fields(fields)
-    assert "scholarships" not in missing
-    for paths in missing.values():
-        assert not any(p in ("scholarships", "no_scholarship") for p in paths)
-
-
-def test_list_missing_course_fields_only_lists_the_blank_leaf() -> None:
-    fields = _fields_with(fees={"tuition_annual_gbp": 24500, "deposit_amount_gbp": 500})
-    missing = list_missing_course_fields(fields)
-    # tuition/deposit_amount are filled -- only deposit_notes remains missing
-    assert missing["fees"] == ["fees.deposit_notes"]
 
 
 # ── University-level status (compute_university_course_pdf_status) --

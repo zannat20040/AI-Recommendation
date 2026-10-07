@@ -185,6 +185,7 @@ async def commit_session(
     background_tasks.add_task(
         import_service.commit_session,
         request.app.state.clients.engine,
+        request.app.state.settings,
         redis,
         session_id,
     )

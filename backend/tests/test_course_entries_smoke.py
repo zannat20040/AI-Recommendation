@@ -309,49 +309,10 @@ def test_picker_course_entry_count_tracks_real_rows() -> None:
     asyncio.run(_picker_course_entry_count_scenario())
 
 
-async def _consecutive_missed_syncs_scenario() -> None:
-    """The pipeline agent's cleanup-threshold counter: increments on every
-    sync that misses this row, resets to 0 the instant a sync sees it
-    again -- real SQL, not something a mocked-service test can verify."""
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-    university_id = f"uni-miss-counter-smoke-{uuid4().hex[:8]}"
-    try:
-        await _seed_university(engine, university_id)
-        crm_course_id = 918273
-        created = await course_entries.create_course_entry(
-            engine, university_id, _fields(), source="crm", crm_course_id=crm_course_id
-        )
-        assert created.consecutive_missed_syncs == 0
-
-        # miss #1
-        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids=set())
-        entry = await course_entries.get_course_entry(engine, university_id, created.id)
-        assert entry.pending_removal is True
-        assert entry.consecutive_missed_syncs == 1
-
-        # miss #2
-        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids=set())
-        entry = await course_entries.get_course_entry(engine, university_id, created.id)
-        assert entry.consecutive_missed_syncs == 2
-
-        # seen again -- resets, and un-flags pending_removal
-        await course_entries.sync_crm_seen(engine, university_id, seen_crm_ids={crm_course_id})
-        entry = await course_entries.get_course_entry(engine, university_id, created.id)
-        assert entry.pending_removal is False
-        assert entry.consecutive_missed_syncs == 0
-    finally:
-        await _cleanup_university(engine, university_id)
-
-
-def test_consecutive_missed_syncs_increments_and_resets_real_postgres() -> None:
-    asyncio.run(_consecutive_missed_syncs_scenario())
-
-
 async def _needing_scrape_push_scenario() -> None:
-    """The pipeline agent's push-to-scrape selection: updated_at > pushed_at
-    (or pushed_at IS NULL) -- the real DB-state query that makes a
-    post-crash re-run of the agent cheap (see its own docstring)."""
+    """Which course entries need a push to scrape: updated_at > pushed_at
+    (or pushed_at IS NULL) -- real DB-state, not something a mocked-service
+    test can verify."""
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     university_id = f"uni-needs-push-smoke-{uuid4().hex[:8]}"

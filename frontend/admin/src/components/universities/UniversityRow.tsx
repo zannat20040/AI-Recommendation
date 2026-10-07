@@ -89,6 +89,12 @@ export function UniversityRow({
             review
           </span>
         )}
+        {u.courses_pending_scrape > 0 && (
+          <span className="text-xs font-semibold text-status-amber">
+            {u.courses_pending_scrape} course{u.courses_pending_scrape === 1 ? "" : "s"} ready
+            for scrape
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

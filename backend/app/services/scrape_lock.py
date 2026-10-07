@@ -191,13 +191,11 @@ async def acquire_with_stale_takeover(
 async def renew_locks_periodically(
     redis: Redis, master_university_id: str, task_id: str, kinds: tuple[str, ...]
 ) -> None:
-    """Background heartbeat for the lock(s) a task holds -- relocated here
-    from worker.py (2026-10, for the autonomous pipeline agent) so a plain
-    service module (app.services.pipeline_agent) can reuse it without
-    importing app.worker (which would be a circular import: worker.py
-    calls into pipeline_agent.py, not the other way around). Behavior is
+    """Background heartbeat for the lock(s) a task holds -- lives here as a
+    plain service-module function (not inside worker.py) so any future
+    caller can reuse it without importing the worker module. Behavior is
     unchanged from the original worker.py._renew_locks_periodically --
-    worker.py's own scrape/cutover/purge tasks now call this directly too.
+    worker.py's own scrape/cutover/purge tasks call this directly.
 
     Runs concurrently with the real pipeline call; cancelled by the caller
     once that call returns or raises. A crashed process simply stops
