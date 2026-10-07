@@ -21,7 +21,9 @@ export default function CourseEntriesPickerPage() {
   const [statusFilter, setStatusFilter] = useState<
     "all" | "complete" | "partially_complete" | "pending"
   >("all");
-  const [sortOrder, setSortOrder] = useState<"none" | "count_desc" | "count_asc">("none");
+  const [sortOrder, setSortOrder] = useState<
+    "none" | "count_desc" | "count_asc" | "percent_desc" | "percent_asc"
+  >("none");
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +58,12 @@ export default function CourseEntriesPickerPage() {
     }
     if (sortOrder === "count_asc") {
       return [...result].sort((a, b) => a.course_entry_count - b.course_entry_count);
+    }
+    if (sortOrder === "percent_desc") {
+      return [...result].sort((a, b) => b.course_fill_percent - a.course_fill_percent);
+    }
+    if (sortOrder === "percent_asc") {
+      return [...result].sort((a, b) => a.course_fill_percent - b.course_fill_percent);
     }
     return result;
   }, [universities, search, statusFilter, sortOrder]);
@@ -127,6 +135,8 @@ export default function CourseEntriesPickerPage() {
               <option value="none">Sort: default</option>
               <option value="count_desc">Count: high to low</option>
               <option value="count_asc">Count: low to high</option>
+              <option value="percent_desc">% complete: high to low</option>
+              <option value="percent_asc">% complete: low to high</option>
             </select>
             <IconChevronDown className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
           </span>
@@ -196,6 +206,13 @@ export default function CourseEntriesPickerPage() {
                     {u.new_course_count} new
                   </span>
                 )}
+
+                <span
+                  className="inline-flex flex-none items-center font-mono text-[11px] font-semibold text-ink-nav"
+                  title="Average field-completeness across this university's course entries"
+                >
+                  {u.course_fill_percent}%
+                </span>
 
                 <span
                   className={`inline-flex flex-none items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 ${

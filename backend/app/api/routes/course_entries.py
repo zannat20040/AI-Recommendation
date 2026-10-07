@@ -38,6 +38,8 @@ class UniversityOption(BaseModel):
     course_pdf_status: str
     course_entry_count: int
     new_course_count: int
+    course_fill_percent: int  # average compute_course_fill_percentage across
+    # this university's course entries -- 0 when it has none
 
 
 @picker_router.get("", response_model=list[UniversityOption], dependencies=[_read])

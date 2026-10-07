@@ -437,6 +437,16 @@ _SELECT_UNIVERSITIES_FOR_PICKER = text("""
     ORDER BY um.university_name
     """)
 
+# Every course entry's own fields, across every university in one pass --
+# fed into compute_course_fill_percentage per row and averaged per
+# university in Python (same per-row computation _recompute_course_pdf_
+# status already does for one university; this is that, batched for the
+# whole picker list instead of N+1 queries).
+_SELECT_ALL_COURSE_ENTRY_FIELDS_FOR_PICKER = text("""
+    SELECT master_university_id, fields
+    FROM university_pdf_course_entries
+    """)
+
 _UPDATE_COURSE_PDF_STATUS = text("""
     UPDATE university_metadata
     SET course_pdf_status = :status
@@ -743,6 +753,19 @@ async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, An
     far more than a course-entries-only role should see)."""
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_UNIVERSITIES_FOR_PICKER)).all()
+        field_rows = (await conn.execute(_SELECT_ALL_COURSE_ENTRY_FIELDS_FOR_PICKER)).all()
+
+    percent_totals: dict[str, int] = {}
+    percent_counts: dict[str, int] = {}
+    for field_row in field_rows:
+        percent = compute_course_fill_percentage(_parse_fields(field_row.fields))
+        percent_totals[field_row.master_university_id] = (
+            percent_totals.get(field_row.master_university_id, 0) + percent
+        )
+        percent_counts[field_row.master_university_id] = (
+            percent_counts.get(field_row.master_university_id, 0) + 1
+        )
+
     return [
         {
             "master_university_id": row.master_university_id,
@@ -750,6 +773,14 @@ async def list_universities_for_picker(engine: AsyncEngine) -> list[dict[str, An
             "course_pdf_status": row.course_pdf_status,
             "course_entry_count": row.course_entry_count,
             "new_course_count": row.new_course_count,
+            "course_fill_percent": (
+                round(
+                    percent_totals[row.master_university_id]
+                    / percent_counts[row.master_university_id]
+                )
+                if row.master_university_id in percent_counts
+                else 0
+            ),
         }
         for row in rows
     ]

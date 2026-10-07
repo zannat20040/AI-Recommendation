@@ -869,6 +869,7 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
                 "course_pdf_status": "pending",
                 "course_entry_count": 0,
                 "new_course_count": 0,
+                "course_fill_percent": 0,
             },
             {
                 "master_university_id": "uni-b",
@@ -876,6 +877,7 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
                 "course_pdf_status": "complete",
                 "course_entry_count": 4,
                 "new_course_count": 1,
+                "course_fill_percent": 100,
             },
         ]
 
@@ -892,6 +894,7 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             "course_pdf_status": "pending",
             "course_entry_count": 0,
             "new_course_count": 0,
+            "course_fill_percent": 0,
         },
         {
             "master_university_id": "uni-b",
@@ -899,6 +902,7 @@ def test_picker_lists_universities(monkeypatch: pytest.MonkeyPatch) -> None:
             "course_pdf_status": "complete",
             "course_entry_count": 4,
             "new_course_count": 1,
+            "course_fill_percent": 100,
         },
     ]
 

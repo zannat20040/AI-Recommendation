@@ -5,6 +5,7 @@ docker compose up -d postgres and migrations at head.
 """
 
 import asyncio
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -307,6 +308,95 @@ async def _picker_course_entry_count_scenario() -> None:
 
 def test_picker_course_entry_count_tracks_real_rows() -> None:
     asyncio.run(_picker_course_entry_count_scenario())
+
+
+def _bare_minimum_fields() -> course_entries.CourseEntryFields:
+    return course_entries.CourseEntryFields(
+        course_details=course_entries.CourseDetails(
+            course_name="MBA",
+            degree_level="Postgraduate",
+            duration="",
+            intakes=["Not specified"],
+            study_mode="",
+            campus="",
+        ),
+        entry_requirements=course_entries.EntryRequirements(academic=""),
+        fees=course_entries.Fees(tuition_annual_gbp=0),
+        accommodation=course_entries.Accommodation(),
+        important_dates=course_entries.ImportantDates(),
+        enrolment=course_entries.Enrolment(),
+    )
+
+
+def _fully_filled_fields() -> course_entries.CourseEntryFields:
+    return course_entries.CourseEntryFields(
+        course_details=course_entries.CourseDetails(
+            course_name="MBA",
+            degree_level="Postgraduate",
+            duration="1 year",
+            intakes=["September 2026"],
+            study_mode="Full-time",
+            campus="Main Campus",
+            programme_period="2026-27",
+        ),
+        entry_requirements=course_entries.EntryRequirements(
+            academic="2:2",
+            english_test_type="IELTS",
+            english_min_score=6.5,
+            english_notes="n/a",
+            country_specific_requirements="n/a",
+            required_documents=["Transcript"],
+            additional_requirements="n/a",
+        ),
+        fees=course_entries.Fees(
+            tuition_annual_gbp=20000, deposit_amount_gbp=2000, deposit_notes="n/a"
+        ),
+        no_scholarship=True,
+        accommodation=course_entries.Accommodation(
+            university_accommodation="n/a", private_accommodation="n/a"
+        ),
+        important_dates=course_entries.ImportantDates(
+            application_deadline=date(2026, 9, 1),
+            scholarship_deadline=date(2026, 9, 1),
+            deposit_deadline=date(2026, 9, 1),
+            cas_deadline=date(2026, 9, 1),
+        ),
+        enrolment=course_entries.Enrolment(
+            induction_date=date(2026, 9, 1),
+            course_start_date=date(2026, 9, 15),
+            latest_arrival_date=date(2026, 8, 30),
+        ),
+    )
+
+
+async def _picker_course_fill_percent_scenario() -> None:
+    """The picker's course_fill_percent is the real average of
+    compute_course_fill_percentage across a university's course entries --
+    one 0%-filled entry + one 100%-filled entry must average to 50%,
+    against real Postgres (not something a mocked test can verify)."""
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    university_id = f"uni-fill-percent-smoke-{uuid4().hex[:8]}"
+
+    async def percent_for(uid: str) -> int:
+        rows = await course_entries.list_universities_for_picker(engine)
+        return next(r["course_fill_percent"] for r in rows if r["master_university_id"] == uid)
+
+    try:
+        await _seed_university(engine, university_id)
+        assert await percent_for(university_id) == 0  # no course entries yet
+
+        await course_entries.create_course_entry(engine, university_id, _bare_minimum_fields())
+        assert await percent_for(university_id) == 0
+
+        await course_entries.create_course_entry(engine, university_id, _fully_filled_fields())
+        assert await percent_for(university_id) == 50  # average of 0% and 100%
+    finally:
+        await _cleanup_university(engine, university_id)
+
+
+def test_picker_course_fill_percent_averages_real_entries() -> None:
+    asyncio.run(_picker_course_fill_percent_scenario())
 
 
 async def _needing_scrape_push_scenario() -> None:

@@ -181,6 +181,9 @@ export const UniversityOptionSchema = z.object({
   // per course as each is individually pushed, not cleared all at once by
   // merely viewing the page.
   new_course_count: z.number().int(),
+  // Average compute_course_fill_percentage across this university's course
+  // entries -- 0 when it has none.
+  course_fill_percent: z.number().int(),
 });
 export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
 

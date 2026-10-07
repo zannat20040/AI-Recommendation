@@ -134,7 +134,13 @@ export default function UniversitiesPage() {
       // pure sorts and never hide anything. Both live in the same dropdown
       // (SearchFilterBar) since that's where the data team actually looks
       // for "what needs my attention" first.
-      const matchesNoContent = sort !== "no_content" || u.chunks.scraped === 0;
+      //
+      // "no content" means genuinely nothing -- zero live chunks AND zero
+      // staging chunks. chunks.scraped===0 alone was wrong (real bug,
+      // 2026-10): a university mid-way through a scrape (chunks staged,
+      // awaiting Publish) has real work in progress, not "no content".
+      const matchesNoContent =
+        sort !== "no_content" || (u.chunks.scraped === 0 && u.chunks.staging === 0);
       const matchesNeedsScrape = sort !== "needs_scrape" || u.courses_pending_scrape > 0;
       return (
         matchesSearch && matchesCountry && matchesSyncRetry && matchesNoContent && matchesNeedsScrape
