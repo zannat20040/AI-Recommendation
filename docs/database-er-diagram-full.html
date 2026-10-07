@@ -34,16 +34,16 @@
   .row.wrap{flex-wrap:wrap;}
   .tbl{position:relative;z-index:1;background:var(--surface);border:1.6px solid var(--primary-border);border-radius:11px;width:270px;flex:none;box-shadow:0 1px 3px rgba(16,27,51,.07);}
   .tbl.hub{border-color:var(--primary);box-shadow:0 2px 10px -4px rgba(23,53,110,.35);}
-  .tbl-name{font-family:var(--mono);font-weight:800;font-size:13px;color:#fff;background:var(--primary-deep);padding:8px 12px;border-radius:9px 9px 0 0;}
+  .tbl-name{font-family:var(--mono);font-weight:800;font-size:12.5px;color:#fff;background:var(--primary-deep);padding:8px 12px;border-radius:9px 9px 0 0;}
   .tbl.hub .tbl-name{background:var(--primary);}
   .col-list{padding:6px 0;}
-  .col{display:grid;grid-template-columns:34px 1fr auto;gap:6px;padding:3px 10px;font-family:var(--mono);font-size:10.7px;align-items:baseline;border-bottom:1px solid #f2f4f8;}
+  .col{display:grid;grid-template-columns:34px 1fr auto;gap:6px;padding:3px 10px;font-family:var(--mono);font-size:10.3px;align-items:baseline;border-bottom:1px solid #f2f4f8;}
   .col:last-child{border-bottom:none;}
   .col .tag{font-size:8.5px;font-weight:800;border-radius:4px;padding:1px 4px;text-align:center;white-space:nowrap;}
   .col .tag.pk{background:var(--pk-bg);color:var(--pk);}
   .col .tag.fk{background:var(--fk-bg);color:var(--fk);}
   .col .cname{color:var(--ink-strong);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .col .ctype{color:var(--ink-subtle);font-size:9.5px;white-space:nowrap;}
+  .col .ctype{color:var(--ink-subtle);font-size:9.2px;white-space:nowrap;}
   .col.nullable .cname{color:var(--ink-muted);font-weight:400;}
   .meta{font-family:var(--mono);font-size:9px;color:var(--brand);padding:5px 10px 8px;border-top:1px dashed var(--line);}
   .fk-note{font-size:9px;color:var(--fk);font-family:var(--mono);}
@@ -56,7 +56,7 @@
 
 <header>
   <h1>ShabujGlobal AI Recom — সম্পূর্ণ ডেটাবেস ER ডায়াগ্রাম</h1>
-  <p>docs/schema.sql থেকে সরাসরি নেওয়া — ১৮টা real টেবিল, প্রতিটার প্রতিটা column, প্রতিটা real foreign key। কিছুই সংক্ষিপ্ত/বাদ দেওয়া হয়নি।</p>
+  <p>docs/schema.sql থেকে সরাসরি নেওয়া — ২৩টা real টেবিল, প্রতিটার প্রতিটা column, প্রতিটা real foreign key। কিছুই সংক্ষিপ্ত/বাদ দেওয়া হয়নি। (২০২৬-১০ স্ন্যাপশট — Pipeline Agent ফিচার সরিয়ে দেওয়ার পর, CRM কোর্স-অটো-আপলোড সিস্টেম যোগ হওয়ার পর)</p>
   <div class="legend">
     <span><span class="swatch" style="background:var(--pk-bg);border:1px solid var(--pk);"></span> PK = Primary Key</span>
     <span><span class="swatch" style="background:var(--fk-bg);border:1px solid var(--fk);"></span> FK = Foreign Key</span>
@@ -72,7 +72,7 @@
 
 <!-- ================= UNIVERSITY CLUSTER ================= -->
 <div class="zone" id="z-uni">
-  <div class="zone-title">🏫 University ক্লাস্টার (৬ টেবিল)</div>
+  <div class="zone-title">🏫 University ক্লাস্টার (৮ টেবিল)</div>
   <div class="row wrap">
 
     <div class="tbl hub" id="t-umeta">
@@ -94,10 +94,13 @@
         <div class="col nullable"><span></span><span class="cname">available_degrees</span><span class="ctype">TEXT[]</span></div>
         <div class="col nullable"><span></span><span class="cname">country</span><span class="ctype">VARCHAR(100)</span></div>
         <div class="col nullable"><span></span><span class="cname">city</span><span class="ctype">VARCHAR(100)</span></div>
-        <div class="col"><span></span><span class="cname">data_source</span><span class="ctype">VARCHAR(20) ='scraped'</span></div>
+        <div class="col"><span></span><span class="cname">data_source</span><span class="ctype">='scraped'</span></div>
         <div class="col nullable"><span></span><span class="cname">apply_url</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">course_pdf_status</span><span class="ctype">pending|partial|complete</span></div>
+        <div class="col"><span></span><span class="cname">course_pdf_downloaded</span><span class="ctype">BOOL =FALSE</span></div>
         <div class="col"><span></span><span class="cname">last_updated</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">course_pdf_status: পুরোপুরি COMPUTED, কখনো ম্যানুয়ালি force করা যায় না</div>
     </div>
 
     <div class="tbl" id="t-whitelist">
@@ -107,7 +110,7 @@
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
         <div class="col"><span></span><span class="cname">url</span><span class="ctype">TEXT NN</span></div>
         <div class="col"><span></span><span class="cname">normalized_url</span><span class="ctype">TEXT NN</span></div>
-        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">active|removed</span></div>
         <div class="col nullable"><span></span><span class="cname">last_scrape_error</span><span class="ctype">TEXT</span></div>
         <div class="col"><span></span><span class="cname">added_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
@@ -119,26 +122,44 @@
         <div class="col"><span class="tag pk">PK</span><span class="cname">pdf_id</span><span class="ctype">VARCHAR(50)</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
         <div class="col"><span></span><span class="cname">original_filename</span><span class="ctype">TEXT NN</span></div>
-        <div class="col"><span></span><span class="cname">storage_path</span><span class="ctype">TEXT NN</span></div>
-        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
+        <div class="col"><span></span><span class="cname">extracted_text</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">active|removed</span></div>
         <div class="col"><span></span><span class="cname">uploaded_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">ফাইল নিজে কখনো ডিস্কে সংরক্ষণ হয় না — শুধু extracted text</div>
     </div>
 
-    <div class="tbl" id="t-pdfsec">
-      <div class="tbl-name">university_pdf_sections</div>
+    <div class="tbl hub" id="t-centries">
+      <div class="tbl-name">university_pdf_course_entries</div>
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
-        <div class="col"><span class="tag fk">FK</span><span class="cname">pdf_id</span><span class="ctype">→ pdf_sources, CASCADE</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
-        <div class="col"><span></span><span class="cname">section_index</span><span class="ctype">INT NN</span></div>
-        <div class="col nullable"><span></span><span class="cname">heading</span><span class="ctype">TEXT</span></div>
-        <div class="col"><span></span><span class="cname">content</span><span class="ctype">TEXT NN</span></div>
-        <div class="col nullable"><span></span><span class="cname">data_type</span><span class="ctype">VARCHAR(100)</span></div>
-        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='active'</span></div>
-        <div class="col"><span></span><span class="cname">added_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col"><span></span><span class="cname">course_name</span><span class="ctype">TEXT NN</span></div>
+        <div class="col"><span></span><span class="cname">degree_level</span><span class="ctype">VARCHAR(100) NN</span></div>
+        <div class="col"><span></span><span class="cname">fields</span><span class="ctype">JSONB NN</span></div>
+        <div class="col"><span></span><span class="cname">source</span><span class="ctype">manual|crm</span></div>
+        <div class="col nullable"><span></span><span class="cname">crm_last_seen_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col"><span></span><span class="cname">pending_removal</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">pushed_pdf_source_id</span><span class="ctype">→ pdf_sources, SET NULL</span></div>
+        <div class="col nullable"><span></span><span class="cname">pushed_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">crm_course_id</span><span class="ctype">INTEGER</span></div>
+        <div class="col nullable"><span></span><span class="cname">last_downloaded_at</span><span class="ctype">TIMESTAMP</span></div>
+        <div class="col nullable"><span></span><span class="cname">crm_university_id</span><span class="ctype">INTEGER</span></div>
+        <div class="col"><span></span><span class="cname">created_at / updated_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
-      <div class="meta">UNIQUE(pdf_id, section_index)</div>
+      <div class="meta">INDEX(crm_course_id), INDEX(crm_university_id)<br>CRM sync → auto-upload: updated_at &gt; pushed_at হলেই scrape-এ পুশ হয়</div>
+    </div>
+
+    <div class="tbl" id="t-mapping">
+      <div class="tbl-name">course_import_university_mapping</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">source_key</span><span class="ctype">TEXT (CRM university.id)</span></div>
+        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, SET NULL</span></div>
+        <div class="col nullable"><span></span><span class="cname">university_name</span><span class="ctype">TEXT</span></div>
+        <div class="col"><span></span><span class="cname">skipped</span><span class="ctype">BOOL =FALSE</span></div>
+        <div class="col"><span></span><span class="cname">updated_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">ম্যাপিং চিরস্থায়ী ও সম্পূর্ণ ম্যানুয়াল — কোনো fuzzy/auto-match নেই</div>
     </div>
 
     <div class="tbl" id="t-chunks">
@@ -146,10 +167,9 @@
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="cname">chunk_id</span><span class="ctype">SERIAL (=vector id)</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
-        <div class="col"><span></span><span class="cname">source_type</span><span class="ctype">='url'|pdf|excel</span></div>
+        <div class="col"><span></span><span class="cname">source_type</span><span class="ctype">url|pdf|excel</span></div>
         <div class="col nullable"><span></span><span class="cname">source_url</span><span class="ctype">TEXT</span></div>
         <div class="col nullable"><span class="tag fk">FK</span><span class="cname">pdf_id</span><span class="ctype">→ pdf_sources</span></div>
-        <div class="col nullable"><span class="tag fk">FK</span><span class="cname">pdf_section_id</span><span class="ctype">→ pdf_sections</span></div>
         <div class="col nullable"><span></span><span class="cname">data_type</span><span class="ctype">VARCHAR(100)</span></div>
         <div class="col"><span></span><span class="cname">raw_chunked_data</span><span class="ctype">TEXT NN</span></div>
         <div class="col"><span></span><span class="cname">status</span><span class="ctype">staging|scraped|flagged</span></div>
@@ -159,6 +179,7 @@
         <div class="col nullable"><span></span><span class="cname">detected_program_tags</span><span class="ctype">TEXT[]</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">status শুধু এই ৩টাই — কখনো নতুন ভ্যালু বানানো হয় না</div>
     </div>
 
     <div class="tbl" id="t-staging">
@@ -174,6 +195,23 @@
         <div class="col nullable"><span></span><span class="cname">superseded_at</span><span class="ctype">TIMESTAMP</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+    </div>
+
+    <div class="tbl" id="t-scrapelog">
+      <div class="tbl-name">scrape_run_log</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">BIGSERIAL</span></div>
+        <div class="col"><span></span><span class="cname">task_id</span><span class="ctype">VARCHAR(64) UNIQUE</span></div>
+        <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">scrape_type</span><span class="ctype">='full'</span></div>
+        <div class="col"><span></span><span class="cname">status</span><span class="ctype">='running'</span></div>
+        <div class="col nullable"><span></span><span class="cname">current_stage</span><span class="ctype">VARCHAR(40)</span></div>
+        <div class="col"><span></span><span class="cname">stages</span><span class="ctype">JSONB =[]</span></div>
+        <div class="col nullable"><span></span><span class="cname">error</span><span class="ctype">TEXT</span></div>
+        <div class="col nullable"><span></span><span class="cname">result</span><span class="ctype">JSONB</span></div>
+        <div class="col"><span></span><span class="cname">started_at / finished_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">INDEX(master_university_id, started_at DESC)</div>
     </div>
 
   </div>
@@ -199,6 +237,7 @@
         <div class="col nullable"><span></span><span class="cname">reviewed_at</span><span class="ctype">TIMESTAMP</span></div>
         <div class="col nullable"><span></span><span class="cname">stored_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">pass-3 AI merge একবারই চলে, persisted — পড়ার সময় re-run হয় না</div>
     </div>
 
     <div class="tbl" id="t-astage">
@@ -215,6 +254,7 @@
         <div class="col nullable"><span></span><span class="cname">extraction_error</span><span class="ctype">TEXT</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">কাঁচা ফাইল কখনো রাখা হয় না — শুধু PII-redact করা text persist হয়</div>
     </div>
 
     <div class="tbl hub" id="t-aprofile">
@@ -247,8 +287,10 @@
         <div class="col"><span></span><span class="cname">raw_success_story_text</span><span class="ctype">TEXT NN</span></div>
         <div class="col"><span></span><span class="cname">status</span><span class="ctype">active|flagged</span></div>
         <div class="col"><span></span><span class="cname">pinecone_status</span><span class="ctype">synced|orphaned</span></div>
+        <div class="col nullable"><span></span><span class="cname">delete_initiated_at</span><span class="ctype">TIMESTAMP</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
+      <div class="meta">Pinecone metadata-তে শুধু alumni_id — GPA/IELTS/budget কখনো যায় না</div>
     </div>
 
   </div>
@@ -256,7 +298,7 @@
 
 <!-- ================= STUDENT SUBMISSION CLUSTER ================= -->
 <div class="zone" id="z-sub">
-  <div class="zone-title">📋 Student Submission ক্লাস্টার (৫ টেবিল)</div>
+  <div class="zone-title">📋 Student Submission ক্লাস্টার (৬ টেবিল)</div>
   <div class="row wrap">
 
     <div class="tbl hub" id="t-ssub" style="width:300px;">
@@ -283,39 +325,49 @@
         <div class="col nullable"><span></span><span class="cname">preferred_countries</span><span class="ctype">TEXT[]</span></div>
         <div class="col nullable"><span></span><span class="cname">intake_preference</span><span class="ctype">VARCHAR(50)</span></div>
         <div class="col nullable"><span></span><span class="cname">scholarship_required</span><span class="ctype">BOOLEAN</span></div>
-        <div class="col nullable"><span></span><span class="cname">priority</span><span class="ctype">VARCHAR(10)</span></div>
-        <div class="col nullable"><span></span><span class="cname">ai_reasoning</span><span class="ctype">TEXT (unused, Phase 2)</span></div>
-        <div class="col nullable"><span></span><span class="cname">ai_model_used</span><span class="ctype">VARCHAR(100) (unused)</span></div>
+        <div class="col nullable"><span></span><span class="cname">priority</span><span class="ctype">high|low</span></div>
+        <div class="col nullable"><span></span><span class="cname">ai_reasoning / ai_model_used</span><span class="ctype">TEXT (Phase 2, অব্যবহৃত)</span></div>
         <div class="col"><span></span><span class="cname">counsellor_verified</span><span class="ctype">BOOL =FALSE</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
     </div>
 
     <div class="tbl" id="t-srec">
-      <div class="tbl-name">submission_recommendations</div>
+      <div class="tbl-name">student_submission_recommendations</div>
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
         <div class="col"><span></span><span class="cname">rank</span><span class="ctype">INT NN</span></div>
       </div>
-      <div class="meta">UNIQUE(submission_id, master_university_id)<br>বর্তমানে সবসময় খালি — Phase 2, তৈরি হয়নি</div>
+      <div class="meta">UNIQUE(submission_id, master_university_id)<br>Phase 2 — বর্তমানে সবসময় খালি, তৈরি হয়নি</div>
     </div>
 
-    <div class="tbl" id="t-sai">
-      <div class="tbl-name">submission_ai_responses</div>
+    <div class="tbl hub" id="t-sai">
+      <div class="tbl-name">student_submission_ai_responses</div>
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
-        <div class="col"><span></span><span class="cname">response_json</span><span class="ctype">JSONB NN</span></div>
-        <div class="col nullable"><span></span><span class="cname">review_status</span><span class="ctype">NULL|approved|flagged</span></div>
+        <div class="col"><span></span><span class="cname">response_json</span><span class="ctype">JSONB NN (পূর্ণ MatchResult)</span></div>
+        <div class="col nullable"><span></span><span class="cname">review_status</span><span class="ctype">DEPRECATED, অব্যবহৃত</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
-      <div class="meta">INDEX(submission_id)</div>
+      <div class="meta">INDEX(submission_id) — এক submission-এর একাধিক রো থাকতে পারে (retry)</div>
+    </div>
+
+    <div class="tbl" id="t-review">
+      <div class="tbl-name">ai_response_candidate_reviews</div>
+      <div class="col-list">
+        <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">ai_response_id</span><span class="ctype">→ ai_responses, CASCADE</span></div>
+        <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
+        <div class="col"><span></span><span class="cname">review_status</span><span class="ctype">approved|flagged</span></div>
+        <div class="col"><span></span><span class="cname">reviewed_at</span><span class="ctype">TIMESTAMP</span></div>
+      </div>
+      <div class="meta">Composite PK — রো না থাকা মানেই "unreviewed"</div>
     </div>
 
     <div class="tbl" id="t-scontact">
-      <div class="tbl-name">submission_contacts</div>
+      <div class="tbl-name">student_submission_contacts</div>
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE (1:1)</span></div>
         <div class="col"><span></span><span class="cname">name</span><span class="ctype">VARCHAR(255) NN</span></div>
@@ -327,27 +379,28 @@
     </div>
 
     <div class="tbl" id="t-sdoc">
-      <div class="tbl-name">submission_documents</div>
+      <div class="tbl-name">student_submission_documents</div>
       <div class="col-list">
         <div class="col"><span class="tag pk">PK</span><span class="cname">document_id</span><span class="ctype">VARCHAR(50)</span></div>
         <div class="col"><span class="tag fk">FK</span><span class="cname">submission_id</span><span class="ctype">→ submissions, CASCADE</span></div>
         <div class="col"><span></span><span class="cname">original_filename</span><span class="ctype">TEXT NN</span></div>
         <div class="col"><span></span><span class="cname">storage_path</span><span class="ctype">TEXT NN</span></div>
-        <div class="col nullable"><span></span><span class="cname">document_type</span><span class="ctype">VARCHAR(30)</span></div>
+        <div class="col nullable"><span></span><span class="cname">document_type</span><span class="ctype">certificate|transcript|sop|cv|...</span></div>
         <div class="col nullable"><span></span><span class="cname">extraction_error</span><span class="ctype">TEXT</span></div>
         <div class="col"><span></span><span class="cname">uploaded_at</span><span class="ctype">TIMESTAMP</span></div>
         <div class="col nullable"><span></span><span class="cname">file_size_bytes</span><span class="ctype">INTEGER</span></div>
       </div>
+      <div class="meta">alumni_profiles-এর উল্টো: raw ফাইল এখানে আসলেই রাখা হয়</div>
     </div>
 
   </div>
 </div>
 
-<!-- ================= APPROVED RECS (BRIDGE) + ADMIN RBAC ================= -->
+<!-- ================= APPROVED RECS (BRIDGE) + ADMIN RBAC/ACTIVITY ================= -->
 <div class="row" style="align-items:flex-start;gap:22px;">
 
   <div class="zone" style="flex:none;width:340px;" id="z-approved">
-    <div class="zone-title">🔗 ৩য়-টিয়ার ব্রিজ</div>
+    <div class="zone-title">🔗 ৩য়-টিয়ার ব্রিজ (১ টেবিল)</div>
     <div class="tbl" id="t-approved" style="width:100%;">
       <div class="tbl-name">approved_recommendations</div>
       <div class="col-list">
@@ -366,12 +419,12 @@
         <div class="col"><span></span><span class="cname">pinecone_status</span><span class="ctype">synced|orphaned</span></div>
         <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
       </div>
-      <div class="meta">UNIQUE(source_ai_response_id, master_university_id)<br>INDEX(pinecone_status), INDEX(master_university_id)</div>
+      <div class="meta">UNIQUE(source_ai_response_id, master_university_id)<br>INDEX(pinecone_status), INDEX(master_university_id)<br>একটা approve → একাধিক real precedent তৈরি হতে পারে</div>
     </div>
   </div>
 
   <div class="zone" style="flex:1;" id="z-rbac">
-    <div class="zone-title">🔐 Admin RBAC ক্লাস্টার (৩ টেবিল)</div>
+    <div class="zone-title">🔐 Admin RBAC + Activity ক্লাস্টার (৫ টেবিল)</div>
     <div class="row wrap">
 
       <div class="tbl hub" id="t-roles">
@@ -389,10 +442,10 @@
           <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">role_id</span><span class="ctype">→ admin_roles, CASCADE</span></div>
           <div class="col"><span class="tag pk">PK</span><span class="cname">permission_key</span><span class="ctype">VARCHAR(100) NN</span></div>
         </div>
-        <div class="meta">Composite PK(role_id, permission_key)</div>
+        <div class="meta">Composite PK(role_id, permission_key) — resource:action ফর্ম্যাট</div>
       </div>
 
-      <div class="tbl" id="t-users">
+      <div class="tbl hub" id="t-users">
         <div class="tbl-name">admin_users</div>
         <div class="col-list">
           <div class="col"><span class="tag pk">PK</span><span class="cname">user_id</span><span class="ctype">VARCHAR(50)</span></div>
@@ -405,6 +458,30 @@
         </div>
       </div>
 
+      <div class="tbl" id="t-dailyact">
+        <div class="tbl-name">admin_daily_activity</div>
+        <div class="col-list">
+          <div class="col"><span class="tag pk">PK</span><span class="tag fk">FK</span><span class="cname">user_id</span><span class="ctype">→ admin_users, CASCADE</span></div>
+          <div class="col"><span class="tag pk">PK</span><span class="cname">activity_date</span><span class="ctype">DATE NN</span></div>
+          <div class="col"><span></span><span class="cname">active_seconds</span><span class="ctype">INT =0</span></div>
+          <div class="col"><span></span><span class="cname">last_seen_at</span><span class="ctype">TIMESTAMP NN</span></div>
+        </div>
+        <div class="meta">(user, day) প্রতি ১ রো — atomic UPSERT heartbeat-এ</div>
+      </div>
+
+      <div class="tbl" id="t-actionlog">
+        <div class="tbl-name">admin_action_log</div>
+        <div class="col-list">
+          <div class="col"><span class="tag pk">PK</span><span class="cname">id</span><span class="ctype">SERIAL</span></div>
+          <div class="col"><span class="tag fk">FK</span><span class="cname">user_id</span><span class="ctype">→ admin_users, CASCADE</span></div>
+          <div class="col"><span></span><span class="cname">action</span><span class="ctype">VARCHAR(50) NN</span></div>
+          <div class="col nullable"><span></span><span class="cname">entity_type / entity_id</span><span class="ctype">VARCHAR / TEXT</span></div>
+          <div class="col nullable"><span></span><span class="cname">detail</span><span class="ctype">TEXT</span></div>
+          <div class="col"><span></span><span class="cname">created_at</span><span class="ctype">TIMESTAMP</span></div>
+        </div>
+        <div class="meta">INDEX(user_id, created_at) — শুধু real write action, page view না</div>
+      </div>
+
     </div>
   </div>
 
@@ -414,7 +491,7 @@
 </div>
 </main>
 
-<footer>প্রতিটা টেবিল, প্রতিটা কলাম, প্রতিটা FK — <code>docs/schema.sql</code> থেকে সরাসরি, ২০২৬-০৮-১৩ তারিখে verify করা। মোট ১৮টা টেবিল, ২১টা real foreign key সম্পর্ক।</footer>
+<footer>প্রতিটা টেবিল, প্রতিটা কলাম, প্রতিটা FK — <code>docs/schema.sql</code> থেকে সরাসরি, ২০২৬-১০-০৭ তারিখে verify করা। মোট ২৩টা টেবিল।</footer>
 
 <script>
 (function(){
@@ -474,12 +551,13 @@
     // ---- University cluster internal FKs ----
     elbowV($('t-umeta'),$('t-whitelist'),{color:SOLID});
     elbowV($('t-umeta'),$('t-pdfsrc'),{color:SOLID});
-    elbowH($('t-pdfsrc'),$('t-pdfsec'),{color:SOLID});
-    elbowV($('t-umeta'),$('t-pdfsec'),{color:SOLID,midY:rectOf($('t-umeta')).bottom+18});
+    elbowH($('t-pdfsrc'),$('t-centries'),{color:SOLID,dashed:true});
+    elbowV($('t-umeta'),$('t-centries'),{color:SOLID,midY:rectOf($('t-umeta')).bottom+18});
+    elbowH($('t-mapping'),$('t-umeta'),{color:SOLID});
     elbowV($('t-umeta'),$('t-chunks'),{color:SOLID});
     elbowH($('t-pdfsrc'),$('t-chunks'),{color:SOLID,dashed:true});
-    elbowH($('t-pdfsec'),$('t-chunks'),{color:SOLID,dashed:true});
     elbowV($('t-umeta'),$('t-staging'),{color:SOLID});
+    elbowV($('t-umeta'),$('t-scrapelog'),{color:SOLID,midY:rectOf($('t-umeta')).bottom+34});
 
     // ---- Alumni cluster internal FKs ----
     elbowH($('t-abatch'),$('t-astage'),{color:SOLID});
@@ -488,16 +566,20 @@
     // ---- Student submission cluster internal FKs ----
     elbowH($('t-ssub'),$('t-srec'),{color:SOLID});
     elbowH($('t-ssub'),$('t-sai'),{color:SOLID});
+    elbowH($('t-sai'),$('t-review'),{color:SOLID});
     elbowH($('t-ssub'),$('t-scontact'),{color:SOLID});
     elbowH($('t-ssub'),$('t-sdoc'),{color:SOLID});
 
-    // ---- Admin RBAC cluster internal FKs ----
+    // ---- Admin RBAC/Activity cluster internal FKs ----
     elbowH($('t-roles'),$('t-perms'),{color:SOLID});
     elbowH($('t-roles'),$('t-users'),{color:SOLID});
+    elbowH($('t-users'),$('t-dailyact'),{color:SOLID});
+    elbowH($('t-users'),$('t-actionlog'),{color:SOLID});
 
     // ---- cross-cluster real FKs (teal dashed) ----
     elbowV($('t-aprofile'),$('t-umeta'),{color:CROSS,dashed:true});
     elbowV($('t-srec'),$('t-umeta'),{color:CROSS,dashed:true});
+    elbowV($('t-review'),$('t-umeta'),{color:CROSS,dashed:true});
     elbowV($('t-approved'),$('t-umeta'),{color:CROSS,dashed:true});
     elbowV($('t-approved'),$('t-ssub'),{color:CROSS,dashed:true});
     elbowV($('t-approved'),$('t-sai'),{color:CROSS,dashed:true});
