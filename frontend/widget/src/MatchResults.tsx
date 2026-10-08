@@ -102,8 +102,8 @@ export function MatchResults({
         {result.closing_advice && (
           <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
         )}
-        {reportPanel}
         <RegistrationCta />
+        {reportPanel}
       </div>
     );
   }
@@ -130,8 +130,8 @@ export function MatchResults({
       {result.closing_advice && (
         <p class="tw:mt-3 tw:text-widget-ink-muted">{result.closing_advice}</p>
       )}
-      {reportPanel}
       <RegistrationCta />
+      {reportPanel}
     </div>
   );
 }
