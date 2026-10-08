@@ -8,7 +8,8 @@ export function RegistrationCta() {
   return (
     <div class="tw:mt-4 tw:rounded-xl tw:border tw:border-widget-brand/30 tw:bg-widget-brand/5 tw:p-4 tw:text-center">
       <p class="tw:text-[13px] tw:font-semibold tw:text-widget-ink">
-        Want more personalised help with your applications?
+        Not sure how to move forward, or want more detailed guidance on your options? Get in
+        touch with one of our counsellors directly.
       </p>
       <a
         href={REGISTRATION_URL}
@@ -16,7 +17,7 @@ export function RegistrationCta() {
         rel="noopener noreferrer"
         class="tw:mt-2.5 tw:inline-block tw:rounded-lg tw:bg-widget-navy-deep tw:px-5 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:no-underline tw:hover:bg-widget-primary"
       >
-        Register for more details
+        Click here to connect with a counsellor
       </a>
     </div>
   );
