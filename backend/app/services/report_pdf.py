@@ -33,6 +33,10 @@ from xhtml2pdf import pisa
 
 from app.services.matching import MatchResult
 
+# Mirrors frontend/widget/src/RegistrationCta.tsx's own constant exactly --
+# same destination, same "always shown after every real result" rule.
+_REGISTRATION_URL = "https://shabujglobal.com/registration"
+
 # Matches the widget's own real, current brand tokens (frontend/widget/src/
 # tailwind.css's --color-widget-primary/-brand/-ink/-border/-success, the
 # "Genesis Navy" palette docs/design-tokens.md documents -- NOT the older
@@ -142,6 +146,18 @@ def _candidate_card(candidate, rank_display: int) -> str:
         </table>"""
 
 
+def _registration_cta() -> str:
+    """Mirrors frontend/widget/src/RegistrationCta.tsx exactly -- same
+    wording, same link, always rendered after every real result (match or
+    no_match), never conditional on anything in the result."""
+    return f"""
+        <p class="cta">
+          Not sure how to move forward, or want more detailed guidance on your options? Get in
+          touch with one of our counsellors directly &mdash;
+          <a href="{escape(_REGISTRATION_URL)}" class="cta-link">CLICK HERE TO CONNECT</a>.
+        </p>"""
+
+
 def build_report_html(result: MatchResult) -> str:
     sections: list[str] = []
     if not result.ranked_candidates and result.message:
@@ -165,6 +181,7 @@ def build_report_html(result: MatchResult) -> str:
     sections.append(universities_section)
     sections.append(_section("Worth Knowing About", result.improvement_advice))
     sections.append(_section("What To Do Next", result.closing_advice))
+    sections.append(_registration_cta())
     section_html = "".join(sections)
 
     today = date.today().strftime("%d %B %Y")
@@ -209,6 +226,8 @@ def build_report_html(result: MatchResult) -> str:
       .candidate-cell p {{ margin: 0 0 5px 0; line-height: 1.45; color: {_INK}; font-size: 10pt; }}
       .apply-row {{ margin-top: 6px; font-size: 9.5pt; color: {_TEAL}; font-weight: bold; }}
       .apply-row a {{ color: {_TEAL}; }}
+      .cta {{ margin: 4px 0 18px 0; line-height: 1.5; color: {_INK_MUTED}; font-size: 10pt; }}
+      .cta-link {{ color: {_TEAL}; font-weight: bold; }}
       .footer {{
         margin-top: 24px; padding-top: 10px; border-top: 1pt solid {_BORDER};
         font-size: 8pt; color: {_INK_SUBTLE}; text-align: center;
