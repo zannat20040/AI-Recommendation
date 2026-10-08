@@ -121,10 +121,20 @@ def _query_one_universitys_chunks_sync(
 def _desired_program_text(student: StudentProfilePayload) -> str:
     """What the student is actually asking for, program-wise -- compared
     against each chunk's detected_program_tags below. desired_course is
-    optional (e.g. a student who only names a degree level); fall back to
-    desired_degree_level alone rather than an empty string, so "MBA" alone
-    still matches an MBA-tagged chunk."""
-    return f"{student.desired_degree_level} {student.desired_course or ''}".strip()
+    optional (e.g. a student who only names a degree level); when it's
+    missing, fall back to previous_major (required, never blank) as the
+    next-best subject-matter signal -- a student who declines to name a
+    specific course is still usually continuing in a related field, and
+    without this fallback the comparison text degrades to just the degree
+    level (e.g. "MSc"), which carries no subject at all and lets generic,
+    non-subject-specific chunks win the re-rank over genuinely relevant
+    ones (confirmed real case: a CS-background student with no named
+    course got zero Computer Science grounding content for any candidate
+    university). desired_degree_level alone (course and major both absent,
+    which Pydantic's required previous_major field should make impossible
+    in practice) still matches a bare degree-level-tagged chunk."""
+    subject = student.desired_course or student.previous_major or ""
+    return f"{student.desired_degree_level} {subject}".strip()
 
 
 def _rerank_grounding_chunks(

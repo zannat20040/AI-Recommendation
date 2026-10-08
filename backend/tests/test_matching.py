@@ -457,8 +457,18 @@ def test_desired_program_text_combines_degree_level_and_course() -> None:
     assert text == "MSc Data Science"
 
 
-def test_desired_program_text_falls_back_to_degree_level_alone() -> None:
-    text = _desired_program_text(_student(desired_degree_level="MBA", desired_course=None))
+def test_desired_program_text_falls_back_to_previous_major_when_course_is_blank() -> None:
+    # _CORE_FIELDS' previous_major is "Computer Science" -- no desired_course
+    # given, so the subject-matter signal falls back to the student's prior
+    # field of study instead of leaving degree_level with no subject at all.
+    text = _desired_program_text(_student(desired_degree_level="MSc", desired_course=None))
+    assert text == "MSc Computer Science"
+
+
+def test_desired_program_text_falls_back_to_degree_level_alone_when_both_absent() -> None:
+    text = _desired_program_text(
+        _student(desired_degree_level="MBA", desired_course=None, previous_major="")
+    )
     assert text == "MBA"
 
 
