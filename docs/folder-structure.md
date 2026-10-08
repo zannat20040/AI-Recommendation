@@ -30,15 +30,14 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   approved_corpus (3rd matching tier's corpus, see docs/architecture.md),
 │   │   │                     #   scraping/cutover/chunking (staging→live pipeline),
 │   │   │                     #   alumni/alumni_extraction/alumni_merge/pii (alumni intake),
-│   │   │                     #   whitelist/excel_import/excel_removal/admin_actions (content lifecycle),
+│   │   │                     #   whitelist/excel_removal/admin_actions (content lifecycle),
 │   │   │                     #   report_pdf/report_access/report_delivery/email (full-report-by-email flow), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
 │   │                         #   matching, student_submissions, pdfs, tasks, health, admin_auth,
 │   │                         #   admin_management)
 │   ├── migrations/           # Alembic (async env, wired to app settings)
 │   ├── scripts/              # one-off/manual-rerun CLI tools (e.g. backfill_chunk_program_tags.py,
-│   │                         #   import_excel_universities.py, create_admin_user.py) -- not wired
-│   │                         #   into any route/task
+│   │                         #   create_admin_user.py) -- not wired into any route/task
 │   └── tests/                # pytest; every endpoint gets a test in the same PR
 └── frontend/
     ├── admin/                # Next.js admin panel (Tailwind v4 + Zod; strict TS)

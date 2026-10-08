@@ -758,6 +758,13 @@ Removal was a genuine forward migration, not a file deletion — `f1a9c3d7e825`/
 
 Verified: full suite (1358, down from 1375 — the removed agent-only tests) + smoke suite (63) green against a real resynced local DB (had to manually drop stray leftover agent tables/columns first — the local dev DB had drifted out of sync with its own tracked alembic version during the build-then-revert cycle); migration upgrade/downgrade/upgrade round-trip confirmed clean, ending at a single head; `deptry` clean (no dependency left orphaned); admin `tsc --noEmit` clean after clearing a stale `.next/types` cache that still referenced the deleted pages. Worth remembering for next time: build the narrower, human-reviewed version first and only add autonomy on top once asked for by someone who has actually used the narrower version — this session built the riskier, harder-to-reverse version first on an explicit request, and still ended up reverting most of it once it existed as something real to react to.
 
+**9.50 — removed the Sprint 9 Excel bootstrap-import pipeline's code entirely, at the product owner's request (2026-10).**
+This was always a one-time job (`app/services/excel_import.py` + `app/services/xlsx_reader.py` + the `scripts/import_excel_universities.py` CLI entrypoint), not a recurring feature — it seeded ~275 universities from a Data-team Excel rollup back in Sprint 9 and was never meant to run again. With that job long done, the product owner asked for the import code itself to be removed. Deleted: the two service modules, the CLI script, and their two test files (`test_excel_import.py`, `test_import_excel_universities.py`).
+
+Deliberately kept, as a separate concern: `app/services/excel_removal.py` (the admin's "Remove Excel data" action), the `data_source='excel_import'` / `source_type='excel'` column values themselves, and the `_vector_metadata` three-way branch in `scraping.py`. None of that is import-pipeline code — it's how the system represents and lets staff clean up universities/chunks the old pipeline already created, and that legacy content is explicitly allowed to coexist with real scraped data indefinitely (§ design decision in `excel_removal.py`'s own docstring). Removing the *creation* path doesn't require touching how already-created rows are displayed, matched, or manually retired.
+
+Updated `docs/architecture.md` §4 (Excel import dropped from the list of currently-active ingestion paths, with a note pointing here) and `docs/folder-structure.md` (both deleted files removed from their listings). No schema change — `data_source`/`source_type` keep the `excel_import`/`excel` values for existing rows.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

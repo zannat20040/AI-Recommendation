@@ -84,7 +84,7 @@ A single response can legitimately mix candidates from more than one tier
 ## 3. Staging→cutover lifecycle
 
 University content never goes live directly. Every ingestion path (scrape,
-Excel import, PDF upload — see §4) writes chunks with `status='staging'`
+PDF upload — see §4) writes chunks with `status='staging'`
 only. An admin reviews staging content, then triggers **Cutover**
 (`backend/app/services/cutover.py::run_cutover`):
 
@@ -117,13 +117,20 @@ CLAUDE.md's non-negotiable rules.
 
 ### University ingestion
 Scrape (`app/services/scraping.py`, Firecrawl `/v1/scrape` for whitelisted
-URLs; PDF upload — `app/api/routes/pdfs.py` + `app/services/pdf_sources.py`
+URLs) **or** PDF upload (`app/api/routes/pdfs.py` + `app/services/pdf_sources.py`
 — only extracts and stores raw text at upload time, chunking is deferred
-to this same scrape step) **or** Excel import (`app/services/
-excel_import.py::parse_excel_rows` + an LLM extraction call per row) — all
-paths write `status='staging'` chunks. An admin reviews via
-`app/api/routes/universities.py`/`tasks.py`, then Cutover (§3) promotes
-staging → scraped and syncs Pinecone.
+to this same scrape step) — both paths write `status='staging'` chunks. An
+admin reviews via `app/api/routes/universities.py`/`tasks.py`, then Cutover
+(§3) promotes staging → scraped and syncs Pinecone.
+
+A one-time Excel bootstrap-import pipeline (Sprint 9, `app/services/
+excel_import.py`) existed historically to seed ~275 universities from a
+Data-team Excel rollup; it was removed (2026-10, see `docs/roadmap.md` §9.50)
+once that one-off job was done. Universities it created still carry
+`data_source='excel_import'` and their chunks `source_type='excel'` — the
+admin's "Remove Excel data" action (`app/services/excel_removal.py`) remains,
+as a separate, ongoing cleanup tool for that legacy content, independent of
+the (now-removed) pipeline that created it.
 
 ### Alumni pipeline
 1. Bulk upload — `app/api/routes/alumni.py::bulk_upload` →
