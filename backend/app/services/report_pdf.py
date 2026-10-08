@@ -46,7 +46,6 @@ _INK = "#101B33"
 _INK_MUTED = "#6B7688"
 _INK_SUBTLE = "#9AA3B2"
 _BORDER = "#E4E7EF"
-_SURFACE_SUBTLE = "#FBFCFE"
 
 _PUNCTUATION_REPLACEMENTS = {
     "‘": "'",
@@ -96,12 +95,23 @@ def _section(title: str, text: str | None) -> str:
         </div>"""
 
 
+def _source_label(source: str) -> str:
+    """Mirrors the widget's own CandidateCard.tsx::SourceLabel exactly --
+    same three real labels, same source of truth (candidate.source, not
+    alumni_id alone -- see that component's own docstring)."""
+    if source == "alumni":
+        return "Based on a similar real student's outcome"
+    if source == "approved_corpus":
+        return "Based on a similar counsellor-approved recommendation"
+    return "Based on matching your profile against university data"
+
+
 def _candidate_card(candidate, rank_display: int) -> str:
     name = escape(_sanitize_for_pdf(candidate.university_name))
-    if candidate.meets_threshold:
-        badge = '<span class="badge badge-strong">STRONG MATCH</span>'
-    else:
-        badge = '<span class="badge badge-explore">WORTH EXPLORING</span>'
+    other_option_row = (
+        "" if candidate.meets_threshold else '<p class="other-option">OTHER OPTION TO CONSIDER</p>'
+    )
+    source_row = f'<p class="source-label">{escape(_source_label(candidate.source).upper())}</p>'
     apply_row = (
         f'<p class="apply-row">Apply: '
         f'<a href="{escape(candidate.apply_url)}">{escape(candidate.apply_url)}</a></p>'
@@ -123,10 +133,9 @@ def _candidate_card(candidate, rank_display: int) -> str:
     return f"""
         <table class="candidate" cellpadding="0" cellspacing="0">
           <tr><td class="candidate-cell">
-            <p class="candidate-head">
-              <span class="uni-name">{rank_display}. {name}</span><br/>
-              {badge}
-            </p>
+            {other_option_row}
+            <p class="uni-name">{rank_display}. {name}</p>
+            {source_row}
             {_paragraphs(candidate.justification)}
             {apply_row}
           </td></tr>
@@ -185,18 +194,18 @@ def build_report_html(result: MatchResult) -> str:
       }}
       .section-body p {{ margin: 0 0 6px 0; line-height: 1.5; text-align: left; color: {_INK}; }}
       .candidate {{
-        width: 100%; border: 1pt solid {_BORDER}; border-left: 3pt solid {_TEAL};
-        background-color: {_SURFACE_SUBTLE}; margin: 0 0 12px 0;
+        width: 100%; border: 0.5pt solid {_BORDER}; margin: 0 0 12px 0;
       }}
       .candidate-cell {{ padding: 12px 14px; }}
-      .candidate-head {{ margin: 0 0 8px 0; }}
-      .uni-name {{ font-size: 12pt; font-weight: bold; color: {_NAVY_DEEP}; }}
-      .badge {{
-        display: inline-block; font-size: 7.5pt; font-weight: bold; letter-spacing: 0.3pt;
-        padding: 2px 7px; margin-top: 3px; border-radius: 2px;
+      .other-option {{
+        margin: 0 0 4px 0; font-size: 8pt; font-weight: bold; letter-spacing: 0.3pt;
+        color: {_INK_SUBTLE};
       }}
-      .badge-strong {{ background-color: #E6F4F1; color: {_TEAL}; }}
-      .badge-explore {{ background-color: #F1F3F8; color: {_INK_MUTED}; }}
+      .uni-name {{ margin: 0; font-size: 12pt; font-weight: bold; color: {_NAVY_DEEP}; }}
+      .source-label {{
+        margin: 2px 0 8px 0; font-size: 7.5pt; font-weight: bold; letter-spacing: 0.3pt;
+        color: {_INK_SUBTLE};
+      }}
       .candidate-cell p {{ margin: 0 0 5px 0; line-height: 1.45; color: {_INK}; font-size: 10pt; }}
       .apply-row {{ margin-top: 6px; font-size: 9.5pt; color: {_TEAL}; font-weight: bold; }}
       .apply-row a {{ color: {_TEAL}; }}
