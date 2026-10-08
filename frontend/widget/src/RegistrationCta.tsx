@@ -13,7 +13,7 @@ export function RegistrationCta() {
         href={REGISTRATION_URL}
         target="_blank"
         rel="noopener noreferrer"
-        class="tw:text-[16px] tw:font-bold tw:text-widget-brand tw:underline tw:hover:text-widget-brand-tint"
+        class="tw:font-bold tw:uppercase tw:tracking-wide tw:text-widget-brand tw:underline tw:hover:text-widget-brand-tint"
       >
         click here to connect
       </a>
