@@ -118,6 +118,19 @@ export const LeadListItemSchema = z.object({
 });
 export type LeadListItem = z.infer<typeof LeadListItemSchema>;
 
+// Delete Lead — immediate hard delete of the student_submissions row +
+// everything that cascades from it (recommendations, AI responses,
+// candidate reviews, contact, documents, approved-corpus rows -- Pinecone
+// vector deleted first). Gated by the separate, narrower leads:delete
+// permission, not leads:review.
+export const DeleteStudentSubmissionReportSchema = z.object({
+  submission_id: z.string(),
+  approved_corpus_vectors_deleted: z.number(),
+  success: z.boolean(),
+  error: z.string().nullable(),
+});
+export type DeleteStudentSubmissionReport = z.infer<typeof DeleteStudentSubmissionReportSchema>;
+
 // Per-university approve/flag (2026-08-16), replacing the old whole-response
 // ReviewAiResponseResponse -- keyed on (ai_response_id, master_university_id).
 export const CandidateReviewResponseSchema = z.object({
@@ -160,4 +173,10 @@ export const recordsApi = {
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
   listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+  // Delete Lead -- immediate hard delete, Pinecone-first for any
+  // approved-corpus rows; same proxy-route reasoning as listLeads above.
+  deleteLead: (submissionId: string) =>
+    requestLocal(DeleteStudentSubmissionReportSchema, `/api/leads/${submissionId}`, {
+      method: "DELETE",
+    }),
 };

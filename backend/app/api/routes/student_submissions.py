@@ -36,7 +36,13 @@ from pydantic import BaseModel
 
 from app.core.admin_auth import require_permission
 from app.core.auth import require_shared_secret
+from app.services import admin_actions as admin_actions_service
 from app.services import student_submission_admin as service
+from app.services.admin_actions import (
+    AdminActionNotConfiguredError,
+    DeleteStudentSubmissionReport,
+    PineconeDeleteError,
+)
 from app.services.approved_corpus import (
     orphan_approved_recommendations_for_ai_response,
     sync_approved_recommendation,
@@ -69,6 +75,7 @@ admin_submissions_router = APIRouter(prefix="/admin", tags=["admin-submissions"]
 _records_read = Depends(require_permission("records:read"))
 _leads_read = Depends(require_permission("leads:read"))
 _leads_review = Depends(require_permission("leads:review"))
+_leads_delete = Depends(require_permission("leads:delete"))
 
 
 @crm_router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
@@ -334,3 +341,28 @@ async def admin_review_candidate(
             master_university_id,
         )
     return result
+
+
+@admin_submissions_router.delete(
+    "/leads/{submission_id}",
+    response_model=DeleteStudentSubmissionReport,
+    dependencies=[_leads_delete],
+)
+async def admin_delete_lead(request: Request, submission_id: str) -> DeleteStudentSubmissionReport:
+    """Hard-delete a lead (student_submissions row) and everything that
+    depends on it -- recommendations, AI responses, candidate reviews,
+    contact info, uploaded documents, and any approved-recommendation corpus
+    rows (Pinecone vector deleted and confirmed first; see
+    admin_actions.delete_student_submission's own docstring). Deliberately a
+    separate, narrower permission (leads:delete) from leads:review -- same
+    reasoning as course_entries:delete vs course_entries:write."""
+    try:
+        return await admin_actions_service.delete_student_submission(
+            request.app.state.clients.engine, request.app.state.settings, submission_id
+        )
+    except SubmissionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except AdminActionNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except PineconeDeleteError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc

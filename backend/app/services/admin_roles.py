@@ -61,6 +61,14 @@ ALL_PERMISSION_KEYS = [
     # from universities:read so who can see per-run stage timing/progress
     # is its own Access Control toggle, not bundled into general
     # university-viewing access. Migration 35a0a061ee7c grants 'admin' only.
+    "leads:delete",  # 2026-10, real request: hard-delete a lead
+    # (student_submissions row) + everything that cascades from it
+    # (recommendations, AI responses, candidate reviews, contact,
+    # documents, and any approved-recommendation corpus rows, Pinecone
+    # vector deleted first -- see admin_actions.delete_student_submission).
+    # Deliberately a separate, narrower key from leads:review, not reused --
+    # same reasoning as course_entries:delete vs course_entries:write.
+    # Migration 132112d6e6f4 grants it to 'admin' only.
 ]
 
 

@@ -5,7 +5,9 @@ import { ApiError, api, type LeadListItem } from "@/lib/api";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/components/skeletons/Skeleton";
-import { IconChevronDown } from "@/components/icons";
+import { IconChevronDown, IconTrash } from "@/components/icons";
+import { confirmAction } from "@/lib/confirmAction";
+import { usePermissions } from "@/lib/permissions-context";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -40,8 +42,11 @@ function priorityInfo(priority: string | null) {
 }
 
 export default function LeadsPage() {
+  const { permissionKeys } = usePermissions();
+  const canDelete = permissionKeys?.includes("leads:delete") ?? false;
   const [leads, setLeads] = useState<LeadListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [expandedDocumentsFor, setExpandedDocumentsFor] = useState<string | null>(null);
   const [profileLead, setProfileLead] = useState<LeadListItem | null>(null);
   const [tab, setTab] = useState<TabKey>("all");
@@ -69,6 +74,21 @@ export default function LeadsPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  function handleDelete(lead: LeadListItem) {
+    confirmAction({
+      description: `Permanently delete ${lead.name}'s lead? This removes their profile, recommendations, AI responses, documents, and any approved-recommendation records -- including their Pinecone vectors -- and cannot be undone.`,
+      confirmLabel: "Delete",
+      onConfirm: () => {
+        setDeletingId(lead.submission_id);
+        api
+          .deleteLead(lead.submission_id)
+          .then(() => load())
+          .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)))
+          .finally(() => setDeletingId(null));
+      },
+    });
+  }
 
   const stats = {
     total: leads?.length ?? 0,
@@ -375,6 +395,17 @@ export default function LeadsPage() {
                         {lead.document_count}
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`[transition:transform_.12s_ease] ${isOpen ? "transform-[rotate(180deg)]" : "transform-none"}`}><path d="m6 9 6 6 6-6"></path></svg>
                       </button>
+                      {canDelete && (
+                        <button type="button"
+                          title="Delete lead"
+                          aria-label={`Delete ${lead.name}'s lead`}
+                          disabled={deletingId === lead.submission_id}
+                          onClick={() => handleDelete(lead)}
+                          className="inline-flex items-center justify-center h-7.5 w-7.5 rounded-md border border-status-red-line bg-white text-status-red cursor-pointer hover:bg-[rgba(225,29,72,.06)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <IconTrash className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   {isOpen && (

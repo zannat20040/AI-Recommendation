@@ -1,5 +1,5 @@
-"""Admin actions that hard-delete: Delete Entity, Clean Up (Purge), and
-Delete Alumni Profile.
+"""Admin actions that hard-delete: Delete Entity, Clean Up (Purge), Delete
+Alumni Profile, and Delete Lead (student submission).
 
 Non-negotiable order (CLAUDE.md / roadmap.md §9.2): Pinecone first, then
 Postgres — never the reverse. A failed Pinecone delete aborts before any
@@ -26,6 +26,19 @@ _MARK_ALUMNI_PROFILE_ORPHANED, distinct from alumni.py's own
 _MARK_ALUMNI_ORPHANED for a failed initial embed) -- app.services.retry_sync's
 retry_alumni_sync() checks this column so it never re-syncs a profile that's
 actually mid-deletion.
+
+Delete Lead is the same immediate-hard-delete shape as Delete Alumni
+Profile, admin-triggered for a student lead that's no longer wanted
+(student_submissions has no flag-first state of its own either). It differs
+in WHAT needs a Pinecone step first: student_submissions itself carries no
+vector, but any approved_recommendations row it produced does (the 3rd
+matching tier's corpus) -- those are deleted and fetch-back confirmed first,
+then one Postgres transaction deletes the student_submissions row, which
+cascades to every other dependent table in a single statement (see
+docs/schema.sql's real ON DELETE CASCADE chain). If that Postgres step
+fails, the affected approved_recommendations rows are marked
+pinecone_status='orphaned' the same way a chunk row is after a failed
+Delete Entity.
 """
 
 import asyncio
@@ -48,6 +61,7 @@ from app.services.pinecone_delete import (
     PineconeDeleteError,
     _still_present,
 )
+from app.services.student_submissions import SubmissionNotFoundError
 
 
 class AdminActionNotConfiguredError(Exception):
@@ -98,6 +112,13 @@ class PurgeReport(BaseModel):
 class DeleteAlumniProfileReport(BaseModel):
     alumni_id: str
     batches_unlinked: int = 0  # alumni_batches rows that pointed here, kept but unlinked
+    success: bool
+    error: str | None = None
+
+
+class DeleteStudentSubmissionReport(BaseModel):
+    submission_id: str
+    approved_corpus_vectors_deleted: int = 0
     success: bool
     error: str | None = None
 
@@ -198,6 +219,31 @@ _DELETE_ALUMNI_PROFILE = text("""
 _MARK_ALUMNI_PROFILE_ORPHANED = text("""
     UPDATE alumni_profiles SET pinecone_status = 'orphaned', delete_initiated_at = CURRENT_TIMESTAMP
     WHERE alumni_id = :alumni_id
+    """)
+
+_SUBMISSION_EXISTS = text("""
+    SELECT 1 FROM student_submissions WHERE submission_id = :submission_id
+    """)
+
+# Every OTHER table a lead's row touches (student_submission_recommendations,
+# student_submission_ai_responses, ai_response_candidate_reviews,
+# student_submission_contacts, student_submission_documents, and
+# approved_recommendations itself) has a real ON DELETE CASCADE straight to
+# student_submissions (docs/schema.sql) -- this one DELETE removes all of
+# them in a single transaction. Only approved_recommendations carries a real
+# Pinecone vector, which is why that's the only thing deleted beforehand.
+_SELECT_SYNCED_APPROVED_RECOMMENDATION_IDS_FOR_SUBMISSION = text("""
+    SELECT id FROM approved_recommendations
+    WHERE submission_id = :submission_id AND pinecone_status = 'synced'
+    """)
+
+_DELETE_STUDENT_SUBMISSION = text("""
+    DELETE FROM student_submissions WHERE submission_id = :submission_id
+    """)
+
+_MARK_APPROVED_RECOMMENDATIONS_ORPHANED_FOR_SUBMISSION = text("""
+    UPDATE approved_recommendations SET pinecone_status = 'orphaned'
+    WHERE submission_id = :submission_id
     """)
 
 
@@ -469,3 +515,112 @@ async def _stamp_best_effort_single(
     except Exception as exc:
         return False, str(exc)
     return True, None
+
+
+def _delete_approved_corpus_vectors_sync(settings: Settings, corpus_ids: list[str]) -> None:
+    """Same confirmation pattern as _delete_vectors_sync (Delete Entity),
+    just pointed at the approved-recommendations index instead of the
+    university one -- vector id is approved_recommendations.id directly,
+    exactly as written by approved_corpus.py's own
+    _upsert_corpus_embedding_sync."""
+    index = Pinecone(api_key=settings.pinecone_api_key).Index(
+        settings.pinecone_approved_corpus_index
+    )
+    for start in range(0, len(corpus_ids), PINECONE_DELETE_BATCH_SIZE):
+        index.delete(ids=corpus_ids[start : start + PINECONE_DELETE_BATCH_SIZE])
+
+    remaining = corpus_ids
+    for wait in (*PINECONE_DELETE_CONFIRM_WAITS_SECONDS, None):
+        remaining = _still_present(index, remaining)
+        if not remaining:
+            return
+        if wait is None:
+            raise PineconeDeleteError(
+                f"{len(remaining)} approved-recommendation vectors still present after "
+                f"delete and {len(PINECONE_DELETE_CONFIRM_WAITS_SECONDS)} confirmation "
+                f"retries (e.g. {remaining[:5]}) — aborting before any Postgres delete"
+            )
+        time.sleep(wait)
+
+
+async def _delete_approved_corpus_vectors(settings: Settings, corpus_ids: list[str]) -> None:
+    """Pinecone FIRST. Raises before any Postgres row is touched on failure."""
+    if not corpus_ids:
+        return
+    if not settings.pinecone_api_key:
+        raise AdminActionNotConfiguredError("PINECONE_API_KEY")
+    await asyncio.to_thread(_delete_approved_corpus_vectors_sync, settings, corpus_ids)
+
+
+async def delete_student_submission(
+    engine: AsyncEngine, settings: Settings, submission_id: str
+) -> DeleteStudentSubmissionReport:
+    """Delete a lead (student_submissions row) and everything that depends on
+    it, Pinecone-first. Unlike Delete Entity/Purge, there is only one kind of
+    real vector in play: any approved_recommendations row this submission's
+    AI responses ever produced (the 3rd matching tier's corpus -- see
+    approved_corpus.py). Every other dependent table
+    (student_submission_recommendations, student_submission_ai_responses,
+    ai_response_candidate_reviews, student_submission_contacts,
+    student_submission_documents, and approved_recommendations itself) has a
+    real ON DELETE CASCADE straight to student_submissions (docs/schema.sql)
+    -- one DELETE FROM student_submissions removes all of them in a single
+    Postgres transaction, so no separate per-table DELETE statement is
+    needed once the Pinecone vectors are confirmed gone.
+
+    Raw uploaded documents (student_submission_documents.storage_path, R2 or
+    CRM) are NOT cleaned up here -- FileStorage has no delete capability yet
+    (deliberately minimal, see file_storage.py's own docstring); their
+    Postgres rows are removed by cascade, but the underlying stored file is
+    not. A known, accepted gap, not an oversight."""
+    async with engine.connect() as conn:
+        exists = (await conn.execute(_SUBMISSION_EXISTS, {"submission_id": submission_id})).first()
+    if not exists:
+        raise SubmissionNotFoundError(submission_id)
+
+    async with engine.connect() as conn:
+        corpus_rows = (
+            await conn.execute(
+                _SELECT_SYNCED_APPROVED_RECOMMENDATION_IDS_FOR_SUBMISSION,
+                {"submission_id": submission_id},
+            )
+        ).all()
+    corpus_ids = [row.id for row in corpus_rows]
+
+    # Pinecone first — raises before any Postgres row is touched on failure
+    await _delete_approved_corpus_vectors(settings, corpus_ids)
+
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(_DELETE_STUDENT_SUBMISSION, {"submission_id": submission_id})
+    except Exception as exc:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    _MARK_APPROVED_RECOMMENDATIONS_ORPHANED_FOR_SUBMISSION,
+                    {"submission_id": submission_id},
+                )
+            orphan_error: str | None = None
+        except Exception as mark_exc:
+            orphan_error = str(mark_exc)
+        detail = (
+            f"; marking the approved-corpus rows orphaned also failed ({orphan_error})"
+            if orphan_error
+            else ""
+        )
+        return DeleteStudentSubmissionReport(
+            submission_id=submission_id,
+            approved_corpus_vectors_deleted=len(corpus_ids),
+            success=False,
+            error=(
+                f"Postgres delete failed after {len(corpus_ids)} approved-recommendation "
+                f"vectors were removed: {exc} — the affected rows are marked orphaned; "
+                f"retrying this delete will finish it{detail}"
+            ),
+        )
+
+    return DeleteStudentSubmissionReport(
+        submission_id=submission_id,
+        approved_corpus_vectors_deleted=len(corpus_ids),
+        success=True,
+    )

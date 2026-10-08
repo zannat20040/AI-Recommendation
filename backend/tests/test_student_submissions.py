@@ -26,6 +26,7 @@ from app.services.student_submissions import (
     submit_documents,
 )
 from app.services.widget import WidgetSubmissionResponse
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 _METADATA_FIELDS = {
     "name": "Jane Doe",
@@ -680,6 +681,74 @@ def test_admin_review_candidate_maps_candidate_not_found_to_404(
             headers={"X-Shared-Secret": "top-secret"},
         )
     assert response.status_code == 404
+
+
+# ── DELETE /admin/leads/{submission_id}: hard-delete a lead, gated by the
+# separate, narrower leads:delete permission ──
+
+
+def test_admin_delete_lead_route_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.admin_actions import DeleteStudentSubmissionReport
+
+    async def fake_delete(engine: object, settings: object, submission_id: str) -> Any:
+        return DeleteStudentSubmissionReport(
+            submission_id=submission_id, approved_corpus_vectors_deleted=1, success=True
+        )
+
+    monkeypatch.setattr("app.services.admin_actions.delete_student_submission", fake_delete)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/admin/leads/sub-xyz")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["submission_id"] == "sub-xyz"
+    assert body["approved_corpus_vectors_deleted"] == 1
+    assert body["success"] is True
+
+
+def test_admin_delete_lead_route_unknown_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_delete(engine: object, settings: object, submission_id: str) -> Any:
+        raise SubmissionNotFoundError(submission_id)
+
+    monkeypatch.setattr("app.services.admin_actions.delete_student_submission", fake_delete)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/admin/leads/sub-missing")
+
+    assert response.status_code == 404
+
+
+def test_admin_delete_lead_route_pinecone_failure_returns_502(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.admin_actions import PineconeDeleteError
+
+    async def fake_delete(engine: object, settings: object, submission_id: str) -> Any:
+        raise PineconeDeleteError("vector still present after every retry")
+
+    monkeypatch.setattr("app.services.admin_actions.delete_student_submission", fake_delete)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/admin/leads/sub-xyz")
+
+    assert response.status_code == 502
+
+
+def test_admin_delete_lead_route_not_configured_returns_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.admin_actions import AdminActionNotConfiguredError
+
+    async def fake_delete(engine: object, settings: object, submission_id: str) -> Any:
+        raise AdminActionNotConfiguredError("PINECONE_API_KEY")
+
+    monkeypatch.setattr("app.services.admin_actions.delete_student_submission", fake_delete)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/admin/leads/sub-xyz")
+
+    assert response.status_code == 503
 
 
 # ── /widget/submit-documents: public, no secret gate, but exercises

@@ -19,13 +19,16 @@ from app.services.admin_actions import (
     PineconeDeleteError,
     UniversityHasAlumniError,
     _delete_alumni_vector_sync,
+    _delete_approved_corpus_vectors_sync,
     _delete_vectors_sync,
     delete_alumni_profile,
+    delete_student_submission,
     delete_university,
     purge_university,
 )
 from app.services.overview import ChunkCounts, UniversitySummary
 from app.services.pdf_sources import PdfNotFoundError, PdfRestoredEntry, flag_pdf_removed
+from app.services.student_submissions import SubmissionNotFoundError
 from app.services.universities import UniversityCreate, UniversityNotFoundError, UniversityRead
 from app.services.university_detail import UniversityDetail
 from app.services.whitelist import (
@@ -837,6 +840,188 @@ def test_delete_alumni_profile_unconfirmed_pinecone_delete_never_reaches_postgre
 
     with pytest.raises(PineconeDeleteError):
         asyncio.run(delete_alumni_profile(engine, _SETTINGS, "alm-x"))
+
+    assert engine.committed == []  # confirmation failed -> no PG transaction at all
+
+
+# ── Delete Lead (student submission): immediate hard delete, Pinecone-first
+# for any approved-recommendation corpus rows, Postgres cascade for the rest ──
+
+
+def _lead_delete_engine(corpus_ids: list[str] | None = None, fail_pg: bool = False) -> _FakeEngine:
+    return _FakeEngine(
+        {
+            admin_actions._SUBMISSION_EXISTS: _FakeResult(rows=[SimpleNamespace(x=1)]),
+            admin_actions._SELECT_SYNCED_APPROVED_RECOMMENDATION_IDS_FOR_SUBMISSION: _FakeResult(
+                rows=[SimpleNamespace(id=cid) for cid in (corpus_ids or [])]
+            ),
+            admin_actions._DELETE_STUDENT_SUBMISSION: _FakeResult(rowcount=1),
+        },
+        fail_stmts={admin_actions._DELETE_STUDENT_SUBMISSION} if fail_pg else set(),
+    )
+
+
+def _patch_approved_corpus_vector_delete(
+    monkeypatch: pytest.MonkeyPatch, fail: bool = False
+) -> list[str]:
+    deleted: list[str] = []
+
+    def fake_delete(settings: Settings, corpus_ids: list[str]) -> None:
+        if fail:
+            raise RuntimeError("pinecone delete failed")
+        deleted.extend(corpus_ids)
+
+    monkeypatch.setattr(
+        "app.services.admin_actions._delete_approved_corpus_vectors_sync", fake_delete
+    )
+    return deleted
+
+
+def test_delete_student_submission_deletes_corpus_vectors_first_then_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted = _patch_approved_corpus_vector_delete(monkeypatch)
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa", "apr-bbb"])
+
+    report = asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
+
+    assert report.success is True
+    assert deleted == ["apr-aaa", "apr-bbb"]
+    assert report.approved_corpus_vectors_deleted == 2
+    # Pinecone deletion happened before the PG transaction (which then committed)
+    delete_stmt = admin_actions._DELETE_STUDENT_SUBMISSION
+    select_stmt = admin_actions._SELECT_SYNCED_APPROVED_RECOMMENDATION_IDS_FOR_SUBMISSION
+    delete_index = next(i for i, (stmt, _) in enumerate(engine.log) if stmt is delete_stmt)
+    assert engine.log[delete_index - 1][0] is select_stmt
+    assert engine.committed == [True]
+
+
+def test_delete_student_submission_with_no_approved_corpus_rows_skips_pinecone_entirely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_delete(settings: Settings, corpus_ids: list[str]) -> None:
+        raise AssertionError("no corpus rows -> Pinecone must not be touched")
+
+    monkeypatch.setattr(
+        "app.services.admin_actions._delete_approved_corpus_vectors_sync", fail_delete
+    )
+    engine = _lead_delete_engine(corpus_ids=[])
+
+    report = asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
+
+    assert report.success is True
+    assert report.approved_corpus_vectors_deleted == 0
+    assert engine.committed == [True]
+
+
+def test_delete_student_submission_unknown_id_raises_without_touching_pinecone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_delete(settings: Settings, corpus_ids: list[str]) -> None:
+        raise AssertionError("unknown submission_id -> Pinecone must not be touched")
+
+    monkeypatch.setattr(
+        "app.services.admin_actions._delete_approved_corpus_vectors_sync", fail_delete
+    )
+    engine = _lead_delete_engine()
+    engine.results[admin_actions._SUBMISSION_EXISTS] = _FakeResult(rows=[])
+
+    with pytest.raises(SubmissionNotFoundError):
+        asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-missing"))
+
+    assert engine.committed == []
+
+
+def test_delete_student_submission_pinecone_failure_aborts_before_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_approved_corpus_vector_delete(monkeypatch, fail=True)
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa"])
+
+    with pytest.raises(RuntimeError, match="pinecone delete failed"):
+        asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
+
+    assert engine.committed == []  # Pinecone first: PG rows are untouched
+
+
+def test_delete_student_submission_missing_api_key_raises_not_configured() -> None:
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa"])
+
+    with pytest.raises(AdminActionNotConfiguredError):
+        asyncio.run(delete_student_submission(engine, Settings(pinecone_api_key=""), "sub-x"))
+
+    assert engine.committed == []
+
+
+def test_delete_student_submission_pg_failure_marks_approved_corpus_rows_orphaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted = _patch_approved_corpus_vector_delete(monkeypatch)
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa"], fail_pg=True)
+
+    report = asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
+
+    assert report.success is False
+    assert deleted == ["apr-aaa"]  # the vector was already gone when PG failed
+    assert "retrying this delete will finish it" in (report.error or "")
+    orphan_calls = [
+        p
+        for stmt, p in engine.log
+        if stmt is admin_actions._MARK_APPROVED_RECOMMENDATIONS_ORPHANED_FOR_SUBMISSION
+    ]
+    assert orphan_calls == [{"submission_id": "sub-x"}]
+
+
+def test_delete_student_submission_reports_when_the_orphan_marker_itself_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_approved_corpus_vector_delete(monkeypatch)
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa"], fail_pg=True)
+    engine.fail_stmts.add(admin_actions._MARK_APPROVED_RECOMMENDATIONS_ORPHANED_FOR_SUBMISSION)
+
+    report = asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
+
+    assert report.success is False
+    assert "marking the approved-corpus rows orphaned also failed" in (report.error or "")
+
+
+def test_approved_corpus_vector_delete_confirms_by_fetch_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _FakeDeleteIndex({"apr-aaa"})
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    _delete_approved_corpus_vectors_sync(_SETTINGS, ["apr-aaa"])  # must not raise
+
+    assert index.delete_batches == [["apr-aaa"]]
+    assert index.fetch_batches == [["apr-aaa"]]
+    assert waits == []  # gone on the first check: no backoff needed
+
+
+def test_approved_corpus_vector_delete_raises_when_a_vector_survives_every_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _FakeDeleteIndex({"apr-aaa"}, undeletable={"apr-aaa"})
+    _patch_pinecone_index(monkeypatch, index)
+    waits = _patch_confirm_sleep(monkeypatch)
+
+    with pytest.raises(PineconeDeleteError, match=r"1 approved-recommendation vectors"):
+        _delete_approved_corpus_vectors_sync(_SETTINGS, ["apr-aaa"])
+
+    assert waits == list(admin_actions.PINECONE_DELETE_CONFIRM_WAITS_SECONDS)
+
+
+def test_delete_student_submission_unconfirmed_pinecone_delete_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _FakeDeleteIndex({"apr-aaa"}, undeletable={"apr-aaa"})
+    _patch_pinecone_index(monkeypatch, index)
+    _patch_confirm_sleep(monkeypatch)
+    engine = _lead_delete_engine(corpus_ids=["apr-aaa"])
+
+    with pytest.raises(PineconeDeleteError):
+        asyncio.run(delete_student_submission(engine, _SETTINGS, "sub-x"))
 
     assert engine.committed == []  # confirmation failed -> no PG transaction at all
 
