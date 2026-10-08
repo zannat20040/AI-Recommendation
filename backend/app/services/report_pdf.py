@@ -42,7 +42,6 @@ _FONT_STACK = "Helvetica, Arial, sans-serif"
 _NAVY = "#17356E"
 _NAVY_DEEP = "#0F2450"
 _TEAL = "#0D9488"
-_TEAL_LIGHT = "#5EEAD4"
 _INK = "#101B33"
 _INK_MUTED = "#6B7688"
 _INK_SUBTLE = "#9AA3B2"
@@ -174,10 +173,7 @@ def build_report_html(result: MatchResult) -> str:
       .masthead {{ width: 100%; margin: 0 0 22px 0; }}
       .masthead-cell {{ background-color: {_NAVY}; color: #ffffff; padding: 18px 22px 16px 22px; }}
       .brand {{ margin: 0; font-size: 19pt; font-weight: bold; letter-spacing: -0.2pt; }}
-      .assistant-name {{
-        margin: 3pt 0 0 0; font-size: 10.5pt; font-weight: bold; color: {_TEAL_LIGHT};
-      }}
-      .tagline {{ margin: 2pt 0 0 0; font-size: 9pt; color: #C7D2E8; }}
+      .tagline {{ margin: 6pt 0 0 0; font-size: 9pt; color: #C7D2E8; }}
       .contact {{ margin: 8pt 0 0 0; font-size: 8pt; color: #9FB0D1; }}
       .title-block {{ margin: 0 0 20px 0; }}
       .title-block .title {{ font-size: 18pt; font-weight: bold; color: {_NAVY_DEEP}; }}
@@ -213,8 +209,7 @@ def build_report_html(result: MatchResult) -> str:
   <body>
     <table class="masthead" cellpadding="0" cellspacing="0">
       <tr><td class="masthead-cell">
-        <p class="brand">ShabujGlobal</p>
-        <p class="assistant-name">ShabujGlobal AI Counsellor</p>
+        <p class="brand">SGE AI COUNSELLOR</p>
         <p class="tagline">Your AI-powered guide to finding the right university abroad</p>
         <p class="contact">www.shabujglobal.com</p>
       </td></tr>
