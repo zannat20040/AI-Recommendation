@@ -3214,3 +3214,317 @@ def test_list_pending_succeeds_with_correct_secret(monkeypatch: pytest.MonkeyPat
 
     assert response.status_code == 200  # not 401 -- proves the secret gate passed
     assert response.json() == []
+
+
+# ── Activity logging (2026-10): every real alumni write action now calls
+# activity.log_action, same pattern universities.py/course_entries.py/pdfs.py
+# already use -- the Alumni page previously logged nothing at all to
+# admin_action_log, so none of its actions ever showed up on /activity. ──
+
+
+def _patch_log_action(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    async def fake_log_action(
+        engine: object,
+        user_id: str,
+        action: str,
+        *,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        calls.append(
+            {
+                "user_id": user_id,
+                "action": action,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "detail": detail,
+            }
+        )
+
+    monkeypatch.setattr("app.api.routes.alumni.activity_service.log_action", fake_log_action)
+    return calls
+
+
+def test_bulk_upload_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_bulk(
+        engine: object, settings: object, files: list, password: object = None
+    ) -> BulkUploadResult:
+        return BulkUploadResult(batch_id="bat-abc123", documents=[])
+
+    monkeypatch.setattr("app.services.alumni_intake.bulk_upload", fake_bulk)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bulk-upload", files=[("files", ("resume.txt", RESUME_TXT, "text/plain"))]
+        )
+
+    assert response.status_code == 201
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_bulk_upload",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": "1 file(s)",
+        }
+    ]
+
+
+def test_bulk_upload_zip_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_set_processing(redis: object, attempt_id: str) -> None:
+        return None
+
+    async def fake_stage_temp_zip(settings: object, zip_bytes: bytes) -> str:
+        return "/tmp/fake.zip"
+
+    def fake_apply_async(args: list[object]) -> SimpleNamespace:
+        return SimpleNamespace(id="task-fake")
+
+    monkeypatch.setattr("app.services.upload_status.set_processing", fake_set_processing)
+    monkeypatch.setattr(
+        "app.api.routes.alumni.alumni_intake_service.stage_temp_zip", fake_stage_temp_zip
+    )
+    monkeypatch.setattr(
+        "app.api.routes.alumni.process_alumni_zip_upload.apply_async", fake_apply_async
+    )
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bulk-upload-zip",
+            files={"file": ("students.zip", b"fake zip bytes", "application/zip")},
+            data={"attempt_id": "attempt-123"},
+        )
+
+    assert response.status_code == 202
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_bulk_upload_zip_queued",
+            "entity_type": "alumni_batch",
+            "entity_id": "attempt-123",
+            "detail": "students.zip",
+        }
+    ]
+
+
+def test_discard_batch_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.alumni import DiscardedBatch
+
+    async def fake_discard(engine: object, batch_id: str) -> DiscardedBatch:
+        return DiscardedBatch(batch_id=batch_id, documents_deleted=3)
+
+    monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-abc123")
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_batch_discarded",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": "3 document(s) deleted",
+        }
+    ]
+
+
+def test_purge_batch_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.alumni import PurgedBatch
+
+    async def fake_purge(engine: object, batch_id: str) -> PurgedBatch:
+        return PurgedBatch(batch_id=batch_id, documents_deleted=2)
+
+    monkeypatch.setattr("app.services.alumni.purge_alumni_batch", fake_purge)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-abc123/purge")
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_batch_purged",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": "2 document(s) deleted",
+        }
+    ]
+
+
+def test_add_documents_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_add(
+        engine: object, settings: object, batch_id: str, files: list, password: object = None
+    ) -> StagedBatch:
+        return _fake_staged_batch(batch_id=batch_id)
+
+    monkeypatch.setattr("app.services.alumni_intake.add_documents", fake_add)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bat-abc123/documents",
+            files=[("files", ("certificate.pdf", b"%PDF-", "application/pdf"))],
+        )
+
+    assert response.status_code == 201
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_documents_added",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": "1 file(s)",
+        }
+    ]
+
+
+def test_remerge_batch_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
+        return _fake_staged_batch(batch_id=batch_id)
+
+    monkeypatch.setattr("app.services.alumni_intake.remerge_batch", fake_remerge)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/alumni/bat-abc123/remerge")
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_batch_remerged",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": None,
+        }
+    ]
+
+
+def test_review_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_review(engine: object, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
+        return _fake_staged_batch(batch_id=batch_id)
+
+    monkeypatch.setattr("app.services.alumni.save_review", fake_review)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/alumni/bat-abc123/review", json=CONFIRMED.model_dump())
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_batch_reviewed",
+            "entity_type": "alumni_batch",
+            "entity_id": "bat-abc123",
+            "detail": None,
+        }
+    ]
+
+
+def test_outcome_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_outcome(
+        engine: object, settings: object, batch_id: str, outcome: OutcomeRequest
+    ) -> StoredAlumni:
+        return StoredAlumni(
+            alumni_id="alm-xyz",
+            batch_id=batch_id,
+            master_university_id=outcome.master_university_id,
+            enrolled_course=outcome.enrolled_course,
+            intake=outcome.intake,
+            degree_level=outcome.degree_level,
+            success_story="The student succeeded.",
+            embedding_synced=True,
+        )
+
+    monkeypatch.setattr("app.services.alumni.map_outcome", fake_outcome)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/alumni/bat-abc123/outcome", json=OUTCOME.model_dump())
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_outcome_stored",
+            "entity_type": "alumni_profile",
+            "entity_id": "alm-xyz",
+            "detail": "MSc Data Science at uni-x",
+        }
+    ]
+
+
+def test_delete_alumni_profile_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.admin_actions import DeleteAlumniProfileReport
+
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> Any:
+        return DeleteAlumniProfileReport(alumni_id=alumni_id, batches_unlinked=1, success=True)
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/alm-xyz")
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_profile_deleted",
+            "entity_type": "alumni_profile",
+            "entity_id": "alm-xyz",
+            "detail": None,
+        }
+    ]
+
+
+def test_retry_sync_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.retry_sync import AlumniRetrySyncReport
+
+    async def fake_retry(engine: object, settings: object, alumni_id: str) -> AlumniRetrySyncReport:
+        return AlumniRetrySyncReport(alumni_id=alumni_id, success=True)
+
+    monkeypatch.setattr("app.services.retry_sync.retry_alumni_sync", fake_retry)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/alumni/alm-xyz/retry-sync")
+
+    assert response.status_code == 200
+    assert calls == [
+        {
+            "user_id": "usr-test-fixture01",
+            "action": "alumni_retry_synced",
+            "entity_type": "alumni_profile",
+            "entity_id": "alm-xyz",
+            "detail": None,
+        }
+    ]
+
+
+def test_failed_alumni_action_does_not_log_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed action (404/409/422/etc.) must never log a success entry --
+    log_action is only ever called after the real write already succeeded,
+    same convention as every other resource's own logging call sites."""
+
+    async def fake_discard(engine: object, batch_id: str) -> Any:
+        raise BatchNotFoundError(batch_id)
+
+    monkeypatch.setattr("app.services.alumni.discard_batch", fake_discard)
+    calls = _patch_log_action(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/batch/bat-missing")
+
+    assert response.status_code == 404
+    assert calls == []

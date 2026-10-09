@@ -3,7 +3,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 
-from app.core.admin_auth import require_permission
+from app.core.admin_auth import AdminUser, require_permission
+from app.services import activity as activity_service
 from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
 from app.services import alumni_intake as alumni_intake_service
@@ -43,7 +44,6 @@ from app.worker import process_alumni_zip_upload
 router = APIRouter(prefix="/alumni", tags=["alumni"])
 
 _read = Depends(require_permission("alumni:read"))
-_write = Depends(require_permission("alumni:write"))
 
 
 class UploadStatusResponse(BaseModel):
@@ -60,13 +60,13 @@ class AlumniCountResponse(BaseModel):
     "/bulk-upload",
     response_model=BulkUploadResult,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_write],
 )
 async def bulk_upload(
     request: Request,
     files: list[UploadFile],
     attempt_id: str | None = Form(None),
     password: str | None = Form(None),
+    user: AdminUser = Depends(require_permission("alumni:write")),
 ) -> BulkUploadResult:
     """One call = one new batch (one review per real student). Each file is
     PII-stripped deterministically BEFORE the LLM extraction pass; raw content
@@ -99,6 +99,14 @@ async def bulk_upload(
         raise
     if attempt_id is not None:
         await upload_status_service.set_done(redis, attempt_id, result.batch_id)
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_bulk_upload",
+        entity_type="alumni_batch",
+        entity_id=result.batch_id,
+        detail=f"{len(files)} file(s)",
+    )
     return result
 
 
@@ -111,13 +119,13 @@ class BulkUploadZipQueuedResponse(BaseModel):
     "/bulk-upload-zip",
     response_model=BulkUploadZipQueuedResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[_write],
 )
 async def bulk_upload_zip(
     request: Request,
     file: UploadFile,
     attempt_id: str = Form(...),
     password: str | None = Form(None),
+    user: AdminUser = Depends(require_permission("alumni:write")),
 ) -> BulkUploadZipQueuedResponse:
     """One ZIP = one student's full document folder = one new batch --
     same real pipeline as /bulk-upload (this just unzips server-side
@@ -160,6 +168,14 @@ async def bulk_upload_zip(
         raise
     process_alumni_zip_upload.apply_async(
         args=[attempt_id, temp_zip_path, file.filename or "upload.zip", password]
+    )
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_bulk_upload_zip_queued",
+        entity_type="alumni_batch",
+        entity_id=attempt_id,
+        detail=file.filename or "upload.zip",
     )
     return BulkUploadZipQueuedResponse(attempt_id=attempt_id)
 
@@ -212,45 +228,71 @@ async def get_batch(request: Request, batch_id: str) -> StagedBatch:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
-@router.delete("/batch/{batch_id}", response_model=DiscardedBatch, dependencies=[_write])
-async def discard_batch(request: Request, batch_id: str) -> DiscardedBatch:
+@router.delete("/batch/{batch_id}", response_model=DiscardedBatch)
+async def discard_batch(
+    request: Request,
+    batch_id: str,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> DiscardedBatch:
     """Discard a batch that hasn't been mapped to an outcome yet — a hard
     delete (alumni_staging rows cascade automatically), never the flag-first
     pattern used elsewhere. Blocked with 409 for a batch that's already
     stored (or was ever stored, even if since reopened for a late append)."""
     try:
-        return await alumni_service.discard_batch(request.app.state.clients.engine, batch_id)
+        result = await alumni_service.discard_batch(request.app.state.clients.engine, batch_id)
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except AlreadyStoredError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_batch_discarded",
+        entity_type="alumni_batch",
+        entity_id=batch_id,
+        detail=f"{result.documents_deleted} document(s) deleted",
+    )
+    return result
 
 
-@router.delete("/batch/{batch_id}/purge", response_model=PurgedBatch, dependencies=[_write])
-async def purge_batch(request: Request, batch_id: str) -> PurgedBatch:
+@router.delete("/batch/{batch_id}/purge", response_model=PurgedBatch)
+async def purge_batch(
+    request: Request,
+    batch_id: str,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> PurgedBatch:
     """Permanently discard a batch stuck in the one terminal state
     discard_batch() can never reach: stored, then its profile hard-deleted.
     Blocked with 409 while a profile is still linked — delete that profile
     first (DELETE /alumni/{alumni_id}), then purge the batch."""
     try:
-        return await alumni_service.purge_alumni_batch(request.app.state.clients.engine, batch_id)
+        result = await alumni_service.purge_alumni_batch(request.app.state.clients.engine, batch_id)
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except BatchStillLinkedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_batch_purged",
+        entity_type="alumni_batch",
+        entity_id=batch_id,
+        detail=f"{result.documents_deleted} document(s) deleted",
+    )
+    return result
 
 
 @router.post(
     "/{batch_id}/documents",
     response_model=StagedBatch,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_write],
 )
 async def add_documents(
     request: Request,
     batch_id: str,
     files: list[UploadFile],
     password: str | None = Form(None),
+    user: AdminUser = Depends(require_permission("alumni:write")),
 ) -> StagedBatch:
     """Append late files to a batch at any review stage — including after
     it's been reviewed or stored, which reopens it for amendment rather than
@@ -284,27 +326,54 @@ async def add_documents(
         await upload_status_service.set_failed(redis, batch_id, str(exc))
         raise
     await upload_status_service.set_done(redis, batch_id, batch_id)
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_documents_added",
+        entity_type="alumni_batch",
+        entity_id=batch_id,
+        detail=f"{len(files)} file(s)",
+    )
     return result
 
 
-@router.post("/{batch_id}/remerge", response_model=StagedBatch, dependencies=[_write])
-async def remerge_batch(request: Request, batch_id: str) -> StagedBatch:
+@router.post("/{batch_id}/remerge", response_model=StagedBatch)
+async def remerge_batch(
+    request: Request,
+    batch_id: str,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> StagedBatch:
     """Retry the pass-3 AI merge (bulk_upload/add_documents run it
     automatically; use this when merge_error is set and the automatic run
     failed) — re-runs and re-persists it over the batch's current documents."""
     try:
-        return await alumni_intake_service.remerge_batch(
+        result = await alumni_intake_service.remerge_batch(
             request.app.state.clients.engine, request.app.state.settings, batch_id
         )
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_batch_remerged",
+        entity_type="alumni_batch",
+        entity_id=batch_id,
+    )
+    return result
 
 
-@router.post("/{batch_id}/review", response_model=StagedBatch, dependencies=[_write])
-async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> StagedBatch:
+@router.post("/{batch_id}/review", response_model=StagedBatch)
+async def review(
+    request: Request,
+    batch_id: str,
+    profile: ConfirmedProfile,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> StagedBatch:
     """Review Modal confirmation: the staff-corrected profile becomes canonical."""
     try:
-        return await alumni_service.save_review(request.app.state.clients.engine, batch_id, profile)
+        result = await alumni_service.save_review(
+            request.app.state.clients.engine, batch_id, profile
+        )
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except PiiInInputError as exc:
@@ -314,15 +383,28 @@ async def review(request: Request, batch_id: str, profile: ConfirmedProfile) -> 
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             {"reasons": exc.reasons, "message": str(exc)},
         ) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_batch_reviewed",
+        entity_type="alumni_batch",
+        entity_id=batch_id,
+    )
+    return result
 
 
-@router.post("/{batch_id}/outcome", response_model=StoredAlumni, dependencies=[_write])
-async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> StoredAlumni:
+@router.post("/{batch_id}/outcome", response_model=StoredAlumni)
+async def outcome(
+    request: Request,
+    batch_id: str,
+    payload: OutcomeRequest,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> StoredAlumni:
     """Outcome mapping — finalizes the record: AI story from the confirmed
     profile, full row to Postgres (amended in place if this batch was already
     stored once), alumni_id + embedding only to Pinecone."""
     try:
-        return await alumni_service.map_outcome(
+        result = await alumni_service.map_outcome(
             request.app.state.clients.engine,
             request.app.state.settings,
             batch_id,
@@ -343,16 +425,29 @@ async def outcome(request: Request, batch_id: str, payload: OutcomeRequest) -> S
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except PiiInInputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_outcome_stored",
+        entity_type="alumni_profile",
+        entity_id=result.alumni_id,
+        detail=f"{result.enrolled_course} at {result.master_university_id}",
+    )
+    return result
 
 
-@router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport, dependencies=[_write])
-async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumniProfileReport:
+@router.delete("/{alumni_id}", response_model=DeleteAlumniProfileReport)
+async def delete_alumni_profile(
+    request: Request,
+    alumni_id: str,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> DeleteAlumniProfileReport:
     """Delete Alumni Profile — an immediate hard delete for a right-to-erasure
     request, never the flag-first pattern used elsewhere. Pinecone vector
     deleted and fetch-back confirmed first; only then the alumni_profiles
     row (and any batch's link to it) in Postgres."""
     try:
-        return await admin_actions_service.delete_alumni_profile(
+        result = await admin_actions_service.delete_alumni_profile(
             request.app.state.clients.engine, request.app.state.settings, alumni_id
         )
     except AlumniProfileNotFoundError as exc:
@@ -362,20 +457,40 @@ async def delete_alumni_profile(request: Request, alumni_id: str) -> DeleteAlumn
     except PineconeDeleteError as exc:
         # the fetch-back confirmation failed — nothing was touched in Postgres
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_profile_deleted",
+        entity_type="alumni_profile",
+        entity_id=alumni_id,
+    )
+    return result
 
 
-@router.post("/{alumni_id}/retry-sync", response_model=AlumniRetrySyncReport, dependencies=[_write])
-async def retry_alumni_sync(request: Request, alumni_id: str) -> AlumniRetrySyncReport:
+@router.post("/{alumni_id}/retry-sync", response_model=AlumniRetrySyncReport)
+async def retry_alumni_sync(
+    request: Request,
+    alumni_id: str,
+    user: AdminUser = Depends(require_permission("alumni:write")),
+) -> AlumniRetrySyncReport:
     """Retry Pinecone Sync for one orphaned alumni profile -- re-embeds and
     re-upserts its already-stored raw_success_story_text. Rejects anything
     where delete_initiated_at is set (a delete_alumni_profile() call already
     removed this row's real vector before its Postgres step failed --
     retrying would resurrect a profile mid-deletion)."""
     try:
-        return await retry_sync_service.retry_alumni_sync(
+        result = await retry_sync_service.retry_alumni_sync(
             request.app.state.clients.engine, request.app.state.settings, alumni_id
         )
     except AlumniRetryProfileNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except AlumniNotRetryableError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        request.app.state.clients.engine,
+        user.user_id,
+        "alumni_retry_synced",
+        entity_type="alumni_profile",
+        entity_id=alumni_id,
+    )
+    return result
