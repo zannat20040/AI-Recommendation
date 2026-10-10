@@ -88,14 +88,19 @@ async def cancel_embedding_migration(
     this project's single (--pool=solo) worker process for 2+ hours,
     silently blocking every task enqueued after it -- with no SSH/Dokploy
     access, the admin had no way to recover except asking me to redeploy
-    repeatedly. This clears the running-lock immediately (so a fresh run
-    can start right away) and asks Celery to revoke/terminate the task as
-    a best effort -- in --pool=solo, revoke can't always interrupt a
-    genuinely wedged task mid-syscall, so run_embedding_migration_task's
-    own hard SIGALRM deadline (worker.py, MIGRATION_HARD_DEADLINE_SECONDS)
-    is what actually GUARANTEES the worker eventually regains control
-    either way; this endpoint just means the admin doesn't have to sit
-    and wait for that ceiling blind."""
+    repeatedly. Clears the running-lock immediately (so a fresh run can
+    start right away) and asks Celery to revoke/terminate the task.
+
+    Real follow-up, same incident: the first version of this endpoint had
+    revoke(terminate=True) do nothing useful, because Celery only honors
+    terminate under the prefork/eventlet pools, never solo -- the
+    original task kept running regardless, so every subsequent run just
+    queued silently behind it again. run_embedding_migration_task now
+    runs on its own dedicated queue/worker (see worker.py's own comment,
+    celery-worker-migration in docker-compose.prod.yml, --pool=prefork)
+    specifically so terminate here actually works. The task's own hard
+    SIGALRM deadline (worker.py, MIGRATION_HARD_DEADLINE_SECONDS) remains
+    as a second, independent guarantee either way."""
     clients = request.app.state.clients
     raw_task_id = await clients.redis.get(_RUNNING_LOCK_KEY)
     task_id = raw_task_id.decode() if isinstance(raw_task_id, bytes) else raw_task_id

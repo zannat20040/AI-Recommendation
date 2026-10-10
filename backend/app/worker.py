@@ -243,9 +243,27 @@ def _embedding_migration_alarm_handler(signum: int, frame: Any) -> None:
 # container). Signals interrupt even a blocking syscall, which is
 # stronger than asyncio.wait_for alone can guarantee for something stuck
 # outside the event loop's own cooperative scheduling.
+#
+# Real follow-up (same incident, same day): even after this alarm fix,
+# Cancel (POST /embedding-migration/cancel) "succeeded" (cleared the Redis
+# lock, returned 200) but the next run ALSO got stuck immediately -- traced
+# to Celery's own documented pool-support matrix: terminate=True is only
+# honored under the prefork/eventlet pools, NEVER solo. The original
+# wedged task kept running regardless of revoke, permanently occupying the
+# only worker thread this process has, so every subsequent run just
+# queued silently behind it. This is WHY run_embedding_migration_task is
+# routed to its own "embedding_migration" queue (celery_app.task's queue=
+# kwarg below), consumed by a SEPARATE worker process
+# (celery-worker-migration in docker-compose.prod.yml) running
+# --pool=prefork --concurrency=1 -- prefork has a real child process
+# Celery CAN kill on revoke, unlike solo. The main celery-worker (scrape/
+# cutover/purge/etc, still --pool=solo, see that service's own comment for
+# why it must stay solo) is completely unaffected -- it never even sees
+# embedding-migration tasks, since it only consumes the default queue.
 MIGRATION_HARD_DEADLINE_SECONDS = 2700  # 45 min -- generous versus the real,
 # now-fixed (concurrent, 12-key) expected runtime, while still guaranteeing
-# the worker always eventually regains control.
+# the worker always eventually regains control even if revoke somehow
+# still doesn't land.
 
 
 async def _run_embedding_migration_with_fresh_engine(
@@ -303,7 +321,7 @@ async def _run_embedding_migration_with_fresh_engine(
         await engine.dispose()
 
 
-@celery_app.task(name="run_embedding_migration", bind=True)
+@celery_app.task(name="run_embedding_migration", bind=True, queue="embedding_migration")
 def run_embedding_migration_task(
     self: Any, requested_by_user_id: str, force: bool = False
 ) -> dict[str, Any]:

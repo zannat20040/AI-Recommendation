@@ -811,6 +811,17 @@ Separately, also fixed a real, live-discovered usability gap: an admin with zero
 
 Full suite green; `black`/`ruff` clean; admin `tsc --noEmit` clean.
 
+**9.56 — §9.55's Cancel button turned out not to actually cancel anything: Celery's `revoke(terminate=True)` is a documented no-op under `--pool=solo` (2026-10).**
+Live-confirmed the same day: Cancel returned success (lock cleared, 200 response) but the very next "Run" got stuck the exact same way, immediately. Root cause, found in Celery's own pool-support documentation rather than guessed at: `terminate=True` is only honored by the `prefork`/`eventlet` pools -- **never** `solo`. The original wedged task's Python code kept running regardless of revoke, permanently occupying the single worker thread this process has, so every subsequent run just queued silently behind it again -- indistinguishable from "stuck" either way.
+
+`--pool=solo` itself is correct and deliberate for the MAIN `celery-worker` (`docker-compose.prod.yml`'s own comment: the process-local `GEMINI_CALLS_PER_MINUTE` limiter assumes exactly one task runs at a time, so switching it to `prefork` would let scrape/cutover/etc race with uncoordinated Gemini budgets -- a real, previously-fixed incident). Rather than touch that, `run_embedding_migration_task` now routes to its own dedicated queue (`@celery_app.task(..., queue="embedding_migration")`), consumed by a brand new, separate worker service, `celery-worker-migration` (`docker-compose.prod.yml`, same image, `--pool=prefork --concurrency=1`) -- `concurrency=1` keeps "one migration at a time" explicit here too, on top of the Redis SET-NX lock that's the actual enforcement. The main `celery-worker` never sees migration tasks (no `-Q` flag, so it only ever consumes the default queue) and this new one never sees scrape/cutover/purge/etc -- each worker's own task-rate assumptions stay intact, untouched by the other.
+
+Real gap caught while writing this up: local dev's single Celery worker (`docs/local-dev.md`, `Makefile`'s `make worker`) had no `-Q` flag either, so a dev running the usual one-worker setup would never have had `run_embedding_migration_task` picked up at all once this queue split landed. Fixed both to `-Q celery,embedding_migration` -- local dev keeps one worker handling everything (no need for the prod-only prefork/solo split there), it just has to ask for both queues explicitly now.
+
+Entirely deployed via the existing `git push` -> GitHub Actions -> `docker compose up -d --build` flow (confirmed by reading `.github/workflows/deploy.yml` directly, not assumed) -- a new service in `docker-compose.prod.yml` is picked up and started automatically on the next push, no manual Dokploy/SSH step required, which mattered here since the admin had no infra access at all.
+
+Full suite green; `black`/`ruff` clean; `docker compose -f docker-compose.prod.yml config` validated clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)
