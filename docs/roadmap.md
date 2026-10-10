@@ -822,6 +822,17 @@ Entirely deployed via the existing `git push` -> GitHub Actions -> `docker compo
 
 Full suite green; `black`/`ruff` clean; `docker compose -f docker-compose.prod.yml config` validated clean.
 
+**9.57 — real root cause still unknown after all of §9.51-9.56: no visibility into the actual error TEXT behind a run's batch failures, and a 45-minute hard deadline that was itself cutting a genuinely-still-working run off mid-flight (2026-10).**
+Two more real runs after §9.56's dedicated-worker fix: the first (before this fix) reached "128/21533, 671 batch errors" -- almost everything failed. The second reached "~1900 processed" (the progress bar's own "done" count, which is attempted, not necessarily successful) before the 10-min *frontend* poll ceiling expired; refreshing to resume watching later showed only **288** rows actually confirmed `embedding_model='gemini'` -- far fewer than either "done" number, meaning most "processed" batches in that run never actually succeeded. The Activity log's "finished" entry only ever logged an error COUNT, never the real exception text, so every attempt to diagnose this was a guess rather than evidence.
+
+Root-caused (partially) what's cutting runs short, even without the error text yet: `MIGRATION_HARD_DEADLINE_SECONDS` was set to 45 minutes based on an early, optimistic throughput estimate -- the real production chunk total (~21,500, confirmed live, §9.53's correction) legitimately needs much longer even with the 12-key concurrency fix. A run that's still genuinely working past 45 minutes gets its entire in-flight batch set (up to 12, running concurrently) killed simultaneously by the hard alarm -- which looks exactly like a burst of real errors in the Activity log, because it is one, just a self-inflicted one from too short a ceiling, not a sign anything was actually broken.
+
+Two fixes, both aimed at finally getting real diagnostic signal instead of guessing again:
+1. **`MIGRATION_HARD_DEADLINE_SECONDS` raised from 45 minutes to 3 hours** (worker.py) -- still a pure backstop against a genuine hang (per §9.55's own reasoning), not a target duration; raising it costs nothing when a run finishes faster, and the dedicated migration worker (§9.56) means a long run here still can't block scrape/cutover/purge on the main worker. The Maintenance page's own poll ceiling (`EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS`) was raised to match (3 hours), so the frontend stops showing "taking longer than expected" for a run that's still genuinely, healthily working.
+2. **The Activity log's "finished" entry now includes the first real error message**, not just a count (`activity.log_action`'s own `detail` column is capped at 500 chars, so one representative error -- most failures in one run tend to share the same root cause -- rather than the whole list). This is what will actually let the next investigation be evidence-based instead of another guess.
+
+Full suite green; `black`/`ruff` clean; admin `tsc --noEmit` clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

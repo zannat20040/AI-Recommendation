@@ -18,10 +18,17 @@ import { pollTaskUntilTerminal } from "@/lib/pollTask";
 const SELF_HOST_MIN_AVAILABLE_MEMORY_GB = 3;
 const SELF_HOST_MIN_FREE_DISK_GB = 2.5;
 
-// 10 min ceiling (300 * 2s) -- generous for the real ~1600-row volume this
-// migration processes today; see embedding_migration.py's own docstring for
-// why this exists at all (2026-10 Pinecone embedding-quota incident).
-const EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS = 300;
+// 3 hour ceiling (5400 * 2s), matching worker.py's own
+// MIGRATION_HARD_DEADLINE_SECONDS -- raised from an original 10 min
+// (2026-10, same day): the real production chunk total (~21,500) needs
+// far longer than first estimated, and the old 10-min ceiling kept
+// showing "taking longer than expected" for a run that was still
+// genuinely, healthily working -- confusing, not actually informative.
+// The task itself survives a closed tab/refresh regardless (GET
+// /embedding-migration/current resumes watching it) -- this constant
+// only controls how long THIS poll loop keeps watching before giving up
+// and showing the "still running in the background" message.
+const EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS = 5400;
 
 type Progress = { stage: string; done: number; total: number; skipped: number };
 

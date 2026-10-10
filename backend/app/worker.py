@@ -260,10 +260,18 @@ def _embedding_migration_alarm_handler(signum: int, frame: Any) -> None:
 # cutover/purge/etc, still --pool=solo, see that service's own comment for
 # why it must stay solo) is completely unaffected -- it never even sees
 # embedding-migration tasks, since it only consumes the default queue.
-MIGRATION_HARD_DEADLINE_SECONDS = 2700  # 45 min -- generous versus the real,
-# now-fixed (concurrent, 12-key) expected runtime, while still guaranteeing
-# the worker always eventually regains control even if revoke somehow
-# still doesn't land.
+MIGRATION_HARD_DEADLINE_SECONDS = 10800  # 3 hours -- raised from an
+# original 45 min (2026-10, same day): the real production chunk total
+# (~21,500) turned out to need far longer than first estimated, and 45
+# min was cutting a genuinely still-working run off mid-flight, killing
+# every batch in flight at that exact moment all at once (visible as a
+# sudden burst of batch errors right around the 45-minute mark on 2 real
+# runs) -- not a hang, just an artificially short ceiling for the real
+# data volume. This is a pure backstop against a genuine hang (see this
+# constant's own comment above), not a target duration -- raising it
+# costs nothing when the run finishes faster, and this project's now-
+# dedicated migration worker (celery-worker-migration) means a long run
+# here still can't block scrape/cutover/purge/etc on the main worker.
 
 
 async def _run_embedding_migration_with_fresh_engine(
@@ -288,6 +296,14 @@ async def _run_embedding_migration_with_fresh_engine(
         report = await embedding_migration.run_embedding_migration(
             engine, settings, on_progress=on_progress, force=force
         )
+        # Real gap found live (2026-10): the Activity log only ever showed
+        # an error COUNT ("671 batch error(s)"), never the real exception
+        # text -- with no way to see WHY batches were failing, every fix
+        # attempt was a guess. activity.log_action's own detail column is
+        # capped at 500 chars (see its own docstring), so this includes
+        # only the first error (most batch failures in one run share the
+        # same root cause) rather than the whole list.
+        sample_error = f" | first error: {report.errors[0]}" if report.errors else ""
         await activity.log_action(
             engine,
             requested_by_user_id,
@@ -299,7 +315,7 @@ async def _run_embedding_migration_with_fresh_engine(
                 f" (+{report.alumni_skipped} skipped), "
                 f"approved {report.approved_corpus_migrated}/{report.approved_corpus_total}"
                 f" (+{report.approved_corpus_skipped} skipped), "
-                f"{len(report.errors)} batch error(s)"
+                f"{len(report.errors)} batch error(s){sample_error}"
             ),
         )
         return report.model_dump()
