@@ -28,6 +28,7 @@ const STAGE_LABELS: Record<string, string> = {
 
 export default function MaintenancePage() {
   const [state, setState] = useState<RunState>({ kind: "idle" });
+  const [force, setForce] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -38,7 +39,7 @@ export default function MaintenancePage() {
 
   async function runMigration() {
     try {
-      const { task_id } = await api.runEmbeddingMigration();
+      const { task_id } = await api.runEmbeddingMigration(force);
       setState({ kind: "running", taskId: task_id, progress: null });
       const outcome = await pollTaskUntilTerminal(
         task_id,
@@ -85,23 +86,35 @@ export default function MaintenancePage() {
       <div className="mt-6 rounded-card border border-line bg-surface p-5">
         <h2 className="text-sm font-semibold text-ink">Re-embed All Vectors</h2>
         <p className="mt-2 text-sm text-ink-muted">
-          Re-embeds every university chunk, alumni story, and approved-recommendation text
-          through Gemini and re-stores it in Pinecone. Use this once, after a Pinecone embedding
-          outage, to bring every vector back onto a working embedding model — including ones
-          already marked &ldquo;synced&rdquo;. This can take a few minutes; leave this page open
-          or come back later and check the Activity log.
+          Re-embeds university chunks, alumni stories, and approved-recommendation text through
+          Gemini and re-stores them in Pinecone. By default this skips anything already confirmed
+          on Gemini, so re-running after a partial/failed run only redoes what&rsquo;s still
+          missing — it won&rsquo;t re-spend Gemini calls on rows that already succeeded. This can
+          take a few minutes; leave this page open or come back later and check the Activity log.
         </p>
+
+        <label className="mt-4 flex items-center gap-2 text-xs text-ink-muted">
+          <input
+            type="checkbox"
+            checked={force}
+            onChange={(e) => setForce(e.target.checked)}
+            disabled={running}
+            className="h-3.5 w-3.5"
+          />
+          Force: re-process everything, even rows already migrated
+        </label>
 
         <button
           type="button"
           disabled={running}
           onClick={() =>
             confirmAction({
-              title: "Re-embed all vectors?",
-              description:
-                "This re-processes every university chunk, alumni story, and approved recommendation. It's safe to run, but will take a few minutes and should only be run once per incident.",
+              title: force ? "Re-process everything, even already-migrated rows?" : "Run the embedding migration?",
+              description: force
+                ? "This ignores what's already been migrated and re-embeds every eligible row again — real Gemini quota, normally only needed if you suspect the tracking itself is wrong."
+                : "This only processes rows not yet confirmed on Gemini (new, failed, or still on the old Pinecone model). Safe to run as often as needed.",
               confirmLabel: "Run migration",
-              destructive: false,
+              destructive: force,
               onConfirm: () => void runMigration(),
             })
           }

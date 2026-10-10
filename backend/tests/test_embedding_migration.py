@@ -94,9 +94,9 @@ def test_run_embedding_migration_processes_all_three_content_types(
     }
     engine = _FakeEngine(
         {
-            embedding_migration._SELECT_ALL_CHUNKS: [chunk_row],
-            embedding_migration._SELECT_ALL_ALUMNI: [alumni_row],
-            embedding_migration._SELECT_ALL_APPROVED: [approved_row],
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: [chunk_row],
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [alumni_row],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [approved_row],
         }
     )
     embedder = _FakeEmbedder()
@@ -164,7 +164,7 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
     and reported, never silently dropped."""
     engine = _FakeEngine(
         {
-            embedding_migration._SELECT_ALL_CHUNKS: [
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: [
                 {
                     "chunk_id": 1,
                     "master_university_id": "uni-x",
@@ -177,10 +177,10 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
                     "detected_program_tags": [],
                 }
             ],
-            embedding_migration._SELECT_ALL_ALUMNI: [
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [
                 {"alumni_id": "alm-1", "raw_success_story_text": "A story."}
             ],
-            embedding_migration._SELECT_ALL_APPROVED: [],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [],
         }
     )
     embedder = _FakeEmbedder(fail_on={0})  # the chunks batch (called first) fails
@@ -201,6 +201,59 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
     assert "university_chunks" in report.errors[0]
     # alumni still processed despite the chunks failure above
     assert report.alumni_migrated == 1
+
+
+def test_run_embedding_migration_default_uses_incremental_select_not_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """force defaults to False -- a plain call must query the INCREMENTAL
+    statements (which skip already-gemini rows), never the FORCE ones.
+    Real product-owner concern: re-running this should not re-burn Gemini
+    calls on rows a previous run already finished."""
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: [],
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [],
+            # deliberately NOT configured -- if the code queried these by
+            # mistake, _FakeEngine's default empty-list fallback would hide
+            # the bug, so assert on `executed` directly instead (below).
+        }
+    )
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: _FakeEmbedder())
+
+    asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
+
+    executed_stmts = {stmt for stmt, _ in engine.executed}
+    assert embedding_migration._SELECT_CHUNKS_INCREMENTAL in executed_stmts
+    assert embedding_migration._SELECT_ALUMNI_INCREMENTAL in executed_stmts
+    assert embedding_migration._SELECT_APPROVED_INCREMENTAL in executed_stmts
+    assert embedding_migration._SELECT_CHUNKS_FORCE not in executed_stmts
+    assert embedding_migration._SELECT_ALUMNI_FORCE not in executed_stmts
+    assert embedding_migration._SELECT_APPROVED_FORCE not in executed_stmts
+
+
+def test_run_embedding_migration_force_true_uses_force_select(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """force=True is the explicit opt-in to reprocess everything eligible,
+    regardless of embedding_model -- must query the FORCE statements."""
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_CHUNKS_FORCE: [],
+            embedding_migration._SELECT_ALUMNI_FORCE: [],
+            embedding_migration._SELECT_APPROVED_FORCE: [],
+        }
+    )
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: _FakeEmbedder())
+
+    asyncio.run(embedding_migration.run_embedding_migration(engine, _settings(), force=True))
+
+    executed_stmts = {stmt for stmt, _ in engine.executed}
+    assert embedding_migration._SELECT_CHUNKS_FORCE in executed_stmts
+    assert embedding_migration._SELECT_ALUMNI_FORCE in executed_stmts
+    assert embedding_migration._SELECT_APPROVED_FORCE in executed_stmts
+    assert embedding_migration._SELECT_CHUNKS_INCREMENTAL not in executed_stmts
 
 
 def test_run_embedding_migration_reports_progress_per_batch(
@@ -225,9 +278,9 @@ def test_run_embedding_migration_reports_progress_per_batch(
     ]
     engine = _FakeEngine(
         {
-            embedding_migration._SELECT_ALL_CHUNKS: rows,
-            embedding_migration._SELECT_ALL_ALUMNI: [],
-            embedding_migration._SELECT_ALL_APPROVED: [],
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: rows,
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [],
         }
     )
     embedder = _FakeEmbedder()
@@ -280,7 +333,34 @@ def test_run_embedding_migration_route_returns_202_with_task_id(
 
     assert response.status_code == 202
     assert response.json() == {"task_id": "task-abc123"}
-    assert enqueued["args"] == ["usr-test-fixture01"]  # conftest's fixture admin user_id
+    # conftest's fixture admin user_id, force defaults to False
+    assert enqueued["args"] == ["usr-test-fixture01", False]
+
+
+def test_run_embedding_migration_route_force_true_passes_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_acquire_lock(redis: object) -> bool:
+        return True
+
+    enqueued: dict[str, Any] = {}
+
+    def fake_apply_async(args: list[str]) -> Any:
+        from types import SimpleNamespace
+
+        enqueued["args"] = args
+        return SimpleNamespace(id="task-abc123")
+
+    monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
+    monkeypatch.setattr(
+        embedding_migration_route.run_embedding_migration_task, "apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/embedding-migration/run?force=true")
+
+    assert response.status_code == 202
+    assert enqueued["args"] == ["usr-test-fixture01", True]
 
 
 def test_run_embedding_migration_route_returns_409_when_already_running(

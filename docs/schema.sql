@@ -223,6 +223,15 @@ CREATE TABLE university_chunks (
     raw_chunked_data      TEXT NOT NULL,
     status                VARCHAR(20) DEFAULT 'staging',  -- staging | scraped | flagged
     pinecone_status       VARCHAR(20) DEFAULT 'synced',   -- synced | orphaned
+    embedding_model       VARCHAR(20) NOT NULL DEFAULT 'pinecone-e5',  -- pinecone-e5 | gemini
+                                          -- (migration ce1643bda2e4, 2026-10): which model
+                                          -- produced the CURRENT live vector, distinct from
+                                          -- pinecone_status (which only tracks whether Postgres
+                                          -- and Pinecone agree, never WHICH model). Only
+                                          -- app/services/embedding_migration.py's own UPDATEs
+                                          -- (and the normal write paths, going forward) ever set
+                                          -- 'gemini' -- see that module for the skip-already-
+                                          -- migrated read side this exists for.
     purge_failed_at       TIMESTAMP,      -- non-NULL = a Purge selected this row but its Pinecone
                                           -- delete call failed, so the vector (probably) still
                                           -- exists. Durable retry trace (roadmap §9.3): the row
@@ -475,6 +484,10 @@ CREATE TABLE alumni_profiles (
                                                     -- safe to retry-sync -- see
                                                     -- delete_initiated_at below, the only thing
                                                     -- distinguishing the two)
+    embedding_model                 VARCHAR(20) NOT NULL DEFAULT 'pinecone-e5',  -- pinecone-e5 |
+                                                    -- gemini (migration ce1643bda2e4, 2026-10) --
+                                                    -- same meaning as university_chunks' own
+                                                    -- column of this name, see its comment there
     delete_initiated_at            TIMESTAMP DEFAULT NULL,  -- non-NULL = a delete_alumni_profile()
                                                     -- call already removed this row's real
                                                     -- Pinecone vector before its Postgres step
@@ -695,6 +708,10 @@ CREATE TABLE approved_recommendations (
     current_residence_country   VARCHAR(100),
     pinecone_status             VARCHAR(20) DEFAULT 'synced',  -- synced | orphaned, same convention
                                                                 -- as alumni_profiles
+    embedding_model             VARCHAR(20) NOT NULL DEFAULT 'pinecone-e5',  -- pinecone-e5 | gemini
+                                                                -- (migration ce1643bda2e4, 2026-10)
+                                                                -- -- same meaning as university_
+                                                                -- chunks' own column of this name
     created_at                  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (source_ai_response_id, master_university_id)
 );

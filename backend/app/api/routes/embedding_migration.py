@@ -44,17 +44,24 @@ async def _acquire_running_lock(redis: Redis) -> bool:
 )
 async def run_embedding_migration(
     request: Request,
+    force: bool = False,
     user: AdminUser = Depends(_write),
 ) -> EmbeddingMigrationEnqueueResponse:
+    """force=False (default): skips any row already confirmed migrated to
+    Gemini -- a re-run only touches what's still missing/orphaned, so it
+    doesn't re-burn Gemini calls on rows an earlier run already finished.
+    force=true is an explicit opt-in to reprocess everything eligible
+    regardless (?force=true on this route)."""
     clients = request.app.state.clients
     if not await _acquire_running_lock(clients.redis):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "an embedding migration run is already in progress"
         )
-    result = run_embedding_migration_task.apply_async(args=[user.user_id])
+    result = run_embedding_migration_task.apply_async(args=[user.user_id, force])
     await activity_service.log_action(
         clients.engine,
         user.user_id,
         "embedding_migration_started",
+        detail="force=true" if force else None,
     )
     return EmbeddingMigrationEnqueueResponse(task_id=result.id)

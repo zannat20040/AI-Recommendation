@@ -216,7 +216,7 @@ def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
 
 
 async def _run_embedding_migration_with_fresh_engine(
-    task: Any, requested_by_user_id: str
+    task: Any, requested_by_user_id: str, force: bool
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -231,7 +231,7 @@ async def _run_embedding_migration_with_fresh_engine(
 
     try:
         report = await embedding_migration.run_embedding_migration(
-            engine, settings, on_progress=on_progress
+            engine, settings, on_progress=on_progress, force=force
         )
         await activity.log_action(
             engine,
@@ -264,7 +264,9 @@ async def _run_embedding_migration_with_fresh_engine(
 
 
 @celery_app.task(name="run_embedding_migration", bind=True)
-def run_embedding_migration_task(self: Any, requested_by_user_id: str) -> dict[str, Any]:
+def run_embedding_migration_task(
+    self: Any, requested_by_user_id: str, force: bool = False
+) -> dict[str, Any]:
     """One-off admin action (2026-10 Pinecone embedding-quota incident, see
     app/services/embedding_migration.py's own docstring): re-embeds every
     university chunk / alumni story / approved-corpus text via Gemini and
@@ -273,13 +275,20 @@ def run_embedding_migration_task(self: Any, requested_by_user_id: str) -> dict[s
     pinecone_status + Pinecone vectors, never any row a scrape/cutover/
     purge run would itself be mutating.
 
+    force defaults to False: a plain re-run skips any row already confirmed
+    on Gemini (embedding_model='gemini' AND pinecone_status='synced'), so
+    a second run doesn't re-burn Gemini calls on rows the first run already
+    finished. force=True is the explicit opt-in to redo everything anyway.
+
     Logs its OWN completion/failure to the Activity log (unlike every other
     task here, which relies on the enqueueing route's "started" log plus the
     admin watching the UI poll to completion) -- this one deliberately also
     survives the admin closing the tab or the frontend's poll ceiling (10
     min) being hit before a real ~1600-row run finishes, since without this
     there would be NO durable record that it ever actually completed."""
-    return asyncio.run(_run_embedding_migration_with_fresh_engine(self, requested_by_user_id))
+    return asyncio.run(
+        _run_embedding_migration_with_fresh_engine(self, requested_by_user_id, force)
+    )
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:

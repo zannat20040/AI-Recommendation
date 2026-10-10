@@ -5,22 +5,25 @@ replacing every vector built with Pinecone's hosted multilingual-e5-large
 inference (2026-10 incident: that model's org-wide monthly token quota is
 exhausted -- see roadmap §9.51 and gemini_embed.py's own docstring).
 
-Deliberately processes EVERY row that SHOULD have a live vector, never just
-rows currently marked pinecone_status='orphaned'. Real gap confirmed this
-session: alumni_profiles had 30+ rows but the alumni Pinecone index held
-only 8 vectors -- fully explained by _MARK_ALUMNI_ORPHANED already firing
+By default (force=False), processes every row that SHOULD have a live
+vector and ISN'T already confirmed on Gemini -- never just rows currently
+marked pinecone_status='orphaned'. Real gap confirmed this session:
+alumni_profiles had 30+ rows but the alumni Pinecone index held only 8
+vectors -- fully explained by _MARK_ALUMNI_ORPHANED already firing
 correctly on embed failure (app/services/alumni.py's map_outcome), but
 retry_sync.py's own per-row "Retry sync" action only ever fixes an
 'orphaned' row ONE AT A TIME on request, and the SAME quota problem was
 blocking every retry attempt too -- the backlog just grew, unresolved,
-admin action by admin action. This migration closes that whole backlog in
-one pass, AND refreshes every ALREADY-synced vector onto the new embedding
-model: a Pinecone index mixing e5 and Gemini vectors would silently produce
-meaningless cross-model similarity scores for any query embedded with the
-other model (see matching_retrieval.py's own docstring on why query/
-document embeddings must share one semantic space) -- so "already synced"
-is not a reason to skip a row here, only a reason it was fine before this
-migration existed.
+admin action by admin action. The FIRST real run after this migration
+existed needs to cover every ALREADY-synced-but-still-e5 vector too, not
+just orphaned ones: a Pinecone index mixing e5 and Gemini vectors would
+silently produce meaningless cross-model similarity scores for any query
+embedded with the other model (see matching_retrieval.py's own docstring
+on why query/document embeddings must share one semantic space). The
+embedding_model column (migration ce1643bda2e4) is what lets a SECOND run
+tell "already fixed" apart from "still needs fixing," so it doesn't repeat
+that same expensive work for nothing -- see run_embedding_migration's own
+`force` parameter for the explicit opt-out of this skip.
 
 alumni_profiles/approved_recommendations are small tables where every row
 genuinely does need a live vector, so those two really are unconditional.
@@ -99,7 +102,26 @@ class EmbeddingMigrationReport(BaseModel):
 # flagged/superseded rows "already have a working remedy (Purge, since
 # they're retired content either way)" -- re-embedding them would have
 # burned real Gemini calls on content intentionally excluded from search.
-_SELECT_ALL_CHUNKS = text("""
+#
+# Two variants per content type: the default (incremental) one additionally
+# skips any row already confirmed on Gemini (embedding_model='gemini' AND
+# pinecone_status='synced' -- an 'orphaned' row is always re-attempted
+# regardless of embedding_model, since 'orphaned' means no working vector
+# exists at all right now). `force=True` (run_embedding_migration's own
+# parameter) uses the _FORCE variant instead, which drops that skip and
+# reprocesses everything eligible -- a deliberate, explicit opt-in for "I
+# know some of this already succeeded, redo it anyway," not the default.
+_SELECT_CHUNKS_INCREMENTAL = text("""
+    SELECT chunk_id, master_university_id, source_type, source_url, pdf_id,
+           data_type, raw_chunked_data, status,
+           COALESCE(detected_program_tags, '{}') AS detected_program_tags
+    FROM university_chunks
+    WHERE (status = 'scraped' OR (status = 'staging' AND superseded_at IS NULL))
+      AND NOT (embedding_model = 'gemini' AND pinecone_status = 'synced')
+    ORDER BY chunk_id
+    """)
+
+_SELECT_CHUNKS_FORCE = text("""
     SELECT chunk_id, master_university_id, source_type, source_url, pdf_id,
            data_type, raw_chunked_data, status,
            COALESCE(detected_program_tags, '{}') AS detected_program_tags
@@ -109,23 +131,44 @@ _SELECT_ALL_CHUNKS = text("""
     """)
 
 _MARK_CHUNK_SYNCED = text(
-    "UPDATE university_chunks SET pinecone_status = 'synced' WHERE chunk_id = :chunk_id"
+    "UPDATE university_chunks SET pinecone_status = 'synced', embedding_model = 'gemini' "
+    "WHERE chunk_id = :chunk_id"
 )
 
-_SELECT_ALL_ALUMNI = text("""
+_SELECT_ALUMNI_INCREMENTAL = text("""
+    SELECT alumni_id, raw_success_story_text FROM alumni_profiles
+    WHERE raw_success_story_text IS NOT NULL
+      AND NOT (embedding_model = 'gemini' AND pinecone_status = 'synced')
+    ORDER BY alumni_id
+    """)
+
+_SELECT_ALUMNI_FORCE = text("""
     SELECT alumni_id, raw_success_story_text FROM alumni_profiles
     WHERE raw_success_story_text IS NOT NULL
     ORDER BY alumni_id
     """)
 
 _MARK_ALUMNI_SYNCED = text(
-    "UPDATE alumni_profiles SET pinecone_status = 'synced' WHERE alumni_id = :alumni_id"
+    "UPDATE alumni_profiles SET pinecone_status = 'synced', embedding_model = 'gemini' "
+    "WHERE alumni_id = :alumni_id"
 )
 
 # Same join sync_approved_recommendation (approved_corpus.py) uses at write
 # time -- approved_recommendations itself never stores desired_degree_level/
 # desired_course/preferred_countries, only student_submissions does.
-_SELECT_ALL_APPROVED = text("""
+_SELECT_APPROVED_INCREMENTAL = text("""
+    SELECT ar.id, um.university_name,
+           s.previous_major, s.previous_degree_level, s.desired_degree_level,
+           s.desired_course, s.preferred_countries, s.english_test_type,
+           s.english_test_score, s.nationality, s.current_residence_country
+    FROM approved_recommendations ar
+    JOIN student_submissions s ON s.submission_id = ar.submission_id
+    JOIN university_metadata um ON um.master_university_id = ar.master_university_id
+    WHERE NOT (ar.embedding_model = 'gemini' AND ar.pinecone_status = 'synced')
+    ORDER BY ar.id
+    """)
+
+_SELECT_APPROVED_FORCE = text("""
     SELECT ar.id, um.university_name,
            s.previous_major, s.previous_degree_level, s.desired_degree_level,
            s.desired_course, s.preferred_countries, s.english_test_type,
@@ -137,7 +180,8 @@ _SELECT_ALL_APPROVED = text("""
     """)
 
 _MARK_APPROVED_SYNCED = text(
-    "UPDATE approved_recommendations SET pinecone_status = 'synced' WHERE id = :id"
+    "UPDATE approved_recommendations SET pinecone_status = 'synced', embedding_model = 'gemini' "
+    "WHERE id = :id"
 )
 
 
@@ -167,9 +211,11 @@ async def _migrate_university_chunks(
     embedder: Embedder,
     errors: list[str],
     on_progress: ProgressCallback,
+    force: bool,
 ) -> tuple[int, int]:
+    select_stmt = _SELECT_CHUNKS_FORCE if force else _SELECT_CHUNKS_INCREMENTAL
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_ALL_CHUNKS)).mappings().all()
+        rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("university_chunks", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
@@ -202,9 +248,11 @@ async def _migrate_alumni(
     embedder: Embedder,
     errors: list[str],
     on_progress: ProgressCallback,
+    force: bool,
 ) -> tuple[int, int]:
+    select_stmt = _SELECT_ALUMNI_FORCE if force else _SELECT_ALUMNI_INCREMENTAL
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_ALL_ALUMNI)).mappings().all()
+        rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("alumni", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
@@ -250,9 +298,11 @@ async def _migrate_approved_corpus(
     embedder: Embedder,
     errors: list[str],
     on_progress: ProgressCallback,
+    force: bool,
 ) -> tuple[int, int]:
+    select_stmt = _SELECT_APPROVED_FORCE if force else _SELECT_APPROVED_INCREMENTAL
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_ALL_APPROVED)).mappings().all()
+        rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("approved_corpus", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
@@ -280,22 +330,29 @@ async def run_embedding_migration(
     engine: AsyncEngine,
     settings: Settings,
     on_progress: ProgressCallback | None = None,
+    force: bool = False,
 ) -> EmbeddingMigrationReport:
     """Runs all 3 content types in sequence (one combined Gemini-key budget,
     not 3 competing ones) and returns a full report -- every batch failure is
     caught and recorded, never aborting the rest of the run, so a single bad
-    batch can't silently stop the migration partway through."""
+    batch can't silently stop the migration partway through.
+
+    force=False (the default) skips any row already confirmed on Gemini
+    (embedding_model='gemini' AND pinecone_status='synced') -- a real,
+    product-owner-raised concern: re-running this should not re-burn Gemini
+    calls on rows a previous run already finished. force=True is an
+    explicit opt-in to reprocess everything eligible regardless."""
     progress = on_progress or _noop_progress
     embedder = get_embedder(settings)
     errors: list[str] = []
     chunks_total, chunks_migrated = await _migrate_university_chunks(
-        engine, settings, embedder, errors, progress
+        engine, settings, embedder, errors, progress, force
     )
     alumni_total, alumni_migrated = await _migrate_alumni(
-        engine, settings, embedder, errors, progress
+        engine, settings, embedder, errors, progress, force
     )
     approved_total, approved_migrated = await _migrate_approved_corpus(
-        engine, settings, embedder, errors, progress
+        engine, settings, embedder, errors, progress, force
     )
     report = EmbeddingMigrationReport(
         university_chunks_total=chunks_total,

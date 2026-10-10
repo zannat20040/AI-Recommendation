@@ -22,8 +22,13 @@ export const EmbeddingMigrationReportSchema = z.object({
 export type EmbeddingMigrationReport = z.infer<typeof EmbeddingMigrationReportSchema>;
 
 export const embeddingMigrationApi = {
-  runEmbeddingMigration: () =>
-    request(EmbeddingMigrationEnqueueResponseSchema, "/embedding-migration/run", {
-      method: "POST",
-    }),
+  // force=false (default): skips any row already confirmed migrated to
+  // Gemini, so re-running doesn't re-burn Gemini calls on rows an earlier
+  // run already finished. force=true reprocesses everything eligible.
+  runEmbeddingMigration: (force = false) =>
+    request(
+      EmbeddingMigrationEnqueueResponseSchema,
+      `/embedding-migration/run${force ? "?force=true" : ""}`,
+      { method: "POST" },
+    ),
 };
