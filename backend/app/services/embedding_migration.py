@@ -5,21 +5,28 @@ replacing every vector built with Pinecone's hosted multilingual-e5-large
 inference (2026-10 incident: that model's org-wide monthly token quota is
 exhausted -- see roadmap §9.51 and gemini_embed.py's own docstring).
 
-Deliberately processes EVERY row in all 3 tables, never just rows currently
-marked pinecone_status='orphaned'. Real gap confirmed this session: alumni_
-profiles had 30+ rows but the alumni Pinecone index held only 8 vectors --
-fully explained by _MARK_ALUMNI_ORPHANED already firing correctly on embed
-failure (app/services/alumni.py's map_outcome), but retry_sync.py's own
-per-row "Retry sync" action only ever fixes an 'orphaned' row ONE AT A TIME
-on request, and the SAME quota problem was blocking every retry attempt
-too -- the backlog just grew, unresolved, admin action by admin action.
-This migration closes that whole backlog in one pass, AND refreshes every
-ALREADY-synced vector onto the new embedding model: a Pinecone index mixing
-e5 and Gemini vectors would silently produce meaningless cross-model
-similarity scores for any query embedded with the other model (see
-matching_retrieval.py's own docstring on why query/document embeddings must
-share one semantic space) -- so "already synced" is not a reason to skip a
-row here, only a reason it was fine before this migration existed.
+Deliberately processes EVERY row that SHOULD have a live vector, never just
+rows currently marked pinecone_status='orphaned'. Real gap confirmed this
+session: alumni_profiles had 30+ rows but the alumni Pinecone index held
+only 8 vectors -- fully explained by _MARK_ALUMNI_ORPHANED already firing
+correctly on embed failure (app/services/alumni.py's map_outcome), but
+retry_sync.py's own per-row "Retry sync" action only ever fixes an
+'orphaned' row ONE AT A TIME on request, and the SAME quota problem was
+blocking every retry attempt too -- the backlog just grew, unresolved,
+admin action by admin action. This migration closes that whole backlog in
+one pass, AND refreshes every ALREADY-synced vector onto the new embedding
+model: a Pinecone index mixing e5 and Gemini vectors would silently produce
+meaningless cross-model similarity scores for any query embedded with the
+other model (see matching_retrieval.py's own docstring on why query/
+document embeddings must share one semantic space) -- so "already synced"
+is not a reason to skip a row here, only a reason it was fine before this
+migration existed.
+
+alumni_profiles/approved_recommendations are small tables where every row
+genuinely does need a live vector, so those two really are unconditional.
+university_chunks is NOT -- see _SELECT_ALL_CHUNKS's own comment below for
+the real, live-confirmed gap this caused (21,600+ Postgres rows vs. ~1,558
+real Pinecone vectors) and the fix.
 
 University-chunk metadata is rebuilt from each row's REAL current status
 column -- deliberately NOT reusing scraping.py's _vector_metadata (which
@@ -78,11 +85,26 @@ class EmbeddingMigrationReport(BaseModel):
     errors: list[str]
 
 
+# Real gap found live (2026-10): university_chunks had grown to ~21,600 rows
+# while the real Pinecone index held only ~1,558 vectors -- this SELECT was
+# originally unconditional ("every row", see this module's own docstring),
+# which is right for alumni_profiles/approved_recommendations (small tables,
+# every row really does need a live vector) but wrong here: most of that
+# gap is retired content that was NEVER meant to have a live vector in the
+# first place -- flagged chunks (CLAUDE.md: "remove" = flag, never deleted,
+# and Restore never resurrects old chunks -- see this project's own Restore
+# design decision) and staging chunks already superseded by a later scrape
+# (awaiting Purge). Same eligibility retry_sync.py's retry_chunk_sync
+# already uses, for the exact same reason stated in its own docstring:
+# flagged/superseded rows "already have a working remedy (Purge, since
+# they're retired content either way)" -- re-embedding them would have
+# burned real Gemini calls on content intentionally excluded from search.
 _SELECT_ALL_CHUNKS = text("""
     SELECT chunk_id, master_university_id, source_type, source_url, pdf_id,
            data_type, raw_chunked_data, status,
            COALESCE(detected_program_tags, '{}') AS detected_program_tags
     FROM university_chunks
+    WHERE status = 'scraped' OR (status = 'staging' AND superseded_at IS NULL)
     ORDER BY chunk_id
     """)
 
