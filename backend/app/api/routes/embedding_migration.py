@@ -51,7 +51,7 @@ async def run_embedding_migration(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "an embedding migration run is already in progress"
         )
-    result = run_embedding_migration_task.apply_async()
+    result = run_embedding_migration_task.apply_async(args=[user.user_id])
     await activity_service.log_action(
         clients.engine,
         user.user_id,

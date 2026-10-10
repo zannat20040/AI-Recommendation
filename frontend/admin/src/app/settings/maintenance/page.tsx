@@ -11,12 +11,20 @@ import { pollTaskUntilTerminal } from "@/lib/pollTask";
 // why this exists at all (2026-10 Pinecone embedding-quota incident).
 const EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS = 300;
 
+type Progress = { stage: string; done: number; total: number };
+
 type RunState =
   | { kind: "idle" }
-  | { kind: "running" }
+  | { kind: "running"; taskId: string; progress: Progress | null }
   | { kind: "success"; report: EmbeddingMigrationReport }
   | { kind: "failure"; error: string }
-  | { kind: "timeout" };
+  | { kind: "timeout"; taskId: string };
+
+const STAGE_LABELS: Record<string, string> = {
+  university_chunks: "University chunks",
+  alumni: "Alumni stories",
+  approved_corpus: "Approved recommendations",
+};
 
 export default function MaintenancePage() {
   const [state, setState] = useState<RunState>({ kind: "idle" });
@@ -29,13 +37,28 @@ export default function MaintenancePage() {
   }, []);
 
   async function runMigration() {
-    setState({ kind: "running" });
     try {
       const { task_id } = await api.runEmbeddingMigration();
+      setState({ kind: "running", taskId: task_id, progress: null });
       const outcome = await pollTaskUntilTerminal(
         task_id,
         EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS,
         abortRef.current?.signal,
+        (status) => {
+          const p = status.progress;
+          if (
+            p &&
+            typeof p.stage === "string" &&
+            typeof p.done === "number" &&
+            typeof p.total === "number"
+          ) {
+            setState({
+              kind: "running",
+              taskId: task_id,
+              progress: { stage: p.stage, done: p.done, total: p.total },
+            });
+          }
+        },
       );
       if (outcome.kind === "aborted") return;
       if (outcome.kind === "success") {
@@ -43,7 +66,7 @@ export default function MaintenancePage() {
       } else if (outcome.kind === "failure") {
         setState({ kind: "failure", error: outcome.error });
       } else {
-        setState({ kind: "timeout" });
+        setState({ kind: "timeout", taskId: task_id });
       }
     } catch (exc) {
       setState({
@@ -87,6 +110,36 @@ export default function MaintenancePage() {
           {running ? "Running…" : "Run Embedding Migration"}
         </button>
 
+        {state.kind === "running" && (
+          <div className="mt-4 rounded-card border border-line bg-surface-subtle p-3 text-xs text-ink-muted">
+            {state.progress ? (
+              <>
+                <div className="flex justify-between">
+                  <span>{STAGE_LABELS[state.progress.stage] ?? state.progress.stage}</span>
+                  <span>
+                    {state.progress.done}/{state.progress.total}
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-line">
+                  <div
+                    className="h-full rounded-full bg-brand transition-all"
+                    style={{
+                      width: `${
+                        state.progress.total > 0
+                          ? Math.min(100, (state.progress.done / state.progress.total) * 100)
+                          : 100
+                      }%`,
+                    }}
+                  />
+                </div>
+              </>
+            ) : (
+              <p>Starting…</p>
+            )}
+            <p className="mt-2 text-[11px] text-ink-muted/70">Task: {state.taskId}</p>
+          </div>
+        )}
+
         {state.kind === "success" && (
           <div className="mt-4 rounded-card border border-brand/30 bg-brand/10 p-3 text-xs text-brand-tint">
             <p className="font-semibold">Done.</p>
@@ -113,7 +166,7 @@ export default function MaintenancePage() {
         {state.kind === "timeout" && (
           <p className="mt-4 rounded-card border border-line bg-surface-subtle p-3 text-xs text-ink-muted">
             This is taking longer than expected — it may still finish in the background. Check
-            the Activity log for the result.
+            the Activity log for the result (task: {state.taskId}).
           </p>
         )}
       </div>

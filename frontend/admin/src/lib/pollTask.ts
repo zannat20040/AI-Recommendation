@@ -57,14 +57,21 @@ export type PollOutcome =
 // `signal`, if given, lets a caller abandon the poll (e.g. the component
 // unmounted) without triggering a state update on a dead component --
 // checked before every request and every wait.
+// `onTick`, if given, fires on every poll with the raw status -- lets a
+// caller surface a task's own `progress` meta (e.g. run_embedding_migration_
+// task's self.update_state(state="PROGRESS", ...)) live, without changing
+// this function's terminal-outcome contract. Optional and purely additive:
+// every existing caller that doesn't pass it is unaffected.
 export async function pollTaskUntilTerminal(
   taskId: string,
   maxAttempts: number,
   signal?: AbortSignal,
+  onTick?: (status: Awaited<ReturnType<typeof api.getTaskStatus>>) => void,
 ): Promise<PollOutcome> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (signal?.aborted) return { kind: "aborted" };
     const status = await api.getTaskStatus(taskId);
+    onTick?.(status);
     if (status.status === "success") return { kind: "success", result: status.result };
     if (status.status === "failure") {
       return { kind: "failure", error: status.error ?? "task failed" };

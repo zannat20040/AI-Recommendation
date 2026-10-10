@@ -276,6 +276,10 @@ export const TaskStatusSchema = z.object({
   celery_state: z.string(),
   result: z.unknown().nullable(),
   error: z.string().nullable(),
+  // Only set while a task that reports its own progress (self.update_state
+  // (state="PROGRESS", meta={...}), e.g. runEmbeddingMigration) is mid-run --
+  // shape is whatever that specific task's own meta dict has.
+  progress: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 

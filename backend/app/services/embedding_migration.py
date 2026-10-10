@@ -38,6 +38,7 @@ what was originally embedded, not a close-but-different reconstruction.
 
 import asyncio
 import logging
+from collections.abc import Callable
 from types import SimpleNamespace
 
 from pinecone import Pinecone
@@ -53,6 +54,18 @@ from app.services.gemini_embed import EMBED_TASK_DOCUMENT, Embedder, get_embedde
 logger = logging.getLogger(__name__)
 
 MIGRATION_EMBED_BATCH_SIZE = 32
+
+# Called after every batch (success or failure) with the stage name and
+# cumulative progress -- lets a caller (worker.py's Celery task) surface
+# real, live progress via Celery's own update_state, instead of the
+# all-or-nothing single report this function used to return. Optional and
+# purely observational: it never affects what gets migrated or how errors
+# are handled.
+ProgressCallback = Callable[[str, int, int], None]
+
+
+def _noop_progress(stage: str, done: int, total: int) -> None:
+    pass
 
 
 class EmbeddingMigrationReport(BaseModel):
@@ -127,11 +140,16 @@ def _upsert_chunk_vectors_sync(settings: Settings, vectors: list[dict[str, objec
 
 
 async def _migrate_university_chunks(
-    engine: AsyncEngine, settings: Settings, embedder: Embedder, errors: list[str]
+    engine: AsyncEngine,
+    settings: Settings,
+    embedder: Embedder,
+    errors: list[str],
+    on_progress: ProgressCallback,
 ) -> tuple[int, int]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_ALL_CHUNKS)).mappings().all()
     migrated = 0
+    on_progress("university_chunks", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
@@ -152,15 +170,21 @@ async def _migrate_university_chunks(
             errors.append(
                 f"university_chunks batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}"
             )
+        on_progress("university_chunks", min(start + len(batch), len(rows)), len(rows))
     return len(rows), migrated
 
 
 async def _migrate_alumni(
-    engine: AsyncEngine, settings: Settings, embedder: Embedder, errors: list[str]
+    engine: AsyncEngine,
+    settings: Settings,
+    embedder: Embedder,
+    errors: list[str],
+    on_progress: ProgressCallback,
 ) -> tuple[int, int]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_ALL_ALUMNI)).mappings().all()
     migrated = 0
+    on_progress("alumni", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
@@ -176,6 +200,7 @@ async def _migrate_alumni(
             migrated += len(batch)
         except Exception as exc:
             errors.append(f"alumni batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}")
+        on_progress("alumni", min(start + len(batch), len(rows)), len(rows))
     return len(rows), migrated
 
 
@@ -198,11 +223,16 @@ def _approved_student_payload(row: object) -> SimpleNamespace:
 
 
 async def _migrate_approved_corpus(
-    engine: AsyncEngine, settings: Settings, embedder: Embedder, errors: list[str]
+    engine: AsyncEngine,
+    settings: Settings,
+    embedder: Embedder,
+    errors: list[str],
+    on_progress: ProgressCallback,
 ) -> tuple[int, int]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_ALL_APPROVED)).mappings().all()
     migrated = 0
+    on_progress("approved_corpus", 0, len(rows))
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
@@ -220,24 +250,30 @@ async def _migrate_approved_corpus(
             errors.append(
                 f"approved_corpus batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}"
             )
+        on_progress("approved_corpus", min(start + len(batch), len(rows)), len(rows))
     return len(rows), migrated
 
 
 async def run_embedding_migration(
-    engine: AsyncEngine, settings: Settings
+    engine: AsyncEngine,
+    settings: Settings,
+    on_progress: ProgressCallback | None = None,
 ) -> EmbeddingMigrationReport:
     """Runs all 3 content types in sequence (one combined Gemini-key budget,
     not 3 competing ones) and returns a full report -- every batch failure is
     caught and recorded, never aborting the rest of the run, so a single bad
     batch can't silently stop the migration partway through."""
+    progress = on_progress or _noop_progress
     embedder = get_embedder(settings)
     errors: list[str] = []
     chunks_total, chunks_migrated = await _migrate_university_chunks(
-        engine, settings, embedder, errors
+        engine, settings, embedder, errors, progress
     )
-    alumni_total, alumni_migrated = await _migrate_alumni(engine, settings, embedder, errors)
+    alumni_total, alumni_migrated = await _migrate_alumni(
+        engine, settings, embedder, errors, progress
+    )
     approved_total, approved_migrated = await _migrate_approved_corpus(
-        engine, settings, embedder, errors
+        engine, settings, embedder, errors, progress
     )
     report = EmbeddingMigrationReport(
         university_chunks_total=chunks_total,

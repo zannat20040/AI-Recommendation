@@ -9,7 +9,7 @@ from app.api.routes import embedding_migration as embedding_migration_route
 from app.core.config import Settings
 from app.main import app
 from app.services import embedding_migration
-from tests.test_universities import ADMIN_AUTH_HEADERS
+from tests.conftest import ADMIN_AUTH_HEADERS
 
 
 class _FakeMappingResult:
@@ -203,15 +203,71 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
     assert report.alumni_migrated == 1
 
 
+def test_run_embedding_migration_reports_progress_per_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """on_progress must fire for every content type, including an initial
+    (stage, 0, total) call before any batch runs -- the UI's progress bar
+    needs a starting point, not just a trickle of post-batch updates."""
+    rows = [
+        {
+            "chunk_id": i,
+            "master_university_id": "uni-x",
+            "source_type": "url",
+            "source_url": "https://x.ac.uk",
+            "pdf_id": None,
+            "data_type": None,
+            "raw_chunked_data": "x",
+            "status": "scraped",
+            "detected_program_tags": [],
+        }
+        for i in range(40)  # 2 batches at MIGRATION_EMBED_BATCH_SIZE=32
+    ]
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_ALL_CHUNKS: rows,
+            embedding_migration._SELECT_ALL_ALUMNI: [],
+            embedding_migration._SELECT_ALL_APPROVED: [],
+        }
+    )
+    embedder = _FakeEmbedder()
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(
+        embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
+    )
+
+    progress_calls: list[tuple[str, int, int]] = []
+    asyncio.run(
+        embedding_migration.run_embedding_migration(
+            engine,
+            _settings(),
+            on_progress=lambda stage, done, total: progress_calls.append((stage, done, total)),
+        )
+    )
+
+    chunk_progress = [c for c in progress_calls if c[0] == "university_chunks"]
+    assert chunk_progress == [
+        ("university_chunks", 0, 40),
+        ("university_chunks", 32, 40),
+        ("university_chunks", 40, 40),
+    ]
+    # the other two stages still report their (empty) start/end too
+    assert ("alumni", 0, 0) in progress_calls
+    assert ("approved_corpus", 0, 0) in progress_calls
+
+
 def test_run_embedding_migration_route_returns_202_with_task_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_acquire_lock(redis: object) -> bool:
         return True
 
-    def fake_apply_async() -> Any:
+    enqueued: dict[str, Any] = {}
+
+    def fake_apply_async(args: list[str]) -> Any:
         from types import SimpleNamespace
 
+        enqueued["args"] = args
         return SimpleNamespace(id="task-abc123")
 
     monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
@@ -224,6 +280,7 @@ def test_run_embedding_migration_route_returns_202_with_task_id(
 
     assert response.status_code == 202
     assert response.json() == {"task_id": "task-abc123"}
+    assert enqueued["args"] == ["usr-test-fixture01"]  # conftest's fixture admin user_id
 
 
 def test_run_embedding_migration_route_returns_409_when_already_running(

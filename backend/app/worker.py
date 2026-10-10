@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.services import (
+    activity,
     admin_actions,
     alumni_intake,
     cutover,
@@ -214,13 +215,44 @@ def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
     return asyncio.run(_run_purge_with_fresh_engine(master_university_id, self.request.id))
 
 
-async def _run_embedding_migration_with_fresh_engine() -> dict[str, Any]:
+async def _run_embedding_migration_with_fresh_engine(
+    task: Any, requested_by_user_id: str
+) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
+
+    def on_progress(stage: str, done: int, total: int) -> None:
+        # Celery's own custom-state convention -- GET /tasks/{id}
+        # (app/api/routes/tasks.py) surfaces this via TaskStatusResponse.
+        # progress while the task is mid-run, so the admin UI can show a
+        # real "university_chunks: 320/1558" bar instead of a bare spinner.
+        task.update_state(state="PROGRESS", meta={"stage": stage, "done": done, "total": total})
+
     try:
-        report = await embedding_migration.run_embedding_migration(engine, settings)
+        report = await embedding_migration.run_embedding_migration(
+            engine, settings, on_progress=on_progress
+        )
+        await activity.log_action(
+            engine,
+            requested_by_user_id,
+            "embedding_migration_finished",
+            detail=(
+                f"chunks {report.university_chunks_migrated}/{report.university_chunks_total}, "
+                f"alumni {report.alumni_migrated}/{report.alumni_total}, "
+                f"approved {report.approved_corpus_migrated}/{report.approved_corpus_total}, "
+                f"{len(report.errors)} batch error(s)"
+            ),
+        )
         return report.model_dump()
+    except Exception as exc:
+        await activity.log_action(
+            engine,
+            requested_by_user_id,
+            "embedding_migration_failed",
+            detail=f"{type(exc).__name__}: {exc}"[:500],
+        )
+        raise
     finally:
         # the route's SET-NX guard (app/api/routes/embedding_migration.py)
         # self-expires on its own TTL, but clearing it here as soon as the
@@ -232,15 +264,22 @@ async def _run_embedding_migration_with_fresh_engine() -> dict[str, Any]:
 
 
 @celery_app.task(name="run_embedding_migration", bind=True)
-def run_embedding_migration_task(self: Any) -> dict[str, Any]:
+def run_embedding_migration_task(self: Any, requested_by_user_id: str) -> dict[str, Any]:
     """One-off admin action (2026-10 Pinecone embedding-quota incident, see
     app/services/embedding_migration.py's own docstring): re-embeds every
     university chunk / alumni story / approved-corpus text via Gemini and
     upserts it back into the SAME Pinecone index/id. Not university-scoped,
     so it takes no scrape/cutover lock -- it only ever touches
     pinecone_status + Pinecone vectors, never any row a scrape/cutover/
-    purge run would itself be mutating."""
-    return asyncio.run(_run_embedding_migration_with_fresh_engine())
+    purge run would itself be mutating.
+
+    Logs its OWN completion/failure to the Activity log (unlike every other
+    task here, which relies on the enqueueing route's "started" log plus the
+    admin watching the UI poll to completion) -- this one deliberately also
+    survives the admin closing the tab or the frontend's poll ceiling (10
+    min) being hit before a real ~1600-row run finishes, since without this
+    there would be NO durable record that it ever actually completed."""
+    return asyncio.run(_run_embedding_migration_with_fresh_engine(self, requested_by_user_id))
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:
