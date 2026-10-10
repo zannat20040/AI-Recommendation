@@ -55,8 +55,9 @@ what was originally embedded, not a close-but-different reconstruction.
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
+from typing import Any
 
 from pinecone import Pinecone
 from pydantic import BaseModel
@@ -66,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.services.alumni_story import _upsert_story_vector_sync
 from app.services.approved_corpus import _build_embeddable_text, _upsert_corpus_vector_sync
-from app.services.gemini_embed import EMBED_TASK_DOCUMENT, Embedder, get_embedder
+from app.services.gemini_embed import EMBED_TASK_DOCUMENT, Embedder, get_embedder_pool
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,56 @@ ProgressCallback = Callable[[str, int, int], None]
 
 def _noop_progress(stage: str, done: int, total: int) -> None:
     pass
+
+
+# Real incident (2026-10): a live production run barely progressed over
+# 10 minutes. Root cause: every content type called get_embedder's single,
+# STICKY-rotation embedder sequentially, one batch at a time -- that
+# rotator only moves off its current key on a real rate-limit error, and
+# this project's own in-process pacing is deliberately tuned to stay
+# under Google's real per-key limit, so that error (and therefore a
+# rotation) normally never fires at all. In practice every batch waited
+# on the SAME single key's ~14-calls/min budget for the entire run,
+# never touching the other 11 real keys -- capping throughput at roughly
+# 1/12th of what 12 keys should give. Fixed by round-robin ASSIGNING each
+# batch to one of get_embedder_pool's N independent embedders up front and
+# running them concurrently (bounded by a semaphore sized to N, same
+# asyncio.gather + Semaphore shape scraping.py's own chunk-tagging already
+# uses) -- every key's own rate limiter now paces real, simultaneous work.
+async def _run_batches_concurrently(
+    stage: str,
+    rows: list[Any],
+    embedders: list[Embedder],
+    process_batch: Callable[[Embedder, list[Any]], Awaitable[None]],
+    errors: list[str],
+    on_progress: ProgressCallback,
+) -> int:
+    total = len(rows)
+    on_progress(stage, 0, total)
+    batches = [
+        rows[i : i + MIGRATION_EMBED_BATCH_SIZE]
+        for i in range(0, total, MIGRATION_EMBED_BATCH_SIZE)
+    ]
+    semaphore = asyncio.Semaphore(len(embedders))
+    migrated = 0
+    completed = 0
+
+    async def _one(index: int, batch: list[Any]) -> None:
+        nonlocal migrated, completed
+        embedder = embedders[index % len(embedders)]
+        async with semaphore:
+            try:
+                await asyncio.wait_for(
+                    process_batch(embedder, batch), timeout=BATCH_DEADLINE_SECONDS
+                )
+                migrated += len(batch)
+            except Exception as exc:
+                errors.append(f"{stage} batch {index}: {type(exc).__name__}: {exc}")
+            completed += len(batch)
+            on_progress(stage, completed, total)
+
+    await asyncio.gather(*(_one(i, batch) for i, batch in enumerate(batches)))
+    return migrated
 
 
 class EmbeddingMigrationReport(BaseModel):
@@ -226,7 +277,7 @@ def _upsert_chunk_vectors_sync(settings: Settings, vectors: list[dict[str, objec
 async def _migrate_university_chunks(
     engine: AsyncEngine,
     settings: Settings,
-    embedder: Embedder,
+    embedders: list[Embedder],
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
@@ -234,10 +285,8 @@ async def _migrate_university_chunks(
     select_stmt = _SELECT_CHUNKS_FORCE if force else _SELECT_CHUNKS_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
-    migrated = 0
-    on_progress("university_chunks", 0, len(rows))
 
-    async def _process(batch: list[object]) -> None:
+    async def _process(embedder: Embedder, batch: list[Any]) -> None:
         values = await embedder.embed_batch(
             [row["raw_chunked_data"] for row in batch], task_type=EMBED_TASK_DOCUMENT
         )
@@ -249,23 +298,16 @@ async def _migrate_university_chunks(
         async with engine.begin() as conn:
             await conn.execute(_MARK_CHUNK_SYNCED, [{"chunk_id": row["chunk_id"]} for row in batch])
 
-    for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
-        batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
-        try:
-            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
-            migrated += len(batch)
-        except Exception as exc:
-            errors.append(
-                f"university_chunks batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}"
-            )
-        on_progress("university_chunks", min(start + len(batch), len(rows)), len(rows))
+    migrated = await _run_batches_concurrently(
+        "university_chunks", rows, embedders, _process, errors, on_progress
+    )
     return len(rows), migrated
 
 
 async def _migrate_alumni(
     engine: AsyncEngine,
     settings: Settings,
-    embedder: Embedder,
+    embedders: list[Embedder],
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
@@ -273,10 +315,8 @@ async def _migrate_alumni(
     select_stmt = _SELECT_ALUMNI_FORCE if force else _SELECT_ALUMNI_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
-    migrated = 0
-    on_progress("alumni", 0, len(rows))
 
-    async def _process(batch: list[object]) -> None:
+    async def _process(embedder: Embedder, batch: list[Any]) -> None:
         values = await embedder.embed_batch(
             [row["raw_success_story_text"] for row in batch], task_type=EMBED_TASK_DOCUMENT
         )
@@ -287,14 +327,9 @@ async def _migrate_alumni(
                 _MARK_ALUMNI_SYNCED, [{"alumni_id": row["alumni_id"]} for row in batch]
             )
 
-    for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
-        batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
-        try:
-            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
-            migrated += len(batch)
-        except Exception as exc:
-            errors.append(f"alumni batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}")
-        on_progress("alumni", min(start + len(batch), len(rows)), len(rows))
+    migrated = await _run_batches_concurrently(
+        "alumni", rows, embedders, _process, errors, on_progress
+    )
     return len(rows), migrated
 
 
@@ -319,7 +354,7 @@ def _approved_student_payload(row: object) -> SimpleNamespace:
 async def _migrate_approved_corpus(
     engine: AsyncEngine,
     settings: Settings,
-    embedder: Embedder,
+    embedders: list[Embedder],
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
@@ -327,10 +362,8 @@ async def _migrate_approved_corpus(
     select_stmt = _SELECT_APPROVED_FORCE if force else _SELECT_APPROVED_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
-    migrated = 0
-    on_progress("approved_corpus", 0, len(rows))
 
-    async def _process(batch: list[object]) -> None:
+    async def _process(embedder: Embedder, batch: list[Any]) -> None:
         texts = [
             _build_embeddable_text(_approved_student_payload(row), row["university_name"])
             for row in batch
@@ -341,16 +374,9 @@ async def _migrate_approved_corpus(
         async with engine.begin() as conn:
             await conn.execute(_MARK_APPROVED_SYNCED, [{"id": row["id"]} for row in batch])
 
-    for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
-        batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
-        try:
-            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
-            migrated += len(batch)
-        except Exception as exc:
-            errors.append(
-                f"approved_corpus batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}"
-            )
-        on_progress("approved_corpus", min(start + len(batch), len(rows)), len(rows))
+    migrated = await _run_batches_concurrently(
+        "approved_corpus", rows, embedders, _process, errors, on_progress
+    )
     return len(rows), migrated
 
 
@@ -369,18 +395,23 @@ async def run_embedding_migration(
     (embedding_model='gemini' AND pinecone_status='synced') -- a real,
     product-owner-raised concern: re-running this should not re-burn Gemini
     calls on rows a previous run already finished. force=True is an
-    explicit opt-in to reprocess everything eligible regardless."""
+    explicit opt-in to reprocess everything eligible regardless.
+
+    Each content type gets its own round-robin pass across every real key
+    (get_embedder_pool) -- see _run_batches_concurrently's own comment for
+    why this, not get_embedder's single sticky-rotation adapter, is what
+    actually uses more than one key under real load."""
     progress = on_progress or _noop_progress
-    embedder = get_embedder(settings)
+    embedders = get_embedder_pool(settings)
     errors: list[str] = []
     chunks_total, chunks_migrated = await _migrate_university_chunks(
-        engine, settings, embedder, errors, progress, force
+        engine, settings, embedders, errors, progress, force
     )
     alumni_total, alumni_migrated = await _migrate_alumni(
-        engine, settings, embedder, errors, progress, force
+        engine, settings, embedders, errors, progress, force
     )
     approved_total, approved_migrated = await _migrate_approved_corpus(
-        engine, settings, embedder, errors, progress, force
+        engine, settings, embedders, errors, progress, force
     )
     report = EmbeddingMigrationReport(
         university_chunks_total=chunks_total,

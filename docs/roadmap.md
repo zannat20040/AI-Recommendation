@@ -792,6 +792,13 @@ Third, and most serious: a live run's progress genuinely stalled on one batch fo
 
 Full suite (1373) green; `black`/`ruff` clean; admin `tsc --noEmit` clean.
 
+**9.54 — the real throughput bug behind §9.53's "stalled progress" report: every batch was going through the SAME single Gemini key for the entire run, never touching the other 11 (2026-10).**
+§9.53's `BATCH_DEADLINE_SECONDS` fix stopped the migration from stalling *forever* on one batch, but a fresh production run was still only covering ~192 rows in 10 minutes against a real total in the tens of thousands -- clearly not "fixed," just no-longer-infinite. Root-caused the real reason: `run_embedding_migration` called `get_embedder(settings)` once and processed every batch sequentially through that ONE `RotatingEmbedder` -- which is STICKY by design (`gemini_embed.py`'s own docstring already explained this for the single-search/single-scrape case it was built for): it only moves off its current key on a REAL rate-limit error from Google, and this project's own in-process pacing (`GEMINI_CALLS_PER_MINUTE=14`) is deliberately tuned to stay under Google's real per-key limit specifically so that error -- and therefore a rotation -- almost never fires. For one search or one scrape's chunk-tagging batch, that's correct and intended. For ~600+ sequential migration batches, it meant every single one waited on the SAME key's ~14-calls/min budget for the whole run, never using the other 11 real keys at all -- capping real throughput at roughly 1/12th of what 12 keys should give, which fully explains the apparent "stall."
+
+Fixed with a genuinely different concurrency model for this one caller: new `get_embedder_pool(settings)` (`gemini_embed.py`) returns N independent adapters, one per real key, each with its own rate limiter (instead of one shared, sticky rotator). `embedding_migration.py`'s new `_run_batches_concurrently` helper round-robin ASSIGNS each batch to `pool[index % len(pool)]` up front and runs all batches concurrently via `asyncio.gather` bounded by `asyncio.Semaphore(len(pool))` -- the same shape `scraping.py`'s own chunk-tagging concurrency already uses, just with per-batch key assignment added. `get_embedder` itself (used by every other real call site -- search, scraping, alumni, approved-corpus) is untouched; this is scoped to the migration's own bulk use case, where sequential-with-sticky-rotation was the actual mismatch. Verified with a real test asserting 6 batches across a 3-embedder pool split exactly 2/2/2.
+
+Full suite (1376) green; `black`/`ruff` clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

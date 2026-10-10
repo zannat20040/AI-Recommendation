@@ -103,7 +103,7 @@ def test_run_embedding_migration_processes_all_three_content_types(
         }
     )
     embedder = _FakeEmbedder()
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(embedding_migration, "get_embedder_pool", lambda settings: [embedder])
 
     chunk_upserts: list[dict[str, Any]] = []
     alumni_upserts: list[tuple[str, list[float]]] = []
@@ -187,7 +187,7 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
         }
     )
     embedder = _FakeEmbedder(fail_on={0})  # the chunks batch (called first) fails
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(embedding_migration, "get_embedder_pool", lambda settings: [embedder])
     monkeypatch.setattr(
         embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
     )
@@ -204,6 +204,50 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
     assert "university_chunks" in report.errors[0]
     # alumni still processed despite the chunks failure above
     assert report.alumni_migrated == 1
+
+
+def test_run_embedding_migration_round_robins_batches_across_the_whole_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real production incident (2026-10): every batch was going through
+    the SAME single key the entire run (sticky rotation only moves off a
+    key on a real rate-limit error, which this project's own pacing is
+    tuned to avoid triggering), capping throughput at ~1/12th of what 12
+    keys should give. get_embedder_pool + round-robin assignment must
+    actually spread batches across every embedder in the pool, not just
+    the first one."""
+    rows = [
+        {
+            "chunk_id": i,
+            "master_university_id": "uni-x",
+            "source_type": "url",
+            "source_url": "https://x.ac.uk",
+            "pdf_id": None,
+            "data_type": None,
+            "raw_chunked_data": "x",
+            "status": "scraped",
+            "detected_program_tags": [],
+        }
+        for i in range(192)  # 6 batches at MIGRATION_EMBED_BATCH_SIZE=32
+    ]
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: rows,
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [],
+        }
+    )
+    pool = [_FakeEmbedder(), _FakeEmbedder(), _FakeEmbedder()]
+    monkeypatch.setattr(embedding_migration, "get_embedder_pool", lambda settings: pool)
+    monkeypatch.setattr(
+        embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
+    )
+
+    report = asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
+
+    assert report.university_chunks_migrated == 192
+    # 6 batches across 3 embedders, round-robin -- each must get exactly 2
+    assert [len(e.calls) for e in pool] == [2, 2, 2]
 
 
 def test_run_embedding_migration_treats_a_hung_batch_as_a_failure_not_a_stall(
@@ -238,7 +282,7 @@ def test_run_embedding_migration_treats_a_hung_batch_as_a_failure_not_a_stall(
         }
     )
     embedder = _FakeEmbedder(hang_on={0})  # the first batch hangs forever
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(embedding_migration, "get_embedder_pool", lambda settings: [embedder])
     monkeypatch.setattr(
         embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
     )
@@ -268,7 +312,9 @@ def test_run_embedding_migration_default_uses_incremental_select_not_force(
             # the bug, so assert on `executed` directly instead (below).
         }
     )
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: _FakeEmbedder())
+    monkeypatch.setattr(
+        embedding_migration, "get_embedder_pool", lambda settings: [_FakeEmbedder()]
+    )
 
     asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
 
@@ -293,7 +339,9 @@ def test_run_embedding_migration_force_true_uses_force_select(
             embedding_migration._SELECT_APPROVED_FORCE: [],
         }
     )
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: _FakeEmbedder())
+    monkeypatch.setattr(
+        embedding_migration, "get_embedder_pool", lambda settings: [_FakeEmbedder()]
+    )
 
     asyncio.run(embedding_migration.run_embedding_migration(engine, _settings(), force=True))
 
@@ -332,7 +380,7 @@ def test_run_embedding_migration_reports_progress_per_batch(
         }
     )
     embedder = _FakeEmbedder()
-    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(embedding_migration, "get_embedder_pool", lambda settings: [embedder])
     monkeypatch.setattr(
         embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
     )
