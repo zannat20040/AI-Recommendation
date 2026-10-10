@@ -21,6 +21,14 @@ export const EmbeddingMigrationReportSchema = z.object({
 });
 export type EmbeddingMigrationReport = z.infer<typeof EmbeddingMigrationReportSchema>;
 
+// Redis-backed (not localStorage), so this resumes correctly even after a
+// page refresh, a closed tab, or from a different browser/device entirely
+// -- the Maintenance page calls this on mount to decide whether to show
+// "idle" or resume polling an already-in-flight run.
+export const EmbeddingMigrationCurrentResponseSchema = z.object({
+  task_id: z.string().nullable(),
+});
+
 export const embeddingMigrationApi = {
   // force=false (default): skips any row already confirmed migrated to
   // Gemini, so re-running doesn't re-burn Gemini calls on rows an earlier
@@ -31,4 +39,6 @@ export const embeddingMigrationApi = {
       `/embedding-migration/run${force ? "?force=true" : ""}`,
       { method: "POST" },
     ),
+  getCurrentEmbeddingMigration: () =>
+    request(EmbeddingMigrationCurrentResponseSchema, "/embedding-migration/current"),
 };

@@ -9,8 +9,14 @@ request.
 A plain Redis SET-NX guard (not scrape_lock.py's per-university lock
 machinery -- this action isn't university-scoped) stops a double-click
 from running two migrations over the same rows at once; it self-expires
-so a crashed run never permanently blocks a retry.
+so a crashed run never permanently blocks a retry. The lock's VALUE is the
+real task_id (not a bare "1") specifically so GET /current below can hand
+it back to a browser that refreshed mid-run -- this is Redis-backed, not
+per-browser localStorage, so it resumes correctly even from a different
+browser/device than the one that started the run.
 """
+
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
@@ -33,8 +39,28 @@ class EmbeddingMigrationEnqueueResponse(BaseModel):
     task_id: str
 
 
-async def _acquire_running_lock(redis: Redis) -> bool:
-    return bool(await redis.set(_RUNNING_LOCK_KEY, "1", nx=True, ex=_RUNNING_LOCK_TTL_SECONDS))
+class EmbeddingMigrationCurrentResponse(BaseModel):
+    task_id: str | None  # non-null = a run is in progress right now
+
+
+async def _acquire_running_lock(redis: Redis, task_id: str) -> bool:
+    return bool(await redis.set(_RUNNING_LOCK_KEY, task_id, nx=True, ex=_RUNNING_LOCK_TTL_SECONDS))
+
+
+@router.get("/current", response_model=EmbeddingMigrationCurrentResponse)
+async def get_current_embedding_migration(
+    request: Request,
+    user: AdminUser = Depends(require_permission("universities:read")),
+) -> EmbeddingMigrationCurrentResponse:
+    """Lets the Maintenance page resume showing progress after a refresh
+    (or from a different browser/tab entirely) instead of silently
+    forgetting a run is in progress -- the page has no other way to learn
+    the task_id of a run it didn't itself just start."""
+    clients = request.app.state.clients
+    task_id = await clients.redis.get(_RUNNING_LOCK_KEY)
+    return EmbeddingMigrationCurrentResponse(
+        task_id=task_id.decode() if isinstance(task_id, bytes) else task_id
+    )
 
 
 @router.post(
@@ -53,15 +79,16 @@ async def run_embedding_migration(
     force=true is an explicit opt-in to reprocess everything eligible
     regardless (?force=true on this route)."""
     clients = request.app.state.clients
-    if not await _acquire_running_lock(clients.redis):
+    task_id = uuid4().hex
+    if not await _acquire_running_lock(clients.redis, task_id):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "an embedding migration run is already in progress"
         )
-    result = run_embedding_migration_task.apply_async(args=[user.user_id, force])
+    run_embedding_migration_task.apply_async(args=[user.user_id, force], task_id=task_id)
     await activity_service.log_action(
         clients.engine,
         user.user_id,
         "embedding_migration_started",
         detail="force=true" if force else None,
     )
-    return EmbeddingMigrationEnqueueResponse(task_id=result.id)
+    return EmbeddingMigrationEnqueueResponse(task_id=task_id)

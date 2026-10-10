@@ -37,12 +37,25 @@ export default function MaintenancePage() {
     return () => controller.abort();
   }, []);
 
-  async function runMigration() {
+  // On mount, ask the server (Redis-backed, not localStorage) whether a
+  // run is already in progress -- without this, refreshing the page (or
+  // opening it from a different tab/device) silently loses track of a
+  // run that's still genuinely going, showing "idle" with no indication
+  // anything is happening even though it's actively working server-side.
+  useEffect(() => {
+    api
+      .getCurrentEmbeddingMigration()
+      .then(({ task_id }) => {
+        if (task_id) void watchTask(task_id);
+      })
+      .catch(() => undefined); // best-effort -- worst case, just shows idle
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function watchTask(taskId: string) {
+    setState({ kind: "running", taskId, progress: null });
     try {
-      const { task_id } = await api.runEmbeddingMigration(force);
-      setState({ kind: "running", taskId: task_id, progress: null });
       const outcome = await pollTaskUntilTerminal(
-        task_id,
+        taskId,
         EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS,
         abortRef.current?.signal,
         (status) => {
@@ -55,7 +68,7 @@ export default function MaintenancePage() {
           ) {
             setState({
               kind: "running",
-              taskId: task_id,
+              taskId,
               progress: { stage: p.stage, done: p.done, total: p.total },
             });
           }
@@ -67,8 +80,20 @@ export default function MaintenancePage() {
       } else if (outcome.kind === "failure") {
         setState({ kind: "failure", error: outcome.error });
       } else {
-        setState({ kind: "timeout", taskId: task_id });
+        setState({ kind: "timeout", taskId });
       }
+    } catch (exc) {
+      setState({
+        kind: "failure",
+        error: exc instanceof ApiError ? exc.message : "Lost track of the running migration.",
+      });
+    }
+  }
+
+  async function runMigration() {
+    try {
+      const { task_id } = await api.runEmbeddingMigration(force);
+      await watchTask(task_id);
     } catch (exc) {
       setState({
         kind: "failure",

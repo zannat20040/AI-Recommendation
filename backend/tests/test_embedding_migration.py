@@ -312,16 +312,20 @@ def test_run_embedding_migration_reports_progress_per_batch(
 def test_run_embedding_migration_route_returns_202_with_task_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_acquire_lock(redis: object) -> bool:
+    acquired_with: dict[str, Any] = {}
+
+    async def fake_acquire_lock(redis: object, task_id: str) -> bool:
+        acquired_with["task_id"] = task_id
         return True
 
     enqueued: dict[str, Any] = {}
 
-    def fake_apply_async(args: list[str]) -> Any:
+    def fake_apply_async(args: list[Any], task_id: str) -> Any:
         from types import SimpleNamespace
 
         enqueued["args"] = args
-        return SimpleNamespace(id="task-abc123")
+        enqueued["task_id"] = task_id
+        return SimpleNamespace(id=task_id)
 
     monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
     monkeypatch.setattr(
@@ -332,7 +336,11 @@ def test_run_embedding_migration_route_returns_202_with_task_id(
         response = client.post("/embedding-migration/run")
 
     assert response.status_code == 202
-    assert response.json() == {"task_id": "task-abc123"}
+    # the route's own generated task_id must match everywhere -- the lock,
+    # the Celery enqueue call, and the HTTP response
+    task_id = response.json()["task_id"]
+    assert acquired_with["task_id"] == task_id
+    assert enqueued["task_id"] == task_id
     # conftest's fixture admin user_id, force defaults to False
     assert enqueued["args"] == ["usr-test-fixture01", False]
 
@@ -340,16 +348,16 @@ def test_run_embedding_migration_route_returns_202_with_task_id(
 def test_run_embedding_migration_route_force_true_passes_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_acquire_lock(redis: object) -> bool:
+    async def fake_acquire_lock(redis: object, task_id: str) -> bool:
         return True
 
     enqueued: dict[str, Any] = {}
 
-    def fake_apply_async(args: list[str]) -> Any:
+    def fake_apply_async(args: list[Any], task_id: str) -> Any:
         from types import SimpleNamespace
 
         enqueued["args"] = args
-        return SimpleNamespace(id="task-abc123")
+        return SimpleNamespace(id=task_id)
 
     monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
     monkeypatch.setattr(
@@ -366,7 +374,7 @@ def test_run_embedding_migration_route_force_true_passes_through(
 def test_run_embedding_migration_route_returns_409_when_already_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_acquire_lock(redis: object) -> bool:
+    async def fake_acquire_lock(redis: object, task_id: str) -> bool:
         return False
 
     monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
@@ -375,3 +383,31 @@ def test_run_embedding_migration_route_returns_409_when_already_running(
         response = client.post("/embedding-migration/run")
 
     assert response.status_code == 409
+
+
+def test_get_current_embedding_migration_returns_task_id_when_running() -> None:
+    """Lets the Maintenance page resume showing progress after a refresh --
+    without this, a refresh mid-run silently forgets a task is in flight."""
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        client.app.state.clients.redis = _FakeRedisGet(b"task-xyz789")
+        response = client.get("/embedding-migration/current")
+
+    assert response.status_code == 200
+    assert response.json() == {"task_id": "task-xyz789"}
+
+
+def test_get_current_embedding_migration_returns_null_when_idle() -> None:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        client.app.state.clients.redis = _FakeRedisGet(None)
+        response = client.get("/embedding-migration/current")
+
+    assert response.status_code == 200
+    assert response.json() == {"task_id": None}
+
+
+class _FakeRedisGet:
+    def __init__(self, value: bytes | None) -> None:
+        self._value = value
+
+    async def get(self, key: str) -> bytes | None:
+        return self._value
