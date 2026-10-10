@@ -86,16 +86,18 @@ MIGRATION_EMBED_BATCH_SIZE = 32
 # always keeps moving to the next batch instead of stalling indefinitely.
 BATCH_DEADLINE_SECONDS = 120.0
 
-# Called after every batch (success or failure) with the stage name and
-# cumulative progress -- lets a caller (worker.py's Celery task) surface
-# real, live progress via Celery's own update_state, instead of the
-# all-or-nothing single report this function used to return. Optional and
-# purely observational: it never affects what gets migrated or how errors
-# are handled.
-ProgressCallback = Callable[[str, int, int], None]
+# Called after every batch (success or failure) with the stage name,
+# cumulative progress, and how many ELIGIBLE rows this stage is skipping
+# because they're already confirmed on Gemini (always 0 when force=True,
+# or for a content type with no skip logic) -- lets a caller (worker.py's
+# Celery task) surface real, live progress AND the skip/process split via
+# Celery's own update_state, instead of the all-or-nothing single report
+# this function used to return. Optional and purely observational: it
+# never affects what gets migrated or how errors are handled.
+ProgressCallback = Callable[[str, int, int, int], None]
 
 
-def _noop_progress(stage: str, done: int, total: int) -> None:
+def _noop_progress(stage: str, done: int, total: int, skipped: int) -> None:
     pass
 
 
@@ -120,9 +122,10 @@ async def _run_batches_concurrently(
     process_batch: Callable[[Embedder, list[Any]], Awaitable[None]],
     errors: list[str],
     on_progress: ProgressCallback,
+    skipped: int,
 ) -> int:
     total = len(rows)
-    on_progress(stage, 0, total)
+    on_progress(stage, 0, total, skipped)
     batches = [
         rows[i : i + MIGRATION_EMBED_BATCH_SIZE]
         for i in range(0, total, MIGRATION_EMBED_BATCH_SIZE)
@@ -143,7 +146,7 @@ async def _run_batches_concurrently(
             except Exception as exc:
                 errors.append(f"{stage} batch {index}: {type(exc).__name__}: {exc}")
             completed += len(batch)
-            on_progress(stage, completed, total)
+            on_progress(stage, completed, total, skipped)
 
     await asyncio.gather(*(_one(i, batch) for i, batch in enumerate(batches)))
     return migrated
@@ -152,10 +155,13 @@ async def _run_batches_concurrently(
 class EmbeddingMigrationReport(BaseModel):
     university_chunks_total: int
     university_chunks_migrated: int
+    university_chunks_skipped: int  # already confirmed on Gemini; always 0 when force=True
     alumni_total: int
     alumni_migrated: int
+    alumni_skipped: int
     approved_corpus_total: int
     approved_corpus_migrated: int
+    approved_corpus_skipped: int
     errors: list[str]
 
 
@@ -204,6 +210,17 @@ _MARK_CHUNK_SYNCED = text(
     "WHERE chunk_id = :chunk_id"
 )
 
+# Eligible (status-wise) count regardless of embedding_model -- compared
+# against _SELECT_CHUNKS_INCREMENTAL's own row count to report how many
+# were SKIPPED (already confirmed on Gemini) vs actually being processed
+# this run. Real, explicit request (2026-10): an admin with no visibility
+# into why a re-run looked "smaller" than expected wanted to SEE the
+# skip/process split, not just trust it happened.
+_COUNT_CHUNKS_ELIGIBLE = text("""
+    SELECT COUNT(*) FROM university_chunks
+    WHERE status = 'scraped' OR (status = 'staging' AND superseded_at IS NULL)
+    """)
+
 _SELECT_ALUMNI_INCREMENTAL = text("""
     SELECT alumni_id, raw_success_story_text FROM alumni_profiles
     WHERE raw_success_story_text IS NOT NULL
@@ -220,6 +237,10 @@ _SELECT_ALUMNI_FORCE = text("""
 _MARK_ALUMNI_SYNCED = text(
     "UPDATE alumni_profiles SET pinecone_status = 'synced', embedding_model = 'gemini' "
     "WHERE alumni_id = :alumni_id"
+)
+
+_COUNT_ALUMNI_ELIGIBLE = text(
+    "SELECT COUNT(*) FROM alumni_profiles WHERE raw_success_story_text IS NOT NULL"
 )
 
 # Same join sync_approved_recommendation (approved_corpus.py) uses at write
@@ -253,6 +274,8 @@ _MARK_APPROVED_SYNCED = text(
     "WHERE id = :id"
 )
 
+_COUNT_APPROVED_ELIGIBLE = text("SELECT COUNT(*) FROM approved_recommendations")
+
 
 def _chunk_metadata(row: object) -> dict[str, str | list[str]]:
     metadata: dict[str, str | list[str]] = {
@@ -281,10 +304,14 @@ async def _migrate_university_chunks(
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     select_stmt = _SELECT_CHUNKS_FORCE if force else _SELECT_CHUNKS_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
+        skipped = 0
+        if not force:
+            eligible = (await conn.execute(_COUNT_CHUNKS_ELIGIBLE)).scalar() or 0
+            skipped = max(eligible - len(rows), 0)
 
     async def _process(embedder: Embedder, batch: list[Any]) -> None:
         values = await embedder.embed_batch(
@@ -299,9 +326,9 @@ async def _migrate_university_chunks(
             await conn.execute(_MARK_CHUNK_SYNCED, [{"chunk_id": row["chunk_id"]} for row in batch])
 
     migrated = await _run_batches_concurrently(
-        "university_chunks", rows, embedders, _process, errors, on_progress
+        "university_chunks", rows, embedders, _process, errors, on_progress, skipped
     )
-    return len(rows), migrated
+    return len(rows), migrated, skipped
 
 
 async def _migrate_alumni(
@@ -311,10 +338,14 @@ async def _migrate_alumni(
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     select_stmt = _SELECT_ALUMNI_FORCE if force else _SELECT_ALUMNI_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
+        skipped = 0
+        if not force:
+            eligible = (await conn.execute(_COUNT_ALUMNI_ELIGIBLE)).scalar() or 0
+            skipped = max(eligible - len(rows), 0)
 
     async def _process(embedder: Embedder, batch: list[Any]) -> None:
         values = await embedder.embed_batch(
@@ -328,9 +359,9 @@ async def _migrate_alumni(
             )
 
     migrated = await _run_batches_concurrently(
-        "alumni", rows, embedders, _process, errors, on_progress
+        "alumni", rows, embedders, _process, errors, on_progress, skipped
     )
-    return len(rows), migrated
+    return len(rows), migrated, skipped
 
 
 def _approved_student_payload(row: object) -> SimpleNamespace:
@@ -358,10 +389,14 @@ async def _migrate_approved_corpus(
     errors: list[str],
     on_progress: ProgressCallback,
     force: bool,
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     select_stmt = _SELECT_APPROVED_FORCE if force else _SELECT_APPROVED_INCREMENTAL
     async with engine.connect() as conn:
         rows = (await conn.execute(select_stmt)).mappings().all()
+        skipped = 0
+        if not force:
+            eligible = (await conn.execute(_COUNT_APPROVED_ELIGIBLE)).scalar() or 0
+            skipped = max(eligible - len(rows), 0)
 
     async def _process(embedder: Embedder, batch: list[Any]) -> None:
         texts = [
@@ -375,9 +410,9 @@ async def _migrate_approved_corpus(
             await conn.execute(_MARK_APPROVED_SYNCED, [{"id": row["id"]} for row in batch])
 
     migrated = await _run_batches_concurrently(
-        "approved_corpus", rows, embedders, _process, errors, on_progress
+        "approved_corpus", rows, embedders, _process, errors, on_progress, skipped
     )
-    return len(rows), migrated
+    return len(rows), migrated, skipped
 
 
 async def run_embedding_migration(
@@ -404,22 +439,25 @@ async def run_embedding_migration(
     progress = on_progress or _noop_progress
     embedders = get_embedder_pool(settings)
     errors: list[str] = []
-    chunks_total, chunks_migrated = await _migrate_university_chunks(
+    chunks_total, chunks_migrated, chunks_skipped = await _migrate_university_chunks(
         engine, settings, embedders, errors, progress, force
     )
-    alumni_total, alumni_migrated = await _migrate_alumni(
+    alumni_total, alumni_migrated, alumni_skipped = await _migrate_alumni(
         engine, settings, embedders, errors, progress, force
     )
-    approved_total, approved_migrated = await _migrate_approved_corpus(
+    approved_total, approved_migrated, approved_skipped = await _migrate_approved_corpus(
         engine, settings, embedders, errors, progress, force
     )
     report = EmbeddingMigrationReport(
         university_chunks_total=chunks_total,
         university_chunks_migrated=chunks_migrated,
+        university_chunks_skipped=chunks_skipped,
         alumni_total=alumni_total,
         alumni_migrated=alumni_migrated,
+        alumni_skipped=alumni_skipped,
         approved_corpus_total=approved_total,
         approved_corpus_migrated=approved_migrated,
+        approved_corpus_skipped=approved_skipped,
         errors=errors,
     )
     logger.info("embedding migration finished: %s", report.model_dump())

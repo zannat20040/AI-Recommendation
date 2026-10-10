@@ -24,7 +24,8 @@ from redis.asyncio import Redis
 
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
-from app.worker import run_embedding_migration_task
+from app.services.server_resources import ServerResources, get_server_resources
+from app.worker import celery_app, run_embedding_migration_task
 
 router = APIRouter(prefix="/embedding-migration", tags=["embedding-migration"])
 
@@ -41,6 +42,10 @@ class EmbeddingMigrationEnqueueResponse(BaseModel):
 
 class EmbeddingMigrationCurrentResponse(BaseModel):
     task_id: str | None  # non-null = a run is in progress right now
+
+
+class EmbeddingMigrationCancelResponse(BaseModel):
+    cancelled_task_id: str | None  # null = nothing was in progress to cancel
 
 
 async def _acquire_running_lock(redis: Redis, task_id: str) -> bool:
@@ -61,6 +66,49 @@ async def get_current_embedding_migration(
     return EmbeddingMigrationCurrentResponse(
         task_id=task_id.decode() if isinstance(task_id, bytes) else task_id
     )
+
+
+@router.get("/server-resources", response_model=ServerResources)
+async def get_embedding_migration_server_resources(
+    user: AdminUser = Depends(require_permission("universities:read")),
+) -> ServerResources:
+    """Real, live RAM/disk headroom on THIS exact container (the same one
+    the Celery worker runs in) -- so an admin without SSH or a Dokploy
+    dashboard can still answer "would self-hosting an embedding model fit
+    here?" from inside the admin panel itself."""
+    return get_server_resources()
+
+
+@router.post("/cancel", response_model=EmbeddingMigrationCancelResponse)
+async def cancel_embedding_migration(
+    request: Request,
+    user: AdminUser = Depends(_write),
+) -> EmbeddingMigrationCancelResponse:
+    """Real incident (2026-10): a run got genuinely wedged and occupied
+    this project's single (--pool=solo) worker process for 2+ hours,
+    silently blocking every task enqueued after it -- with no SSH/Dokploy
+    access, the admin had no way to recover except asking me to redeploy
+    repeatedly. This clears the running-lock immediately (so a fresh run
+    can start right away) and asks Celery to revoke/terminate the task as
+    a best effort -- in --pool=solo, revoke can't always interrupt a
+    genuinely wedged task mid-syscall, so run_embedding_migration_task's
+    own hard SIGALRM deadline (worker.py, MIGRATION_HARD_DEADLINE_SECONDS)
+    is what actually GUARANTEES the worker eventually regains control
+    either way; this endpoint just means the admin doesn't have to sit
+    and wait for that ceiling blind."""
+    clients = request.app.state.clients
+    raw_task_id = await clients.redis.get(_RUNNING_LOCK_KEY)
+    task_id = raw_task_id.decode() if isinstance(raw_task_id, bytes) else raw_task_id
+    if task_id:
+        celery_app.control.revoke(task_id, terminate=True, signal="SIGKILL")
+    await clients.redis.delete(_RUNNING_LOCK_KEY)
+    await activity_service.log_action(
+        clients.engine,
+        user.user_id,
+        "embedding_migration_cancelled",
+        detail=f"task_id={task_id}" if task_id else "no run was in progress",
+    )
+    return EmbeddingMigrationCancelResponse(cancelled_task_id=task_id)
 
 
 @router.post(

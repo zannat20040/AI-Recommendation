@@ -7,6 +7,7 @@ available in the worker process.
 
 import asyncio
 import contextlib
+import signal
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,38 @@ def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
     return asyncio.run(_run_purge_with_fresh_engine(master_university_id, self.request.id))
 
 
+class EmbeddingMigrationHardTimeoutError(Exception):
+    pass
+
+
+def _embedding_migration_alarm_handler(signum: int, frame: Any) -> None:
+    raise EmbeddingMigrationHardTimeoutError(
+        f"embedding migration exceeded its {MIGRATION_HARD_DEADLINE_SECONDS}s hard "
+        "wall-clock deadline -- something inside it was genuinely wedged, not just slow"
+    )
+
+
+# Real incident (2026-10): a zombied run occupied this project's single
+# (--pool=solo) worker process for 2+ hours with no error and no further
+# movement, blocking every single task enqueued after it (including 4
+# more embedding-migration attempts the admin kept retrying) -- solo pool
+# means exactly one task runs at a time, so a genuinely wedged task
+# doesn't just fail slowly, it permanently starves the whole worker until
+# something external kills the process. BATCH_DEADLINE_SECONDS
+# (embedding_migration.py) already bounds any ONE batch, but can't help
+# if the hang is somewhere OUTSIDE a batch (the initial SELECT, building
+# the embedder pool, etc.) -- this is the outer backstop: a hard,
+# OS-signal-delivered deadline around the ENTIRE task, Unix-only (SIGALRM
+# doesn't exist on Windows, hence the hasattr guard -- never hit from a
+# local Windows dev run anyway, only in the real Linux production
+# container). Signals interrupt even a blocking syscall, which is
+# stronger than asyncio.wait_for alone can guarantee for something stuck
+# outside the event loop's own cooperative scheduling.
+MIGRATION_HARD_DEADLINE_SECONDS = 2700  # 45 min -- generous versus the real,
+# now-fixed (concurrent, 12-key) expected runtime, while still guaranteeing
+# the worker always eventually regains control.
+
+
 async def _run_embedding_migration_with_fresh_engine(
     task: Any, requested_by_user_id: str, force: bool
 ) -> dict[str, Any]:
@@ -222,12 +255,16 @@ async def _run_embedding_migration_with_fresh_engine(
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     redis: Redis = Redis.from_url(settings.redis_url)
 
-    def on_progress(stage: str, done: int, total: int) -> None:
+    def on_progress(stage: str, done: int, total: int, skipped: int) -> None:
         # Celery's own custom-state convention -- GET /tasks/{id}
         # (app/api/routes/tasks.py) surfaces this via TaskStatusResponse.
         # progress while the task is mid-run, so the admin UI can show a
-        # real "university_chunks: 320/1558" bar instead of a bare spinner.
-        task.update_state(state="PROGRESS", meta={"stage": stage, "done": done, "total": total})
+        # real "university_chunks: 320/1558 (20,341 already migrated,
+        # skipped)" bar instead of a bare spinner.
+        task.update_state(
+            state="PROGRESS",
+            meta={"stage": stage, "done": done, "total": total, "skipped": skipped},
+        )
 
     try:
         report = await embedding_migration.run_embedding_migration(
@@ -238,9 +275,12 @@ async def _run_embedding_migration_with_fresh_engine(
             requested_by_user_id,
             "embedding_migration_finished",
             detail=(
-                f"chunks {report.university_chunks_migrated}/{report.university_chunks_total}, "
-                f"alumni {report.alumni_migrated}/{report.alumni_total}, "
-                f"approved {report.approved_corpus_migrated}/{report.approved_corpus_total}, "
+                f"chunks {report.university_chunks_migrated}/{report.university_chunks_total}"
+                f" (+{report.university_chunks_skipped} skipped), "
+                f"alumni {report.alumni_migrated}/{report.alumni_total}"
+                f" (+{report.alumni_skipped} skipped), "
+                f"approved {report.approved_corpus_migrated}/{report.approved_corpus_total}"
+                f" (+{report.approved_corpus_skipped} skipped), "
                 f"{len(report.errors)} batch error(s)"
             ),
         )
@@ -285,10 +325,24 @@ def run_embedding_migration_task(
     admin watching the UI poll to completion) -- this one deliberately also
     survives the admin closing the tab or the frontend's poll ceiling (10
     min) being hit before a real ~1600-row run finishes, since without this
-    there would be NO durable record that it ever actually completed."""
-    return asyncio.run(
-        _run_embedding_migration_with_fresh_engine(self, requested_by_user_id, force)
-    )
+    there would be NO durable record that it ever actually completed.
+
+    Wrapped in a hard SIGALRM deadline (MIGRATION_HARD_DEADLINE_SECONDS) --
+    see that constant's own comment for the real incident this guards
+    against: this --pool=solo worker can only run one task at a time, so a
+    genuinely wedged run doesn't just fail, it permanently blocks every
+    task enqueued after it."""
+    has_alarm = hasattr(signal, "SIGALRM")
+    if has_alarm:
+        signal.signal(signal.SIGALRM, _embedding_migration_alarm_handler)
+        signal.alarm(MIGRATION_HARD_DEADLINE_SECONDS)
+    try:
+        return asyncio.run(
+            _run_embedding_migration_with_fresh_engine(self, requested_by_user_id, force)
+        )
+    finally:
+        if has_alarm:
+            signal.alarm(0)
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:

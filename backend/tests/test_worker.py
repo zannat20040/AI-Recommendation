@@ -67,3 +67,16 @@ def test_pending_task_counts_as_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     # PENDING may mean "still queued, waiting for a worker" — never steal its lock
     _patch_celery(monkeypatch, state="PENDING", active=None, reserved=None)
     assert worker.task_is_alive("task-x") is True
+
+
+def test_embedding_migration_alarm_handler_raises_hard_timeout() -> None:
+    """Real incident (2026-10): a wedged embedding-migration run occupied
+    this project's single (--pool=solo) worker for 2+ hours with no error,
+    blocking every task enqueued after it. run_embedding_migration_task
+    wraps itself in a hard SIGALRM deadline so the worker can never be
+    stuck forever again; this just confirms the handler itself raises the
+    right, catchable exception type (the real signal.alarm/SIGALRM wiring
+    is Unix-only and gated by a hasattr check, never exercised on this
+    Windows dev machine's test run)."""
+    with pytest.raises(worker.EmbeddingMigrationHardTimeoutError):
+        worker._embedding_migration_alarm_handler(0, None)

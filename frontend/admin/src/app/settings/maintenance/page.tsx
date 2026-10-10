@@ -2,16 +2,28 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type EmbeddingMigrationReport } from "@/lib/api";
-import { EmbeddingMigrationReportSchema } from "@/lib/api/embeddingMigration";
+import { EmbeddingMigrationReportSchema, type ServerResources } from "@/lib/api/embeddingMigration";
 import { confirmAction } from "@/lib/confirmAction";
 import { pollTaskUntilTerminal } from "@/lib/pollTask";
+
+// Rough real requirement for self-hosting intfloat/multilingual-e5-large
+// (the model Pinecone's own hosted inference used before the 2026-10
+// quota incident) in-process instead of calling out to a vendor: ~2.2GB
+// of model weights plus runtime overhead to actually run inference, and
+// ~2.5GB of disk for the weights themselves. Deliberately a bit above the
+// bare minimum -- this server already runs Postgres/Redis/backend/
+// celery-worker/nginx/two frontends side by side, so "available" needs
+// real margin, not a number that works only if nothing else is using
+// memory at that moment.
+const SELF_HOST_MIN_AVAILABLE_MEMORY_GB = 3;
+const SELF_HOST_MIN_FREE_DISK_GB = 2.5;
 
 // 10 min ceiling (300 * 2s) -- generous for the real ~1600-row volume this
 // migration processes today; see embedding_migration.py's own docstring for
 // why this exists at all (2026-10 Pinecone embedding-quota incident).
 const EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS = 300;
 
-type Progress = { stage: string; done: number; total: number };
+type Progress = { stage: string; done: number; total: number; skipped: number };
 
 type RunState =
   | { kind: "idle" }
@@ -29,12 +41,20 @@ const STAGE_LABELS: Record<string, string> = {
 export default function MaintenancePage() {
   const [state, setState] = useState<RunState>({ kind: "idle" });
   const [force, setForce] = useState(false);
+  const [resources, setResources] = useState<ServerResources | "error" | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
     return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    api
+      .getServerResources()
+      .then(setResources)
+      .catch(() => setResources("error"));
   }, []);
 
   // On mount, ask the server (Redis-backed, not localStorage) whether a
@@ -69,7 +89,12 @@ export default function MaintenancePage() {
             setState({
               kind: "running",
               taskId,
-              progress: { stage: p.stage, done: p.done, total: p.total },
+              progress: {
+                stage: p.stage,
+                done: p.done,
+                total: p.total,
+                skipped: typeof p.skipped === "number" ? p.skipped : 0,
+              },
             });
           }
         },
@@ -102,11 +127,67 @@ export default function MaintenancePage() {
     }
   }
 
+  const [cancelling, setCancelling] = useState(false);
+
+  async function cancelMigration() {
+    setCancelling(true);
+    try {
+      abortRef.current?.abort(); // stop this tab's own poll loop immediately
+      await api.cancelEmbeddingMigration();
+      abortRef.current = new AbortController(); // fresh signal for the next run
+      setState({ kind: "idle" });
+    } catch (exc) {
+      setState({
+        kind: "failure",
+        error: exc instanceof ApiError ? exc.message : "Could not cancel the migration.",
+      });
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   const running = state.kind === "running";
 
   return (
     <div className="mx-auto max-w-2xl p-6">
       <h1 className="text-lg font-semibold text-ink">Maintenance</h1>
+
+      <div className="mt-6 rounded-card border border-line bg-surface p-5">
+        <h2 className="text-sm font-semibold text-ink">Server Resources</h2>
+        <p className="mt-2 text-sm text-ink-muted">
+          Live RAM/disk headroom on the same container the embedding migration (and Celery
+          worker) runs in — answers whether self-hosting an embedding model locally, instead of
+          calling out to a vendor, would actually fit here.
+        </p>
+        {resources === null && <p className="mt-3 text-xs text-ink-muted">Checking…</p>}
+        {resources === "error" && (
+          <p className="mt-3 text-xs text-status-red-tint">Could not read server resources.</p>
+        )}
+        {resources !== null && resources !== "error" && (
+          <div className="mt-3 text-xs text-ink-muted">
+            {resources.memory_available_gb !== null ? (
+              <p>
+                Memory available: <strong>{resources.memory_available_gb} GB</strong> of{" "}
+                {resources.memory_total_gb} GB total
+              </p>
+            ) : (
+              <p>Memory info isn&rsquo;t available on this host (e.g. running outside Linux).</p>
+            )}
+            <p>
+              Disk free: <strong>{resources.disk_free_gb} GB</strong> of {resources.disk_total_gb}{" "}
+              GB total
+            </p>
+            {resources.memory_available_gb !== null && (
+              <p className="mt-2 font-medium text-ink">
+                {resources.memory_available_gb >= SELF_HOST_MIN_AVAILABLE_MEMORY_GB &&
+                resources.disk_free_gb >= SELF_HOST_MIN_FREE_DISK_GB
+                  ? `✓ Likely fits a self-hosted embedding model (needs roughly ${SELF_HOST_MIN_AVAILABLE_MEMORY_GB}GB RAM + ${SELF_HOST_MIN_FREE_DISK_GB}GB disk).`
+                  : `✗ Likely too tight for a self-hosted embedding model right now (needs roughly ${SELF_HOST_MIN_AVAILABLE_MEMORY_GB}GB RAM + ${SELF_HOST_MIN_FREE_DISK_GB}GB disk free).`}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="mt-6 rounded-card border border-line bg-surface p-5">
         <h2 className="text-sm font-semibold text-ink">Re-embed All Vectors</h2>
@@ -156,6 +237,7 @@ export default function MaintenancePage() {
                   <span>{STAGE_LABELS[state.progress.stage] ?? state.progress.stage}</span>
                   <span>
                     {state.progress.done}/{state.progress.total}
+                    {state.progress.skipped > 0 && ` · ${state.progress.skipped} skipped`}
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-line">
@@ -170,6 +252,11 @@ export default function MaintenancePage() {
                     }}
                   />
                 </div>
+                {state.progress.skipped > 0 && (
+                  <p className="mt-1 text-[11px] text-ink-muted/70">
+                    {state.progress.skipped} already migrated — skipped, not re-processed
+                  </p>
+                )}
               </>
             ) : (
               <p>Starting…</p>
@@ -178,14 +265,40 @@ export default function MaintenancePage() {
           </div>
         )}
 
+        {(state.kind === "running" || state.kind === "timeout") && (
+          <button
+            type="button"
+            disabled={cancelling}
+            onClick={() =>
+              confirmAction({
+                title: "Cancel this migration?",
+                description:
+                  "Clears the run so a fresh one can start immediately. If the current run is genuinely wedged (not just slow), this is the only way to recover without server access — any rows it already finished stay migrated, nothing is undone.",
+                confirmLabel: "Cancel migration",
+                destructive: true,
+                onConfirm: () => void cancelMigration(),
+              })
+            }
+            className="mt-3 rounded-badge border border-status-red/30 px-3 py-1.5 text-xs font-medium text-status-red-tint outline-none hover:bg-status-red/10 focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {cancelling ? "Cancelling…" : "Cancel / Force-stop"}
+          </button>
+        )}
+
         {state.kind === "success" && (
           <div className="mt-4 rounded-card border border-brand/30 bg-brand/10 p-3 text-xs text-brand-tint">
             <p className="font-semibold">Done.</p>
             <p>
               University chunks: {state.report.university_chunks_migrated}/
-              {state.report.university_chunks_total} · Alumni: {state.report.alumni_migrated}/
-              {state.report.alumni_total} · Approved recommendations:{" "}
-              {state.report.approved_corpus_migrated}/{state.report.approved_corpus_total}
+              {state.report.university_chunks_total}
+              {state.report.university_chunks_skipped > 0 &&
+                ` (+${state.report.university_chunks_skipped} skipped)`}{" "}
+              · Alumni: {state.report.alumni_migrated}/{state.report.alumni_total}
+              {state.report.alumni_skipped > 0 && ` (+${state.report.alumni_skipped} skipped)`}{" "}
+              · Approved recommendations: {state.report.approved_corpus_migrated}/
+              {state.report.approved_corpus_total}
+              {state.report.approved_corpus_skipped > 0 &&
+                ` (+${state.report.approved_corpus_skipped} skipped)`}
             </p>
             {state.report.errors.length > 0 && (
               <ul className="mt-2 list-inside list-disc">

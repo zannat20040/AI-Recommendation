@@ -799,6 +799,18 @@ Fixed with a genuinely different concurrency model for this one caller: new `get
 
 Full suite (1376) green; `black`/`ruff` clean.
 
+**9.55 — real, more severe follow-up to §9.54: a run got genuinely wedged, permanently starving the single (`--pool=solo`) Celery worker for 2+ hours with no error and no way to recover without server access.**
+The Activity log made this undeniable: **5** "Embedding migration started" entries across one day, **zero** "finished" or "failed" entries. `--pool=solo` means exactly one task runs at a time -- the first (11:35am) run got wedged somewhere (most likely still inside the window before §9.53/§9.54 landed, so without BATCH_DEADLINE_SECONDS or the key-rotation fix yet), and every subsequent "Run" click the admin made just queued silently behind it, each correctly logging "started" (that happens at enqueue time) but never getting a turn to actually execute -- indistinguishable, from the admin panel alone, from "broken." With no SSH, no Dokploy dashboard, and no provider panel access, the admin's only lever had been asking for a redeploy each time (which happens to restart the worker container, incidentally un-wedging things) -- clearly not sustainable.
+
+Three real gaps, fixed together:
+1. **No way to force-clear a stuck state from the admin panel.** New `POST /embedding-migration/cancel`: clears the Redis running-lock immediately (so a fresh run is never blocked) and asks Celery to revoke/terminate the stuck task as a best effort. New "Cancel / Force-stop" button on the Maintenance page, shown while a run is in progress or timed out.
+2. **No guarantee the worker itself could ever recover on its own**, even with (1) available -- revoke can't always interrupt a genuinely wedged task's Python code mid-syscall under `--pool=solo` (there's no separate process to signal). `run_embedding_migration_task` (`worker.py`) now wraps its entire body in a hard `SIGALRM` wall-clock deadline (`MIGRATION_HARD_DEADLINE_SECONDS`, 45 min -- generous against the real, now-fixed concurrent runtime, Unix-only via a `hasattr` guard) -- an OS signal interrupts even a blocking syscall, stronger than `asyncio.wait_for` alone can guarantee for something stuck outside the event loop's own cooperative scheduling. This is the actual guarantee; the cancel button just means the admin doesn't have to sit and wait for it blind.
+3. **No visibility into the skip/process split**, raised live by the product owner wanting to actually SEE what a re-run was doing, not just trust the aggregate numbers. `EmbeddingMigrationReport` gained `*_skipped` fields (new `_COUNT_*_ELIGIBLE` queries compare against each incremental SELECT's own row count); the `on_progress` callback gained a `skipped` parameter; the Maintenance page's live progress bar and final report both now show e.g. "320/1,192 · 20,341 skipped".
+
+Separately, also fixed a real, live-discovered usability gap: an admin with zero SSH/Dokploy/hosting-provider access had no way to check whether this server could fit a self-hosted embedding model (the alternative to the whole Gemini-migration path, raised again mid-incident) -- `GET /embedding-migration/server-resources` (new `app/services/server_resources.py`, stdlib-only: `/proc/meminfo` + `shutil.disk_usage`) reads live RAM/disk straight from the same container the Celery worker runs in and shows it on the Maintenance page with a plain fit/no-fit verdict, closing that question without needing any infra access at all.
+
+Full suite green; `black`/`ruff` clean; admin `tsc --noEmit` clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)
