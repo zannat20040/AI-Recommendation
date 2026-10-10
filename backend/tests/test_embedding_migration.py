@@ -1,0 +1,240 @@
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.routes import embedding_migration as embedding_migration_route
+from app.core.config import Settings
+from app.main import app
+from app.services import embedding_migration
+from tests.test_universities import ADMIN_AUTH_HEADERS
+
+
+class _FakeMappingResult:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def mappings(self) -> "_FakeMappingResult":
+        return self
+
+    def all(self) -> list[dict[str, Any]]:
+        return self._rows
+
+
+class _FakeEngine:
+    def __init__(self, results: dict[Any, list[dict[str, Any]]]) -> None:
+        self._results = results
+        self.executed: list[tuple[Any, Any]] = []
+
+    def _conn(self) -> Any:
+        engine = self
+
+        class _Conn:
+            async def execute(self, stmt: Any, params: Any = None) -> _FakeMappingResult:
+                engine.executed.append((stmt, params))
+                return _FakeMappingResult(engine._results.get(stmt, []))
+
+        return _Conn()
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield self._conn()
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self._conn()
+
+
+class _FakeEmbedder:
+    def __init__(self, *, fail_on: set[int] | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self._fail_on = fail_on or set()
+
+    async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
+        if len(self.calls) in self._fail_on:
+            self.calls.append(texts)
+            raise RuntimeError("gemini embed failed")
+        self.calls.append(texts)
+        return [[0.1, 0.2] for _ in texts]
+
+
+def _settings() -> Settings:
+    return Settings(pinecone_api_key="pc-test")
+
+
+def test_run_embedding_migration_processes_all_three_content_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunk_row = {
+        "chunk_id": 1,
+        "master_university_id": "uni-x",
+        "source_type": "url",
+        "source_url": "https://x.ac.uk/fees",
+        "pdf_id": None,
+        "data_type": "tuition_fees",
+        "raw_chunked_data": "15,000 GBP",
+        "status": "scraped",
+        "detected_program_tags": ["MSc Data Science"],
+    }
+    alumni_row = {"alumni_id": "alm-1", "raw_success_story_text": "A story."}
+    approved_row = {
+        "id": "apr-1",
+        "university_name": "Test University",
+        "previous_major": "Computer Science",
+        "previous_degree_level": "BSc",
+        "desired_degree_level": "masters",
+        "desired_course": "Data Science",
+        "preferred_countries": ["United Kingdom"],
+        "english_test_type": "ielts",
+        "english_test_score": 7.5,
+        "nationality": "Bangladesh",
+        "current_residence_country": "Bangladesh",
+    }
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_ALL_CHUNKS: [chunk_row],
+            embedding_migration._SELECT_ALL_ALUMNI: [alumni_row],
+            embedding_migration._SELECT_ALL_APPROVED: [approved_row],
+        }
+    )
+    embedder = _FakeEmbedder()
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+
+    chunk_upserts: list[dict[str, Any]] = []
+    alumni_upserts: list[tuple[str, list[float]]] = []
+    approved_upserts: list[tuple[str, list[float]]] = []
+    monkeypatch.setattr(
+        embedding_migration,
+        "_upsert_chunk_vectors_sync",
+        lambda settings, vectors: chunk_upserts.extend(vectors),
+    )
+    monkeypatch.setattr(
+        embedding_migration,
+        "_upsert_story_vector_sync",
+        lambda settings, alumni_id, values: alumni_upserts.append((alumni_id, values)),
+    )
+    monkeypatch.setattr(
+        embedding_migration,
+        "_upsert_corpus_vector_sync",
+        lambda settings, corpus_id, values: approved_upserts.append((corpus_id, values)),
+    )
+
+    report = asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
+
+    assert report.university_chunks_total == 1
+    assert report.university_chunks_migrated == 1
+    assert report.alumni_total == 1
+    assert report.alumni_migrated == 1
+    assert report.approved_corpus_total == 1
+    assert report.approved_corpus_migrated == 1
+    assert report.errors == []
+
+    [chunk_vector] = chunk_upserts
+    assert chunk_vector["id"] == "1"
+    assert chunk_vector["metadata"]["status"] == "scraped"  # real status, never hardcoded
+    assert alumni_upserts == [("alm-1", [0.1, 0.2])]
+    assert approved_upserts == [("apr-1", [0.1, 0.2])]
+    # the approved-corpus text must reuse _query_text's exact shape, built
+    # from the joined student_submissions fields, not the row's own copy
+    [approved_texts] = [c for c in embedder.calls if "Data Science" in c[0]]
+    assert "Computer Science" in approved_texts[0]
+    assert "Test University" in approved_texts[0]
+
+    marked_chunk = [
+        p for stmt, p in engine.executed if stmt is embedding_migration._MARK_CHUNK_SYNCED
+    ]
+    assert marked_chunk == [[{"chunk_id": 1}]]
+    marked_alumni = [
+        p for stmt, p in engine.executed if stmt is embedding_migration._MARK_ALUMNI_SYNCED
+    ]
+    assert marked_alumni == [[{"alumni_id": "alm-1"}]]
+    marked_approved = [
+        p for stmt, p in engine.executed if stmt is embedding_migration._MARK_APPROVED_SYNCED
+    ]
+    assert marked_approved == [[{"id": "apr-1"}]]
+
+
+def test_run_embedding_migration_records_batch_errors_without_aborting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing chunk batch must not stop alumni/approved-corpus from
+    still being attempted -- each content type's own errors are isolated
+    and reported, never silently dropped."""
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_ALL_CHUNKS: [
+                {
+                    "chunk_id": 1,
+                    "master_university_id": "uni-x",
+                    "source_type": "url",
+                    "source_url": "https://x.ac.uk",
+                    "pdf_id": None,
+                    "data_type": None,
+                    "raw_chunked_data": "x",
+                    "status": "scraped",
+                    "detected_program_tags": [],
+                }
+            ],
+            embedding_migration._SELECT_ALL_ALUMNI: [
+                {"alumni_id": "alm-1", "raw_success_story_text": "A story."}
+            ],
+            embedding_migration._SELECT_ALL_APPROVED: [],
+        }
+    )
+    embedder = _FakeEmbedder(fail_on={0})  # the chunks batch (called first) fails
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(
+        embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
+    )
+    monkeypatch.setattr(
+        embedding_migration,
+        "_upsert_story_vector_sync",
+        lambda settings, alumni_id, values: None,
+    )
+
+    report = asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
+
+    assert report.university_chunks_migrated == 0
+    assert len(report.errors) == 1
+    assert "university_chunks" in report.errors[0]
+    # alumni still processed despite the chunks failure above
+    assert report.alumni_migrated == 1
+
+
+def test_run_embedding_migration_route_returns_202_with_task_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_acquire_lock(redis: object) -> bool:
+        return True
+
+    def fake_apply_async() -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id="task-abc123")
+
+    monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
+    monkeypatch.setattr(
+        embedding_migration_route.run_embedding_migration_task, "apply_async", fake_apply_async
+    )
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/embedding-migration/run")
+
+    assert response.status_code == 202
+    assert response.json() == {"task_id": "task-abc123"}
+
+
+def test_run_embedding_migration_route_returns_409_when_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_acquire_lock(redis: object) -> bool:
+        return False
+
+    monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post("/embedding-migration/run")
+
+    assert response.status_code == 409

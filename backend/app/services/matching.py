@@ -63,7 +63,7 @@ from app.services.matching_ranking import (
     rank_candidates,
 )
 from app.services.matching_retrieval import (
-    _embed_query_sync,
+    _embed_query,
     _fetch_grounding_chunks,
     _query_alumni_candidates_sync,
     _query_approved_recommendations_sync,
@@ -503,7 +503,7 @@ async def _compute_path_and_candidates(
     index entries at all -- see search_cache.py). Used only to build the
     cache's invalidation index; callers that don't cache can ignore it."""
     query_text = _query_text(student)
-    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, query_text)
+    query_embedding = await _embed_query(settings, query_text)
 
     candidate_map = await _hard_filter_alumni_candidates(engine, student)
     qualifying_university_ids = {uid for uid, *_rest in candidate_map.values()}
@@ -723,7 +723,7 @@ async def _finalize_no_match(
     was a cache hit -- a cheap, single embed call, and the alternative would
     require widening what search_cache.py stores for a rare (cache-hit AND
     no_match) combination."""
-    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, _query_text(student))
+    query_embedding = await _embed_query(settings, _query_text(student))
     near_misses = await _find_near_miss_universities(
         engine, settings, student, query_embedding, exclude_university_ids=set()
     )
@@ -899,7 +899,7 @@ async def _thin_result_advice(
     if len(candidates) > THIN_RESULT_CANDIDATE_COUNT:
         return None
     exclude_university_ids = {c.master_university_id for c in candidates}
-    query_embedding = await asyncio.to_thread(_embed_query_sync, settings, _query_text(student))
+    query_embedding = await _embed_query(settings, _query_text(student))
     near_misses = await _find_near_miss_universities(
         engine, settings, student, query_embedding, exclude_university_ids=exclude_university_ids
     )

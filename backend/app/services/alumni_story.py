@@ -29,11 +29,13 @@ matching_ranking.py)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from pinecone import Pinecone
 
 from app.core.config import Settings
+from app.services.gemini_embed import EMBED_TASK_DOCUMENT, get_embedder
 
 if TYPE_CHECKING:
     from app.services.alumni import ConfirmedProfile, OutcomeRequest
@@ -125,8 +127,7 @@ def build_alumni_story_text(
         )
     elif profile.alumni_moi_accepted:
         sentences.append(
-            "The English requirement was satisfied through a Medium of "
-            "Instruction (MOI) letter."
+            "The English requirement was satisfied through a Medium of " "Instruction (MOI) letter."
         )
     elif profile.alumni_english_requirement_waived:
         sentences.append("The English proficiency requirement was waived for this applicant.")
@@ -169,21 +170,22 @@ def build_alumni_story_text(
     return " ".join(sentences)
 
 
-def _upsert_story_embedding_sync(settings: Settings, alumni_id: str, story: str) -> None:
+def _upsert_story_vector_sync(settings: Settings, alumni_id: str, values: list[float]) -> None:
     pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    embeddings = pinecone.inference.embed(
-        model=settings.pinecone_embed_model,
-        inputs=[story],
-        parameters={"input_type": "passage", "truncate": "END"},
-    )
     pinecone.Index(settings.pinecone_alumni_index).upsert(
         vectors=[
             {
                 "id": alumni_id,
-                "values": embeddings[0].values,
+                "values": values,
                 # the storage split, enforced: ONLY alumni_id in metadata.
                 # GPA/IELTS/etc. live in Postgres alone (CLAUDE.md).
                 "metadata": {"alumni_id": alumni_id},
             }
         ]
     )
+
+
+async def upsert_story_embedding(settings: Settings, alumni_id: str, story: str) -> None:
+    embedder = get_embedder(settings)
+    embeddings = await embedder.embed_batch([story], task_type=EMBED_TASK_DOCUMENT)
+    await asyncio.to_thread(_upsert_story_vector_sync, settings, alumni_id, embeddings[0])

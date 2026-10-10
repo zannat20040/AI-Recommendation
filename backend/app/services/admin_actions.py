@@ -522,7 +522,7 @@ def _delete_approved_corpus_vectors_sync(settings: Settings, corpus_ids: list[st
     just pointed at the approved-recommendations index instead of the
     university one -- vector id is approved_recommendations.id directly,
     exactly as written by approved_corpus.py's own
-    _upsert_corpus_embedding_sync."""
+    upsert_corpus_embedding."""
     index = Pinecone(api_key=settings.pinecone_api_key).Index(
         settings.pinecone_approved_corpus_index
     )

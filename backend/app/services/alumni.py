@@ -24,7 +24,6 @@ Flow (roadmap Sprint 5, redesigned so one real student = one review):
    'synced'.
 """
 
-import asyncio
 import json
 import logging
 from datetime import datetime
@@ -39,7 +38,7 @@ from app.core.config import Settings
 from app.services import universities
 from app.services.alumni_extraction import ExtractedAlumniProfile
 from app.services.alumni_merge import FieldSource, MergedProfile, empty_field_sources
-from app.services.alumni_story import _upsert_story_embedding_sync, build_alumni_story_text
+from app.services.alumni_story import build_alumni_story_text, upsert_story_embedding
 from app.services.pii import scan_pii
 
 logger = logging.getLogger(__name__)
@@ -443,9 +442,7 @@ async def _build_staged_batch(
         else MergedProfile(profile=ExtractedAlumniProfile(), field_sources=empty_field_sources())
     )
     existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
-    pinecone_status, delete_initiated_at = await _alumni_sync_status(
-        engine, batch_row.alumni_id
-    )
+    pinecone_status, delete_initiated_at = await _alumni_sync_status(engine, batch_row.alumni_id)
     return StagedBatch(
         batch_id=batch_row.batch_id,
         documents=documents,
@@ -693,7 +690,7 @@ async def map_outcome(
 
     embedding_synced = True
     try:
-        await asyncio.to_thread(_upsert_story_embedding_sync, settings, alumni_id, story)
+        await upsert_story_embedding(settings, alumni_id, story)
     except Exception:  # the profile row survives; the vector is retried later
         embedding_synced = False
         async with engine.begin() as conn:

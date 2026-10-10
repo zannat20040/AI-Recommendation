@@ -9,6 +9,12 @@
 // segments like "/universities/[id]" are matched via the "/universities"
 // prefix rather than listed individually.
 const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
+  // Must come before the general "/settings" entry below (longest-prefix-
+  // first) -- this page triggers the same universities:write-gated backend
+  // action as Scrape/Cutover/Purge (POST /embedding-migration/run), not a
+  // user/role-management action, so it doesn't belong behind
+  // admin:manage_users like every other /settings page.
+  { prefix: "/settings/maintenance", permission: "universities:write" },
   { prefix: "/settings", permission: "admin:manage_users" },
   { prefix: "/activity", permission: "activity:read" },
   { prefix: "/alumni", permission: "alumni:read" },

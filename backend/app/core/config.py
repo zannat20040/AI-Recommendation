@@ -58,6 +58,18 @@ class Settings(BaseSettings):
     gemini_api_keys_additional: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
     pinecone_embed_model: str = "multilingual-e5-large"
+    # 2026-10: query/document embedding moved off Pinecone's hosted
+    # multilingual-e5-large inference (org-wide monthly token quota,
+    # exhausted -- see roadmap §9.51) onto this Gemini model instead, called
+    # directly via app/services/gemini_embed.py using the SAME
+    # gemini_api_key_list rotation as every other Gemini call. Pinned to
+    # output_dimensionality=1024 (gemini_embed.py) to match the EXISTING
+    # Pinecone index dimension exactly, real-confirmed live -- every
+    # already-stored vector stays at the same index/id, only the embedding
+    # SOURCE changes. pinecone_embed_model/PINECONE_EMBED_MODEL above is
+    # kept only as the historical record of what every vector currently
+    # in Pinecone was originally embedded with before this migration.
+    gemini_embed_model: str = "gemini-embedding-001"
     # Sprint 7 matching engine (docs/roadmap.md). Both indexes confirmed
     # metric=cosine, dimension=1024 (real-checked against the live Pinecone
     # project) -- score >= threshold is the correct comparison direction for

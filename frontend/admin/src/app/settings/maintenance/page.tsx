@@ -1,0 +1,122 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError, type EmbeddingMigrationReport } from "@/lib/api";
+import { EmbeddingMigrationReportSchema } from "@/lib/api/embeddingMigration";
+import { confirmAction } from "@/lib/confirmAction";
+import { pollTaskUntilTerminal } from "@/lib/pollTask";
+
+// 10 min ceiling (300 * 2s) -- generous for the real ~1600-row volume this
+// migration processes today; see embedding_migration.py's own docstring for
+// why this exists at all (2026-10 Pinecone embedding-quota incident).
+const EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS = 300;
+
+type RunState =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "success"; report: EmbeddingMigrationReport }
+  | { kind: "failure"; error: string }
+  | { kind: "timeout" };
+
+export default function MaintenancePage() {
+  const [state, setState] = useState<RunState>({ kind: "idle" });
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  async function runMigration() {
+    setState({ kind: "running" });
+    try {
+      const { task_id } = await api.runEmbeddingMigration();
+      const outcome = await pollTaskUntilTerminal(
+        task_id,
+        EMBEDDING_MIGRATION_MAX_POLL_ATTEMPTS,
+        abortRef.current?.signal,
+      );
+      if (outcome.kind === "aborted") return;
+      if (outcome.kind === "success") {
+        setState({ kind: "success", report: EmbeddingMigrationReportSchema.parse(outcome.result) });
+      } else if (outcome.kind === "failure") {
+        setState({ kind: "failure", error: outcome.error });
+      } else {
+        setState({ kind: "timeout" });
+      }
+    } catch (exc) {
+      setState({
+        kind: "failure",
+        error: exc instanceof ApiError ? exc.message : "Could not start the migration.",
+      });
+    }
+  }
+
+  const running = state.kind === "running";
+
+  return (
+    <div className="mx-auto max-w-2xl p-6">
+      <h1 className="text-lg font-semibold text-ink">Maintenance</h1>
+
+      <div className="mt-6 rounded-card border border-line bg-surface p-5">
+        <h2 className="text-sm font-semibold text-ink">Re-embed All Vectors</h2>
+        <p className="mt-2 text-sm text-ink-muted">
+          Re-embeds every university chunk, alumni story, and approved-recommendation text
+          through Gemini and re-stores it in Pinecone. Use this once, after a Pinecone embedding
+          outage, to bring every vector back onto a working embedding model — including ones
+          already marked &ldquo;synced&rdquo;. This can take a few minutes; leave this page open
+          or come back later and check the Activity log.
+        </p>
+
+        <button
+          type="button"
+          disabled={running}
+          onClick={() =>
+            confirmAction({
+              title: "Re-embed all vectors?",
+              description:
+                "This re-processes every university chunk, alumni story, and approved recommendation. It's safe to run, but will take a few minutes and should only be run once per incident.",
+              confirmLabel: "Run migration",
+              destructive: false,
+              onConfirm: () => void runMigration(),
+            })
+          }
+          className="mt-4 rounded-badge border border-line bg-surface-subtle px-3 py-1.5 text-xs font-medium text-ink outline-none hover:bg-line/40 focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {running ? "Running…" : "Run Embedding Migration"}
+        </button>
+
+        {state.kind === "success" && (
+          <div className="mt-4 rounded-card border border-brand/30 bg-brand/10 p-3 text-xs text-brand-tint">
+            <p className="font-semibold">Done.</p>
+            <p>
+              University chunks: {state.report.university_chunks_migrated}/
+              {state.report.university_chunks_total} · Alumni: {state.report.alumni_migrated}/
+              {state.report.alumni_total} · Approved recommendations:{" "}
+              {state.report.approved_corpus_migrated}/{state.report.approved_corpus_total}
+            </p>
+            {state.report.errors.length > 0 && (
+              <ul className="mt-2 list-inside list-disc">
+                {state.report.errors.map((err, i) => (
+                  <li key={i}>{err}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {state.kind === "failure" && (
+          <p className="mt-4 rounded-card border border-status-red/30 bg-status-red/10 p-3 text-xs text-status-red-tint">
+            {state.error}
+          </p>
+        )}
+        {state.kind === "timeout" && (
+          <p className="mt-4 rounded-card border border-line bg-surface-subtle p-3 text-xs text-ink-muted">
+            This is taking longer than expected — it may still finish in the background. Check
+            the Activity log for the result.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

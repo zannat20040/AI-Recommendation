@@ -20,6 +20,7 @@ from app.services import (
     admin_actions,
     alumni_intake,
     cutover,
+    embedding_migration,
     report_delivery,
     scrape_lock,
     scrape_progress,
@@ -211,6 +212,35 @@ def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
     long enough to look like the whole site had hung, when only this one
     request was actually blocked)."""
     return asyncio.run(_run_purge_with_fresh_engine(master_university_id, self.request.id))
+
+
+async def _run_embedding_migration_with_fresh_engine() -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        report = await embedding_migration.run_embedding_migration(engine, settings)
+        return report.model_dump()
+    finally:
+        # the route's SET-NX guard (app/api/routes/embedding_migration.py)
+        # self-expires on its own TTL, but clearing it here as soon as the
+        # run actually finishes (success or failure) lets a real retry
+        # start immediately instead of waiting out that TTL.
+        await redis.delete("embedding_migration:running")
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="run_embedding_migration", bind=True)
+def run_embedding_migration_task(self: Any) -> dict[str, Any]:
+    """One-off admin action (2026-10 Pinecone embedding-quota incident, see
+    app/services/embedding_migration.py's own docstring): re-embeds every
+    university chunk / alumni story / approved-corpus text via Gemini and
+    upserts it back into the SAME Pinecone index/id. Not university-scoped,
+    so it takes no scrape/cutover lock -- it only ever touches
+    pinecone_status + Pinecone vectors, never any row a scrape/cutover/
+    purge run would itself be mutating."""
+    return asyncio.run(_run_embedding_migration_with_fresh_engine())
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:

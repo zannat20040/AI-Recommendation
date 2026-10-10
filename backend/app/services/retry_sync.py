@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import cutover
-from app.services.alumni_story import _upsert_story_embedding_sync
+from app.services.alumni_story import upsert_story_embedding
 from app.services.scraping import StagedChunk, upsert_chunk_embeddings
 
 
@@ -177,9 +177,7 @@ async def retry_alumni_sync(
         raise AlumniNotRetryableError(alumni_id)
 
     try:
-        await asyncio.to_thread(
-            _upsert_story_embedding_sync, settings, alumni_id, row["raw_success_story_text"]
-        )
+        await upsert_story_embedding(settings, alumni_id, row["raw_success_story_text"])
     except Exception as exc:
         return AlumniRetrySyncReport(alumni_id=alumni_id, success=False, error=str(exc))
 

@@ -31,6 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.services.gemini_embed import EMBED_TASK_DOCUMENT, get_embedder
 from app.services.matching_retrieval import _query_text
 from app.services.widget import StudentProfilePayload
 
@@ -110,24 +111,25 @@ def _build_embeddable_text(student: StudentProfilePayload, university_name: str)
     )
 
 
-def _upsert_corpus_embedding_sync(settings: Settings, corpus_id: str, text_: str) -> None:
+def _upsert_corpus_vector_sync(settings: Settings, corpus_id: str, values: list[float]) -> None:
     pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    embeddings = pinecone.inference.embed(
-        model=settings.pinecone_embed_model,
-        inputs=[text_],
-        parameters={"input_type": "passage", "truncate": "END"},
-    )
     pinecone.Index(settings.pinecone_approved_corpus_index).upsert(
         vectors=[
             {
                 "id": corpus_id,
-                "values": embeddings[0].values,
+                "values": values,
                 # same "id-only metadata" discipline as the alumni index
                 # (CLAUDE.md) -- every real field lives in Postgres alone.
                 "metadata": {"corpus_id": corpus_id},
             }
         ]
     )
+
+
+async def upsert_corpus_embedding(settings: Settings, corpus_id: str, text_: str) -> None:
+    embedder = get_embedder(settings)
+    embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_DOCUMENT)
+    await asyncio.to_thread(_upsert_corpus_vector_sync, settings, corpus_id, embeddings[0])
 
 
 async def sync_approved_recommendation(
@@ -220,9 +222,7 @@ async def sync_approved_recommendation(
 
         pinecone_status = "synced"
         try:
-            await asyncio.to_thread(
-                _upsert_corpus_embedding_sync, settings, corpus_id, embeddable_text
-            )
+            await upsert_corpus_embedding(settings, corpus_id, embeddable_text)
         except Exception as exc:
             pinecone_status = "orphaned"
             logger.warning(

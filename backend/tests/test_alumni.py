@@ -2378,16 +2378,23 @@ class _FakeAlumniPinecone:
     def __init__(self, api_key: str) -> None:
         self.inference = self
 
-    def embed(self, model: str, inputs: list[str], parameters: dict[str, Any]) -> list[Any]:
-        _FakeAlumniPinecone.embed_inputs.extend(inputs)
-        return [SimpleNamespace(values=[0.1, 0.2])]
-
     def Index(self, name: str) -> "_FakeAlumniPinecone":  # noqa: N802 - SDK method name
         assert name == _SETTINGS.pinecone_alumni_index
         return self
 
     def upsert(self, vectors: list[dict[str, Any]]) -> None:
         _FakeAlumniPinecone.upserts.extend(vectors)
+
+
+class _FakeAlumniEmbedder:
+    """Fakes app.services.gemini_embed.get_embedder's return value -- the
+    embed step moved off Pinecone's hosted inference (2026-10), so
+    _FakeAlumniPinecone above no longer fakes embed() itself, only the
+    Index/upsert side."""
+
+    async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
+        _FakeAlumniPinecone.embed_inputs.extend(texts)
+        return [[0.1, 0.2] for _ in texts]
 
 
 def _outcome_engine(row: SimpleNamespace, university_name: str = "Test University") -> _FakeEngine:
@@ -2408,6 +2415,9 @@ def _patch_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeAlumniPinecone.upserts = []
     _FakeAlumniPinecone.embed_inputs = []
     monkeypatch.setattr("app.services.alumni_story.Pinecone", _FakeAlumniPinecone)
+    monkeypatch.setattr(
+        "app.services.alumni_story.get_embedder", lambda settings: _FakeAlumniEmbedder()
+    )
 
 
 def test_outcome_story_comes_from_confirmed_profile_never_documents(
@@ -2553,10 +2563,10 @@ def test_outcome_upsert_failure_marks_the_row_orphaned(
 ) -> None:
     _patch_outcome(monkeypatch)
 
-    def broken_upsert(settings: Settings, alumni_id: str, story: str) -> None:
+    async def broken_upsert(settings: Settings, alumni_id: str, story: str) -> None:
         raise RuntimeError("pinecone down")
 
-    monkeypatch.setattr("app.services.alumni._upsert_story_embedding_sync", broken_upsert)
+    monkeypatch.setattr("app.services.alumni.upsert_story_embedding", broken_upsert)
     engine = _outcome_engine(_batch_row(confirmed=CONFIRMED.model_dump()))
 
     stored = asyncio.run(map_outcome(engine, _SETTINGS, "bat-abc123", OUTCOME))  # type: ignore[arg-type]

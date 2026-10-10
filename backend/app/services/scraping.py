@@ -29,6 +29,7 @@ from app.services import metadata_delta, scrape_progress, universities
 from app.services.chunk_tagging import CHUNK_TAGGING_BATCH_SIZE, classify_chunk_programs_batch
 from app.services.chunking import chunk_markdown, strip_link_targets
 from app.services.data_tagging import suggest_data_type
+from app.services.gemini_embed import EMBED_TASK_DOCUMENT, get_embedder
 from app.services.llm import LLMRateLimitError, StructuredLLM, get_structured_llm
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,14 @@ logger = logging.getLogger(__name__)
 FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 120.0
 FIRECRAWL_TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504}
 FIRECRAWL_RETRY_WAITS_SECONDS = (2.0, 5.0)  # waits between the 3 total attempts
-PINECONE_EMBED_BATCH_SIZE = 96  # hard inputs-per-request limit of multilingual-e5-large
+# 2026-10: embedding moved from Pinecone's hosted multilingual-e5-large
+# inference to Gemini (app/services/gemini_embed.py, see its own docstring
+# for why). This batch size is kept conservative -- unlike the old hard
+# 96-inputs-per-request Pinecone limit it replaces, Gemini's own per-call
+# batch ceiling for gemini-embedding-001 isn't documented as precisely, so
+# this stays well under any plausible limit rather than assuming Pinecone's
+# old number still applies.
+EMBED_BATCH_SIZE = 32
 # Bounds how many chunk-tagging calls are simultaneously IN FLIGHT (mostly to
 # avoid spawning 70+ pending coroutines/connections at once for a large
 # university). This is NOT the real rate limit -- 71 calls at concurrency=5
@@ -387,27 +395,23 @@ def _vector_metadata(master_university_id: str, chunk: StagedChunk) -> dict[str,
 
 
 def _upsert_vectors_sync(
-    settings: Settings, master_university_id: str, chunks: list[StagedChunk]
+    settings: Settings,
+    master_university_id: str,
+    chunks: list[StagedChunk],
+    vectors: list[list[float]],
 ) -> None:
     pinecone = Pinecone(api_key=settings.pinecone_api_key)
     index = pinecone.Index(settings.pinecone_university_index)
-    for start in range(0, len(chunks), PINECONE_EMBED_BATCH_SIZE):
-        batch = chunks[start : start + PINECONE_EMBED_BATCH_SIZE]
-        embeddings = pinecone.inference.embed(
-            model=settings.pinecone_embed_model,
-            inputs=[chunk.raw_chunked_data for chunk in batch],
-            parameters={"input_type": "passage", "truncate": "END"},
-        )
-        index.upsert(
-            vectors=[
-                {
-                    "id": str(chunk.chunk_id),  # chunk_id is reused as the vector id (schema.sql)
-                    "values": embedding.values,
-                    "metadata": _vector_metadata(master_university_id, chunk),
-                }
-                for chunk, embedding in zip(batch, embeddings, strict=True)
-            ]
-        )
+    index.upsert(
+        vectors=[
+            {
+                "id": str(chunk.chunk_id),  # chunk_id is reused as the vector id (schema.sql)
+                "values": values,
+                "metadata": _vector_metadata(master_university_id, chunk),
+            }
+            for chunk, values in zip(chunks, vectors, strict=True)
+        ]
+    )
 
 
 async def upsert_chunk_embeddings(
@@ -415,7 +419,15 @@ async def upsert_chunk_embeddings(
 ) -> None:
     if not settings.pinecone_api_key:
         raise ScrapeNotConfiguredError("PINECONE_API_KEY")
-    await asyncio.to_thread(_upsert_vectors_sync, settings, master_university_id, chunks)
+    embedder = get_embedder(settings)
+    for start in range(0, len(chunks), EMBED_BATCH_SIZE):
+        batch = chunks[start : start + EMBED_BATCH_SIZE]
+        vectors = await embedder.embed_batch(
+            [chunk.raw_chunked_data for chunk in batch], task_type=EMBED_TASK_DOCUMENT
+        )
+        await asyncio.to_thread(
+            _upsert_vectors_sync, settings, master_university_id, batch, vectors
+        )
 
 
 async def mark_chunks_orphaned(engine: AsyncEngine, chunk_ids: list[int]) -> None:

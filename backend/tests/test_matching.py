@@ -60,6 +60,10 @@ def _student(**overrides: object) -> StudentProfilePayload:
     return StudentProfilePayload(**(_CORE_FIELDS | overrides))
 
 
+async def _fake_embed_query(settings: object, text_: str) -> list[float]:
+    return [0.0]
+
+
 # ── pure predicate/query-text builders -- no DB needed ──
 
 
@@ -603,7 +607,7 @@ def _patch_common(
         | None
     ) = None,
 ) -> None:
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching,
         "_hard_filter_alumni_candidates",
@@ -939,7 +943,7 @@ def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.Monkey
     """The reasoning-failure unranked path (_finalize) must not drop
     apply_url either -- same real-data-loss risk class as university_name."""
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
     )
@@ -1537,7 +1541,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
     # this scenario's real result has exactly 1 candidate -- _finalize now
     # runs a real near-miss search for that case (THIN_RESULT_CANDIDATE_COUNT),
     # incidental to what this test actually verifies (cache-hit dedup).
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
     )
@@ -1580,7 +1584,7 @@ def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
     )
@@ -1620,7 +1624,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
     # ranked_candidates -- confirms MatchResult actually carries it, not
     # just RankingResult itself (already covered in test_matching_reasoning.py)
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
     )
@@ -1657,7 +1661,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
 
 def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
     )
@@ -1695,7 +1699,7 @@ def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching,
         "rank_candidates",

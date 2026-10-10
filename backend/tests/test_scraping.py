@@ -713,10 +713,10 @@ def test_fetch_page_markdown_gives_up_after_transient_retries(
 def _patch_fake_pinecone(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     calls: dict[str, Any] = {"embed": [], "upsert": [], "vectors": []}
 
-    class _FakeInference:
-        def embed(self, model: str, inputs: list[str], parameters: dict) -> list[Any]:
-            calls["embed"].append(len(inputs))
-            return [SimpleNamespace(values=[0.0]) for _ in inputs]
+    class _FakeEmbedder:
+        async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
+            calls["embed"].append(len(texts))
+            return [[0.0] for _ in texts]
 
     class _FakeIndex:
         def upsert(self, vectors: list[dict]) -> None:
@@ -725,28 +725,29 @@ def _patch_fake_pinecone(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     class _FakePinecone:
         def __init__(self, api_key: str) -> None:
-            self.inference = _FakeInference()
+            pass
 
         def Index(self, name: str) -> _FakeIndex:  # noqa: N802 - Pinecone SDK method name
             return _FakeIndex()
 
     monkeypatch.setattr("app.services.scraping.Pinecone", _FakePinecone)
+    monkeypatch.setattr("app.services.scraping.get_embedder", lambda settings: _FakeEmbedder())
     return calls
 
 
-def test_upsert_embeddings_batches_at_pinecone_input_limit(
+def test_upsert_embeddings_batches_at_embed_batch_size(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _patch_fake_pinecone(monkeypatch)
     chunks = [
         StagedChunk(chunk_id=i, source_url="https://x.ac.uk", data_type=None, raw_chunked_data="x")
-        for i in range(132)  # the live Greenwich run's chunk count, above the 96 limit
+        for i in range(132)  # the live Greenwich run's chunk count, above EMBED_BATCH_SIZE
     ]
 
     asyncio.run(upsert_chunk_embeddings(Settings(pinecone_api_key="pc-test"), "uni-x", chunks))
 
-    assert calls["embed"] == [96, 36]
-    assert calls["upsert"] == [96, 36]
+    assert calls["embed"] == [32, 32, 32, 32, 4]
+    assert calls["upsert"] == [32, 32, 32, 32, 4]
 
 
 def test_upsert_embeddings_metadata_branches_on_source_type(

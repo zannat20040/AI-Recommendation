@@ -3,14 +3,19 @@ Pinecone query call site the matching engine makes, plus the fuzzy program-
 match re-rank (Sprint 8 Part B) that turns a raw university-chunk pool into
 final grounding-chunk text for the reasoning call.
 
-"input_type": "query" (the e5 model's search-query mode) is used
-deliberately, distinct from the "passage" mode both existing embed call
-sites (alumni.py, scraping.py) use for indexing documents -- this is the
-first place in this codebase that ever needed the query-mode counterpart.
+EMBED_TASK_QUERY (Gemini's equivalent of the e5 model's search-query mode)
+is used deliberately, distinct from EMBED_TASK_DOCUMENT, which every
+indexing call site (alumni_story.py, approved_corpus.py, scraping.py) uses
+-- this is the first place in this codebase that ever needed the
+query-mode counterpart. 2026-10: embedding moved from Pinecone's hosted
+inference to Gemini directly (app/services/gemini_embed.py) -- see that
+module's docstring for why; _embed_query is now natively async (the
+Gemini client's own async method), no asyncio.to_thread needed for it.
 
-Fresh Pinecone client per call, dispatched via asyncio.to_thread, matching
-every existing Pinecone call site's convention exactly (none of them reuse
-app.state.clients.pinecone or cache an Index handle)."""
+Pinecone query calls still use a fresh client per call, dispatched via
+asyncio.to_thread, matching every existing Pinecone call site's convention
+exactly (none of them reuse app.state.clients.pinecone or cache an Index
+handle)."""
 
 import asyncio
 
@@ -19,6 +24,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.services.gemini_embed import EMBED_TASK_QUERY, get_embedder
 from app.services.matching_constants import (
     ALUMNI_TOP_K,
     APPROVED_RECOMMENDATION_TOP_K,
@@ -52,14 +58,10 @@ def _query_text(student: StudentProfilePayload) -> str:
     return " ".join(parts)
 
 
-def _embed_query_sync(settings: Settings, text_: str) -> list[float]:
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    embeddings = pinecone.inference.embed(
-        model=settings.pinecone_embed_model,
-        inputs=[text_],
-        parameters={"input_type": "query", "truncate": "END"},
-    )
-    return embeddings[0].values
+async def _embed_query(settings: Settings, text_: str) -> list[float]:
+    embedder = get_embedder(settings)
+    embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_QUERY)
+    return embeddings[0]
 
 
 def _query_alumni_candidates_sync(

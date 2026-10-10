@@ -305,7 +305,7 @@ def test_search_approved_recommendations_only_includes_matches_clearing_threshol
 def _patch_common(
     monkeypatch: pytest.MonkeyPatch, *, alumni_candidates: dict | None = None
 ) -> None:
-    monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+    monkeypatch.setattr(matching, "_embed_query", lambda settings, text_: _async_return([0.0]))
     monkeypatch.setattr(
         matching,
         "_hard_filter_alumni_candidates",
