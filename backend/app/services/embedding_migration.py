@@ -27,9 +27,16 @@ that same expensive work for nothing -- see run_embedding_migration's own
 
 alumni_profiles/approved_recommendations are small tables where every row
 genuinely does need a live vector, so those two really are unconditional.
-university_chunks is NOT -- see _SELECT_ALL_CHUNKS's own comment below for
-the real, live-confirmed gap this caused (21,600+ Postgres rows vs. ~1,558
-real Pinecone vectors) and the fix.
+university_chunks is NOT: flagged content and superseded-staging rows
+(both retired, awaiting Purge) never need a live vector at all -- see
+_SELECT_CHUNKS_INCREMENTAL/_SELECT_CHUNKS_FORCE's own comment below. (A
+real production chunk count was first compared against a Pinecone vector
+count read from the DEV Pinecone account -- a separate project from prod,
+last synced 2026-08-01 -- which wrongly looked like a huge gap; the real
+production total is legitimately in the tens of thousands across every
+scraped university, not a bug. The flagged/superseded filter below is
+still correct and worth keeping, just smaller in practice than first
+estimated.)
 
 University-chunk metadata is rebuilt from each row's REAL current status
 column -- deliberately NOT reusing scraping.py's _vector_metadata (which
@@ -65,6 +72,19 @@ logger = logging.getLogger(__name__)
 
 MIGRATION_EMBED_BATCH_SIZE = 32
 
+# Real incident (2026-10): a live production run showed progress stuck at
+# the same batch for a long time with no error and no further movement.
+# GeminiEmbedder/RetryingEmbedder (gemini_embed.py) already bound the
+# embed call itself, but the per-batch Pinecone upsert call
+# (_upsert_chunk_vectors_sync et al) has no timeout anywhere -- a hung
+# network call there would block this whole migration forever with
+# nothing to catch it. Wrapping each batch's full body (embed + upsert +
+# mark-synced) in asyncio.wait_for guarantees every batch either finishes
+# or raises TimeoutError within this bound, which the existing per-batch
+# try/except already treats as a normal, recorded failure -- the loop
+# always keeps moving to the next batch instead of stalling indefinitely.
+BATCH_DEADLINE_SECONDS = 120.0
+
 # Called after every batch (success or failure) with the stage name and
 # cumulative progress -- lets a caller (worker.py's Celery task) surface
 # real, live progress via Celery's own update_state, instead of the
@@ -88,20 +108,18 @@ class EmbeddingMigrationReport(BaseModel):
     errors: list[str]
 
 
-# Real gap found live (2026-10): university_chunks had grown to ~21,600 rows
-# while the real Pinecone index held only ~1,558 vectors -- this SELECT was
-# originally unconditional ("every row", see this module's own docstring),
-# which is right for alumni_profiles/approved_recommendations (small tables,
-# every row really does need a live vector) but wrong here: most of that
-# gap is retired content that was NEVER meant to have a live vector in the
-# first place -- flagged chunks (CLAUDE.md: "remove" = flag, never deleted,
-# and Restore never resurrects old chunks -- see this project's own Restore
-# design decision) and staging chunks already superseded by a later scrape
-# (awaiting Purge). Same eligibility retry_sync.py's retry_chunk_sync
-# already uses, for the exact same reason stated in its own docstring:
-# flagged/superseded rows "already have a working remedy (Purge, since
-# they're retired content either way)" -- re-embedding them would have
-# burned real Gemini calls on content intentionally excluded from search.
+# university_chunks, unlike alumni_profiles/approved_recommendations, was
+# originally queried unconditionally too (see this module's own docstring
+# correction above) -- wrong here: flagged chunks (CLAUDE.md: "remove" =
+# flag, never deleted, and Restore never resurrects old chunks -- see this
+# project's own Restore design decision) and staging chunks already
+# superseded by a later scrape (awaiting Purge) are retired content that
+# was NEVER meant to have a live vector in the first place. Same
+# eligibility retry_sync.py's retry_chunk_sync already uses, for the exact
+# same reason stated in its own docstring: flagged/superseded rows
+# "already have a working remedy (Purge, since they're retired content
+# either way)" -- re-embedding them would burn real Gemini calls on
+# content intentionally excluded from search.
 #
 # Two variants per content type: the default (incremental) one additionally
 # skips any row already confirmed on Gemini (embedding_model='gemini' AND
@@ -218,21 +236,23 @@ async def _migrate_university_chunks(
         rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("university_chunks", 0, len(rows))
+
+    async def _process(batch: list[object]) -> None:
+        values = await embedder.embed_batch(
+            [row["raw_chunked_data"] for row in batch], task_type=EMBED_TASK_DOCUMENT
+        )
+        vectors = [
+            {"id": str(row["chunk_id"]), "values": v, "metadata": _chunk_metadata(row)}
+            for row, v in zip(batch, values, strict=True)
+        ]
+        await asyncio.to_thread(_upsert_chunk_vectors_sync, settings, vectors)
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_CHUNK_SYNCED, [{"chunk_id": row["chunk_id"]} for row in batch])
+
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
-            values = await embedder.embed_batch(
-                [row["raw_chunked_data"] for row in batch], task_type=EMBED_TASK_DOCUMENT
-            )
-            vectors = [
-                {"id": str(row["chunk_id"]), "values": v, "metadata": _chunk_metadata(row)}
-                for row, v in zip(batch, values, strict=True)
-            ]
-            await asyncio.to_thread(_upsert_chunk_vectors_sync, settings, vectors)
-            async with engine.begin() as conn:
-                await conn.execute(
-                    _MARK_CHUNK_SYNCED, [{"chunk_id": row["chunk_id"]} for row in batch]
-                )
+            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
             migrated += len(batch)
         except Exception as exc:
             errors.append(
@@ -255,18 +275,22 @@ async def _migrate_alumni(
         rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("alumni", 0, len(rows))
+
+    async def _process(batch: list[object]) -> None:
+        values = await embedder.embed_batch(
+            [row["raw_success_story_text"] for row in batch], task_type=EMBED_TASK_DOCUMENT
+        )
+        for row, v in zip(batch, values, strict=True):
+            await asyncio.to_thread(_upsert_story_vector_sync, settings, row["alumni_id"], v)
+        async with engine.begin() as conn:
+            await conn.execute(
+                _MARK_ALUMNI_SYNCED, [{"alumni_id": row["alumni_id"]} for row in batch]
+            )
+
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
-            values = await embedder.embed_batch(
-                [row["raw_success_story_text"] for row in batch], task_type=EMBED_TASK_DOCUMENT
-            )
-            for row, v in zip(batch, values, strict=True):
-                await asyncio.to_thread(_upsert_story_vector_sync, settings, row["alumni_id"], v)
-            async with engine.begin() as conn:
-                await conn.execute(
-                    _MARK_ALUMNI_SYNCED, [{"alumni_id": row["alumni_id"]} for row in batch]
-                )
+            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
             migrated += len(batch)
         except Exception as exc:
             errors.append(f"alumni batch {start}-{start + len(batch)}: {type(exc).__name__}: {exc}")
@@ -305,18 +329,22 @@ async def _migrate_approved_corpus(
         rows = (await conn.execute(select_stmt)).mappings().all()
     migrated = 0
     on_progress("approved_corpus", 0, len(rows))
+
+    async def _process(batch: list[object]) -> None:
+        texts = [
+            _build_embeddable_text(_approved_student_payload(row), row["university_name"])
+            for row in batch
+        ]
+        values = await embedder.embed_batch(texts, task_type=EMBED_TASK_DOCUMENT)
+        for row, v in zip(batch, values, strict=True):
+            await asyncio.to_thread(_upsert_corpus_vector_sync, settings, row["id"], v)
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_APPROVED_SYNCED, [{"id": row["id"]} for row in batch])
+
     for start in range(0, len(rows), MIGRATION_EMBED_BATCH_SIZE):
         batch = rows[start : start + MIGRATION_EMBED_BATCH_SIZE]
         try:
-            texts = [
-                _build_embeddable_text(_approved_student_payload(row), row["university_name"])
-                for row in batch
-            ]
-            values = await embedder.embed_batch(texts, task_type=EMBED_TASK_DOCUMENT)
-            for row, v in zip(batch, values, strict=True):
-                await asyncio.to_thread(_upsert_corpus_vector_sync, settings, row["id"], v)
-            async with engine.begin() as conn:
-                await conn.execute(_MARK_APPROVED_SYNCED, [{"id": row["id"]} for row in batch])
+            await asyncio.wait_for(_process(batch), timeout=BATCH_DEADLINE_SECONDS)
             migrated += len(batch)
         except Exception as exc:
             errors.append(

@@ -48,15 +48,18 @@ class _FakeEngine:
 
 
 class _FakeEmbedder:
-    def __init__(self, *, fail_on: set[int] | None = None) -> None:
+    def __init__(self, *, fail_on: set[int] | None = None, hang_on: set[int] | None = None) -> None:
         self.calls: list[list[str]] = []
         self._fail_on = fail_on or set()
+        self._hang_on = hang_on or set()
 
     async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
-        if len(self.calls) in self._fail_on:
-            self.calls.append(texts)
-            raise RuntimeError("gemini embed failed")
+        index = len(self.calls)
         self.calls.append(texts)
+        if index in self._hang_on:
+            await asyncio.sleep(3600)  # never actually reached in a passing test
+        if index in self._fail_on:
+            raise RuntimeError("gemini embed failed")
         return [[0.1, 0.2] for _ in texts]
 
 
@@ -201,6 +204,51 @@ def test_run_embedding_migration_records_batch_errors_without_aborting(
     assert "university_chunks" in report.errors[0]
     # alumni still processed despite the chunks failure above
     assert report.alumni_migrated == 1
+
+
+def test_run_embedding_migration_treats_a_hung_batch_as_a_failure_not_a_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real production incident (2026-10): progress got stuck on one batch
+    indefinitely, with no error and no further movement -- nothing bounded
+    the per-batch work as a whole (the embed call was bounded, but the
+    Pinecone upsert call had no timeout anywhere). BATCH_DEADLINE_SECONDS
+    must convert a hang into a normal, recorded batch failure so the loop
+    always keeps moving to the next batch."""
+    monkeypatch.setattr(embedding_migration, "BATCH_DEADLINE_SECONDS", 0.05)
+    rows = [
+        {
+            "chunk_id": i,
+            "master_university_id": "uni-x",
+            "source_type": "url",
+            "source_url": "https://x.ac.uk",
+            "pdf_id": None,
+            "data_type": None,
+            "raw_chunked_data": "x",
+            "status": "scraped",
+            "detected_program_tags": [],
+        }
+        for i in range(64)  # 2 batches at MIGRATION_EMBED_BATCH_SIZE=32
+    ]
+    engine = _FakeEngine(
+        {
+            embedding_migration._SELECT_CHUNKS_INCREMENTAL: rows,
+            embedding_migration._SELECT_ALUMNI_INCREMENTAL: [],
+            embedding_migration._SELECT_APPROVED_INCREMENTAL: [],
+        }
+    )
+    embedder = _FakeEmbedder(hang_on={0})  # the first batch hangs forever
+    monkeypatch.setattr(embedding_migration, "get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(
+        embedding_migration, "_upsert_chunk_vectors_sync", lambda settings, vectors: None
+    )
+
+    report = asyncio.run(embedding_migration.run_embedding_migration(engine, _settings()))
+
+    assert report.university_chunks_total == 64
+    assert report.university_chunks_migrated == 32  # batch 2 still succeeded
+    assert len(report.errors) == 1
+    assert "university_chunks" in report.errors[0]
 
 
 def test_run_embedding_migration_default_uses_incremental_select_not_force(
