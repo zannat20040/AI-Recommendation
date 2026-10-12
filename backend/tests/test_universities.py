@@ -645,9 +645,18 @@ def test_scrape_runs_returns_recent_runs(monkeypatch: pytest.MonkeyPatch) -> Non
                 status="running",
                 started_at=datetime(2026, 10, 6, 10, 0, 0),
                 finished_at=None,
-                current_stage="chunk_and_tag",
-                current_stage_label="Chunking + program tagging",
-                current_stage_started_at=datetime(2026, 10, 6, 10, 2, 0),
+                current_stages=[
+                    scrape_progress.CurrentStage(
+                        stage="chunk_and_tag",
+                        label="Chunking + program tagging",
+                        started_at=datetime(2026, 10, 6, 10, 2, 0),
+                    ),
+                    scrape_progress.CurrentStage(
+                        stage="delta_check",
+                        label="Fact-check delta extraction",
+                        started_at=datetime(2026, 10, 6, 10, 2, 0),
+                    ),
+                ],
                 stages=[
                     scrape_progress.StageEvent(
                         stage="fetch_pages",
@@ -673,7 +682,7 @@ def test_scrape_runs_returns_recent_runs(monkeypatch: pytest.MonkeyPatch) -> Non
     body = response.json()
     assert len(body) == 1
     assert body[0]["status"] == "running"
-    assert body[0]["current_stage"] == "chunk_and_tag"
+    assert {s["stage"] for s in body[0]["current_stages"]} == {"chunk_and_tag", "delta_check"}
     assert body[0]["stages"][0]["duration_seconds"] == 120.0
 
 

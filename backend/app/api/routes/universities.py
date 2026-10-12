@@ -583,12 +583,13 @@ async def list_scrape_runs(
     request: Request, university_id: str, limit: int = 20
 ) -> list[scrape_progress.ScrapeRun]:
     """Recent scrape runs for this university, newest first -- a currently
-    running one (if any) is always first, with its live current_stage/
-    current_stage_started_at; finished ones carry their full stages
-    breakdown so a slow run can still be diagnosed after the fact. Backs
-    the admin's scrape-activity tracking page (2026-10, real production
-    report: scraping went slow with no way to see where the time went
-    short of SSH/container log access)."""
+    running one (if any) is always first, with its live current_stages
+    (more than one stage can be in flight at once -- chunk_and_tag and
+    delta_check now run concurrently); finished ones carry their full
+    stages breakdown so a slow run can still be diagnosed after the fact.
+    Backs the admin's scrape-activity tracking page (2026-10, real
+    production report: scraping went slow with no way to see where the
+    time went short of SSH/container log access)."""
     clients = request.app.state.clients
     if not await universities_service.university_exists(clients.engine, university_id):
         raise HTTPException(

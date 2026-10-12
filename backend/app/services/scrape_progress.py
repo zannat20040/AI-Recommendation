@@ -10,8 +10,10 @@ optional there specifically so tests that call it with engine=None stay
 untouched).
 
 Two read shapes from the same rows:
-- live: current_stage/current_stage_started_at on a status='running' row
-  tells an admin which stage a scrape is on right now, and for how long.
+- live: current_stages (a JSONB list, migration d6f72a05d253 -- more than
+  one stage can genuinely be in flight at once now that chunk_and_tag and
+  delta_check run concurrently, see run_scrape's own docstring) tells an
+  admin which stage(s) a scrape is on right now, and for how long.
 - historical: stages (JSONB, one completed-stage object appended per
   finished stage) gives the per-stage duration breakdown for any past run,
   so a run that already finished slowly can still be diagnosed.
@@ -48,6 +50,12 @@ class StageEvent(BaseModel):
     detail: dict[str, Any] = {}
 
 
+class CurrentStage(BaseModel):
+    stage: str
+    label: str
+    started_at: datetime
+
+
 class ScrapeRun(BaseModel):
     id: int
     task_id: str
@@ -56,9 +64,7 @@ class ScrapeRun(BaseModel):
     status: str
     started_at: datetime
     finished_at: datetime | None
-    current_stage: str | None
-    current_stage_label: str | None
-    current_stage_started_at: datetime | None
+    current_stages: list[CurrentStage]
     stages: list[StageEvent]
     error: str | None
     result: dict[str, Any] | None
@@ -72,40 +78,62 @@ _START_RUN = text("""
 
 _BEGIN_STAGE = text("""
     UPDATE scrape_run_log
-    SET current_stage = :stage, current_stage_started_at = CURRENT_TIMESTAMP
+    SET current_stages = current_stages || jsonb_build_array(jsonb_build_object(
+            'stage', CAST(:stage AS TEXT),
+            'label', CAST(:label AS TEXT),
+            'started_at', CURRENT_TIMESTAMP
+        ))
     WHERE task_id = :task_id
     """)
 
-# Appends the just-finished stage as one JSONB object, timed entirely
-# server-side off current_stage_started_at (no client-clock involvement),
-# then clears the "currently running" marker.
+# Two or more stages can be in flight at once (chunk_and_tag and
+# delta_check now run concurrently) -- this looks up THIS stage's own
+# started_at from current_stages by name (never assumes it's the only
+# entry), removes just that entry, and appends the completed stage to
+# `stages`, duration computed entirely server-side off that looked-up
+# started_at (no client-clock involvement). jsonb has no native timestamp
+# type, so started_at round-trips through text (`->>`) and back
+# (`::timestamp`) -- lossless for a value this module itself just wrote
+# via jsonb_build_object above.
 _END_STAGE = text("""
+    WITH current_match AS (
+        SELECT
+            (SELECT elem FROM jsonb_array_elements(current_stages) elem
+             WHERE elem->>'stage' = :stage LIMIT 1) AS matched,
+            COALESCE(
+                (SELECT jsonb_agg(elem) FROM jsonb_array_elements(current_stages) elem
+                 WHERE elem->>'stage' != :stage),
+                '[]'::jsonb
+            ) AS remaining
+        FROM scrape_run_log WHERE task_id = :task_id
+    )
     UPDATE scrape_run_log
-    SET stages = stages || jsonb_build_object(
+    SET current_stages = current_match.remaining,
+        stages = scrape_run_log.stages || jsonb_build_object(
             'stage', CAST(:stage AS TEXT),
             'label', CAST(:label AS TEXT),
-            'started_at', current_stage_started_at,
+            'started_at', (current_match.matched->>'started_at')::timestamp,
             'finished_at', CURRENT_TIMESTAMP,
-            'duration_seconds',
-                EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - current_stage_started_at)),
+            'duration_seconds', EXTRACT(
+                EPOCH FROM (CURRENT_TIMESTAMP - (current_match.matched->>'started_at')::timestamp)
+            ),
             'detail', CAST(:detail AS JSONB)
-        ),
-        current_stage = NULL,
-        current_stage_started_at = NULL
-    WHERE task_id = :task_id
+        )
+    FROM current_match
+    WHERE scrape_run_log.task_id = :task_id
     """)
 
 _FINISH_RUN = text("""
     UPDATE scrape_run_log
     SET status = :status, finished_at = CURRENT_TIMESTAMP,
         result = CAST(:result AS JSONB), error = :error,
-        current_stage = NULL, current_stage_started_at = NULL
+        current_stages = '[]'::jsonb
     WHERE task_id = :task_id
     """)
 
 _SELECT_RUN_COLUMNS = """
     id, task_id, master_university_id, scrape_type, status, started_at,
-    finished_at, current_stage, current_stage_started_at, stages, error, result
+    finished_at, current_stages, stages, error, result
     """
 
 _SELECT_RUN_BY_TASK_ID = text(f"""
@@ -135,9 +163,7 @@ def _row_to_run(row: Any) -> ScrapeRun:
         status=row.status,
         started_at=row.started_at,
         finished_at=row.finished_at,
-        current_stage=row.current_stage,
-        current_stage_label=STAGE_LABELS.get(row.current_stage) if row.current_stage else None,
-        current_stage_started_at=row.current_stage_started_at,
+        current_stages=[CurrentStage(**stage) for stage in _parse_jsonb(row.current_stages)],
         stages=[StageEvent(**event) for event in _parse_jsonb(row.stages)],
         error=row.error,
         result=_parse_jsonb(row.result) if row.result is not None else None,
@@ -160,7 +186,10 @@ async def start_run(
 
 async def begin_stage(engine: AsyncEngine, task_id: str, stage: str) -> None:
     async with engine.begin() as conn:
-        await conn.execute(_BEGIN_STAGE, {"task_id": task_id, "stage": stage})
+        await conn.execute(
+            _BEGIN_STAGE,
+            {"task_id": task_id, "stage": stage, "label": STAGE_LABELS.get(stage, stage)},
+        )
 
 
 async def end_stage(

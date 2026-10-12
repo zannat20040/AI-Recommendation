@@ -205,7 +205,7 @@
         <div class="col"><span class="tag fk">FK</span><span class="cname">master_university_id</span><span class="ctype">→ umeta, CASCADE</span></div>
         <div class="col"><span></span><span class="cname">scrape_type</span><span class="ctype">='full'</span></div>
         <div class="col"><span></span><span class="cname">status</span><span class="ctype">='running'</span></div>
-        <div class="col nullable"><span></span><span class="cname">current_stage</span><span class="ctype">VARCHAR(40)</span></div>
+        <div class="col"><span></span><span class="cname">current_stages</span><span class="ctype">JSONB =[]</span></div>
         <div class="col"><span></span><span class="cname">stages</span><span class="ctype">JSONB =[]</span></div>
         <div class="col nullable"><span></span><span class="cname">error</span><span class="ctype">TEXT</span></div>
         <div class="col nullable"><span></span><span class="cname">result</span><span class="ctype">JSONB</span></div>

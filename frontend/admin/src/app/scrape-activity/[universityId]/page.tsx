@@ -138,13 +138,6 @@ export default function ScrapeActivityPage() {
         <div className="flex flex-col gap-3">
           {runs.map((run) => {
             const slow = slowestStage(run.stages);
-            const liveElapsed =
-              run.status === "running" && run.current_stage_started_at
-                ? Math.max(
-                    0,
-                    Math.round((now - new Date(run.current_stage_started_at).getTime()) / 1000),
-                  )
-                : null;
             return (
               <div
                 key={run.task_id}
@@ -169,10 +162,22 @@ export default function ScrapeActivityPage() {
                   </span>
                 </div>
 
-                {run.status === "running" && run.current_stage_label && (
-                  <div className="mb-2 text-[12.5px] text-status-amber font-semibold">
-                    On: {run.current_stage_label}
-                    {liveElapsed !== null && ` — running ${formatDuration(liveElapsed)}`}
+                {run.status === "running" && run.current_stages.length > 0 && (
+                  <div className="mb-2 flex flex-col gap-0.5">
+                    {run.current_stages.map((stage) => {
+                      const elapsed = Math.max(
+                        0,
+                        Math.round((now - new Date(stage.started_at).getTime()) / 1000),
+                      );
+                      return (
+                        <div
+                          key={stage.stage}
+                          className="text-[12.5px] text-status-amber font-semibold"
+                        >
+                          On: {stage.label} — running {formatDuration(elapsed)}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 {run.status === "failed" && run.error && (

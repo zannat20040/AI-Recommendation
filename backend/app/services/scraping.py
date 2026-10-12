@@ -540,6 +540,9 @@ async def run_scrape(
     scrape_run_log (app.services.scrape_progress) at each of this
     function's own natural stage boundaries, so an admin can see live
     (and after the fact) which stage a scrape actually spent its time in.
+    Four stages total; chunk_and_tag+pinecone_upsert and delta_check run
+    CONCURRENTLY (2026-10, see the comment at that call site), not strictly
+    in sequence -- more than one stage can genuinely be "current" at once.
     """
 
     async def _begin_stage(stage: str) -> None:
@@ -634,64 +637,92 @@ async def run_scrape(
     # per settings.llm_provider, no reason to construct two separate clients
     llm = get_structured_llm(settings)
 
+    # chunk_and_tag (+ the pinecone_upsert that depends on its chunks) and
+    # delta_check run CONCURRENTLY, not sequentially -- delta_check depends
+    # on neither chunks nor the Pinecone upsert, only on `sources`/`current`
+    # (both already available here), so there is no real reason to make it
+    # wait behind the other two. Real production incident (2026-10): the
+    # scrape-activity page (app.services.scrape_progress) showed delta_check
+    # as the slowest or near-slowest stage on real runs purely because it
+    # was forced to queue for the shared Gemini rate limiter
+    # (llm_rate_limiter.py's _gemini_rate_limiter) only AFTER chunk tagging's
+    # own calls had already finished, instead of racing for a slot the
+    # moment it's actually ready to run -- the limiter itself is an
+    # asyncio.Lock-guarded sliding window already designed to pace
+    # concurrent callers safely (see its own docstring), so this is a pure
+    # wall-clock win with no quota-safety change.
     await _begin_stage("chunk_and_tag")
-    chunks, chunks_superseded = await insert_staging_chunks(
-        engine, llm, master_university_id, sources, replace_whole_batch=not selective
-    )
-    await _end_stage(
-        "chunk_and_tag",
-        {"chunks_created": len(chunks), "chunks_superseded": chunks_superseded},
-    )
-
-    await _begin_stage("pinecone_upsert")
-    pinecone_upserted = True
-    pinecone_error: str | None = None
-    try:
-        await upsert_chunk_embeddings(settings, master_university_id, chunks)
-    except Exception as exc:  # a Pinecone failure must not lose the staged chunks
-        pinecone_upserted = False
-        pinecone_error = str(exc)[:500]
-        logger.exception(
-            "Pinecone embed/upsert failed for %s (%d chunks orphaned)",
-            master_university_id,
-            len(chunks),
-        )
-        await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
-    await _end_stage(
-        "pinecone_upsert",
-        {
-            "chunk_count": len(chunks),
-            "pinecone_upserted": pinecone_upserted,
-            "error": pinecone_error,
-        },
-    )
-
-    # same URL-noise strip as chunking: more real content fits under the LLM char cap;
-    # selected PDF sections feed the delta check alongside the scraped pages
     await _begin_stage("delta_check")
-    combined_content = "\n\n".join(strip_link_targets(source.content) for source in sources)
-    delta: dict[str, dict[str, Any]] = {}
-    delta_check_error: str | None = None
-    try:
-        extracted = await metadata_delta.extract_metadata(llm, current, combined_content)
-    except LLMRateLimitError as exc:
-        # retries are exhausted — keep the staged chunks, record the failure
-        # where an admin can see it, and let the task finish
-        delta_check_error = str(exc)
-        staged_delta_ids = await metadata_delta.store_staged_delta(
-            engine, master_university_id, {}, llm.model, error=delta_check_error
+
+    async def _chunk_tag_and_upsert() -> tuple[list[StagedChunk], int, bool, str | None]:
+        chunks, chunks_superseded = await insert_staging_chunks(
+            engine, llm, master_university_id, sources, replace_whole_batch=not selective
         )
-    else:
-        delta = metadata_delta.compute_metadata_delta(current, extracted)
-        staged_delta_ids = (
-            await metadata_delta.store_staged_delta(engine, master_university_id, delta, llm.model)
-            if delta
-            else []
+        await _end_stage(
+            "chunk_and_tag",
+            {"chunks_created": len(chunks), "chunks_superseded": chunks_superseded},
         )
-    await _end_stage(
-        "delta_check",
-        {"delta_fields": sorted(delta), "delta_check_error": delta_check_error},
-    )
+
+        await _begin_stage("pinecone_upsert")
+        pinecone_upserted = True
+        pinecone_error: str | None = None
+        try:
+            await upsert_chunk_embeddings(settings, master_university_id, chunks)
+        except Exception as exc:  # a Pinecone failure must not lose the staged chunks
+            pinecone_upserted = False
+            pinecone_error = str(exc)[:500]
+            logger.exception(
+                "Pinecone embed/upsert failed for %s (%d chunks orphaned)",
+                master_university_id,
+                len(chunks),
+            )
+            await mark_chunks_orphaned(engine, [chunk.chunk_id for chunk in chunks])
+        await _end_stage(
+            "pinecone_upsert",
+            {
+                "chunk_count": len(chunks),
+                "pinecone_upserted": pinecone_upserted,
+                "error": pinecone_error,
+            },
+        )
+        return chunks, chunks_superseded, pinecone_upserted, pinecone_error
+
+    async def _run_delta_check() -> tuple[dict[str, dict[str, Any]], list[int], str | None]:
+        # same URL-noise strip as chunking: more real content fits under the
+        # LLM char cap; selected PDF sections feed the delta check alongside
+        # the scraped pages
+        combined_content = "\n\n".join(strip_link_targets(source.content) for source in sources)
+        delta: dict[str, dict[str, Any]] = {}
+        delta_check_error: str | None = None
+        try:
+            extracted = await metadata_delta.extract_metadata(llm, current, combined_content)
+        except LLMRateLimitError as exc:
+            # retries are exhausted — keep the staged chunks, record the failure
+            # where an admin can see it, and let the task finish
+            delta_check_error = str(exc)
+            staged_delta_ids = await metadata_delta.store_staged_delta(
+                engine, master_university_id, {}, llm.model, error=delta_check_error
+            )
+        else:
+            delta = metadata_delta.compute_metadata_delta(current, extracted)
+            staged_delta_ids = (
+                await metadata_delta.store_staged_delta(
+                    engine, master_university_id, delta, llm.model
+                )
+                if delta
+                else []
+            )
+        await _end_stage(
+            "delta_check",
+            {"delta_fields": sorted(delta), "delta_check_error": delta_check_error},
+        )
+        return delta, staged_delta_ids, delta_check_error
+
+    (chunks, chunks_superseded, pinecone_upserted, pinecone_error), (
+        delta,
+        staged_delta_ids,
+        delta_check_error,
+    ) = await asyncio.gather(_chunk_tag_and_upsert(), _run_delta_check())
 
     return ScrapeReport(
         master_university_id=master_university_id,

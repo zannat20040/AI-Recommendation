@@ -782,10 +782,14 @@ CREATE INDEX ix_admin_action_log_user_created ON admin_action_log (user_id, crea
 -- One row per scrape_university Celery run (migration 5124349c4d23). Written
 -- by app.services.scraping.run_scrape at each of its own four stage
 -- boundaries (fetch_pages, chunk_and_tag, pinecone_upsert, delta_check) via
--- app.services.scrape_progress. current_stage/current_stage_started_at give
--- live "which stage is a running scrape on right now"; stages (one
--- completed-stage object appended per finished stage) gives the per-stage
--- duration breakdown for diagnosing a run after it's already finished.
+-- app.services.scrape_progress. current_stages gives live "which stage(s)
+-- a running scrape is on right now" -- a JSONB list, not a single column,
+-- since migration d6f72a05d253 made chunk_and_tag and delta_check run
+-- concurrently (delta_check depends on neither chunks nor the Pinecone
+-- upsert, only on already-fetched source content), so more than one stage
+-- can genuinely be in flight at once. stages (one completed-stage object
+-- appended per finished stage) gives the per-stage duration breakdown for
+-- diagnosing a run after it's already finished.
 CREATE TABLE scrape_run_log (
     id                        BIGSERIAL PRIMARY KEY,
     task_id                   VARCHAR(64) NOT NULL UNIQUE,
@@ -796,8 +800,7 @@ CREATE TABLE scrape_run_log (
     status                    VARCHAR(20) NOT NULL DEFAULT 'running',
     started_at                TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at               TIMESTAMP,
-    current_stage             VARCHAR(40),
-    current_stage_started_at  TIMESTAMP,
+    current_stages            JSONB NOT NULL DEFAULT '[]'::jsonb,
     stages                    JSONB NOT NULL DEFAULT '[]'::jsonb,
     error                     TEXT,
     result                    JSONB

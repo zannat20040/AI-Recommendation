@@ -227,13 +227,16 @@ async def _progress_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
         run = await scrape_progress.get_run(engine, task_id)
         assert run is not None
-        assert run.current_stage is None  # no stage left dangling once run_scrape returns
-        assert [s.stage for s in run.stages] == [
-            "fetch_pages",
-            "chunk_and_tag",
-            "pinecone_upsert",
-            "delta_check",
-        ]
+        assert run.current_stages == []  # no stage left dangling once run_scrape returns
+        stage_names = [s.stage for s in run.stages]
+        # fetch_pages always finishes first (strictly before anything else
+        # starts); chunk_and_tag/pinecone_upsert and delta_check now run
+        # CONCURRENTLY (2026-10 fix), so which of those three finishes last
+        # isn't deterministic -- only chunk_and_tag before pinecone_upsert
+        # is a real, guaranteed dependency.
+        assert stage_names[0] == "fetch_pages"
+        assert set(stage_names[1:]) == {"chunk_and_tag", "pinecone_upsert", "delta_check"}
+        assert stage_names.index("chunk_and_tag") < stage_names.index("pinecone_upsert")
         assert all(s.duration_seconds >= 0 for s in run.stages)
         fetch_stage = next(s for s in run.stages if s.stage == "fetch_pages")
         assert fetch_stage.detail == {

@@ -80,9 +80,19 @@ export const StageEventSchema = z.object({
 });
 export type StageEvent = z.infer<typeof StageEventSchema>;
 
+// One stage currently in flight -- mirrors scrape_progress.py's CurrentStage.
+// A list, not a single field: chunk_and_tag and delta_check now run
+// concurrently, so more than one stage can genuinely be running at once.
+export const CurrentStageSchema = z.object({
+  stage: z.string(),
+  label: z.string(),
+  started_at: z.string(),
+});
+export type CurrentStage = z.infer<typeof CurrentStageSchema>;
+
 // One scrape_university run -- mirrors app/services/scrape_progress.py's ScrapeRun.
-// current_stage/current_stage_started_at are set only while status='running';
-// stages carries every already-finished stage's own timing, oldest first.
+// current_stages is non-empty only while status='running'; stages carries
+// every already-finished stage's own timing, oldest first.
 export const ScrapeRunSchema = z.object({
   id: z.number(),
   task_id: z.string(),
@@ -91,9 +101,7 @@ export const ScrapeRunSchema = z.object({
   status: z.string(),
   started_at: z.string(),
   finished_at: z.string().nullable(),
-  current_stage: z.string().nullable(),
-  current_stage_label: z.string().nullable(),
-  current_stage_started_at: z.string().nullable(),
+  current_stages: z.array(CurrentStageSchema),
   stages: z.array(StageEventSchema),
   error: z.string().nullable(),
   result: z.record(z.string(), z.unknown()).nullable(),
