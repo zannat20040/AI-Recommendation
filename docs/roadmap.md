@@ -833,6 +833,15 @@ Two fixes, both aimed at finally getting real diagnostic signal instead of guess
 
 Full suite green; `black`/`ruff` clean; admin `tsc --noEmit` clean.
 
+**9.58 — Maintenance given its own Access Control permission keys, and a real "Run" click's plain 500 -- with nothing logged anywhere -- got the same error-visibility treatment §9.57 gave the task itself (2026-10).**
+Real request: Maintenance (embedding-migration run/cancel/current/server-resources) previously reused `universities:read`/`write`, so there was no way to grant someone access to it specifically without also granting full university management, or to revoke it without taking that away too. New `maintenance:read`/`maintenance:write` keys (migration `6babe324d7f8`, granted to `admin` only by default, same pattern as `course_entries:*`/`scrape_activity:read`'s own additions) -- Access Control's permission list is driven entirely by `ALL_PERMISSION_KEYS` (`GET /admin/permissions`), so these show up there automatically as independent per-role toggles, no frontend hardcoding needed.
+
+Same day, a real click of "Run Embedding Migration" (with Force checked) returned a bare `500` with zero detail -- nothing in the Activity log, nothing informative in the UI. Reproducing the exact call chain locally (`apply_async`, then `activity.log_action`) raised nothing -- the real cause is still unconfirmed. Rather than guess again, `POST /embedding-migration/run` now wraps everything after the lock acquisition in a try/except: on failure it releases the lock immediately (so a retry isn't blocked by a lock acquired for a run that never actually started), logs a new `embedding_migration_failed_to_start` Activity entry with the real exception text, and returns a readable `HTTPException` detail instead of a bare 500 -- the same error-visibility principle §9.57 already applied to the task's own "finished" log, now covering the enqueue path too. The next real failure will finally be evidence, not another guess.
+
+Also hit, unrelated to any code change: `black` stopped working entirely on the Windows dev machine mid-session -- a Windows Application Control policy started blocking one of its DLLs (`handle_ipynb_magics`). `ruff` was used in its place for the affected commits; worth a real fix (or at least re-checking `black --check .` once it's unblocked) next time this machine is touched.
+
+Full suite green; `ruff` clean (`black` unavailable, see above); admin `tsc --noEmit` clean; verified the new migration's upgrade/downgrade/upgrade cycle against the real local DB.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

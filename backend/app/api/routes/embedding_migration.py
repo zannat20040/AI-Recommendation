@@ -135,18 +135,38 @@ async def run_embedding_migration(
     Gemini -- a re-run only touches what's still missing/orphaned, so it
     doesn't re-burn Gemini calls on rows an earlier run already finished.
     force=true is an explicit opt-in to reprocess everything eligible
-    regardless (?force=true on this route)."""
+    regardless (?force=true on this route).
+
+    Real gap found live (2026-10): a plain 500 with no detail reached the
+    UI from this route with nothing logged anywhere -- no SSH/Dokploy
+    access meant no way to see the real exception. Everything below the
+    lock acquisition is now wrapped so a real failure here is ALWAYS
+    visible in the Activity log, same principle as the task's own
+    error-visibility fix (worker.py, "first error:" in its finished log)."""
     clients = request.app.state.clients
     task_id = uuid4().hex
     if not await _acquire_running_lock(clients.redis, task_id):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "an embedding migration run is already in progress"
         )
-    run_embedding_migration_task.apply_async(args=[user.user_id, force], task_id=task_id)
-    await activity_service.log_action(
-        clients.engine,
-        user.user_id,
-        "embedding_migration_started",
-        detail="force=true" if force else None,
-    )
+    try:
+        run_embedding_migration_task.apply_async(args=[user.user_id, force], task_id=task_id)
+        await activity_service.log_action(
+            clients.engine,
+            user.user_id,
+            "embedding_migration_started",
+            detail="force=true" if force else None,
+        )
+    except Exception as exc:
+        await clients.redis.delete(_RUNNING_LOCK_KEY)
+        await activity_service.log_action(
+            clients.engine,
+            user.user_id,
+            "embedding_migration_failed_to_start",
+            detail=f"{type(exc).__name__}: {exc}"[:500],
+        )
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"could not start the migration: {type(exc).__name__}: {exc}",
+        ) from exc
     return EmbeddingMigrationEnqueueResponse(task_id=task_id)

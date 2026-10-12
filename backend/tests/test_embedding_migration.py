@@ -568,6 +568,50 @@ def test_run_embedding_migration_route_force_true_passes_through(
     assert enqueued["args"] == ["usr-test-fixture01", True]
 
 
+def test_run_embedding_migration_route_surfaces_real_error_on_enqueue_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real gap found live (2026-10): a plain 500 with no detail reached
+    the UI with nothing logged anywhere -- no SSH/Dokploy access meant no
+    way to see the real exception. apply_async (or the activity log call
+    right after it) failing must now release the lock, log the real
+    error, and return a readable detail instead of a bare 500."""
+
+    async def fake_acquire_lock(redis: object, task_id: str) -> bool:
+        return True
+
+    def fake_apply_async(args: list[Any], task_id: str) -> Any:
+        raise RuntimeError("broker connection refused")
+
+    monkeypatch.setattr(embedding_migration_route, "_acquire_running_lock", fake_acquire_lock)
+    monkeypatch.setattr(
+        embedding_migration_route.run_embedding_migration_task, "apply_async", fake_apply_async
+    )
+    deleted_keys: list[str] = []
+
+    class _FakeRedisDeleteOnly:
+        async def delete(self, key: str) -> None:
+            deleted_keys.append(key)
+
+    logged: dict[str, Any] = {}
+
+    async def fake_log_action(engine: object, user_id: str, action: str, **kw: object) -> None:
+        logged["action"] = action
+        logged["detail"] = kw.get("detail")
+
+    monkeypatch.setattr(embedding_migration_route.activity_service, "log_action", fake_log_action)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        client.app.state.clients.redis = _FakeRedisDeleteOnly()
+        response = client.post("/embedding-migration/run")
+
+    assert response.status_code == 500
+    assert "broker connection refused" in response.json()["detail"]
+    assert logged["action"] == "embedding_migration_failed_to_start"
+    assert "broker connection refused" in logged["detail"]
+    assert deleted_keys == ["embedding_migration:running"]
+
+
 def test_run_embedding_migration_route_returns_409_when_already_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
