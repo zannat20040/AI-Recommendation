@@ -8,7 +8,10 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 ├── DEPLOY.md                 # production deploy (Dokploy, docker-compose.prod.yml, nginx)
 ├── Makefile                  # dev / test / migrate / lint targets (local only, see docs/local-dev.md)
 ├── docker-compose.yml        # local Postgres + Redis
-├── docker-compose.prod.yml   # production stack: postgres/redis/backend/celery-worker/admin-frontend/nginx
+├── docker-compose.prod.yml   # production stack: postgres/redis/backend/celery-worker/
+│                              #   celery-worker-migration (dedicated, --pool=prefork, so a wedged
+│                              #   embedding-migration run can actually be force-terminated --
+│                              #   see worker.py's own comment)/admin-frontend/nginx
 ├── nginx.conf                # production reverse proxy config (real Dokploy sslip.io hostnames)
 ├── nginx/Dockerfile          # multi-stage build: bakes frontend/widget's built dist/ into the nginx image
 ├── .env.prod / .env.prod.example   # production env vars (see DEPLOY.md)
@@ -31,10 +34,14 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   scraping/cutover/chunking (staging→live pipeline),
 │   │   │                     #   alumni/alumni_extraction/alumni_merge/pii (alumni intake),
 │   │   │                     #   whitelist/excel_removal/admin_actions (content lifecycle),
-│   │   │                     #   report_pdf/report_access/report_delivery/email (full-report-by-email flow), and more
+│   │   │                     #   report_pdf/report_access/report_delivery/email (full-report-by-email flow),
+│   │   │                     #   gemini_embed (text embedding via Gemini, replaced Pinecone's hosted
+│   │   │                     #   inference 2026-10 -- see roadmap §9.51), embedding_migration (one-off
+│   │   │                     #   re-embed-everything admin action), server_resources (live RAM/disk
+│   │   │                     #   check for the Maintenance page), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
 │   │                         #   matching, student_submissions, pdfs, tasks, health, admin_auth,
-│   │                         #   admin_management)
+│   │                         #   admin_management, embedding_migration)
 │   ├── migrations/           # Alembic (async env, wired to app settings)
 │   ├── scripts/              # one-off/manual-rerun CLI tools (e.g. backfill_chunk_program_tags.py,
 │   │                         #   create_admin_user.py) -- not wired into any route/task
@@ -44,7 +51,9 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
     │   └── src/
     │       ├── app/          # pages: universities list + detail, alumni, leads, records,
     │       │                 #   login (RBAC), settings/user-management (staff accounts),
-    │       │                 #   settings/access-control (role/permission management)
+    │       │                 #   settings/access-control (role/permission management),
+    │       │                 #   settings/maintenance (embedding-migration run/cancel/server-resources,
+    │       │                 #   gated by its own maintenance:read/write permission keys)
     │       ├── components/   # SiteHeader, DocumentsPanel, StudentProfileModal, icons,
     │       │                 #   RouteGuard (per-permission page gate), AccessDenied
     │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers,
