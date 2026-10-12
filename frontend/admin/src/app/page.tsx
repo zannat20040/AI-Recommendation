@@ -46,7 +46,13 @@ export default function UniversitiesPage() {
   const [countryFilter, setCountryFilter] = useState("");
   const [onlyNeedsSyncRetry, setOnlyNeedsSyncRetry] = useState(false);
   const [sort, setSort] = useState<
-    "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape"
+    | "name"
+    | "country"
+    | "live"
+    | "flagged"
+    | "no_content"
+    | "needs_scrape"
+    | "missing_vectors"
   >("name");
   const [addOpen, setAddOpen] = useState(false);
   const [page, setPage] = useState(1);
@@ -142,8 +148,20 @@ export default function UniversitiesPage() {
       const matchesNoContent =
         sort !== "no_content" || (u.chunks.scraped === 0 && u.chunks.staging === 0);
       const matchesNeedsScrape = sort !== "needs_scrape" || u.courses_pending_scrape > 0;
+      // chunks.orphaned: any chunk (any status) whose Pinecone vector
+      // doesn't currently match Postgres -- real request, 2026-10, so an
+      // admin can directly see "does this university have a vector gap"
+      // instead of opening each one. Broader than matchesSyncRetry above
+      // (that pill is scoped to the narrower, Retry-Sync-actionable
+      // status='scraped' subset); this is plain visibility.
+      const matchesMissingVectors = sort !== "missing_vectors" || u.chunks.orphaned > 0;
       return (
-        matchesSearch && matchesCountry && matchesSyncRetry && matchesNoContent && matchesNeedsScrape
+        matchesSearch &&
+        matchesCountry &&
+        matchesSyncRetry &&
+        matchesNoContent &&
+        matchesNeedsScrape &&
+        matchesMissingVectors
       );
     });
     const sorted = [...filtered];
@@ -155,6 +173,8 @@ export default function UniversitiesPage() {
       sorted.sort((a, b) => b.chunks.flagged - a.chunks.flagged);
     } else if (sort === "needs_scrape") {
       sorted.sort((a, b) => b.courses_pending_scrape - a.courses_pending_scrape);
+    } else if (sort === "missing_vectors") {
+      sorted.sort((a, b) => b.chunks.orphaned - a.chunks.orphaned);
     } else {
       sorted.sort((a, b) => a.university_name.localeCompare(b.university_name));
     }

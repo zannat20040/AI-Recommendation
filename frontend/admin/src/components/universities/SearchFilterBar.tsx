@@ -17,9 +17,23 @@ export function SearchFilterBar({
   countryFilter: string;
   onCountryFilterChange: (value: string) => void;
   countryOptions: { value: string; label: string }[];
-  sort: "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape";
+  sort:
+    | "name"
+    | "country"
+    | "live"
+    | "flagged"
+    | "no_content"
+    | "needs_scrape"
+    | "missing_vectors";
   onSortChange: (
-    value: "name" | "country" | "live" | "flagged" | "no_content" | "needs_scrape",
+    value:
+      | "name"
+      | "country"
+      | "live"
+      | "flagged"
+      | "no_content"
+      | "needs_scrape"
+      | "missing_vectors",
   ) => void;
 }) {
   return (
@@ -81,6 +95,14 @@ export function SearchFilterBar({
           <optgroup label="Show only">
             <option value="no_content">No content yet</option>
             <option value="needs_scrape">Needs scrape</option>
+            {/* chunks.orphaned: any chunk (staging/scraped/flagged) whose
+                Pinecone vector doesn't match Postgres right now -- broader
+                than the "needs sync retry" pill below (which only counts
+                the narrower, actually-actionable status='scraped' subset),
+                since this is meant as a plain "does this university have
+                any vector gap at all" visibility check, 2026-10 real
+                request. */}
+            <option value="missing_vectors">Missing vectors</option>
           </optgroup>
         </select>
         <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
