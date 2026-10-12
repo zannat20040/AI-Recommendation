@@ -10,11 +10,17 @@
 // prefix rather than listed individually.
 const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   // Must come before the general "/settings" entry below (longest-prefix-
-  // first) -- this page triggers the same universities:write-gated backend
-  // action as Scrape/Cutover/Purge (POST /embedding-migration/run), not a
-  // user/role-management action, so it doesn't belong behind
-  // admin:manage_users like every other /settings page.
-  { prefix: "/settings/maintenance", permission: "universities:write" },
+  // first) -- this is a data-pipeline maintenance action (embedding
+  // migration run/cancel), not a user/role-management action, so it
+  // doesn't belong behind admin:manage_users like every other /settings
+  // page. Own dedicated permission key (2026-10, real request: no way to
+  // grant someone Maintenance access specifically without also granting
+  // full university management, previously reused from universities:*) --
+  // page-level gating uses the READ half, matching "/" below using
+  // universities:read while Scrape/Cutover/Purge need universities:write;
+  // the Run/Cancel buttons' own backend calls are separately gated by
+  // maintenance:write.
+  { prefix: "/settings/maintenance", permission: "maintenance:read" },
   { prefix: "/settings", permission: "admin:manage_users" },
   { prefix: "/activity", permission: "activity:read" },
   { prefix: "/alumni", permission: "alumni:read" },

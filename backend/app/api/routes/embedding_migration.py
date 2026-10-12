@@ -33,7 +33,12 @@ _RUNNING_LOCK_KEY = "embedding_migration:running"
 _RUNNING_LOCK_TTL_SECONDS = 1800  # generous ceiling for ~1600 real rows; self-expires
 # if a run crashes without clearing it, rather than permanently blocking retries.
 
-_write = require_permission("universities:write")
+# Own dedicated permission keys (migration 6babe324d7f8), not reused from
+# universities:read/write -- real request, 2026-10: the admin had no way
+# to grant someone Maintenance access specifically without also granting
+# full university management, or to revoke it without taking that away
+# too. Same reasoning as course_entries:*/scrape_activity:read's own keys.
+_write = require_permission("maintenance:write")
 
 
 class EmbeddingMigrationEnqueueResponse(BaseModel):
@@ -55,7 +60,7 @@ async def _acquire_running_lock(redis: Redis, task_id: str) -> bool:
 @router.get("/current", response_model=EmbeddingMigrationCurrentResponse)
 async def get_current_embedding_migration(
     request: Request,
-    user: AdminUser = Depends(require_permission("universities:read")),
+    user: AdminUser = Depends(require_permission("maintenance:read")),
 ) -> EmbeddingMigrationCurrentResponse:
     """Lets the Maintenance page resume showing progress after a refresh
     (or from a different browser/tab entirely) instead of silently
@@ -70,7 +75,7 @@ async def get_current_embedding_migration(
 
 @router.get("/server-resources", response_model=ServerResources)
 async def get_embedding_migration_server_resources(
-    user: AdminUser = Depends(require_permission("universities:read")),
+    user: AdminUser = Depends(require_permission("maintenance:read")),
 ) -> ServerResources:
     """Real, live RAM/disk headroom on THIS exact container (the same one
     the Celery worker runs in) -- so an admin without SSH or a Dokploy

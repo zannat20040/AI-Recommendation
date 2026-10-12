@@ -69,6 +69,18 @@ ALL_PERMISSION_KEYS = [
     # Deliberately a separate, narrower key from leads:review, not reused --
     # same reasoning as course_entries:delete vs course_entries:write.
     # Migration 132112d6e6f4 grants it to 'admin' only.
+    "maintenance:read",  # Settings -> Maintenance page (app/api/routes/
+    # embedding_migration.py's GET /current + /server-resources) -- real
+    # request, 2026-10: this previously reused universities:read/write, so
+    # there was no way to grant someone Maintenance access specifically
+    # without also granting full university management, or to revoke it
+    # without taking that away too. Deliberately its own key, same
+    # reasoning as course_entries:*/scrape_activity:read above. Migration
+    # 6babe324d7f8 grants both this and maintenance:write to 'admin' only.
+    "maintenance:write",  # POST /embedding-migration/run + /cancel -- the
+    # actual trigger/force-stop actions, kept separate from :read so a
+    # future role could be granted read-only visibility into a running
+    # migration without being able to start or cancel one.
 ]
 
 
