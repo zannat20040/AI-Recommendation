@@ -72,13 +72,26 @@ MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 # folder = one new batch, unzipped server-side into the exact same
 # (filename, bytes) list bulk_upload() already takes -- zero new logic
 # downstream of extraction.
-MAX_ZIP_BYTES = 40 * 1024 * 1024  # the uploaded zip file's own (compressed) size
+#  real uploads in production were genuinely bigger than 40MB (a student's
+# full document folder -- CAS, passport, several transcripts/certificates,
+# scanned financial/sponsor docs -- easily runs past it) and were being
+# rejected with no path forward except splitting the zip by hand. Raised to
+# match nginx.conf's own client_max_body_size (50M, set in the §9.39
+# incident) exactly -- going any higher would just move the rejection to a
+# silent nginx 413 instead of this backend's own clear error message, the
+# same two-tier mismatch that incident already root-caused once.
+MAX_ZIP_BYTES = 50 * 1024 * 1024  # the uploaded zip file's own (compressed) size
 # The real zip-bomb guard: summed from each entry's own file_size in the
 # zip's central directory metadata, readable via .infolist() WITHOUT
 # decompressing a single byte -- checked before any .read() call, so a
 # declared bomb is rejected before any decompression happens.
 MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
-MAX_FILES_PER_ZIP = 35
+# Same reasoning as MAX_ZIP_BYTES above: a real student document folder
+# (CAS + passport + transcripts + certificates + financial/sponsor docs +
+# photos of each, sometimes multiple scans per document) regularly runs
+# past 35 -- raised again (30 -> 35 -> 50) after a second real rejection in
+# the same week, this time with real headroom instead of another one-off bump.
+MAX_FILES_PER_ZIP = 50
 
 # Background-processing handoff (2026-10, real incident: bulk_upload_zip's
 # synchronous OCR+redaction+LLM pipeline for a many-document zip could
