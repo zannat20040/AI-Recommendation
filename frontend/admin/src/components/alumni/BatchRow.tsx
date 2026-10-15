@@ -299,7 +299,14 @@ export function BatchRow({
             <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">Intake</span><span className="text-[12px] text-ink">{batch.existing_outcome?.intake || "Not set"}</span></div>
             <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">PII stripped</span><span className="font-mono text-[12px] text-ink">{totalPii} spans</span></div>
             <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">Batch id</span><span className="font-mono text-[11.5px] text-ink-subtle">{batch.batch_id}</span></div>
-            <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">Uploaded</span><span className="text-[12px] text-ink">{batch.stored_at ? new Date(batch.stored_at).toLocaleDateString() : "—"}</span></div>
+            {/* Real gap this fixes: this row used to be mislabeled "Uploaded"
+                while actually showing stored_at (when the outcome was
+                confirmed) -- a genuinely different event, confusing
+                alongside the row title's own real "Uploaded <timestamp>"
+                text. Renamed to "Stored", and the real upload info (who +
+                when, created_at/uploaded_by_email) gets its own row. */}
+            <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">Uploaded</span><span className="text-[12px] text-ink">{new Date(batch.created_at).toLocaleDateString()}{batch.uploaded_by_email ? ` · ${batch.uploaded_by_email}` : ""}</span></div>
+            <div className="flex justify-between gap-3 py-1.5"><span className="text-[12px] text-ink-faint">Stored</span><span className="text-[12px] text-ink">{batch.stored_at ? new Date(batch.stored_at).toLocaleDateString() : "—"}</span></div>
           </div>
         </div>
       )}
