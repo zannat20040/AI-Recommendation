@@ -201,7 +201,14 @@ export function BatchRow({
       >
         <div className="flex-1 min-w-0">
           <div className={`text-[14px] font-semibold whitespace-nowrap overflow-hidden text-ellipsis ${profileDeleted ? "text-[#8A93A3]" : "text-ink-strong"}`}>{info.name}</div>
-          <div className="mt-0.75 text-[12.5px] text-ink-faint whitespace-nowrap overflow-hidden text-ellipsis">{info.course}{info.country ? ` · ${info.country}` : ""}</div>
+          <div className="mt-0.75 text-[12.5px] text-ink-faint whitespace-nowrap overflow-hidden text-ellipsis">
+            {info.course}{info.country ? ` · ${info.country}` : ""}
+            {batch.uploaded_by_email && (
+              <span className="ml-1.5 inline-flex items-center rounded-full bg-surface px-1.75 py-px text-[10.5px] font-semibold text-ink-nav align-middle">
+                {batch.uploaded_by_email}
+              </span>
+            )}
+          </div>
           {hasMergeError && (
             <div className="mt-0.75 text-[11.5px] font-semibold text-status-red-tint whitespace-nowrap overflow-hidden text-ellipsis">
               AI merge failed: {batch.merge_error}

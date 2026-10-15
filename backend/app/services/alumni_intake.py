@@ -273,7 +273,9 @@ class BulkUploadZipResult(BaseModel):
     skipped_entries: list[SkippedZipEntry]
 
 
-_INSERT_BATCH = text("INSERT INTO alumni_batches (batch_id) VALUES (:batch_id)")
+_INSERT_BATCH = text(
+    "INSERT INTO alumni_batches (batch_id, uploaded_by) VALUES (:batch_id, :uploaded_by)"
+)
 
 _SAVE_MERGE = text("""
     UPDATE alumni_batches
@@ -539,12 +541,17 @@ async def bulk_upload(
     settings: Settings,
     files: list[tuple[str, bytes]],
     password: str | None = None,
+    uploaded_by: str | None = None,
 ) -> BulkUploadResult:
-    """One call = one new batch (one review per real student)."""
+    """One call = one new batch (one review per real student).
+
+    uploaded_by (2026-10) is the admin_users.user_id that STARTED this
+    batch -- set once, here, never touched by a later add_documents() call
+    on the same batch_id."""
     password = _resolve_password(settings, password)
     batch_id = f"bat-{uuid4().hex[:12]}"
     async with engine.begin() as conn:
-        await conn.execute(_INSERT_BATCH, {"batch_id": batch_id})
+        await conn.execute(_INSERT_BATCH, {"batch_id": batch_id, "uploaded_by": uploaded_by})
     documents, filename_key_hash = await _stage_documents(
         engine, settings, batch_id, files, start_index=0, filename_key_hash=None, password=password
     )
@@ -564,6 +571,7 @@ async def bulk_upload_zip(
     zip_filename: str,
     zip_bytes: bytes,
     password: str | None = None,
+    uploaded_by: str | None = None,
 ) -> BulkUploadZipResult:
     """One ZIP = one student's full document folder = one new batch.
     Unzips server-side (_extract_zip_entries, real safety checks before
@@ -592,7 +600,9 @@ async def bulk_upload_zip(
     encrypted just ignores it."""
     password = _resolve_password(settings, password)
     entries, skipped = _extract_zip_entries(zip_filename, zip_bytes, zip_password=password)
-    result = await bulk_upload(engine, settings, entries, password=password)
+    result = await bulk_upload(
+        engine, settings, entries, password=password, uploaded_by=uploaded_by
+    )
     return BulkUploadZipResult(
         batch_id=result.batch_id,
         documents=result.documents,

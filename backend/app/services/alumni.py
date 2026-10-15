@@ -161,6 +161,11 @@ class StagedBatch(BaseModel):
     delete_initiated_at: datetime | None = None  # non-NULL = this profile is
     # mid-deletion (see admin_actions.py) -- a retry-sync action must exclude it
     # even though pinecone_status also reads 'orphaned' in that state.
+    uploaded_by: str | None = None  # admin_users.user_id of whoever STARTED this
+    # batch (bulk_upload/bulk_upload_zip only -- a later add_documents() call
+    # never changes it); None for pre-existing batches or a since-deleted account.
+    uploaded_by_email: str | None = None  # resolved via admin_users for display;
+    # None exactly when uploaded_by is None.
 
 
 class DiscardedBatch(BaseModel):
@@ -185,18 +190,23 @@ class StoredAlumni(BaseModel):
 
 
 _SELECT_BATCH_STATUS = text("""
-    SELECT batch_id, review_status, confirmed_profile, filename_key_hash,
-           has_late_append, alumni_id, ai_merged_profile, ai_merge_error,
-           created_at, reviewed_at, stored_at
-    FROM alumni_batches WHERE batch_id = :batch_id
+    SELECT b.batch_id, b.review_status, b.confirmed_profile, b.filename_key_hash,
+           b.has_late_append, b.alumni_id, b.ai_merged_profile, b.ai_merge_error,
+           b.created_at, b.reviewed_at, b.stored_at,
+           b.uploaded_by, u.email AS uploaded_by_email
+    FROM alumni_batches b
+    LEFT JOIN admin_users u ON u.user_id = b.uploaded_by
+    WHERE b.batch_id = :batch_id
     """)
 
 _SELECT_PENDING_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
-           ai_merged_profile, ai_merge_error, created_at, stored_at
-    FROM alumni_batches
-    WHERE review_status <> 'stored'
-    ORDER BY created_at, batch_id
+    SELECT b.batch_id, b.review_status, b.confirmed_profile, b.has_late_append, b.alumni_id,
+           b.ai_merged_profile, b.ai_merge_error, b.created_at, b.stored_at,
+           b.uploaded_by, u.email AS uploaded_by_email
+    FROM alumni_batches b
+    LEFT JOIN admin_users u ON u.user_id = b.uploaded_by
+    WHERE b.review_status <> 'stored'
+    ORDER BY b.created_at, b.batch_id
     """)
 
 _COUNT_BATCH_DOCUMENTS = text("""
@@ -238,11 +248,13 @@ _PURGE_BATCH = text("""
     """)
 
 _SELECT_STORED_BATCHES = text("""
-    SELECT batch_id, review_status, confirmed_profile, has_late_append, alumni_id,
-           ai_merged_profile, ai_merge_error, created_at, stored_at
-    FROM alumni_batches
-    WHERE review_status = 'stored'
-    ORDER BY stored_at DESC
+    SELECT b.batch_id, b.review_status, b.confirmed_profile, b.has_late_append, b.alumni_id,
+           b.ai_merged_profile, b.ai_merge_error, b.created_at, b.stored_at,
+           b.uploaded_by, u.email AS uploaded_by_email
+    FROM alumni_batches b
+    LEFT JOIN admin_users u ON u.user_id = b.uploaded_by
+    WHERE b.review_status = 'stored'
+    ORDER BY b.stored_at DESC
     LIMIT :limit
     """)
 
@@ -458,6 +470,8 @@ async def _build_staged_batch(
         stored_at=batch_row.stored_at,
         pinecone_status=pinecone_status,
         delete_initiated_at=delete_initiated_at,
+        uploaded_by=batch_row.uploaded_by,
+        uploaded_by_email=batch_row.uploaded_by_email,
     )
 
 

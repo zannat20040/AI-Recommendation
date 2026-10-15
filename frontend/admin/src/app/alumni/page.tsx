@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, type StagedBatch, type StoredAlumni, type UniversitySummary } from "@/lib/api";
+import { usePermissions } from "@/lib/permissions-context";
 import {
   listPendingAttempts,
   recordAttemptSettled,
@@ -40,6 +41,8 @@ export default function AlumniPage() {
   // Tab + search + pagination state for the unified UI
   const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted" | "needs_retry">("all");
   const [search, setSearch] = useState("");
+  const [myUploadsOnly, setMyUploadsOnly] = useState(false);
+  const { email: myEmail } = usePermissions();
   const [page, setPage] = useState(1);
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set());
   const [narrow, setNarrow] = useState(false);
@@ -309,6 +312,7 @@ export default function AlumniPage() {
 
   // Pending batches: always shown in full (no pagination), filtered by search
   const pendingFiltered = (pending ?? []).filter((b) => {
+    if (myUploadsOnly && b.uploaded_by_email !== myEmail) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     const uni = universities.find((u) => u.master_university_id === b.existing_outcome?.master_university_id);
@@ -322,6 +326,7 @@ export default function AlumniPage() {
 
   // Stored batches: paginated, filtered by search + tab
   const storedFiltered = (recentlyStored ?? []).filter((b) => {
+    if (myUploadsOnly && b.uploaded_by_email !== myEmail) return false;
     // Tab filter: "deleted" tab shows only profile-deleted batches (no alumni_id)
     if (tab === "deleted") return !b.alumni_id;
     // "needs_retry" shows only rows eligible for Retry Sync -- pinecone_status
@@ -345,12 +350,16 @@ export default function AlumniPage() {
   const currentPage = Math.min(page, totalPages);
   const paginated = storedFiltered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
+  const myPending = (pending ?? []).filter((b) => !myUploadsOnly || b.uploaded_by_email === myEmail);
+  const myStored = (recentlyStored ?? []).filter(
+    (b) => !myUploadsOnly || b.uploaded_by_email === myEmail,
+  );
   const counts = {
-    all: allBatches.length,
-    pending: (pending ?? []).length,
-    stored: (recentlyStored ?? []).length,
-    deleted: (recentlyStored ?? []).filter((b) => !b.alumni_id).length,
-    needsRetry: (recentlyStored ?? []).filter(
+    all: myPending.length + myStored.length,
+    pending: myPending.length,
+    stored: myStored.length,
+    deleted: myStored.filter((b) => !b.alumni_id).length,
+    needsRetry: myStored.filter(
       (b) => b.pinecone_status === "orphaned" && !b.delete_initiated_at,
     ).length,
   };
@@ -454,6 +463,8 @@ export default function AlumniPage() {
         onTabChange={(key) => { setTab(key); setPage(1); }}
         search={search}
         onSearchChange={(value) => { setSearch(value); setPage(1); }}
+        myUploadsOnly={myUploadsOnly}
+        onMyUploadsOnlyChange={(value) => { setMyUploadsOnly(value); setPage(1); }}
       />
 
       {/* Pending batches card */}

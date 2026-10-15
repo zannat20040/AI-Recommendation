@@ -255,6 +255,8 @@ def _batch_row(
     ai_merged_profile: dict[str, Any] | None = None,
     ai_merge_error: str | None = None,
     stored_at: datetime | None = None,
+    uploaded_by: str | None = None,
+    uploaded_by_email: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         batch_id=batch_id,
@@ -268,6 +270,8 @@ def _batch_row(
         created_at=datetime(2026, 7, 17),
         reviewed_at=None,
         stored_at=stored_at,
+        uploaded_by=uploaded_by,
+        uploaded_by_email=uploaded_by_email,
     )
 
 

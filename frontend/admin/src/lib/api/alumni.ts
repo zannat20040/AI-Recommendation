@@ -81,6 +81,11 @@ export const StagedBatchSchema = z.object({
   // non-null = this profile is mid-deletion -- a retry-sync action must
   // exclude it even though pinecone_status also reads 'orphaned' then.
   delete_initiated_at: z.string().nullable(),
+  // admin_users.user_id of whoever STARTED this batch (bulk_upload/
+  // bulk_upload_zip only -- a later add_documents() call never changes
+  // it); null for pre-existing batches or a since-deleted account.
+  uploaded_by: z.string().nullable(),
+  uploaded_by_email: z.string().nullable(),
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 

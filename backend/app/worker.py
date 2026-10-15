@@ -403,7 +403,11 @@ def send_match_report(self: Any, submission_id: str) -> dict[str, Any]:
 
 
 async def _run_alumni_zip_upload_with_fresh_engine(
-    attempt_id: str, temp_zip_path: str, zip_filename: str, password: str | None = None
+    attempt_id: str,
+    temp_zip_path: str,
+    zip_filename: str,
+    password: str | None = None,
+    uploaded_by: str | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -419,7 +423,7 @@ async def _run_alumni_zip_upload_with_fresh_engine(
             # alumni_intake.py's own module docstring).
             await asyncio.to_thread(Path(temp_zip_path).unlink, missing_ok=True)
         result = await alumni_intake.bulk_upload_zip(
-            engine, settings, zip_filename, zip_bytes, password=password
+            engine, settings, zip_filename, zip_bytes, password=password, uploaded_by=uploaded_by
         )
         await upload_status.set_done(redis, attempt_id, result.batch_id)
         return result.model_dump()
@@ -438,6 +442,7 @@ def process_alumni_zip_upload(
     temp_zip_path: str,
     zip_filename: str,
     password: str | None = None,
+    uploaded_by: str | None = None,
 ) -> dict[str, Any]:
     """Real OCR/PII-redaction/LLM processing for one uploaded alumni ZIP,
     moved off the request/response cycle (2026-10, see bulk_upload_zip's
@@ -454,7 +459,13 @@ def process_alumni_zip_upload(
     task argument for the few seconds until this task picks it up, same
     transient-exposure window the zip's own raw PII bytes already get via
     temp_zip_path above; never logged, never persisted anywhere past this
-    one call."""
+    one call.
+
+    uploaded_by (2026-10) is the enqueuing route's own admin_users.user_id
+    -- the worker process has no HTTP request to read it from, so it
+    travels through Celery the same way password does."""
     return asyncio.run(
-        _run_alumni_zip_upload_with_fresh_engine(attempt_id, temp_zip_path, zip_filename, password)
+        _run_alumni_zip_upload_with_fresh_engine(
+            attempt_id, temp_zip_path, zip_filename, password, uploaded_by
+        )
     )

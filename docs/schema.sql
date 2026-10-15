@@ -315,6 +315,12 @@ CREATE TABLE university_metadata_staging (
 -- ─────────────────────────────────────────────
 CREATE TABLE alumni_batches (
     batch_id            VARCHAR(50) PRIMARY KEY,
+    uploaded_by          VARCHAR(50) REFERENCES admin_users(user_id) ON DELETE SET NULL,
+                                           -- migration f85e931e6b05 -- set once, at
+                                           -- bulk_upload/bulk_upload_zip time (who STARTED
+                                           -- this batch); a later add_documents() call never
+                                           -- touches it. NULL for pre-existing batches and
+                                           -- once the uploading account is deleted.
     review_status       VARCHAR(20) DEFAULT 'pending_review',
                                            -- pending_review | reviewed | stored
     confirmed_profile   JSONB,            -- Review Modal output over the MERGED profile;

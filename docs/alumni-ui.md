@@ -65,3 +65,30 @@ dependency order the profile-delete unlink already establishes). Route: `DELETE
 in this terminal state (`profileDeleted`), with a real confirm dialog — it does not touch the
 "Add files" → Review path, which still exists as the *other* way out for anyone who genuinely
 wants to re-store this batch under a fresh outcome despite the resurrection risk.
+
+## Telling batches apart with multiple staff uploading (`uploaded_by`, 2026-10)
+
+Real gap: before a batch is reviewed, `uniInfo()` (`BatchRow.tsx`) has no outcome to show yet, so
+every unreviewed row used to render the identical generic title — indistinguishable if two staff
+(or one staff uploading two zips back to back) landed in the list at the same time.
+`original_filename` doesn't help either: the student's email embedded in the original zip's
+filename is already redacted to the literal, identical string `"[EMAIL]"` (`app/services/pii.py`)
+*before* it's ever stored — confirmed deliberate, not something to "fix" by exposing it, even in
+this internal admin UI.
+
+Two real, independent pieces this session added instead:
+- **Title**: an unreviewed batch's title is now `Uploaded <seconds-precision timestamp>` (derived
+  from `created_at`, always present, genuinely distinct even for two batches created seconds
+  apart) instead of the old generic placeholder.
+- **Attribution**: `alumni_batches.uploaded_by` (migration `f85e931e6b05`, FK to
+  `admin_users.user_id`, `ON DELETE SET NULL`) is set once, only by `bulk_upload`/
+  `bulk_upload_zip` (whichever call actually creates the `batch_id`) — a later `add_documents()`
+  call on an existing batch never touches it, so it always reflects who *started* the batch, not
+  who most recently appended to it. The zip-upload path runs through Celery
+  (`process_alumni_zip_upload`), so `uploaded_by` travels through `apply_async`'s task args the
+  same way `password` already does — the worker process has no HTTP request to read it from.
+  `StagedBatch.uploaded_by_email` (resolved server-side via a `LEFT JOIN admin_users`, never a
+  separate frontend fetch) is what `BatchRow.tsx` actually renders as a small badge, and what the
+  "My uploads" toggle (`BatchTabsAndSearch.tsx`) filters on — compared against
+  `usePermissions().email` (the current session's own identity, already fetched once per app-shell
+  mount for RBAC), not a user id, since the frontend's `/admin-auth/me` response never exposed one.

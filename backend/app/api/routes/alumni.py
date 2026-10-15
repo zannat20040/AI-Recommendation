@@ -92,6 +92,7 @@ async def bulk_upload(
             request.app.state.settings,
             payload,
             password=password,
+            uploaded_by=user.user_id,
         )
     except Exception as exc:
         if attempt_id is not None:
@@ -167,7 +168,7 @@ async def bulk_upload_zip(
         await upload_status_service.set_failed(redis, attempt_id, str(exc))
         raise
     process_alumni_zip_upload.apply_async(
-        args=[attempt_id, temp_zip_path, file.filename or "upload.zip", password]
+        args=[attempt_id, temp_zip_path, file.filename or "upload.zip", password, user.user_id]
     )
     await activity_service.log_action(
         request.app.state.clients.engine,
