@@ -10,6 +10,26 @@ function friendlyExtractionError(raw: string): string {
   return `exceeds the ${limitMb}MB limit — compress it or split into separate files and try again.`;
 }
 
+// Real gap (2026-10): every not-yet-reviewed batch showed the identical
+// generic "Unassigned — awaiting review" title with no way to tell two
+// batches apart -- original_filename doesn't help either, since the
+// student's email in it is already redacted to the literal, identical
+// string "[EMAIL]" (app/services/pii.py) before it's ever stored. Seconds-
+// precision upload time is the one thing that's both already available
+// (created_at) and genuinely distinct per batch, even for two zips
+// uploaded back to back -- lets staff match a batch to "the Nth one I just
+// uploaded" without exposing any PII.
+function formatUploadedAt(iso: string): string {
+  return new Date(iso).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+}
+
 function newlyAddedDocIds(batch: StagedBatch): Set<string> {
   if (!batch.has_late_append || batch.documents.length < 2) return new Set();
   const sorted = [...batch.documents].sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -44,7 +64,10 @@ function uniInfo(batch: StagedBatch, universities: UniversitySummary[]) {
   if (batch.review_status === "stored") {
     return { name: "Profile deleted", course: "Confirming a new outcome will create a new record" };
   }
-  return { name: "Unassigned — awaiting review", course: "Outcome not confirmed yet" };
+  return {
+    name: `Uploaded ${formatUploadedAt(batch.created_at)}`,
+    course: "Outcome not confirmed yet",
+  };
 }
 
 export function BatchRow({
