@@ -225,10 +225,12 @@ async def _staleness_scenario() -> None:
     counsellor already approved a recommendation for it -- this is the
     real end-to-end proof that orphan_stale_approved_recommendations
     (called from cutover.py/metadata_delta.py/universities.py whenever a
-    requirement field is actually written) correctly detects a real
-    mismatch against the row's own requirement snapshot and auto-orphans
-    it, leaves a genuinely-unchanged row alone, and a fresh re-approval
-    resets the snapshot and un-orphans it."""
+    requirement field is actually written) correctly re-checks the
+    recommended student's OWN already-stored cgpa_percentage against the
+    university's CURRENT requirement (no snapshot -- the student's own
+    numbers never change after approval), auto-orphans a row that no
+    longer clears the bar, leaves a genuinely-unaffected row alone, and a
+    fresh re-approval un-orphans it."""
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     university_id = f"uni-smoke-stale-{uuid4().hex[:8]}"
@@ -236,10 +238,11 @@ async def _staleness_scenario() -> None:
     try:
         await _seed_university(engine, university_id, "Smoke Staleness Uni")
         async with engine.begin() as conn:
+            # below the seeded submission's own real 3.6/4.0=90% cgpa
             await conn.execute(
                 text(
-                    "UPDATE university_metadata SET min_cgpa_required = 65, "
-                    "min_ielts_required = 6.0 WHERE master_university_id = :id"
+                    "UPDATE university_metadata SET min_cgpa_required = 65 "
+                    "WHERE master_university_id = :id"
                 ),
                 {"id": university_id},
             )
@@ -250,8 +253,7 @@ async def _staleness_scenario() -> None:
             row = (
                 await conn.execute(
                     text(
-                        "SELECT id, min_cgpa_required_at_approval, min_ielts_required_at_approval, "
-                        "pinecone_status FROM approved_recommendations "
+                        "SELECT id, cgpa_percentage, pinecone_status FROM approved_recommendations "
                         "WHERE source_ai_response_id = :id"
                     ),
                     {"id": ai_response_id},
@@ -259,12 +261,11 @@ async def _staleness_scenario() -> None:
             ).first()
         assert row is not None
         corpus_id = row.id
-        # real snapshot captured at approval time, matching what was live then
-        assert row.min_cgpa_required_at_approval == pytest.approx(65.0)
-        assert row.min_ielts_required_at_approval == pytest.approx(6.0)
+        assert row.cgpa_percentage == pytest.approx(90.0)  # real 3.6/4.0 * 100
         assert row.pinecone_status == "synced"
 
-        # a write that changes NOTHING relevant (same values) must never orphan
+        # a write that changes nothing relevant (still well below the
+        # student's own 90%) must never orphan
         stale_ids = await orphan_stale_approved_recommendations(engine, university_id)
         assert stale_ids == []
         async with engine.connect() as conn:
@@ -277,11 +278,12 @@ async def _staleness_scenario() -> None:
         assert still_synced == "synced"
 
         # a REAL requirement change (what cutover/resolve_pending_field/
-        # universities.update_requirements would have just written)
+        # universities.update_requirements would have just written) pushes
+        # the bar PAST this recommendation's own real 90% cgpa
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE university_metadata SET min_cgpa_required = 72 "
+                    "UPDATE university_metadata SET min_cgpa_required = 95 "
                     "WHERE master_university_id = :id"
                 ),
                 {"id": university_id},
@@ -297,23 +299,27 @@ async def _staleness_scenario() -> None:
             ).scalar_one()
         assert now_orphaned == "orphaned"
 
-        # a fresh re-approval (the real "counsellor re-confirms it still
-        # holds" path) re-snapshots against the NEW live values and
-        # un-orphans it -- same ON CONFLICT UPDATE sync_approved_recommendation
-        # already used for the Approve action itself
+        # the requirement drops back below 90% again, THEN a fresh
+        # re-approval (the real "counsellor re-confirms it still holds"
+        # path) re-syncs it -- same ON CONFLICT UPDATE
+        # sync_approved_recommendation already used for the Approve action
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE university_metadata SET min_cgpa_required = 65 "
+                    "WHERE master_university_id = :id"
+                ),
+                {"id": university_id},
+            )
         await sync_approved_recommendation(engine, settings, ai_response_id, university_id)
         async with engine.connect() as conn:
-            resynced = (
+            resynced_status = (
                 await conn.execute(
-                    text(
-                        "SELECT min_cgpa_required_at_approval, pinecone_status "
-                        "FROM approved_recommendations WHERE id = :id"
-                    ),
+                    text("SELECT pinecone_status FROM approved_recommendations WHERE id = :id"),
                     {"id": corpus_id},
                 )
-            ).first()
-        assert resynced.min_cgpa_required_at_approval == pytest.approx(72.0)
-        assert resynced.pinecone_status == "synced"
+            ).scalar_one()
+        assert resynced_status == "synced"
     finally:
         await _cleanup(engine, submission_id, university_id, settings)
 

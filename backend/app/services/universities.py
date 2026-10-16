@@ -333,7 +333,7 @@ async def update_requirements(
     # edited requirement field here can invalidate a previously-approved
     # recommendation's own stated basis. See approved_corpus.
     # orphan_stale_approved_recommendations' own docstring.
-    if fields.keys() & approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+    if fields.keys() & approved_corpus.REQUIREMENT_FIELDS:
         await approved_corpus.orphan_stale_approved_recommendations(engine, master_university_id)
     return UniversityRead(**dict(row))
 

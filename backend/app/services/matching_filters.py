@@ -224,37 +224,36 @@ async def _hard_filter_alumni_candidates(
     engine: AsyncEngine, student: StudentProfilePayload
 ) -> dict[
     str,
-    tuple[
-        str,
-        str,
-        str | None,
-        bool | None,
-        float | None,
-        str | None,
-        str | None,
-        float | None,
-        bool | None,
-    ],
+    tuple[str, str, str | None, bool | None, float | None, str | None, str | None, float | None],
 ]:
     """Returns {alumni_id: (master_university_id, university_name, apply_url,
     scholarship_available, alumni_cgpa, alumni_grade_descriptor,
-    alumni_english_test_type, alumni_english_test_score,
-    alumnus_meets_current_requirements)} for every candidate passing the
-    combined filter and currently pinecone_status='synced' (an 'orphaned'
-    row has no live vector to similarity-match against yet -- confirmed
-    nothing existing checks this at read time). master_university_id/
-    university_name/apply_url/scholarship_available are returned alongside
-    the id (not just alumni_id) because the alumni Pinecone index's
-    metadata holds ONLY alumni_id (CLAUDE.md) -- the admitting university
-    has to come from here, there's nowhere else to get it once Pinecone
-    returns a match. These cost nothing extra to read here --
-    university_metadata is already joined for the hard filter itself.
+    alumni_english_test_type, alumni_english_test_score)} for every
+    candidate passing the combined filter and currently
+    pinecone_status='synced' (an 'orphaned' row has no live vector to
+    similarity-match against yet -- confirmed nothing existing checks this
+    at read time). master_university_id/university_name/apply_url/
+    scholarship_available are returned alongside the id (not just
+    alumni_id) because the alumni Pinecone index's metadata holds ONLY
+    alumni_id (CLAUDE.md) -- the admitting university has to come from here,
+    there's nowhere else to get it once Pinecone returns a match. These cost
+    nothing extra to read here -- university_metadata is already joined for
+    the hard filter itself.
 
-    alumnus_meets_current_requirements (2026-10) -- see
-    alumnus_meets_current_requirements()'s own docstring above -- is
-    computed here in Python, not SQL, from the SAME joined row (zero extra
-    query), reusing exactly the 3 university requirement columns this
-    query already needs to join against anyway.
+    2026-10 real fix: a row is EXCLUDED here entirely (never reaches the
+    caller as a candidate at all) when alumnus_meets_current_requirements()
+    explicitly returns False -- this alumnus's own stated CGPA/English score
+    no longer clears the university's CURRENT requirement minimum. Simpler
+    than the first version of this fix (which hedged with an LLM caveat
+    instead): a university's requirement changing is a real fact, not a
+    judgment call the model should soften -- stale evidence just shouldn't
+    be served as a match at all. None (not evaluable, never guessed at)
+    does NOT exclude -- same NULL-semantics convention as every other
+    predicate in this module ("don't know" is never treated as "fails").
+    The admin-facing "Below current requirement" badge (app.services.
+    alumni._check_alumnus_meets_current_requirements) is the only other
+    place this same check runs, so staff can still see and clean up a
+    profile that's silently stopped being served here.
 
     Fix 2 (2026-07-31, real trust/safety refinement): alumni_cgpa/
     alumni_grade_descriptor/alumni_english_test_type/alumni_english_test_score
@@ -280,8 +279,26 @@ async def _hard_filter_alumni_candidates(
         """)
     async with engine.connect() as conn:
         rows = (await conn.execute(sql, params)).all()
-    return {
-        row.alumni_id: (
+    candidates: dict[
+        str,
+        tuple[
+            str, str, str | None, bool | None, float | None, str | None, str | None, float | None
+        ],
+    ] = {}
+    for row in rows:
+        if (
+            alumnus_meets_current_requirements(
+                row.alumni_cgpa,
+                row.alumni_english_test_type,
+                row.alumni_english_test_score,
+                row.min_cgpa_required,
+                row.min_ielts_required,
+                row.min_pte_required,
+            )
+            is False
+        ):
+            continue
+        candidates[row.alumni_id] = (
             row.master_university_id,
             row.university_name,
             row.apply_url,
@@ -290,17 +307,8 @@ async def _hard_filter_alumni_candidates(
             row.alumni_grade_descriptor,
             row.alumni_english_test_type,
             row.alumni_english_test_score,
-            alumnus_meets_current_requirements(
-                row.alumni_cgpa,
-                row.alumni_english_test_type,
-                row.alumni_english_test_score,
-                row.min_cgpa_required,
-                row.min_ielts_required,
-                row.min_pte_required,
-            ),
         )
-        for row in rows
-    }
+    return candidates
 
 
 async def _hard_filter_universities(

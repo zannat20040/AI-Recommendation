@@ -363,6 +363,6 @@ async def resolve_pending_field(
     # See approved_corpus.orphan_stale_approved_recommendations' own
     # docstring. "keep" never reaches here (it returned above -- the live
     # value was never touched).
-    if field in approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+    if field in approved_corpus.REQUIREMENT_FIELDS:
         await approved_corpus.orphan_stale_approved_recommendations(engine, master_university_id)
     return result

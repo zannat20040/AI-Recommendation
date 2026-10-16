@@ -583,7 +583,7 @@ async def run_cutover(
             # docstring. Cheap intersection check first so this never costs
             # a DB round-trip on the (overwhelmingly common) cutover that
             # touched no requirement field at all.
-            if set(outcome.metadata_fields) & approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+            if set(outcome.metadata_fields) & approved_corpus.REQUIREMENT_FIELDS:
                 await approved_corpus.orphan_stale_approved_recommendations(
                     engine, master_university_id
                 )

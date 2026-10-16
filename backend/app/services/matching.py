@@ -754,15 +754,7 @@ async def _build_alumni_candidates(
     candidate_map: dict[
         str,
         tuple[
-            str,
-            str,
-            str | None,
-            bool | None,
-            float | None,
-            str | None,
-            str | None,
-            float | None,
-            bool | None,
+            str, str, str | None, bool | None, float | None, str | None, str | None, float | None
         ],
     ],
     student: StudentProfilePayload,
@@ -802,7 +794,6 @@ async def _build_alumni_candidates(
             _alumni_grade_descriptor,
             alumni_english_test_type,
             alumni_english_test_score,
-            alumnus_meets_current_requirements,
         ) = candidate_map[alumni_id]
         if master_university_id in used_university_ids:
             continue
@@ -832,7 +823,6 @@ async def _build_alumni_candidates(
                 meets_threshold=_alumni_meets_threshold(
                     student, alumni_cgpa, alumni_english_test_type, alumni_english_test_score
                 ),
-                alumnus_meets_current_requirements=alumnus_meets_current_requirements,
                 story=story,
                 chunks=chunks,
                 source="alumni",
