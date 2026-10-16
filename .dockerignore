@@ -1,0 +1,31 @@
+# Only used by the `nginx` service's build context (docker-compose.prod.yml
+# sets context: . for it because nginx/Dockerfile needs frontend/widget/ --
+# not because the nginx image needs the rest of the repo). backend/ and
+# frontend/admin/ build with their OWN context + .dockerignore, unaffected
+# by this file.
+#
+# Without this, every `--build` sent the ENTIRE repo (1.3GB on a real dev
+# machine: venvs, node_modules, .next, .git) to the Docker daemon just to
+# build an image that only ever touches frontend/widget/, nginx/Dockerfile,
+# and nginx.conf. Real, measured contributor to "the build takes forever."
+backend/
+frontend/admin/
+docs/
+.git/
+.gitignore
+.claude/
+.github/
+*.md
+*.docx
+*.pdf
+*.png
+.env
+.env.*
+!.env.prod.example
+**/node_modules/
+**/.next/
+**/.venv/
+**/venv/
+**/__pycache__/
+*.log
+.DS_Store

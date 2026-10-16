@@ -17,4 +17,4 @@ lint:
 	cd backend && black --check . && ruff check .
 
 worker:
-	cd backend && celery -A app.worker.celery_app worker --loglevel=info -Q celery,embedding_migration
+	cd backend && celery -A app.worker.celery_app worker --loglevel=info

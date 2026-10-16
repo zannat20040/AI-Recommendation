@@ -842,6 +842,17 @@ Also hit, unrelated to any code change: `black` stopped working entirely on the 
 
 Full suite green; `ruff` clean (`black` unavailable, see above); admin `tsc --noEmit` clean; verified the new migration's upgrade/downgrade/upgrade cycle against the real local DB.
 
+**9.59 — the §9.51-9.58 embedding-migration admin tool (and its dedicated `celery-worker-migration` container) removed entirely: a one-time fix, already run to completion, not needed again (2026-10).**
+Real request, prompted by a DevOps complaint about production running too many containers and builds taking too long: a codebase/infra audit found this one-off tool -- built to recover from a single Pinecone e5-quota incident -- was the one real, safe-to-remove piece of standing complexity (everything else audited, including the other 6 containers and both backend/frontend dependency lists, was already lean and had its own documented reason to exist). Confirmed with the product owner the tool won't be needed again before removing it.
+
+Removed: `app/services/embedding_migration.py`, `app/api/routes/embedding_migration.py` (and its router registration), `app/services/server_resources.py` (used only by that route), `get_embedder_pool` (`gemini_embed.py` -- used only by the removed tool; `get_embedder`, the one every real embed call site uses, is untouched), `worker.py`'s `run_embedding_migration_task`/`_run_embedding_migration_with_fresh_engine`/`EmbeddingMigrationHardTimeoutError`/`MIGRATION_HARD_DEADLINE_SECONDS` and its now-unused `signal` import, the `celery-worker-migration` service (`docker-compose.prod.yml`), the Maintenance admin page + its `maintenance:read`/`maintenance:write` permission keys + its nav entry, and all of the above's dedicated tests. Migration `7c85484d8c9b` drops `embedding_model` (added by `ce1643bda2e4` for this tool's own "already migrated?" bookkeeping -- confirmed via a real grep pass that nothing else ever read or wrote it) from `university_chunks`/`alumni_profiles`/`approved_recommendations`, and deletes the `maintenance:*` grant rows (added by `6babe324d7f8`) -- same "don't keep a column/permission with no live reader" discipline as `9c17e9a84bd1` earlier the same day.
+
+Same audit also found a real, unrelated build-speed bug: `nginx`'s build context (`docker-compose.prod.yml`, `context: .`) had no root-level `.dockerignore`, so every `--build` sent the ENTIRE repo -- 1.3GB on a real dev machine (`.venv`, both `node_modules`, `.next`, `.git`) -- to the Docker daemon just to build an image that only ever touches `frontend/widget/` + `nginx/Dockerfile` + `nginx.conf`. New root `.dockerignore` fixes this; `backend`/`admin-frontend` already had their own correct ones, this gap was root-context-only.
+
+Explicitly NOT done, by the product owner's own call: rewriting git history to purge old large binaries already committed in past commits (a real uploaded alumni PDF among them) -- would require a force-push, which `CLAUDE.md` forbids under any circumstance, and would also diverge the VPS's own existing clone. Left as-is; `.gitignore` already stops new ones from landing.
+
+Full suite green; `black`/`ruff` clean; admin `tsc --noEmit` clean; verified the new migration's upgrade/downgrade/upgrade cycle against the real local DB; `docker compose -f docker-compose.prod.yml config` validated clean.
+
 ---
 
 ## 10. Suggested Team Split (if team size allows)

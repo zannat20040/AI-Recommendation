@@ -26,9 +26,9 @@ class TaskStatusResponse(BaseModel):
     result: Any | None = None  # the task's return value -- only set when status == "success"
     error: str | None = None  # stringified failure reason -- only set when status == "failure"
     # Only set when celery_state == "PROGRESS" (a task that calls its own
-    # self.update_state(state="PROGRESS", meta={...}) mid-run, e.g.
-    # run_embedding_migration_task) -- whatever shape that task's own meta
-    # dict has; this endpoint has no opinion on it, same as `result` above.
+    # self.update_state(state="PROGRESS", meta={...}) mid-run) -- whatever
+    # shape that task's own meta dict has; this endpoint has no opinion on
+    # it, same as `result` above.
     progress: dict[str, Any] | None = None
 
 

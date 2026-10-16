@@ -7,7 +7,6 @@ available in the worker process.
 
 import asyncio
 import contextlib
-import signal
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +17,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.services import (
-    activity,
     admin_actions,
     alumni_intake,
     cutover,
-    embedding_migration,
     report_delivery,
     scrape_lock,
     scrape_progress,
@@ -214,169 +211,6 @@ def purge_university(self: Any, master_university_id: str) -> dict[str, Any]:
     long enough to look like the whole site had hung, when only this one
     request was actually blocked)."""
     return asyncio.run(_run_purge_with_fresh_engine(master_university_id, self.request.id))
-
-
-class EmbeddingMigrationHardTimeoutError(Exception):
-    pass
-
-
-def _embedding_migration_alarm_handler(signum: int, frame: Any) -> None:
-    raise EmbeddingMigrationHardTimeoutError(
-        f"embedding migration exceeded its {MIGRATION_HARD_DEADLINE_SECONDS}s hard "
-        "wall-clock deadline -- something inside it was genuinely wedged, not just slow"
-    )
-
-
-# Real incident (2026-10): a zombied run occupied this project's single
-# (--pool=solo) worker process for 2+ hours with no error and no further
-# movement, blocking every single task enqueued after it (including 4
-# more embedding-migration attempts the admin kept retrying) -- solo pool
-# means exactly one task runs at a time, so a genuinely wedged task
-# doesn't just fail slowly, it permanently starves the whole worker until
-# something external kills the process. BATCH_DEADLINE_SECONDS
-# (embedding_migration.py) already bounds any ONE batch, but can't help
-# if the hang is somewhere OUTSIDE a batch (the initial SELECT, building
-# the embedder pool, etc.) -- this is the outer backstop: a hard,
-# OS-signal-delivered deadline around the ENTIRE task, Unix-only (SIGALRM
-# doesn't exist on Windows, hence the hasattr guard -- never hit from a
-# local Windows dev run anyway, only in the real Linux production
-# container). Signals interrupt even a blocking syscall, which is
-# stronger than asyncio.wait_for alone can guarantee for something stuck
-# outside the event loop's own cooperative scheduling.
-#
-# Real follow-up (same incident, same day): even after this alarm fix,
-# Cancel (POST /embedding-migration/cancel) "succeeded" (cleared the Redis
-# lock, returned 200) but the next run ALSO got stuck immediately -- traced
-# to Celery's own documented pool-support matrix: terminate=True is only
-# honored under the prefork/eventlet pools, NEVER solo. The original
-# wedged task kept running regardless of revoke, permanently occupying the
-# only worker thread this process has, so every subsequent run just
-# queued silently behind it. This is WHY run_embedding_migration_task is
-# routed to its own "embedding_migration" queue (celery_app.task's queue=
-# kwarg below), consumed by a SEPARATE worker process
-# (celery-worker-migration in docker-compose.prod.yml) running
-# --pool=prefork --concurrency=1 -- prefork has a real child process
-# Celery CAN kill on revoke, unlike solo. The main celery-worker (scrape/
-# cutover/purge/etc, still --pool=solo, see that service's own comment for
-# why it must stay solo) is completely unaffected -- it never even sees
-# embedding-migration tasks, since it only consumes the default queue.
-MIGRATION_HARD_DEADLINE_SECONDS = 10800  # 3 hours -- raised from an
-# original 45 min (2026-10, same day): the real production chunk total
-# (~21,500) turned out to need far longer than first estimated, and 45
-# min was cutting a genuinely still-working run off mid-flight, killing
-# every batch in flight at that exact moment all at once (visible as a
-# sudden burst of batch errors right around the 45-minute mark on 2 real
-# runs) -- not a hang, just an artificially short ceiling for the real
-# data volume. This is a pure backstop against a genuine hang (see this
-# constant's own comment above), not a target duration -- raising it
-# costs nothing when the run finishes faster, and this project's now-
-# dedicated migration worker (celery-worker-migration) means a long run
-# here still can't block scrape/cutover/purge/etc on the main worker.
-
-
-async def _run_embedding_migration_with_fresh_engine(
-    task: Any, requested_by_user_id: str, force: bool
-) -> dict[str, Any]:
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-    redis: Redis = Redis.from_url(settings.redis_url)
-
-    def on_progress(stage: str, done: int, total: int, skipped: int) -> None:
-        # Celery's own custom-state convention -- GET /tasks/{id}
-        # (app/api/routes/tasks.py) surfaces this via TaskStatusResponse.
-        # progress while the task is mid-run, so the admin UI can show a
-        # real "university_chunks: 320/1558 (20,341 already migrated,
-        # skipped)" bar instead of a bare spinner.
-        task.update_state(
-            state="PROGRESS",
-            meta={"stage": stage, "done": done, "total": total, "skipped": skipped},
-        )
-
-    try:
-        report = await embedding_migration.run_embedding_migration(
-            engine, settings, on_progress=on_progress, force=force
-        )
-        # Real gap found live (2026-10): the Activity log only ever showed
-        # an error COUNT ("671 batch error(s)"), never the real exception
-        # text -- with no way to see WHY batches were failing, every fix
-        # attempt was a guess. activity.log_action's own detail column is
-        # capped at 500 chars (see its own docstring), so this includes
-        # only the first error (most batch failures in one run share the
-        # same root cause) rather than the whole list.
-        sample_error = f" | first error: {report.errors[0]}" if report.errors else ""
-        await activity.log_action(
-            engine,
-            requested_by_user_id,
-            "embedding_migration_finished",
-            detail=(
-                f"chunks {report.university_chunks_migrated}/{report.university_chunks_total}"
-                f" (+{report.university_chunks_skipped} skipped), "
-                f"alumni {report.alumni_migrated}/{report.alumni_total}"
-                f" (+{report.alumni_skipped} skipped), "
-                f"approved {report.approved_corpus_migrated}/{report.approved_corpus_total}"
-                f" (+{report.approved_corpus_skipped} skipped), "
-                f"{len(report.errors)} batch error(s){sample_error}"
-            ),
-        )
-        return report.model_dump()
-    except Exception as exc:
-        await activity.log_action(
-            engine,
-            requested_by_user_id,
-            "embedding_migration_failed",
-            detail=f"{type(exc).__name__}: {exc}"[:500],
-        )
-        raise
-    finally:
-        # the route's SET-NX guard (app/api/routes/embedding_migration.py)
-        # self-expires on its own TTL, but clearing it here as soon as the
-        # run actually finishes (success or failure) lets a real retry
-        # start immediately instead of waiting out that TTL.
-        await redis.delete("embedding_migration:running")
-        await redis.aclose()
-        await engine.dispose()
-
-
-@celery_app.task(name="run_embedding_migration", bind=True, queue="embedding_migration")
-def run_embedding_migration_task(
-    self: Any, requested_by_user_id: str, force: bool = False
-) -> dict[str, Any]:
-    """One-off admin action (2026-10 Pinecone embedding-quota incident, see
-    app/services/embedding_migration.py's own docstring): re-embeds every
-    university chunk / alumni story / approved-corpus text via Gemini and
-    upserts it back into the SAME Pinecone index/id. Not university-scoped,
-    so it takes no scrape/cutover lock -- it only ever touches
-    pinecone_status + Pinecone vectors, never any row a scrape/cutover/
-    purge run would itself be mutating.
-
-    force defaults to False: a plain re-run skips any row already confirmed
-    on Gemini (embedding_model='gemini' AND pinecone_status='synced'), so
-    a second run doesn't re-burn Gemini calls on rows the first run already
-    finished. force=True is the explicit opt-in to redo everything anyway.
-
-    Logs its OWN completion/failure to the Activity log (unlike every other
-    task here, which relies on the enqueueing route's "started" log plus the
-    admin watching the UI poll to completion) -- this one deliberately also
-    survives the admin closing the tab or the frontend's poll ceiling (10
-    min) being hit before a real ~1600-row run finishes, since without this
-    there would be NO durable record that it ever actually completed.
-
-    Wrapped in a hard SIGALRM deadline (MIGRATION_HARD_DEADLINE_SECONDS) --
-    see that constant's own comment for the real incident this guards
-    against: this --pool=solo worker can only run one task at a time, so a
-    genuinely wedged run doesn't just fail, it permanently blocks every
-    task enqueued after it."""
-    has_alarm = hasattr(signal, "SIGALRM")
-    if has_alarm:
-        signal.signal(signal.SIGALRM, _embedding_migration_alarm_handler)
-        signal.alarm(MIGRATION_HARD_DEADLINE_SECONDS)
-    try:
-        return asyncio.run(
-            _run_embedding_migration_with_fresh_engine(self, requested_by_user_id, force)
-        )
-    finally:
-        if has_alarm:
-            signal.alarm(0)
 
 
 async def _run_send_match_report_with_fresh_engine(submission_id: str) -> dict[str, Any]:

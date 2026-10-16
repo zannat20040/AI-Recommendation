@@ -49,15 +49,6 @@ How they connect:
   FastAPI lifespan's, since those aren't available in a separate worker
   process. Runs `--pool=solo` (one task at a time, process-local Gemini
   rate pacing — see `llm_rate_limiter.py`).
-- **A second, dedicated Celery worker** (`celery-worker-migration`, same
-  image, 2026-10) runs only `run_embedding_migration_task`, routed there
-  via its own `embedding_migration` queue — `--pool=prefork
-  --concurrency=1` instead of `solo`, specifically so a wedged run can
-  actually be force-terminated (`POST /embedding-migration/cancel`);
-  Celery's `revoke(terminate=True)` is a documented no-op under `--pool=
-  solo`. The main `celery-worker` never sees migration tasks (no `-Q`
-  flag, so it only ever consumes the default queue) and this one never
-  sees scrape/cutover/purge/etc.
 
 ---
 

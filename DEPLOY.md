@@ -96,12 +96,7 @@ This builds and starts: `postgres`, `redis`, `backend` (runs
 permissions, and seeds the one bootstrap account from the env vars above —
 then `uvicorn`), `celery-worker` (same image as `backend`, different
 command — Celery must run as its own process, `--pool=solo`, consumes the
-default queue: scrape/cutover/purge/etc.), `celery-worker-migration`
-(same image again, `--pool=prefork --concurrency=1`, consumes only the
-`embedding_migration` queue — a separate worker specifically so
-`POST /embedding-migration/cancel` can actually terminate a wedged run,
-which Celery's `revoke(terminate=True)` cannot do under `--pool=solo`;
-see that compose service's own comment), `admin-frontend` (Next.js
+default queue: scrape/cutover/purge/etc.), `admin-frontend` (Next.js
 standalone build), and `nginx` (one container, three name-based virtual
 hosts — see the subdomain table above).
 

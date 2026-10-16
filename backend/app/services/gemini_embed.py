@@ -162,38 +162,3 @@ def get_embedder(settings: Settings) -> Embedder:
         for key in keys
     ]
     return RetryingEmbedder(RotatingEmbedder(adapters))
-
-
-def get_embedder_pool(settings: Settings) -> list[Embedder]:
-    """One independent RetryingEmbedder per real key, each with its OWN
-    rate limiter -- for a caller that wants to round-robin-ASSIGN work
-    across keys itself (app/services/embedding_migration.py), rather than
-    get_embedder's single RotatingEmbedder, which is STICKY (only moves
-    off the current key on a real rate-limit error).
-
-    Real incident (2026-10): that stickiness is fine for this codebase's
-    other, low-volume call sites (one search, one scrape's chunk-tagging
-    batch), since this project's own in-process pacing (GEMINI_CALLS_PER_
-    MINUTE) is deliberately tuned to stay under Google's real per-key
-    limit, so a rate-limit error -- and therefore a rotation -- normally
-    never happens at all. For the embedding migration's ~600+ sequential
-    batches, that meant every batch waited on the SAME single key's
-    14-calls/min budget the entire time, never touching the other 11
-    keys, capping real throughput at ~1/12th of what 12 keys should give
-    and making a large backlog take far longer than it needed to.
-    """
-    keys = settings.gemini_api_key_list
-    if not keys:
-        raise LLMNotConfiguredError("GEMINI_API_KEY")
-    if len(keys) == 1:
-        return [RetryingEmbedder(GeminiEmbedder(keys[0], settings.gemini_embed_model))]
-    return [
-        RetryingEmbedder(
-            GeminiEmbedder(
-                key,
-                settings.gemini_embed_model,
-                rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
-            )
-        )
-        for key in keys
-    ]

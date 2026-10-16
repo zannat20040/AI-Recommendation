@@ -49,8 +49,8 @@ def test_get_task_status_maps_failure_state(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_get_task_status_surfaces_progress_meta(monkeypatch: pytest.MonkeyPatch) -> None:
     """A task mid-run that called self.update_state(state="PROGRESS", ...)
-    (e.g. run_embedding_migration_task) must surface that meta as `progress`,
-    distinct from `result` (only ever set on a terminal success)."""
+    must surface that meta as `progress`, distinct from `result` (only ever
+    set on a terminal success)."""
     _set_fake_result("PROGRESS", info={"stage": "university_chunks", "done": 320, "total": 1558})
     monkeypatch.setattr(tasks_route, "AsyncResult", _FakeAsyncResult)
 

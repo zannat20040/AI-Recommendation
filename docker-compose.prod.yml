@@ -95,47 +95,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  celery-worker-migration:
-    # Same image as celery-worker above, dedicated to ONLY
-    # run_embedding_migration_task (app/worker.py routes it here via
-    # @celery_app.task(..., queue="embedding_migration")) -- real incident,
-    # 2026-10: a wedged migration run permanently starved the single
-    # --pool=solo worker above for 2+ hours, and POST /embedding-migration/
-    # cancel's revoke(terminate=True) turned out to be a no-op under solo
-    # (Celery only honors terminate for prefork/eventlet, by Celery's own
-    # documented pool support -- not a bug here, a real platform
-    # limitation). --pool=prefork gives Celery a real child process it CAN
-    # kill on revoke; --concurrency=1 keeps "one migration at a time" an
-    # explicit guarantee here too (on top of the Redis SET-NX lock in
-    # app/api/routes/embedding_migration.py, which is what actually
-    # prevents two runs from ever being enqueued at once). The ORIGINAL
-    # celery-worker is completely unaffected -- without its own -Q flag it
-    # only ever consumes the default "celery" queue, so it never sees
-    # embedding-migration tasks, and this worker never sees scrape/
-    # cutover/purge/etc -- no risk of reintroducing the uncoordinated-
-    # Gemini-budget problem that service's own comment documents.
-    build:
-      context: ./backend
-    env_file: .env
-    command:
-      [
-        "celery",
-        "-A",
-        "app.worker.celery_app",
-        "worker",
-        "--loglevel=info",
-        "--pool=prefork",
-        "--concurrency=1",
-        "-Q",
-        "embedding_migration",
-      ]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
   admin-frontend:
     build:
       context: ./frontend/admin

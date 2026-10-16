@@ -58,10 +58,10 @@ export type PollOutcome =
 // unmounted) without triggering a state update on a dead component --
 // checked before every request and every wait.
 // `onTick`, if given, fires on every poll with the raw status -- lets a
-// caller surface a task's own `progress` meta (e.g. run_embedding_migration_
-// task's self.update_state(state="PROGRESS", ...)) live, without changing
-// this function's terminal-outcome contract. Optional and purely additive:
-// every existing caller that doesn't pass it is unaffected.
+// caller surface a task's own `progress` meta (set via a Celery task's own
+// self.update_state(state="PROGRESS", ...)) live, without changing this
+// function's terminal-outcome contract. Optional and purely additive: every
+// existing caller that doesn't pass it is unaffected.
 export async function pollTaskUntilTerminal(
   taskId: string,
   maxAttempts: number,

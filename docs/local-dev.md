@@ -58,22 +58,16 @@ model change.
 
 ```bash
 cd backend
-.venv/Scripts/celery.exe -A app.worker.celery_app worker --loglevel=info --pool=solo -Q celery,embedding_migration
-# macOS/Linux: .venv/bin/celery -A app.worker.celery_app worker --loglevel=info -Q celery,embedding_migration
+.venv/Scripts/celery.exe -A app.worker.celery_app worker --loglevel=info --pool=solo
+# macOS/Linux: .venv/bin/celery -A app.worker.celery_app worker --loglevel=info
 ```
 
 **`--pool=solo` is required on Windows** — Celery's default prefork pool
 doesn't work there. Not needed on macOS/Linux, but harmless either way for
-this project's task volume. **`-Q celery,embedding_migration` is required**
-too (production splits these across two separate workers — see
-`docker-compose.prod.yml`'s `celery-worker`/`celery-worker-migration` — but
-a single local worker needs both queues explicitly, since a worker with no
-`-Q` flag only ever consumes the default `celery` queue, never
-`run_embedding_migration_task`'s own `embedding_migration` queue). Confirm
-a clean start: the log should show `celery@<host> ready.` and list the real
-tasks, including `cutover_university`, `scrape_university`, and
-`run_embedding_migration`. It needs Redis reachable (started in step 2) —
-that's its only dependency, no separate config.
+this project's task volume. Confirm a clean start: the log should show
+`celery@<host> ready.` and list the real tasks, including
+`cutover_university` and `scrape_university`. It needs Redis reachable
+(started in step 2) — that's its only dependency, no separate config.
 
 ## 5. Start the admin panel
 

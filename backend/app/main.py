@@ -12,7 +12,6 @@ from app.api.routes import (
     alumni,
     course_entries,
     course_entry_import,
-    embedding_migration,
     files,
     health,
     matching,
@@ -62,4 +61,3 @@ app.include_router(student_submissions.submissions_router)
 app.include_router(student_submissions.admin_submissions_router)
 app.include_router(files.router)
 app.include_router(activity.router)
-app.include_router(embedding_migration.router)
