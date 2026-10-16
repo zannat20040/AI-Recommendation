@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.services import search_cache
+from app.services import approved_corpus, search_cache
 from app.services.countries import validate_country_name
 
 
@@ -329,6 +329,12 @@ async def update_requirements(
             .one()
         )
     await search_cache.invalidate_university(redis, master_university_id)
+    # 2026-10: same reasoning as cutover.py's own call site -- a manually
+    # edited requirement field here can invalidate a previously-approved
+    # recommendation's own stated basis. See approved_corpus.
+    # orphan_stale_approved_recommendations' own docstring.
+    if fields.keys() & approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+        await approved_corpus.orphan_stale_approved_recommendations(engine, master_university_id)
     return UniversityRead(**dict(row))
 
 

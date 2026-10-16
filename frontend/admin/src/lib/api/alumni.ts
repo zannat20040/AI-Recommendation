@@ -66,6 +66,10 @@ export const StagedBatchSchema = z.object({
   review_status: z.string(),
   alumni_id: z.string().nullable(),
   existing_outcome: OutcomeRequestSchema.nullable(),
+  // 2026-10: live, on-read check -- does this stored alumnus's own stated
+  // CGPA/English score still clear the university's CURRENT requirement
+  // minimum. null = not evaluated (never stored yet, or nothing comparable).
+  alumnus_meets_current_requirements: z.boolean().nullable(),
   has_late_append: z.boolean(),
   created_at: z.string(),
   // set once, by the first successful outcome confirmation, and never

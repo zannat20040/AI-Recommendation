@@ -718,6 +718,17 @@ CREATE TABLE approved_recommendations (
                                                                 -- (migration ce1643bda2e4, 2026-10)
                                                                 -- -- same meaning as university_
                                                                 -- chunks' own column of this name
+    -- Migration 73ac78fc1af9 (2026-10): the university's own requirement
+    -- fields AS THEY WERE at approval time. app.services.approved_corpus.
+    -- orphan_stale_approved_recommendations compares these against the
+    -- CURRENT university_metadata row whenever a requirement field is
+    -- actually written -- a mismatch auto-orphans this row (soft flag,
+    -- not a delete) so a since-outdated approval stops being served as
+    -- precedent until a fresh approval re-syncs it.
+    min_cgpa_required_at_approval              FLOAT,
+    min_ielts_required_at_approval              FLOAT,
+    min_pte_required_at_approval                INT,
+    min_ielts_equivalent_required_at_approval   INT,
     created_at                  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (source_ai_response_id, master_university_id)
 );

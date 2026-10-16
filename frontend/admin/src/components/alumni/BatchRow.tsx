@@ -214,6 +214,14 @@ export function BatchRow({
               AI merge failed: {batch.merge_error}
             </div>
           )}
+          {batch.alumnus_meets_current_requirements === false && (
+            <div
+              className="mt-0.75 text-[11.5px] font-semibold text-status-amber whitespace-nowrap overflow-hidden text-ellipsis"
+              title="This alumnus's own stated CGPA/English score no longer clears the university's current requirement -- was true when they applied, requirements may have tightened since"
+            >
+              Below current requirement
+            </div>
+          )}
         </div>
         <div className="sm:w-44 flex-none flex items-center gap-1.75 text-ink-nav">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`transition-transform duration-[.12s] ease-[ease] ${isOpen ? "rotate-90" : "rotate-0"}`}><path d="m9 18 6-6-6-6"></path></svg>

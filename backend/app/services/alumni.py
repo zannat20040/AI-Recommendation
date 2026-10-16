@@ -39,6 +39,7 @@ from app.services import universities
 from app.services.alumni_extraction import ExtractedAlumniProfile
 from app.services.alumni_merge import FieldSource, MergedProfile, empty_field_sources
 from app.services.alumni_story import build_alumni_story_text, upsert_story_embedding
+from app.services.matching_filters import alumnus_meets_current_requirements
 from app.services.pii import scan_pii
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,14 @@ class StagedBatch(BaseModel):
     review_status: str
     alumni_id: str | None = None
     existing_outcome: OutcomeRequest | None = None  # set when amending a stored batch
+    alumnus_meets_current_requirements: bool | None = None  # 2026-10: live,
+    # on-read check -- does this stored alumnus's OWN stated CGPA/English
+    # score still clear the university's CURRENT requirement minimum (it
+    # was true when they applied, but the bar can move since). None when
+    # alumni_id is None (never stored yet) or nothing is evaluable (same
+    # convention as matching_filters.alumnus_meets_current_requirements,
+    # which this reuses directly) -- never a hard flag to act on
+    # automatically, purely an admin-visible signal.
     has_late_append: bool = False  # a later add_documents call couldn't cross-check
     # its files against documents already in this batch -- see alumni_batches
     # .has_late_append in docs/schema.sql
@@ -312,6 +321,21 @@ _SELECT_ALUMNI_SYNC_STATUS = text("""
     SELECT pinecone_status, delete_initiated_at FROM alumni_profiles WHERE alumni_id = :alumni_id
     """)
 
+# 2026-10: real gap -- a stored alumnus's own stated CGPA/English score was
+# true when they applied, but the university's requirements can tighten
+# later (scrape+cutover, or a manual admin edit), leaving their story a
+# misleading guarantee for today's applicant. Computed fresh on every read
+# (never cached/stored) via the SAME pure comparison function the live
+# matching pipeline uses (app.services.matching_filters.
+# alumnus_meets_current_requirements) -- one join, zero new columns.
+_SELECT_ALUMNI_REQUIREMENT_CHECK = text("""
+    SELECT ap.alumni_cgpa, ap.alumni_english_test_type, ap.alumni_english_test_score,
+           um.min_cgpa_required, um.min_ielts_required, um.min_pte_required
+    FROM alumni_profiles ap
+    JOIN university_metadata um ON um.master_university_id = ap.master_university_id
+    WHERE ap.alumni_id = :alumni_id
+    """)
+
 _INSERT_ALUMNI = text("""
     INSERT INTO alumni_profiles (
         alumni_id, master_university_id, enrolled_course, intake, degree_level,
@@ -438,6 +462,31 @@ async def _alumni_sync_status(
     return row.pinecone_status, row.delete_initiated_at
 
 
+async def _check_alumnus_meets_current_requirements(
+    engine: AsyncEngine, alumni_id: str | None
+) -> bool | None:
+    """Live, on-read "is this stored alumnus's own evidence still above the
+    university's CURRENT bar" check -- see _SELECT_ALUMNI_REQUIREMENT_CHECK's
+    own comment. None (not evaluated) when there's no stored profile yet,
+    same convention as _alumni_sync_status above."""
+    if alumni_id is None:
+        return None
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(_SELECT_ALUMNI_REQUIREMENT_CHECK, {"alumni_id": alumni_id})
+        ).first()
+    if row is None:
+        return None
+    return alumnus_meets_current_requirements(
+        row.alumni_cgpa,
+        row.alumni_english_test_type,
+        row.alumni_english_test_score,
+        row.min_cgpa_required,
+        row.min_ielts_required,
+        row.min_pte_required,
+    )
+
+
 async def _build_staged_batch(
     engine: AsyncEngine, batch_row: Any, doc_rows: list[Any]
 ) -> StagedBatch:
@@ -455,6 +504,9 @@ async def _build_staged_batch(
     )
     existing_outcome = await _existing_outcome(engine, batch_row.alumni_id)
     pinecone_status, delete_initiated_at = await _alumni_sync_status(engine, batch_row.alumni_id)
+    meets_current_requirements = await _check_alumnus_meets_current_requirements(
+        engine, batch_row.alumni_id
+    )
     return StagedBatch(
         batch_id=batch_row.batch_id,
         documents=documents,
@@ -465,6 +517,7 @@ async def _build_staged_batch(
         review_status=batch_row.review_status,
         alumni_id=batch_row.alumni_id,
         existing_outcome=existing_outcome,
+        alumnus_meets_current_requirements=meets_current_requirements,
         has_late_append=batch_row.has_late_append,
         created_at=batch_row.created_at,
         stored_at=batch_row.stored_at,

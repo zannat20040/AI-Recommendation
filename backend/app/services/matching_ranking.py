@@ -84,6 +84,15 @@ class CandidateInput(BaseModel):
     # weaker student profile no longer borrows a strong alumnus's confidence
     # just because the topic-level text happened to match.
     meets_threshold: bool = True
+    # 2026-10: None for every non-alumni candidate (always; see
+    # matching_filters.alumnus_meets_current_requirements' own docstring
+    # for the alumni case) -- whether THIS alumnus's own stated CGPA/
+    # English score still clears the university's CURRENT requirement
+    # minimum. Deliberately separate from meets_threshold (which is about
+    # confidence in THIS match, not about whether the evidence itself may
+    # be dated) -- see REASONING_SYSTEM_PROMPT's own narrow instruction
+    # for exactly how this may change the model's output.
+    alumnus_meets_current_requirements: bool | None = None
     story: str | None = None  # None for a university-fallback-only candidate
     chunks: list[str] = Field(default_factory=list)  # raw_chunked_data text; empty is valid
     # 3rd matching tier (docs/roadmap.md §9.15, real bug fix 2026-08-02):
@@ -383,6 +392,21 @@ the confident one, not an afterthought:
   and never soften it into sounding like a confirmed match either -- it's
   a genuine, honestly-framed option worth knowing about, not a guaranteed
   strong one.
+
+`alumnus_meets_current_requirements` (2026-10, alumni-backed candidates
+only -- always None for a non-alumni candidate, never mention it then) --
+a SEPARATE, narrower signal from `meets_threshold` above and must NEVER
+change the "Overall fit" line's confidence framing, which is governed by
+`meets_threshold` alone: True/None here mean nothing extra to say. Only
+when it is explicitly False -- this real alumnus's own stated CGPA/English
+score, real and true at the time they applied, no longer clears this
+university's CURRENT requirement minimum -- add exactly one short, honest
+caveat sentence (not a hedge on the overall fit itself) noting this
+specific evidence is from an earlier intake and the university's bar may
+have moved since, so the admissions requirements listed elsewhere in this
+breakdown are what the student should actually go by. Keep it factual,
+never alarming, and never let it leak into or soften a meets_threshold=
+true "Overall fit" line's own required confident voice.
 
 Example shapes (content/numbers here are illustrative only, never reuse
 them -- always ground in the REAL chunks/story you're given). Both are

@@ -52,7 +52,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.config import Settings
-from app.services import search_cache
+from app.services import approved_corpus, search_cache
 from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.pinecone_status_sync import (
     PINECONE_CONFIRM_WAITS_SECONDS as PINECONE_CONFIRM_WAITS_SECONDS,  # re-exported for tests
@@ -576,6 +576,17 @@ async def run_cutover(
             # a real flip just went live -- Sprint 8 Part A's search cache
             # for this university is now stale
             await search_cache.invalidate_university(redis, master_university_id)
+            # 2026-10: a requirement field (min_cgpa_required/etc) just
+            # auto-applied here could silently invalidate a previously-
+            # approved recommendation's own stated basis -- see
+            # approved_corpus.orphan_stale_approved_recommendations' own
+            # docstring. Cheap intersection check first so this never costs
+            # a DB round-trip on the (overwhelmingly common) cutover that
+            # touched no requirement field at all.
+            if set(outcome.metadata_fields) & approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+                await approved_corpus.orphan_stale_approved_recommendations(
+                    engine, master_university_id
+                )
             return CutoverReport(
                 master_university_id=master_university_id,
                 completeness_passed=True,

@@ -485,9 +485,9 @@ def test_compute_path_never_attempts_approved_tier_when_alumni_already_fills_thr
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-1", "Uni 1", None, None, None, None, None, None),
-            "alm-two": ("uni-2", "Uni 2", None, None, None, None, None, None),
-            "alm-three": ("uni-3", "Uni 3", None, None, None, None, None, None),
+            "alm-one": ("uni-1", "Uni 1", None, None, None, None, None, None, None),
+            "alm-two": ("uni-2", "Uni 2", None, None, None, None, None, None, None),
+            "alm-three": ("uni-3", "Uni 3", None, None, None, None, None, None, None),
         },
     )
     monkeypatch.setattr(
@@ -544,7 +544,7 @@ def test_compute_path_fills_remaining_alumni_slots_from_approved_corpus_before_f
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None, None)
         },
     )
     _patch_alumni_build_common(monkeypatch)
@@ -611,7 +611,7 @@ def test_compute_path_three_way_mix_alumni_approved_and_fallback(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None, None)
         },
     )
     _patch_alumni_build_common(monkeypatch)
@@ -669,7 +669,7 @@ def test_compute_path_falls_through_to_fallback_when_approved_topup_raises_in_al
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None)
+            "alm-one": ("uni-alumni", "Alumni Uni", None, None, None, None, None, None, None)
         },
     )
     _patch_alumni_build_common(monkeypatch)

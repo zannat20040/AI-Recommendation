@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.services import approved_corpus
 from app.services.llm import StructuredLLM
 
 MAX_DELTA_CHECK_CHARS = 150_000
@@ -312,11 +313,10 @@ async def resolve_pending_field(
                 {"value": value, "master_university_id": master_university_id},
             )
             await conn.execute(_STAMP_FIELD_ROW_APPLIED, {"id": field_row_id})
-            return ResolvedField(
+            result = ResolvedField(
                 field_row_id=field_row_id, field_name=field, action="accept", applied_value=value
             )
-
-        if action == "edit":
+        elif action == "edit":
             if edited_value is None:
                 raise DeltaReviewValidationError(
                     "edit requires a value -- use keep to leave the live value untouched, "
@@ -346,11 +346,23 @@ async def resolve_pending_field(
                     },
                 )
             ).one()
-            return ResolvedField(
+            result = ResolvedField(
                 field_row_id=int(inserted.id),
                 field_name=field,
                 action="edit",
                 applied_value=coerced,
             )
+        else:
+            raise ValueError(f"unknown action {action!r}")
 
-        raise ValueError(f"unknown action {action!r}")
+    # 2026-10: outside the transaction above (own separate concern, same
+    # reasoning as cutover.py's own call site) -- accept/edit just wrote a
+    # real field live; if it's one of the 4 requirement fields, any
+    # previously-approved recommendation for this university whose own
+    # requirement snapshot no longer matches reality gets auto-orphaned.
+    # See approved_corpus.orphan_stale_approved_recommendations' own
+    # docstring. "keep" never reaches here (it returned above -- the live
+    # value was never touched).
+    if field in approved_corpus.REQUIREMENT_SNAPSHOT_FIELDS:
+        await approved_corpus.orphan_stale_approved_recommendations(engine, master_university_id)
+    return result

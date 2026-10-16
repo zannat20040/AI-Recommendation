@@ -1121,6 +1121,7 @@ def test_bulk_upload_zip_route_enqueues_and_returns_202(monkeypatch: pytest.Monk
         "/app/storage/pdfs/tmp-alumni-zip-uploads/fake-token.zip",
         "students.zip",
         None,
+        "usr-test-fixture01",
     ]
 
 
@@ -2630,7 +2631,11 @@ def test_bulk_upload_route(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
     async def fake_bulk(
-        engine: object, settings: object, files: list, password: object = None
+        engine: object,
+        settings: object,
+        files: list,
+        password: object = None,
+        uploaded_by: object = None,
     ) -> BulkUploadResult:
         captured["files"] = files
         return BulkUploadResult(
@@ -3000,7 +3005,11 @@ def test_bulk_upload_route_tracks_attempt_id_status(monkeypatch: pytest.MonkeyPa
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fake_bulk(
-        engine: object, settings: object, files: list, password: object = None
+        engine: object,
+        settings: object,
+        files: list,
+        password: object = None,
+        uploaded_by: object = None,
     ) -> BulkUploadResult:
         return BulkUploadResult(batch_id="bat-abc123", documents=[])
 
@@ -3029,7 +3038,11 @@ def test_bulk_upload_route_without_attempt_id_skips_tracking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_bulk(
-        engine: object, settings: object, files: list, password: object = None
+        engine: object,
+        settings: object,
+        files: list,
+        password: object = None,
+        uploaded_by: object = None,
     ) -> BulkUploadResult:
         return BulkUploadResult(batch_id="bat-abc123", documents=[])
 
@@ -3055,7 +3068,11 @@ def test_bulk_upload_route_records_failure_and_still_raises(
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fake_bulk(
-        engine: object, settings: object, files: list, password: object = None
+        engine: object,
+        settings: object,
+        files: list,
+        password: object = None,
+        uploaded_by: object = None,
     ) -> BulkUploadResult:
         raise RuntimeError("db connection lost")
 
@@ -3264,7 +3281,11 @@ def _patch_log_action(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 def test_bulk_upload_logs_activity(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_bulk(
-        engine: object, settings: object, files: list, password: object = None
+        engine: object,
+        settings: object,
+        files: list,
+        password: object = None,
+        uploaded_by: object = None,
     ) -> BulkUploadResult:
         return BulkUploadResult(batch_id="bat-abc123", documents=[])
 

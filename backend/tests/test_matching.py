@@ -682,6 +682,7 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
                 None,
                 None,
                 None,
+                None,
             )
         },
     )
@@ -742,6 +743,7 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
             "alm-abc": (
                 "uni-live-greenwich",
                 "University of Greenwich",
+                None,
                 None,
                 None,
                 None,
@@ -811,8 +813,28 @@ def test_search_dedupes_alumni_candidates_by_university_keeping_best_score(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-best": ("uni-dup", "Duplicate University", None, None, None, None, None, None),
-            "alm-second": ("uni-dup", "Duplicate University", None, None, None, None, None, None),
+            "alm-best": (
+                "uni-dup",
+                "Duplicate University",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            "alm-second": (
+                "uni-dup",
+                "Duplicate University",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -853,6 +875,7 @@ def test_search_threads_apply_url_from_hard_filter_into_candidates(
                 "uni-alumni",
                 "Alumni University",
                 "https://alumni-uni.ac.uk/apply",
+                None,
                 None,
                 None,
                 None,
@@ -904,7 +927,7 @@ def test_search_threads_scholarship_available_from_hard_filter_into_candidates(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni University", None, True, None, None, None, None)
+            "alm-abc": ("uni-alumni", "Alumni University", None, True, None, None, None, None, None)
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1195,7 +1218,17 @@ def test_search_tops_up_one_alumni_match_to_three_from_university_pool(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni's University", None, None, None, None, None, None)
+            "alm-abc": (
+                "uni-alumni",
+                "Alumni's University",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1250,10 +1283,12 @@ def test_search_tops_up_two_alumni_matches_to_three_from_university_pool(
                 None,
                 None,
                 None,
+                None,
             ),
             "alm-two": (
                 "uni-alumni-2",
                 "Alumni University Two",
+                None,
                 None,
                 None,
                 None,
@@ -1314,7 +1349,7 @@ def test_search_topup_excludes_a_university_already_used_by_an_alumni_match(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-shared", "Shared University", None, None, None, None, None, None)
+            "alm-abc": ("uni-shared", "Shared University", None, None, None, None, None, None, None)
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1364,7 +1399,7 @@ def test_search_assigns_unique_sequential_indices_across_alumni_and_topup_candid
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None)
+            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None, None)
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1405,9 +1440,9 @@ def test_search_skips_topup_entirely_when_all_three_alumni_slots_are_filled(
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-one": ("uni-1", "Uni One", None, None, None, None, None, None),
-            "alm-two": ("uni-2", "Uni Two", None, None, None, None, None, None),
-            "alm-three": ("uni-3", "Uni Three", None, None, None, None, None, None),
+            "alm-one": ("uni-1", "Uni One", None, None, None, None, None, None, None),
+            "alm-two": ("uni-2", "Uni Two", None, None, None, None, None, None, None),
+            "alm-three": ("uni-3", "Uni Three", None, None, None, None, None, None, None),
         },
     )
     _patch_topup_common(monkeypatch)
@@ -1445,7 +1480,7 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
     _patch_common(
         monkeypatch,
         alumni_candidates={
-            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None)
+            "alm-abc": ("uni-alumni", "Alumni University", None, None, None, None, None, None, None)
         },
     )
     monkeypatch.setattr(

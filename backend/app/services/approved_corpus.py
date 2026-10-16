@@ -37,6 +37,14 @@ from app.services.widget import StudentProfilePayload
 
 logger = logging.getLogger(__name__)
 
+# The exact fields orphan_stale_approved_recommendations (below) snapshots
+# and compares -- shared with every call site that decides whether it's
+# even worth calling it (cutover.py, metadata_delta.py, universities.py),
+# so "which fields matter for staleness" is defined in exactly one place.
+REQUIREMENT_SNAPSHOT_FIELDS = frozenset(
+    {"min_cgpa_required", "min_ielts_required", "min_pte_required", "min_ielts_equivalent_required"}
+)
+
 _SELECT_AI_RESPONSE_FOR_SYNC = text("""
     SELECT ai.submission_id, ai.response_json
     FROM student_submission_ai_responses ai
@@ -56,17 +64,28 @@ _SELECT_UNIVERSITY_NAME = text(
     "SELECT university_name FROM university_metadata WHERE master_university_id = :id"
 )
 
+# 2026-10: fetched at approval time so the row's own requirement snapshot
+# (min_cgpa_required_at_approval/etc, migration 73ac78fc1af9) is captured
+# alongside it -- orphan_stale_approved_recommendations below is what
+# later compares this snapshot against whatever the live row says.
+_SELECT_CURRENT_REQUIREMENTS = text("""
+    SELECT min_cgpa_required, min_ielts_required, min_pte_required, min_ielts_equivalent_required
+    FROM university_metadata WHERE master_university_id = :id
+    """)
+
 _UPSERT_APPROVED_RECOMMENDATION = text("""
     INSERT INTO approved_recommendations (
         id, source_ai_response_id, submission_id, master_university_id,
         previous_major, previous_degree_level, cgpa_percentage, grade_descriptor,
         english_test_type, english_test_score, nationality, current_residence_country,
-        pinecone_status
+        pinecone_status, min_cgpa_required_at_approval, min_ielts_required_at_approval,
+        min_pte_required_at_approval, min_ielts_equivalent_required_at_approval
     ) VALUES (
         :id, :source_ai_response_id, :submission_id, :master_university_id,
         :previous_major, :previous_degree_level, :cgpa_percentage, :grade_descriptor,
         :english_test_type, :english_test_score, :nationality, :current_residence_country,
-        :pinecone_status
+        :pinecone_status, :min_cgpa_required_at_approval, :min_ielts_required_at_approval,
+        :min_pte_required_at_approval, :min_ielts_equivalent_required_at_approval
     )
     ON CONFLICT (source_ai_response_id, master_university_id) DO UPDATE SET
         previous_major = EXCLUDED.previous_major,
@@ -77,7 +96,12 @@ _UPSERT_APPROVED_RECOMMENDATION = text("""
         english_test_score = EXCLUDED.english_test_score,
         nationality = EXCLUDED.nationality,
         current_residence_country = EXCLUDED.current_residence_country,
-        pinecone_status = EXCLUDED.pinecone_status
+        pinecone_status = EXCLUDED.pinecone_status,
+        min_cgpa_required_at_approval = EXCLUDED.min_cgpa_required_at_approval,
+        min_ielts_required_at_approval = EXCLUDED.min_ielts_required_at_approval,
+        min_pte_required_at_approval = EXCLUDED.min_pte_required_at_approval,
+        min_ielts_equivalent_required_at_approval =
+            EXCLUDED.min_ielts_equivalent_required_at_approval
     RETURNING id
     """)
 
@@ -217,6 +241,22 @@ async def sync_approved_recommendation(
             )
             return
 
+        async with engine.connect() as conn:
+            requirements_row = (
+                await conn.execute(_SELECT_CURRENT_REQUIREMENTS, {"id": master_university_id})
+            ).first()
+        if requirements_row is None:
+            # the university was deleted in the gap between the two SELECTs
+            # above -- real but rare race, same "nothing left to seed" skip
+            # as the uni_row is None check just above.
+            logger.info(
+                "approved-corpus sync skipped: university=%r vanished mid-sync for "
+                "ai_response_id=%r",
+                master_university_id,
+                ai_response_id,
+            )
+            return
+
         corpus_id = f"apr-{uuid4().hex[:12]}"
         embeddable_text = _build_embeddable_text(student, uni_row.university_name)
 
@@ -251,6 +291,12 @@ async def sync_approved_recommendation(
                     "nationality": sub_row.nationality,
                     "current_residence_country": sub_row.current_residence_country,
                     "pinecone_status": pinecone_status,
+                    "min_cgpa_required_at_approval": requirements_row.min_cgpa_required,
+                    "min_ielts_required_at_approval": requirements_row.min_ielts_required,
+                    "min_pte_required_at_approval": requirements_row.min_pte_required,
+                    "min_ielts_equivalent_required_at_approval": (
+                        requirements_row.min_ielts_equivalent_required
+                    ),
                 },
             )
     except Exception as exc:
@@ -316,3 +362,99 @@ async def orphan_approved_recommendations_for_ai_response(
             type(exc).__name__,
             exc,
         )
+
+
+_SELECT_SYNCED_RECOMMENDATIONS_FOR_UNIVERSITY = text("""
+    SELECT id, min_cgpa_required_at_approval, min_ielts_required_at_approval,
+           min_pte_required_at_approval, min_ielts_equivalent_required_at_approval
+    FROM approved_recommendations
+    WHERE master_university_id = :id AND pinecone_status = 'synced'
+    """)
+
+_MARK_ORPHANED_BY_IDS = text(
+    "UPDATE approved_recommendations SET pinecone_status = 'orphaned' WHERE id = ANY(:ids)"
+)
+
+
+async def orphan_stale_approved_recommendations(
+    engine: AsyncEngine, master_university_id: str
+) -> list[str]:
+    """2026-10 real request: a university's own requirement fields
+    (min_cgpa_required/min_ielts_required/min_pte_required/
+    min_ielts_equivalent_required) can change after a counsellor already
+    approved a recommendation for it -- cutover's own auto-apply,
+    metadata_delta.resolve_pending_field's accept/edit path, and a manual
+    admin requirements PATCH (universities.py) can all write these fields.
+    Call this right after any of those writes, for the one university
+    whose row just changed -- cheap no-op when nothing relevant changed
+    (the common case on most writes, which touch non-requirement fields).
+
+    Compares each currently-'synced' row's OWN requirement snapshot
+    (captured at its real approval/re-approval time, see
+    sync_approved_recommendation above) against the university's CURRENT
+    live values; any mismatch on ANY of the 4 fields orphans that row --
+    same soft-flag mechanism orphan_approved_recommendations_for_ai_response
+    already uses (pinecone_status='orphaned', vector left in place, excluded
+    at read time by matching_filters.py's own 'synced'-only gate). Never a
+    hard delete: a fresh approval (sync_approved_recommendation's own
+    ON CONFLICT UPDATE) re-snapshots and re-syncs it the moment a counsellor
+    re-confirms the recommendation still holds.
+
+    Deliberately an exact-match comparison, not "is it worse/better than
+    before" -- the goal is "does this approval's own stated basis still
+    match reality," not a one-directional quality judgment, and NULL-vs-
+    NULL compares as unchanged (Python tuple equality), matching the same
+    NULL-semantics convention used everywhere else in this codebase.
+
+    Never raises -- same fire-and-forget discipline as this module's other
+    two entry points; the real metadata write that triggered this call must
+    never fail because of it."""
+    try:
+        async with engine.connect() as conn:
+            current = (
+                await conn.execute(_SELECT_CURRENT_REQUIREMENTS, {"id": master_university_id})
+            ).first()
+            if current is None:
+                return []
+            rows = (
+                await conn.execute(
+                    _SELECT_SYNCED_RECOMMENDATIONS_FOR_UNIVERSITY, {"id": master_university_id}
+                )
+            ).all()
+        current_values = (
+            current.min_cgpa_required,
+            current.min_ielts_required,
+            current.min_pte_required,
+            current.min_ielts_equivalent_required,
+        )
+        stale_ids = [
+            row.id
+            for row in rows
+            if (
+                row.min_cgpa_required_at_approval,
+                row.min_ielts_required_at_approval,
+                row.min_pte_required_at_approval,
+                row.min_ielts_equivalent_required_at_approval,
+            )
+            != current_values
+        ]
+        if not stale_ids:
+            return []
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_ORPHANED_BY_IDS, {"ids": stale_ids})
+        logger.info(
+            "approved-corpus: %d row(s) auto-orphaned for university=%r "
+            "(requirement fields changed since approval)",
+            len(stale_ids),
+            master_university_id,
+        )
+        return stale_ids
+    except Exception as exc:
+        logger.warning(
+            "approved-corpus stale-requirement check failed for university=%r (%s: %s) -- "
+            "the triggering metadata write itself was unaffected",
+            master_university_id,
+            type(exc).__name__,
+            exc,
+        )
+        return []

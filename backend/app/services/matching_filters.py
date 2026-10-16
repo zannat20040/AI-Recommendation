@@ -160,25 +160,101 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
     return predicates, params
 
 
+def alumnus_meets_current_requirements(
+    alumni_cgpa: float | None,
+    alumni_english_test_type: str | None,
+    alumni_english_test_score: float | None,
+    min_cgpa_required: float | None,
+    min_ielts_required: float | None,
+    min_pte_required: int | None,
+) -> bool | None:
+    """Whether THIS alumnus's own stated CGPA/English score would still
+    clear the university's CURRENT requirement minimums -- real gap
+    (2026-10): an alumnus's own numbers were true when they applied, but a
+    university's requirements can tighten later (scrape+cutover, or a
+    manual edit), leaving their story a misleading guarantee for today's
+    applicant even though the alumni record itself was never wrong when
+    it was written.
+
+    None (unknown, never guessed at) when nothing is evaluable on either
+    dimension -- same NULL-semantics convention as every predicate in this
+    module. CGPA is only ever compared when BOTH sides are unambiguously
+    percentage-scale (>10) -- see _academic_requirement_predicates' own
+    comment on why min_cgpa_required's scale can't otherwise be trusted;
+    alumni_cgpa has the exact same real-world ambiguity (no recorded
+    scale), so the same discipline applies here. English is compared only
+    when the alumnus's own recorded test type has a directly comparable
+    university minimum field (ielts -> min_ielts_required, pte ->
+    min_pte_required) -- toefl/other have no such field in this schema, so
+    that dimension is left unevaluated for those rows rather than guessed
+    at via a cross-test conversion (same convention
+    _academic_requirement_predicates itself already holds to for the
+    student side).
+
+    Returns False if EITHER evaluable dimension falls short; True only
+    when at least one dimension was evaluable and none fell short."""
+    evaluated = False
+    meets = True
+
+    if (
+        alumni_cgpa is not None
+        and min_cgpa_required is not None
+        and alumni_cgpa > 10
+        and min_cgpa_required > 10
+    ):
+        evaluated = True
+        if alumni_cgpa < min_cgpa_required:
+            meets = False
+
+    if alumni_english_test_score is not None:
+        required = (
+            min_ielts_required
+            if alumni_english_test_type == "ielts"
+            else min_pte_required if alumni_english_test_type == "pte" else None
+        )
+        if required is not None:
+            evaluated = True
+            if alumni_english_test_score < required:
+                meets = False
+
+    return meets if evaluated else None
+
+
 async def _hard_filter_alumni_candidates(
     engine: AsyncEngine, student: StudentProfilePayload
 ) -> dict[
     str,
-    tuple[str, str, str | None, bool | None, float | None, str | None, str | None, float | None],
+    tuple[
+        str,
+        str,
+        str | None,
+        bool | None,
+        float | None,
+        str | None,
+        str | None,
+        float | None,
+        bool | None,
+    ],
 ]:
     """Returns {alumni_id: (master_university_id, university_name, apply_url,
     scholarship_available, alumni_cgpa, alumni_grade_descriptor,
-    alumni_english_test_type, alumni_english_test_score)} for every
-    candidate passing the combined filter and currently
-    pinecone_status='synced' (an 'orphaned' row has no live vector to
-    similarity-match against yet -- confirmed nothing existing checks this
-    at read time). master_university_id/university_name/apply_url/
-    scholarship_available are returned alongside the id (not just
-    alumni_id) because the alumni Pinecone index's metadata holds ONLY
-    alumni_id (CLAUDE.md) -- the admitting university has to come from here,
-    there's nowhere else to get it once Pinecone returns a match. These cost
-    nothing extra to read here -- university_metadata is already joined for
-    the hard filter itself.
+    alumni_english_test_type, alumni_english_test_score,
+    alumnus_meets_current_requirements)} for every candidate passing the
+    combined filter and currently pinecone_status='synced' (an 'orphaned'
+    row has no live vector to similarity-match against yet -- confirmed
+    nothing existing checks this at read time). master_university_id/
+    university_name/apply_url/scholarship_available are returned alongside
+    the id (not just alumni_id) because the alumni Pinecone index's
+    metadata holds ONLY alumni_id (CLAUDE.md) -- the admitting university
+    has to come from here, there's nowhere else to get it once Pinecone
+    returns a match. These cost nothing extra to read here --
+    university_metadata is already joined for the hard filter itself.
+
+    alumnus_meets_current_requirements (2026-10) -- see
+    alumnus_meets_current_requirements()'s own docstring above -- is
+    computed here in Python, not SQL, from the SAME joined row (zero extra
+    query), reusing exactly the 3 university requirement columns this
+    query already needs to join against anyway.
 
     Fix 2 (2026-07-31, real trust/safety refinement): alumni_cgpa/
     alumni_grade_descriptor/alumni_english_test_type/alumni_english_test_score
@@ -196,7 +272,8 @@ async def _hard_filter_alumni_candidates(
     sql = text(f"""
         SELECT ap.alumni_id, ap.master_university_id, um.university_name, um.apply_url,
                um.scholarship_available, ap.alumni_cgpa, ap.alumni_grade_descriptor,
-               ap.alumni_english_test_type, ap.alumni_english_test_score
+               ap.alumni_english_test_type, ap.alumni_english_test_score,
+               um.min_cgpa_required, um.min_ielts_required, um.min_pte_required
         FROM alumni_profiles ap
         JOIN university_metadata um ON um.master_university_id = ap.master_university_id
         WHERE {" AND ".join(predicates)}
@@ -213,6 +290,14 @@ async def _hard_filter_alumni_candidates(
             row.alumni_grade_descriptor,
             row.alumni_english_test_type,
             row.alumni_english_test_score,
+            alumnus_meets_current_requirements(
+                row.alumni_cgpa,
+                row.alumni_english_test_type,
+                row.alumni_english_test_score,
+                row.min_cgpa_required,
+                row.min_ielts_required,
+                row.min_pte_required,
+            ),
         )
         for row in rows
     }
