@@ -223,6 +223,13 @@ def _patch_llm(
     monkeypatch: pytest.MonkeyPatch, llm: _FakeLLM, module: str = "app.services.alumni_intake"
 ) -> None:
     monkeypatch.setattr(f"{module}.get_structured_llm", lambda settings: llm)
+    # alumni_intake._get_shared_llm (2026-10) caches the FIRST real LLM it
+    # builds for the rest of this process's lifetime (see its own
+    # docstring) -- without resetting this module-level cache too, a
+    # fake LLM installed by an earlier test in this same pytest process
+    # would keep being silently reused here instead of this call's own
+    # llm/get_structured_llm patch ever actually running.
+    monkeypatch.setattr(f"{module}._shared_llm", None)
 
 
 CONFIRMED = ConfirmedProfile(

@@ -53,7 +53,7 @@ from app.services.alumni import (
 from app.services.alumni_extraction import DocumentExtraction, extract_profile
 from app.services.alumni_merge import DocumentProfile, merge_documents
 from app.services.document_text import extract_document_text
-from app.services.llm import get_structured_llm
+from app.services.llm import StructuredLLM, get_structured_llm
 from app.services.ocr import get_pdf_ocr
 from app.services.pii import (
     dedupe_names,
@@ -297,6 +297,33 @@ _REOPEN_BATCH_FOR_REVIEW = text("""
     WHERE batch_id = :batch_id AND review_status <> 'pending_review'
     """)
 
+_shared_llm: StructuredLLM | None = None
+
+
+def _get_shared_llm(settings: Settings) -> StructuredLLM:
+    """Reuses ONE StructuredLLM instance across every upload call in this
+    process, instead of building a fresh one (get_structured_llm) per call.
+
+    Real gap, 2026-10: get_structured_llm's multi-key RotatingStructuredLLM
+    is deliberately designed so "which key is current" persists ACROSS
+    calls (see its own docstring -- rotating off a just-rate-limited key
+    is meant to stick, not get retried immediately). Calling
+    get_structured_llm fresh on every single upload here silently defeated
+    that: each call built a brand-new RotatingStructuredLLM starting back
+    at key #1, so a key genuinely exhausted by one batch got hit again by
+    the very next one instead of staying skipped -- with real production
+    Gemini usage today, this showed up as "works for the first few
+    uploads, then the same 429/503 errors every time after," even with 12
+    keys configured. Module-level, not per-settings-value-keyed: get_settings()
+    is itself @lru_cache'd (one Settings instance per process), so there is
+    only ever one real settings object this could be built from in a given
+    backend/celery-worker process anyway."""
+    global _shared_llm
+    if _shared_llm is None:
+        _shared_llm = get_structured_llm(settings)
+    return _shared_llm
+
+
 _MARK_BATCH_HAS_LATE_APPEND = text("""
     UPDATE alumni_batches SET has_late_append = TRUE WHERE batch_id = :batch_id
     """)
@@ -337,7 +364,7 @@ async def _run_and_persist_merge(engine: AsyncEngine, settings: Settings, batch_
         if r.extraction_error is None and r.extracted_profile is not None
     ]
     try:
-        llm = get_structured_llm(settings)
+        llm = _get_shared_llm(settings)
         merged = await merge_documents(llm, succeeded)
     except Exception as exc:
         async with engine.begin() as conn:
@@ -428,7 +455,7 @@ async def _stage_documents(
     # collected BEFORE redacting any single one of them. Regex first (free,
     # instant), then an LLM supplement per file for phrasing regex's four
     # anchored patterns don't cover -- see detect_names_llm()'s docstring ──
-    llm = get_structured_llm(settings)
+    llm = _get_shared_llm(settings)
     detected_names: list[str] = []
     for (filename, _data), raw_text in zip(files, raw_texts, strict=True):
         if raw_text is None:
