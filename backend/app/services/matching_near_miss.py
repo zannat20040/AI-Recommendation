@@ -83,20 +83,42 @@ def _pte_gap(student: StudentProfilePayload, min_pte_required: float | None) -> 
     )
 
 
+def _budget_gap(
+    student: StudentProfilePayload, average_tuition_fee_annual_gbp: float | None
+) -> NearMissGap | None:
+    """A university whose yearly tuition is above the student's stated
+    budget. None when either side is unknown (a NULL tuition or no budget
+    given is "nothing to compare," never a gap) or when it fits. required =
+    the university's tuition, student_has = the student's own budget, so
+    gap_fraction reads the same way as every other gap here."""
+    budget = student.budget_annual_gbp
+    if budget is None or average_tuition_fee_annual_gbp is None:
+        return None
+    if average_tuition_fee_annual_gbp <= budget:
+        return None
+    return NearMissGap(
+        field="budget",
+        required=average_tuition_fee_annual_gbp,
+        student_has=budget,
+        gap_fraction=(average_tuition_fee_annual_gbp - budget) / average_tuition_fee_annual_gbp,
+    )
+
+
 async def _fetch_near_miss_pool(
     engine: AsyncEngine, student: StudentProfilePayload, exclude_university_ids: set[str]
-) -> dict[str, tuple[str, str | None, float | None, float | None, float | None]]:
-    """Universities passing only the FIXED constraints (country/visa/budget)
-    -- deliberately NOT excluding on CGPA/IELTS, so a real academic gap can
-    be computed instead of silently excluded (see _fixed_constraint_predicates
+) -> dict[str, tuple[str, str | None, float | None, float | None, float | None, float | None]]:
+    """Universities passing only country/visa -- deliberately NOT excluding
+    on CGPA/IELTS or budget, so a real academic or budget gap can be
+    computed instead of silently excluded (see _fixed_constraint_predicates
     vs _academic_requirement_predicates). Returns {master_university_id:
     (university_name, apply_url, min_cgpa_required, min_ielts_required,
-    min_pte_required)}."""
-    predicates, params = _fixed_constraint_predicates(student, alias="um")
+    min_pte_required, average_tuition_fee_annual_gbp)}."""
+    predicates, params = _fixed_constraint_predicates(student, alias="um", include_budget=False)
     where = " AND ".join(predicates) if predicates else "TRUE"
     sql = text(
         f"SELECT um.master_university_id, um.university_name, um.apply_url, "
-        f"um.min_cgpa_required, um.min_ielts_required, um.min_pte_required "
+        f"um.min_cgpa_required, um.min_ielts_required, um.min_pte_required, "
+        f"um.average_tuition_fee_annual_gbp "
         f"FROM university_metadata um WHERE {where}"
     )
     async with engine.connect() as conn:
@@ -108,6 +130,7 @@ async def _fetch_near_miss_pool(
             row.min_cgpa_required,
             row.min_ielts_required,
             row.min_pte_required,
+            row.average_tuition_fee_annual_gbp,
         )
         for row in rows
         if row.master_university_id not in exclude_university_ids
@@ -124,9 +147,10 @@ async def _find_near_miss_universities(
     """Real, deterministic near-miss discovery for the no_match advisor
     path -- never inferred by the LLM. A near-miss university can carry
     either or both real gap types:
-    1. Academic requirement gaps (cgpa/ielts/pte) -- computed directly from
+    1. Academic requirement gaps (cgpa/ielts/pte) and a budget gap (yearly
+       tuition above the student's stated budget) -- computed directly from
        real university_metadata values against the student's own real
-       numbers (_cgpa_gap/_ielts_gap/_pte_gap above).
+       numbers (_cgpa_gap/_ielts_gap/_pte_gap/_budget_gap above).
     2. A content_match_score gap -- the same real vector search the normal
        fallback path runs, but surfacing a university whose real best score
        sits under university_match_threshold instead of discarding it (real
@@ -161,13 +185,14 @@ async def _find_near_miss_universities(
             best_by_university[uid] = match.score
 
     near_misses: list[NearMissUniversity] = []
-    for uid, (name, apply_url, min_cgpa, min_ielts, min_pte) in pool.items():
+    for uid, (name, apply_url, min_cgpa, min_ielts, min_pte, tuition) in pool.items():
         gaps = [
             gap
             for gap in (
                 _cgpa_gap(student, min_cgpa),
                 _ielts_gap(student, min_ielts),
                 _pte_gap(student, min_pte),
+                _budget_gap(student, tuition),
             )
             if gap is not None
         ]

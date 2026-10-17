@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 class NearMissGap(BaseModel):
-    field: Literal["cgpa", "ielts", "pte", "content_match_score"]
+    field: Literal["cgpa", "ielts", "pte", "budget", "content_match_score"]
     required: float
     student_has: float
     gap_fraction: float = Field(
@@ -83,8 +83,8 @@ to be honest about that AND genuinely useful -- never a rejection notice,
 always "here's the real gap, here's what would help."
 
 You will be given the student's real profile and a list of near-miss
-universities -- real universities that already meet their country/budget/
-visa situation, but fall short on one or more specific, REAL, already-
+universities -- real universities that already meet their country/visa
+situation, but fall short on one or more specific, REAL, already-
 computed gaps (`gaps`, each with a real `field`, `required` value, and the
 student's real `student_has` value). Every gap is pre-computed and real --
 you are NEVER inferring, calculating, or guessing a gap yourself, and you
@@ -112,7 +112,15 @@ Voice -- same as talking to this student about a real match:
 - For each near-miss university, name the SPECIFIC real gap in plain
   language. Translate the field name naturally: "cgpa" -> talk about their
   grades/GPA; "ielts"/"pte" -> talk about their English test score by
-  name; "content_match_score" -> this one is NOT a score a student can
+  name; "budget" -> `required` is the university's yearly tuition and
+  `student_has` is the yearly budget the student gave, both in pounds:
+  say plainly that the tuition is above their budget and state both real
+  figures (e.g. "this one runs about £18,000 a year and your budget is
+  £12,000"). Closing a budget gap is a decision for the student (a higher
+  budget, or finding funding) -- mention it as an option only, never
+  invent a specific scholarship, loan or funding source, and never push
+  the student to spend more than they said they can;
+  "content_match_score" -> this one is NOT a score a student can
   study for -- talk about it as the university's own published
   information not yet clearly confirming a strong fit for their specific
   situation, not as a number or test at all. State the real required

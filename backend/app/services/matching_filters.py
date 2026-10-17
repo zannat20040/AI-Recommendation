@@ -21,16 +21,18 @@ from app.services.widget import StudentProfilePayload
 
 
 def _fixed_constraint_predicates(
-    student: StudentProfilePayload, alias: str
+    student: StudentProfilePayload, alias: str, *, include_budget: bool = True
 ) -> tuple[list[str], dict[str, object]]:
-    """Country/visa/budget -- real, non-improvable-by-the-student constraints
-    (a country preference or a past visa rejection isn't something more
-    study/test prep changes, and budget is a fixed limit, not a requirement
-    to clear). Split out from the academic half below (Sprint 9.5 near-miss
-    work) specifically so near-miss discovery can keep these as hard
-    exclusions while relaxing ONLY the academic predicates into gap
-    computations -- a near-miss university must still be a real, affordable,
-    visa-clean option, just one the student doesn't yet academically clear."""
+    """Country/visa/budget -- real constraints that more study/test prep
+    can't change (a country preference or a past visa rejection), plus
+    budget. Split out from the academic half below (Sprint 9.5 near-miss
+    work) specifically so near-miss discovery can keep country/visa as hard
+    exclusions while relaxing the academic predicates into gap
+    computations. include_budget=False is for near-miss discovery only: a
+    university over the student's stated budget is then surfaced with a
+    real, computed budget gap (matching_near_miss._budget_gap) instead of
+    being silently excluded -- every normal matching path keeps the default
+    True, so a real match is still always within budget."""
     predicates: list[str] = []
     params: dict[str, object] = {}
 
@@ -48,7 +50,7 @@ def _fixed_constraint_predicates(
         )
         params["rejected_countries"] = [c.lower().strip() for c in student.visa_rejection_history]
 
-    if student.budget_annual_gbp is not None:
+    if include_budget and student.budget_annual_gbp is not None:
         predicates.append(
             f"({alias}.average_tuition_fee_annual_gbp IS NULL "
             f"OR {alias}.average_tuition_fee_annual_gbp <= :budget)"

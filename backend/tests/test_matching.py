@@ -24,9 +24,11 @@ from app.services.matching_constants import (
 from app.services.matching_content_fetch import ChunkContent
 from app.services.matching_filters import (
     _alumni_row_predicates,
+    _fixed_constraint_predicates,
     _university_requirement_predicates,
 )
 from app.services.matching_near_miss import (
+    _budget_gap,
     _cgpa_gap,
     _find_near_miss_universities,
     _ielts_gap,
@@ -365,9 +367,23 @@ def test_find_near_miss_universities_ranks_by_smallest_real_gap_first(
         "_fetch_near_miss_pool",
         lambda engine, student, exclude_university_ids: _async_return(
             {
-                "uni-big-gap": ("Big Gap Uni", None, 80.0, None, None),  # student 40% vs req 80%
-                "uni-small-gap": ("Small Gap Uni", None, 42.0, None, None),  # student 40% vs 42%
-                "uni-content-only": ("Content Only Uni", None, None, None, None),
+                "uni-big-gap": (
+                    "Big Gap Uni",
+                    None,
+                    80.0,
+                    None,
+                    None,
+                    None,
+                ),  # student 40% vs req 80%
+                "uni-small-gap": (
+                    "Small Gap Uni",
+                    None,
+                    42.0,
+                    None,
+                    None,
+                    None,
+                ),  # student 40% vs 42%
+                "uni-content-only": ("Content Only Uni", None, None, None, None, None),
             }
         ),
     )
@@ -408,7 +424,7 @@ def test_find_near_miss_universities_caps_at_near_miss_max_candidates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pool = {
-        f"uni-{i}": (f"Uni {i}", None, 50.0, None, None)
+        f"uni-{i}": (f"Uni {i}", None, 50.0, None, None, None)
         for i in range(NEAR_MISS_MAX_CANDIDATES + 3)
     }
     monkeypatch.setattr(
@@ -450,6 +466,79 @@ def test_find_near_miss_universities_empty_pool_returns_empty_list(
         )
     )
     assert result == []
+
+
+# ── near-miss budget gap: an over-budget university is advice, never a match ──
+
+
+def test_budget_gap_when_tuition_is_above_the_students_budget() -> None:
+    gap = _budget_gap(_student(budget_annual_gbp=12000), 18000)
+    assert gap is not None
+    assert gap.field == "budget"
+    assert gap.required == 18000
+    assert gap.student_has == 12000
+    assert gap.gap_fraction == pytest.approx((18000 - 12000) / 18000)
+
+
+def test_budget_gap_is_none_when_it_fits_or_nothing_is_known() -> None:
+    assert _budget_gap(_student(budget_annual_gbp=12000), 12000) is None  # exactly at budget
+    assert _budget_gap(_student(budget_annual_gbp=12000), 9000) is None
+    assert _budget_gap(_student(budget_annual_gbp=12000), None) is None  # tuition unknown
+    assert _budget_gap(_student(), 18000) is None  # student gave no budget
+
+
+def test_fixed_constraint_predicates_can_leave_budget_out_for_near_miss() -> None:
+    student = _student(budget_annual_gbp=12000, preferred_countries=["United Kingdom"])
+    with_budget, params = _fixed_constraint_predicates(student, "um")
+    assert any("average_tuition_fee_annual_gbp" in p for p in with_budget)
+    assert params["budget"] == 12000
+
+    no_budget, params = _fixed_constraint_predicates(student, "um", include_budget=False)
+    assert not any("average_tuition_fee_annual_gbp" in p for p in no_budget)
+    assert "budget" not in params
+    assert any("country" in p for p in no_budget)  # country is still a hard constraint
+
+
+def test_find_near_miss_universities_surfaces_over_budget_university_with_budget_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The student clears every academic bar; only the tuition is above budget.
+    # (name, apply_url, min_cgpa, min_ielts, min_pte, tuition)
+    monkeypatch.setattr(
+        matching_near_miss,
+        "_fetch_near_miss_pool",
+        lambda engine, student, exclude_university_ids: _async_return(
+            {
+                "uni-slightly-over": ("Slightly Over Uni", None, None, None, None, 13000),
+                "uni-way-over": ("Way Over Uni", None, None, None, None, 30000),
+                "uni-in-budget": ("In Budget Uni", None, None, None, None, 9000),
+            }
+        ),
+    )
+    # every university's real score clears the threshold, so "in budget"
+    # has no gap at all and must not appear
+    monkeypatch.setattr(
+        matching_near_miss,
+        "_query_universities_raw_sync",
+        lambda *a: [
+            SimpleNamespace(id=str(i), score=0.9, metadata={"master_university_id": uid})
+            for i, uid in enumerate(["uni-slightly-over", "uni-way-over", "uni-in-budget"])
+        ],
+    )
+
+    result = asyncio.run(
+        _find_near_miss_universities(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),
+            student=_student(budget_annual_gbp=12000),
+            query_embedding=[0.0],
+            exclude_university_ids=set(),
+        )
+    )
+
+    assert [u.master_university_id for u in result] == ["uni-slightly-over", "uni-way-over"]
+    assert result[0].gaps[0].field == "budget"
+    assert result[0].gaps[0].gap_fraction == pytest.approx((13000 - 12000) / 13000)
 
 
 # ── Sprint 8 Part B: fuzzy program-match re-rank (never a hard Pinecone filter) ──
