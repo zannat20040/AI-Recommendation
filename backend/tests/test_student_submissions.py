@@ -718,6 +718,57 @@ def test_admin_review_candidate_approves_with_correct_secret(
     }
 
 
+def test_admin_review_candidate_flushes_the_search_cache_after_the_corpus_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    async def fake_set_review_status(
+        engine: object, ai_response_id: int, master_university_id: str, review_status: str
+    ) -> CandidateReviewResponse:
+        return CandidateReviewResponse(
+            ai_response_id=1,
+            master_university_id="uni-x",
+            review_status=review_status,  # type: ignore[arg-type]
+            review_status_label=review_status.title(),
+        )
+
+    async def fake_sync(*args: object, **kwargs: object) -> None:
+        order.append("sync")
+
+    async def fake_orphan(*args: object, **kwargs: object) -> None:
+        order.append("orphan")
+
+    async def fake_flush(redis: object) -> None:
+        order.append("flush")
+
+    monkeypatch.setattr(
+        "app.services.student_submission_admin.set_candidate_review_status", fake_set_review_status
+    )
+    monkeypatch.setattr(
+        "app.api.routes.student_submissions.sync_approved_recommendation", fake_sync
+    )
+    monkeypatch.setattr(
+        "app.api.routes.student_submissions.orphan_approved_recommendations_for_ai_response",
+        fake_orphan,
+    )
+    monkeypatch.setattr(
+        "app.api.routes.student_submissions.search_cache.invalidate_all", fake_flush
+    )
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(client.app.state.settings, "crm_shared_secret", "top-secret")
+        for status_value in ("approved", "flagged"):
+            client.patch(
+                "/admin/ai-responses/1/candidates/uni-x/review",
+                json={"review_status": status_value},
+                headers={"X-Shared-Secret": "top-secret"},
+            )
+
+    # the flush comes AFTER the write it is reacting to, in both directions
+    assert order == ["sync", "flush", "orphan", "flush"]
+
+
 def test_admin_review_candidate_rejects_an_invalid_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

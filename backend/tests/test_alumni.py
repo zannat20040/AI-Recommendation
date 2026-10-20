@@ -2768,6 +2768,67 @@ def test_add_documents_route_not_found_returns_404(monkeypatch: pytest.MonkeyPat
     assert response.status_code == 404
 
 
+def _flush_spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    flushed: list[str] = []
+
+    async def fake_invalidate_all(redis: object) -> None:
+        flushed.append("flushed")
+
+    monkeypatch.setattr("app.api.routes.alumni.search_cache.invalidate_all", fake_invalidate_all)
+    return flushed
+
+
+def test_outcome_route_flushes_the_search_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a profile searched before this alumnus existed must not keep getting
+    # the old no-precedent answer for the rest of the 24 h cache TTL
+    async def fake_map_outcome(
+        engine: object, settings: object, batch_id: str, outcome: object
+    ) -> StoredAlumni:
+        return StoredAlumni(
+            alumni_id="alm-new",
+            batch_id=batch_id,
+            master_university_id="uni-x",
+            enrolled_course="MSc",
+            intake="Sep 2026",
+            degree_level="MSc",
+            success_story="story",
+            embedding_synced=True,
+        )
+
+    monkeypatch.setattr("app.services.alumni.map_outcome", fake_map_outcome)
+    flushed = _flush_spy(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(
+            "/alumni/bat-abc123/outcome",
+            json={
+                "master_university_id": "uni-x",
+                "enrolled_course": "MSc",
+                "intake": "Sep 2026",
+                "degree_level": "MSc",
+            },
+        )
+
+    assert response.status_code == 200
+    assert flushed == ["flushed"]
+
+
+def test_delete_alumni_route_flushes_the_search_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_delete(engine: object, settings: object, alumni_id: str) -> object:
+        from app.services.admin_actions import DeleteAlumniProfileReport
+
+        return DeleteAlumniProfileReport(alumni_id=alumni_id, success=True)
+
+    monkeypatch.setattr("app.services.admin_actions.delete_alumni_profile", fake_delete)
+    flushed = _flush_spy(monkeypatch)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.delete("/alumni/alm-old")
+
+    assert response.status_code == 200
+    assert flushed == ["flushed"]
+
+
 def test_remerge_batch_route(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_remerge(engine: object, settings: object, batch_id: str) -> StagedBatch:
         return _fake_staged_batch(batch_id=batch_id)

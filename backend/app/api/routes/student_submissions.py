@@ -37,6 +37,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import require_permission
 from app.core.auth import require_shared_secret
 from app.services import admin_actions as admin_actions_service
+from app.services import search_cache
 from app.services import student_submission_admin as service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -325,21 +326,26 @@ async def admin_review_candidate(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except CandidateNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    if payload.review_status == "approved":
-        background_tasks.add_task(
-            sync_approved_recommendation,
-            request.app.state.clients.engine,
-            request.app.state.settings,
-            ai_response_id,
-            master_university_id,
+    engine = request.app.state.clients.engine
+    redis = request.app.state.clients.redis
+    settings = request.app.state.settings
+
+    # The corpus change only takes effect once the background write finishes,
+    # so the search cache is flushed AFTER it (flushing first would let a
+    # search re-cache the old answer in between).
+    async def _sync_then_flush() -> None:
+        await sync_approved_recommendation(engine, settings, ai_response_id, master_university_id)
+        await search_cache.invalidate_all(redis)
+
+    async def _orphan_then_flush() -> None:
+        await orphan_approved_recommendations_for_ai_response(
+            engine, ai_response_id, master_university_id
         )
-    else:
-        background_tasks.add_task(
-            orphan_approved_recommendations_for_ai_response,
-            request.app.state.clients.engine,
-            ai_response_id,
-            master_university_id,
-        )
+        await search_cache.invalidate_all(redis)
+
+    background_tasks.add_task(
+        _sync_then_flush if payload.review_status == "approved" else _orphan_then_flush
+    )
     return result
 
 

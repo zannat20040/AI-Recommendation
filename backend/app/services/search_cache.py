@@ -124,6 +124,36 @@ async def set(
         )
 
 
+async def invalidate_all(redis: Redis) -> None:
+    """Drop every cached search result (and every per-university index).
+
+    For a write that changes which precedent a student can match against
+    rather than one university's own data: an alumni profile being stored,
+    deleted or re-synced, or a counsellor-approved recommendation being added
+    or withdrawn. Those add or remove a candidate for the SAME cached query,
+    so without this a profile searched before the precedent existed keeps
+    getting the old no-precedent answer until the 24 h TTL runs out (real
+    report: an identical profile was already stored as alumni, yet matching
+    kept returning plain university-fallback results). Rare, admin-driven
+    writes, and a cached entry is only the pre-reasoning result, so a full
+    flush costs one recompute per query."""
+    try:
+        doomed: list[str] = []
+        async for key in redis.scan_iter(match="search:*", count=500):
+            doomed.append(key)
+        async for key in redis.scan_iter(match="univ:*:index", count=500):
+            doomed.append(key)
+        if doomed:
+            await redis.delete(*doomed)
+    except RedisError:
+        logger.warning(
+            "search cache full invalidation failed (Redis unavailable?) -- stale results may "
+            "persist until the %ds TTL backstop expires",
+            SEARCH_CACHE_TTL_SECONDS,
+            exc_info=True,
+        )
+
+
 async def invalidate_university(redis: Redis, master_university_id: str) -> None:
     """Call after any write that changes a university's live, queryable data
     (see matching.py's plan: run_cutover, update_requirements,

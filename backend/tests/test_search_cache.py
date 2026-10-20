@@ -103,6 +103,31 @@ def test_get_set_round_trip_real_redis() -> None:
     asyncio.run(_scenario())
 
 
+def test_invalidate_all_drops_every_search_key_and_index_real_redis() -> None:
+    async def _scenario() -> None:
+        redis = _real_redis()
+        key_a = f"search:test-{uuid4().hex}"
+        key_b = f"search:test-{uuid4().hex}"
+        unrelated = f"unrelated:test-{uuid4().hex}"
+        try:
+            await search_cache.set(redis, key_a, "no_match", [], {"uni-p"})
+            await search_cache.set(redis, key_b, "no_match", [], {"uni-q"})
+            await redis.set(unrelated, "keep me")
+
+            await search_cache.invalidate_all(redis)
+
+            assert await redis.exists(key_a) == 0
+            assert await redis.exists(key_b) == 0
+            assert await redis.exists("univ:uni-p:index") == 0
+            assert await redis.exists("univ:uni-q:index") == 0
+            assert await redis.exists(unrelated) == 1  # only the search cache is touched
+        finally:
+            await redis.delete(key_a, key_b, unrelated, "univ:uni-p:index", "univ:uni-q:index")
+            await redis.aclose()
+
+    asyncio.run(_scenario())
+
+
 def test_invalidate_university_deletes_indexed_search_keys_real_redis() -> None:
     async def _scenario() -> None:
         redis = _real_redis()

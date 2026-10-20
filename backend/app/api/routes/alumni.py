@@ -9,6 +9,7 @@ from app.services import admin_actions as admin_actions_service
 from app.services import alumni as alumni_service
 from app.services import alumni_intake as alumni_intake_service
 from app.services import retry_sync as retry_sync_service
+from app.services import search_cache
 from app.services import upload_status as upload_status_service
 from app.services.admin_actions import (
     AdminActionNotConfiguredError,
@@ -426,6 +427,8 @@ async def outcome(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except PiiInInputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    # a new precedent: searches cached before it existed must not keep serving
+    await search_cache.invalidate_all(request.app.state.clients.redis)
     await activity_service.log_action(
         request.app.state.clients.engine,
         user.user_id,
@@ -458,6 +461,8 @@ async def delete_alumni_profile(
     except PineconeDeleteError as exc:
         # the fetch-back confirmation failed — nothing was touched in Postgres
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    # a withdrawn precedent: cached results may still be built on it
+    await search_cache.invalidate_all(request.app.state.clients.redis)
     await activity_service.log_action(
         request.app.state.clients.engine,
         user.user_id,
@@ -487,6 +492,8 @@ async def retry_alumni_sync(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except AlumniNotRetryableError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    # a re-synced profile becomes matchable again
+    await search_cache.invalidate_all(request.app.state.clients.redis)
     await activity_service.log_action(
         request.app.state.clients.engine,
         user.user_id,
