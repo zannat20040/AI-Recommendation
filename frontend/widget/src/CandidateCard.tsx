@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import type { RankedCandidate } from "./api";
 
 // Static, never LLM-generated (2026-07-31 response-structure spec) --
@@ -32,7 +33,18 @@ function SourceLabel({ candidate }: { candidate: RankedCandidate }) {
 // confident match stays visually prominent; a below-threshold option is
 // deliberately lighter/secondary so it's never mistaken for a confirmed
 // strong fit, without hiding it or making it look like a rejection.
-export function CandidateCard({ candidate }: { candidate: RankedCandidate }) {
+export function CandidateCard({
+  candidate,
+  justificationNode,
+  hideApply = false,
+}: {
+  candidate: RankedCandidate;
+  // MatchResults passes the typed-in version of the justification while the
+  // result is being revealed; omitted everywhere else (plain text, as before)
+  justificationNode?: ComponentChildren;
+  // held back until the justification has finished typing
+  hideApply?: boolean;
+}) {
   const confident = candidate.meets_threshold;
   return (
     <li
@@ -52,9 +64,9 @@ export function CandidateCard({ candidate }: { candidate: RankedCandidate }) {
       </p>
       <SourceLabel candidate={candidate} />
       <p class="tw:mt-1.5 tw:whitespace-pre-line tw:text-widget-ink-muted">
-        {candidate.justification || "Details unavailable for this match right now."}
+        {justificationNode ?? (candidate.justification || "Details unavailable for this match right now.")}
       </p>
-      {candidate.apply_url && (
+      {candidate.apply_url && !hideApply && (
         <a
           href={candidate.apply_url}
           target="_blank"
