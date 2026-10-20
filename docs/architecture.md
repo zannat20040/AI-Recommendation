@@ -80,6 +80,33 @@ tiers in order for every real `/matching/search` call:
 A single response can legitimately mix candidates from more than one tier
 (each candidate's own `source` field says which).
 
+**Candidate strength (`meets_threshold`).** Separate from whether a
+candidate is *included* (similarity thresholds above), each one carries a
+strength flag that only changes how confidently the AI words it and how the
+widget draws the card (solid card vs. dashed "Other option to consider"); it
+never changes the rank. Alumni/approved candidates: the student's CGPA must
+be within 10 percentage points of the reference profile's and, when both
+have the same test type, English within 0.5 IELTS / 5 PTE / 6 TOEFL
+(`matching_closeness.py`). University candidates: similarity ≥ 0.85.
+Budget is a hard-filter rule, not part of this check.
+
+**Ranking** is the AI reasoning call's own judgement of fit (no scoring
+formula); on AI failure candidates return in retrieval order with empty
+reasoning and `reasoning_error` set.
+
+**no_match / thin result.** `_find_near_miss_universities` keeps country and
+visa as hard exclusions and relaxes CGPA/IELTS/PTE *and budget* into computed
+gaps; the AI only phrases those numbers (`improvement_advice`, shown as the
+widget's "Advisor note" on a no_match, and in the PDF report's "Worth Knowing
+About" for a thin result).
+
+**Categories vs. matching.** `evaluate_category_matrix` (§4, student matching
+flow step 2) classifies the student for the widget and the stored submission;
+`/matching/search` does not read its result. It filters on the raw profile
+fields (e.g. `visa_rejection_history`, `preferred_countries`,
+`budget_annual_gbp`), and nothing in matching uses the category-B
+waived/MOI resolution.
+
 ---
 
 ## 3. Staging→cutover lifecycle
