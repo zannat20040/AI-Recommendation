@@ -66,7 +66,7 @@ async def send_match_report(
     except Exception:
         # Never let a report-generation failure crash/retry-loop the
         # Celery worker over something like a malformed stored response_json
-        # or an xhtml2pdf rendering edge case -- same "degrade, don't
+        # or a PDF rendering edge case -- same "degrade, don't
         # crash" posture persist_ai_response's own broad except applies.
         logger.warning(
             "match-report generation failed for submission %r", submission_id, exc_info=True

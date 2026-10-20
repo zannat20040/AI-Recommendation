@@ -55,6 +55,12 @@ dependencies = [
     # same pip install, and this feature's fixed table/section layout
     # doesn't need WeasyPrint's stronger CSS engine.
     "xhtml2pdf>=0.2.17",
+    # The student match report PDF (app/services/report_pdf.py) draws with
+    # reportlab directly -- rounded cards, circles and dashed rules that
+    # xhtml2pdf's box model can't do. It is already installed as xhtml2pdf's
+    # own dependency (no new binary/size), listed here because the code
+    # imports it directly.
+    "reportlab>=4.0",
 ]
 
 [project.optional-dependencies]
