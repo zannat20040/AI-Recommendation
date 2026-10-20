@@ -139,12 +139,18 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
     range exclusion (nothing gates these at write time today, unlike
     university requirement fields or the student's own profile -- Stage 1's
     check_minimum_threshold() already gates the student side before this
-    module ever runs) and the nationality/residence confirmed-mismatch
-    exclusion (both sides must be non-null AND differ to exclude -- either
-    side NULL means "unknown, don't filter," matching the same convention
-    as every other dimension here; most existing alumni rows predate this
-    field, 2026-07-28, so a strict "require non-null match" would have
-    excluded most of the pool by data-sparsity accident, not a real signal)."""
+    module ever runs) and the residence confirmed-mismatch exclusion (both
+    sides must be non-null AND differ to exclude -- either side NULL means
+    "unknown, don't filter," matching the same convention as every other
+    dimension here; most existing alumni rows predate this field,
+    2026-07-28, so a strict "require non-null match" would have excluded
+    most of the pool by data-sparsity accident, not a real signal).
+
+    Nationality is deliberately NOT an SQL equality any more: the student
+    types a country name ("Bangladesh") while a passport-derived alumni
+    value is usually the demonym ("Bangladeshi"), so a plain equality
+    silently excluded the very alumnus who matched. It is compared in
+    Python by nationality_compatible() once the rows come back."""
     predicates = [
         # required to scope this alumni's grounding-chunk search
         "ap.master_university_id IS NOT NULL",
@@ -160,13 +166,6 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
     ]
     params: dict[str, object] = {}
 
-    if student.nationality:
-        predicates.append(
-            "(ap.alumni_nationality IS NULL "
-            "OR LOWER(TRIM(ap.alumni_nationality)) = :student_nationality)"
-        )
-        params["student_nationality"] = student.nationality.lower().strip()
-
     if student.current_residence_country:
         predicates.append(
             "(ap.alumni_current_residence_country IS NULL "
@@ -175,6 +174,58 @@ def _alumni_row_predicates(student: StudentProfilePayload) -> tuple[list[str], d
         params["student_residence"] = student.current_residence_country.lower().strip()
 
     return predicates, params
+
+
+# Irregular country -> demonym pairs the suffix rule below cannot derive.
+_NATIONALITY_ALIASES: dict[str, str] = {
+    "chinese": "china",
+    "filipino": "philippines",
+    "philippine": "philippines",
+    "british": "united kingdom",
+    "english": "united kingdom",
+    "american": "united states",
+    "dutch": "netherlands",
+    "german": "germany",
+    "french": "france",
+    "spanish": "spain",
+    "irish": "ireland",
+    "italian": "italy",
+    "turkish": "turkey",
+    "thai": "thailand",
+    "swiss": "switzerland",
+    "greek": "greece",
+    "polish": "poland",
+    "danish": "denmark",
+    "swedish": "sweden",
+    "finnish": "finland",
+    "vietnamese": "vietnam",
+    "burmese": "myanmar",
+    "emirati": "united arab emirates",
+    "saudi": "saudi arabia",
+    "nepalese": "nepal",
+    "sri lankan": "sri lanka",
+}
+_DEMONYM_SUFFIXES = {"i", "n", "an", "ian", "ean"}
+
+
+def _nationality_key(value: str) -> str:
+    key = " ".join(value.lower().replace("-", " ").split()).removeprefix("the ")
+    return _NATIONALITY_ALIASES.get(key, key)
+
+
+def nationality_compatible(student_value: str | None, other_value: str | None) -> bool:
+    """False only when both nationalities are known AND clearly different.
+    "Bangladesh" and "Bangladeshi", "India" and "Indian", "China" and
+    "Chinese" are the same place. A plain demonym rule, not fuzzy matching:
+    one name is the other plus a short demonym ending, or a listed irregular
+    pair -- so "Niger" and "Nigeria" stay different."""
+    if not student_value or not other_value:
+        return True
+    a, b = _nationality_key(student_value), _nationality_key(other_value)
+    if a == b:
+        return True
+    short, long = sorted((a, b), key=len)
+    return long.startswith(short) and long[len(short) :] in _DEMONYM_SUFFIXES
 
 
 def alumnus_meets_current_requirements(
@@ -289,6 +340,7 @@ async def _hard_filter_alumni_candidates(
         SELECT ap.alumni_id, ap.master_university_id, um.university_name, um.apply_url,
                um.scholarship_available, ap.alumni_cgpa, ap.alumni_grade_descriptor,
                ap.alumni_english_test_type, ap.alumni_english_test_score,
+               ap.alumni_nationality,
                um.min_cgpa_required, um.min_ielts_required, um.min_pte_required
         FROM alumni_profiles ap
         JOIN university_metadata um ON um.master_university_id = ap.master_university_id
@@ -303,6 +355,8 @@ async def _hard_filter_alumni_candidates(
         ],
     ] = {}
     for row in rows:
+        if not nationality_compatible(student.nationality, row.alumni_nationality):
+            continue
         if (
             alumnus_meets_current_requirements(
                 row.alumni_cgpa,
@@ -355,8 +409,8 @@ def _approved_recommendation_row_predicates(
     student: StudentProfilePayload,
 ) -> tuple[list[str], dict[str, object]]:
     """Mirrors _alumni_row_predicates exactly (defensive value-range
-    exclusion + optional nationality/residence confirmed-mismatch
-    exclusion) -- no master_university_id-not-null check needed here
+    exclusion + optional residence confirmed-mismatch exclusion; nationality
+    is compared in Python, see there) -- no master_university_id-not-null check needed here
     (unlike alumni_profiles, this table's own NOT NULL constraint already
     guarantees it, since every row is written FROM a specific approved
     candidate university, never a bare profile with no outcome yet)."""
@@ -369,12 +423,6 @@ def _approved_recommendation_row_predicates(
         "ar.english_test_type = 'other'))",
     ]
     params: dict[str, object] = {}
-
-    if student.nationality:
-        predicates.append(
-            "(ar.nationality IS NULL OR LOWER(TRIM(ar.nationality)) = :student_nationality)"
-        )
-        params["student_nationality"] = student.nationality.lower().strip()
 
     if student.current_residence_country:
         predicates.append(
@@ -407,7 +455,7 @@ async def _hard_filter_approved_recommendations(
     sql = text(f"""
         SELECT ar.id, ar.master_university_id, um.university_name, um.apply_url,
                um.scholarship_available, ar.cgpa_percentage, ar.grade_descriptor,
-               ar.english_test_type, ar.english_test_score
+               ar.english_test_type, ar.english_test_score, ar.nationality
         FROM approved_recommendations ar
         JOIN university_metadata um ON um.master_university_id = ar.master_university_id
         WHERE {" AND ".join(predicates)}
@@ -426,4 +474,5 @@ async def _hard_filter_approved_recommendations(
             row.english_test_score,
         )
         for row in rows
+        if nationality_compatible(student.nationality, row.nationality)
     }

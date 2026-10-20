@@ -66,7 +66,9 @@ SEARCH_CACHE_TTL_SECONDS = 24 * 60 * 60
 # chunks a candidate carries), so entries written by older code are simply
 # never read again instead of being served for the rest of the 24 h TTL.
 # v2: candidates now also carry intake / career grounding chunks.
-SEARCH_CACHE_VERSION = 2
+# v3: alumni threshold 0.78 -> 0.75 and tolerant nationality matching, so the
+# same profile can now return different (alumni-backed) candidates.
+SEARCH_CACHE_VERSION = 3
 
 
 def cache_key(student_json: str) -> str:

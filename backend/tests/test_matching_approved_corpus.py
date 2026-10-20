@@ -68,10 +68,12 @@ def test_approved_recommendation_row_predicates_always_includes_base_defensive_c
     assert params == {}
 
 
-def test_approved_recommendation_row_predicates_nationality() -> None:
+def test_approved_recommendation_row_predicates_leave_nationality_to_python() -> None:
+    # compared by matching_filters.nationality_compatible after the rows come
+    # back, so "Bangladesh" and "Bangladeshi" are the same place
     predicates, params = _approved_recommendation_row_predicates(_student(nationality="Bangladesh"))
-    assert any("ar.nationality" in p for p in predicates)
-    assert params["student_nationality"] == "bangladesh"
+    assert not any("ar.nationality" in p for p in predicates)
+    assert "student_nationality" not in params
 
 
 def test_approved_recommendation_row_predicates_residence() -> None:

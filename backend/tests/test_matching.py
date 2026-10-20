@@ -26,6 +26,7 @@ from app.services.matching_filters import (
     _alumni_row_predicates,
     _fixed_constraint_predicates,
     _university_requirement_predicates,
+    nationality_compatible,
 )
 from app.services.matching_near_miss import (
     _budget_gap,
@@ -132,15 +133,63 @@ def test_alumni_row_predicates_always_includes_base_defensive_checks() -> None:
     assert params == {}
 
 
-def test_alumni_row_predicates_nationality_and_residence() -> None:
+def test_alumni_row_predicates_filter_residence_in_sql_but_nationality_in_python() -> None:
     predicates, params = _alumni_row_predicates(
         _student(nationality="Bangladesh", current_residence_country="United Kingdom")
     )
     joined = " ".join(predicates)
-    assert "alumni_nationality" in joined
     assert "alumni_current_residence_country" in joined
-    assert params["student_nationality"] == "bangladesh"
     assert params["student_residence"] == "united kingdom"
+    # an exact SQL equality on nationality dropped "Bangladeshi" for a student
+    # who typed "Bangladesh" -- it is compared by nationality_compatible instead
+    assert "alumni_nationality" not in joined
+    assert "student_nationality" not in params
+
+
+@pytest.mark.parametrize(
+    ("student_value", "alumnus_value"),
+    [
+        ("Bangladesh", "Bangladeshi"),
+        ("bangladeshi", "BANGLADESH"),
+        ("India", "Indian"),
+        ("Pakistan", "Pakistani"),
+        ("Nigeria", "Nigerian"),
+        ("Sri Lanka", "Sri Lankan"),
+        ("Ghana", "Ghanaian"),
+        ("China", "Chinese"),
+        ("United Kingdom", "British"),
+        ("Bangladesh", None),  # unknown never excludes
+        (None, "Indian"),
+    ],
+)
+def test_nationality_compatible_treats_a_country_and_its_demonym_as_the_same(
+    student_value: str | None, alumnus_value: str | None
+) -> None:
+    assert nationality_compatible(student_value, alumnus_value)
+
+
+@pytest.mark.parametrize(
+    ("student_value", "alumnus_value"),
+    [
+        ("Bangladesh", "Indian"),
+        ("Niger", "Nigeria"),  # two different countries, one a prefix of the other
+        ("Nigeria", "Niger"),
+        ("India", "Indonesian"),
+        ("Pakistan", "Bangladeshi"),
+    ],
+)
+def test_nationality_compatible_still_separates_different_countries(
+    student_value: str, alumnus_value: str
+) -> None:
+    assert not nationality_compatible(student_value, alumnus_value)
+
+
+def test_alumni_match_threshold_default_covers_the_measured_same_person_scores() -> None:
+    # re-measured 2026-10-20 with Gemini embeddings: a query built from an
+    # alumnus's own fields scored 0.770 to 0.801 against that alumnus's story
+    from app.core.config import Settings
+
+    assert Settings().alumni_match_threshold <= 0.77
 
 
 # ── near-miss gap math -- pure functions, real deterministic computation,

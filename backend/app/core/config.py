@@ -76,15 +76,23 @@ class Settings(BaseSettings):
     # both, but the two numbers below come from very different evidence and
     # are NOT interchangeable:
     #
-    # alumni_match_threshold: real-tested against the 3 real stored alumni
-    # stories that exist at the time this was set -- two realistic queries
-    # correctly retrieved their matching alumnus as the #1 result (scores
-    # 0.839, 0.864), clearly above two irrelevant test queries (0.786,
-    # 0.736). One irrelevant query (0.786) scored close enough to this
-    # cutoff that it's worth re-validating once real alumni volume grows
-    # (10-20+ stored profiles) -- this was NOT validated against a large,
-    # representative sample, just the only 3 real stories available.
-    alumni_match_threshold: float = 0.78
+    # alumni_match_threshold: first set (0.78) against the 3 real stored
+    # alumni stories, scored with Pinecone's hosted e5 model (relevant
+    # queries 0.839/0.864, irrelevant 0.786/0.736). Embedding moved to Gemini
+    # (gemini-embedding-001) in 2026-10, which scores the same pairs lower, so
+    # 0.78 became a knife edge: re-measured 2026-10-20 on the 7 usable alumni
+    # in the dev database, each scored against a query built from its OWN
+    # fields, the same person's story scored 0.770 to 0.801 (2 of 7 under
+    # 0.78, so an identical profile could be missed) while stories of other
+    # people averaged 0.666 (worst case 0.802, always a near-identical
+    # major). A field changing wording ("BBA" vs "Bachelor of Business
+    # Administration", a missing course or nationality) moved a same-person
+    # score by up to 0.03. 0.75 keeps every same-person score in the sample
+    # above the bar and stays above the average unrelated pair; it is STILL a
+    # small-sample estimate (7 rows) -- re-measure as real alumni volume grows.
+    # The CGPA/English closeness check (matching_closeness.py) remains the
+    # second gate on how confidently a candidate is described.
+    alumni_match_threshold: float = 0.75
     # university_match_threshold: raw scraped chunk text does NOT cleanly
     # separate relevant from irrelevant queries the way clean alumni-story
     # narrative text does on the same embedding model -- real-tested against

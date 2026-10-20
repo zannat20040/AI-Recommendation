@@ -60,11 +60,11 @@ tiers in order for every real `/matching/search` call:
 1. **`alumni_precedent`** — hard-filters `alumni_profiles` (SQL join against
    `university_metadata`, `pinecone_status='synced'` only), then queries the
    `alumni` Pinecone index (top-3). A candidate counts only if its score
-   clears `alumni_match_threshold` (default **0.78**, `app/core/config.py`).
+   clears `alumni_match_threshold` (default **0.75**, `app/core/config.py`).
 2. **`approved_prior_suggestion`** (the 3rd tier, added per `roadmap.md`
    §9.15) — if alumni results come up short, tops up from the
    `approved_recommendations` table / `approved-recommendations` Pinecone
-   index, same 0.78 threshold. Wrapped in try/except so a failure here falls
+   index, same 0.75 threshold. Wrapped in try/except so a failure here falls
    through to the next tier rather than erroring the whole request.
 3. **`university_fallback`** — queries the `university` Pinecone index
    (top-30, deduped to best-score-per-university, capped at 5 candidates)

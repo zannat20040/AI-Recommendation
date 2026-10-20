@@ -170,12 +170,12 @@ Tier 1 ও Tier 2-তে বাড়তি: alumnus/approved row-র nationalit
 
 ### 3.3 Tier 1 — Alumni matching
 Hard filter পার হওয়া university-র alumni-দের মধ্যে student-এর সঙ্গে semantic similarity দেখা হয়।
-**Similarity ≥ 78%** হলে candidate; এর মধ্যে সেরা **৩টি** (একই university দুবার না)।
+**Similarity ≥ 75%** হলে candidate; এর মধ্যে সেরা **৩টি** (একই university দুবার না)।
 ৩টি না পেলে বাকি জায়গা Tier 2 দিয়ে, তারপরও কম পড়লে Tier 3 দিয়ে ভরা হয়।
 
 ### 3.4 Tier 2 — Approved recommendations
 Counsellor-দের approved recommendations ব্যবহার হয়। আগে hard filter, তারপর semantic similarity;
-**≥ 78%** হলে candidate। Tier 1-এ কিছু না পেলে এখান থেকে সর্বোচ্চ ৩টি; Tier 1 থেকে কিছু পেলে শুধু
+**≥ 75%** হলে candidate। Tier 1-এ কিছু না পেলে এখান থেকে সর্বোচ্চ ৩টি; Tier 1 থেকে কিছু পেলে শুধু
 বাকি জায়গা ভরা হয়। (Tier 1 বা Tier 2 fail করলেও request fail হয় না, পরের tier-এ চলে যায়।)
 
 ### 3.5 Tier 3 — University raw data
@@ -239,8 +239,8 @@ AI fail করলে retrieval-এর মূল ক্রমে university ত�
 
 | Fact | Value | Where |
 |---|---|---|
-| Alumni similarity threshold | 0.78 | `core/config.py` `alumni_match_threshold` |
-| Approved-recommendation threshold | 0.78 (same setting) | `services/matching.py` `_search_approved_recommendations` |
+| Alumni similarity threshold | 0.75 (was 0.78 until 2026-10-20, see roadmap 9.61) | `core/config.py` `alumni_match_threshold` |
+| Approved-recommendation threshold | 0.75 (same setting) | `services/matching.py` `_search_approved_recommendations` |
 | University similarity threshold | 0.85 | `core/config.py` `university_match_threshold` |
 | Alumni / approved candidates | top 3 | `matching_constants.py` `ALUMNI_TOP_K` |
 | University fallback candidates | top 5 (from top 30 chunks, best per university) | `UNIVERSITY_MAX_CANDIDATES`, `UNIVERSITY_RAW_QUERY_TOP_K` |
@@ -268,7 +268,7 @@ AI fail করলে retrieval-এর মূল ক্রমে university ত�
    label is the **"Other option to consider"** line on a ranked card that is not a close match
    (`CandidateCard.tsx`). Near-miss universities from a no-match appear only inside the "Advisor note"
    text.
-4. **"Similarity threshold is 79%."** It is 78% (Tier 1 and Tier 2).
+4. **"Similarity threshold is 79%."** It is 75% (Tier 1 and Tier 2).
 5. **"Top 15 chunks overall."** It is top 15 per selected university.
 6. **"Counsellors see the complete report in the widget."** The widget is shallow for everyone; deep
    comes from `POST /crm/matches` or the emailed PDF report.
