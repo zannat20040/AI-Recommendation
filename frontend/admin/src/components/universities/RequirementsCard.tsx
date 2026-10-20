@@ -36,17 +36,17 @@ const TRI_STATE_REQUIREMENT_FIELDS = [
   { key: "scholarship_available", label: "Scholarship available" },
 ] as const;
 
-const ARRAY_REQUIREMENT_FIELDS = [
-  { key: "available_intakes", label: "Available intakes" },
-  { key: "available_degrees", label: "Available degrees" },
-] as const;
+// available_intakes / available_degrees are deliberately not shown: nothing
+// populates them automatically (the scrape delta-check doesn't extract them)
+// and the matching engine never reads them, so an always-empty field here
+// only reads as a permanent "needs your review". The columns and the PATCH
+// endpoint are untouched; re-add the two inputs here if that ever changes.
 
 const TEXT_REQUIREMENT_FIELDS = [{ key: "apply_url", label: "Apply URL" }] as const;
 
 const ALL_REQUIREMENT_FIELD_KEYS = [
   ...NUMERIC_REQUIREMENT_FIELDS.map((f) => f.key),
   ...TRI_STATE_REQUIREMENT_FIELDS.map((f) => f.key),
-  ...ARRAY_REQUIREMENT_FIELDS.map((f) => f.key),
   ...TEXT_REQUIREMENT_FIELDS.map((f) => f.key),
 ];
 
@@ -96,8 +96,6 @@ export function RequirementsCard({
         scholarship_available: triStateToInput(metadata.scholarship_available),
         average_tuition_fee_annual_gbp: metadata.average_tuition_fee_annual_gbp?.toString() ?? "",
         average_living_cost_annual_gbp: metadata.average_living_cost_annual_gbp?.toString() ?? "",
-        available_intakes: metadata.available_intakes?.join(", ") ?? "",
-        available_degrees: metadata.available_degrees?.join(", ") ?? "",
         apply_url: metadata.apply_url ?? "",
       });
       setTouched(new Set());
@@ -131,17 +129,6 @@ export function RequirementsCard({
       const raw = values[field.key];
       patch[field.key] = raw === "" ? null : raw === "true";
     }
-    for (const field of ARRAY_REQUIREMENT_FIELDS) {
-      if (!touched.has(field.key)) continue;
-      const raw = values[field.key].trim();
-      patch[field.key] =
-        raw === ""
-          ? null
-          : raw
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean);
-    }
     for (const field of TEXT_REQUIREMENT_FIELDS) {
       if (!touched.has(field.key)) continue;
       const raw = values[field.key].trim();
@@ -153,9 +140,9 @@ export function RequirementsCard({
   const { confirmedCount, totalCount } = requirementCompleteness(metadata);
   const unverifiedCount = totalCount - confirmedCount;
 
-  // Same verified/unverified color pair reused identically across all 4
+  // Same verified/unverified color pair reused identically across all 3
   // field-type blocks below -- centralized once instead of recomputing the
-  // same 3 classes 4 times. borderColor/bgColor have no matching design
+  // same 3 classes 3 times. borderColor/bgColor have no matching design
   // token (arbitrary values); note/dot map onto existing status-green /
   // status-amber tokens exactly.
   function fieldClasses(verified: boolean) {
@@ -236,30 +223,6 @@ export function RequirementsCard({
                 <option value="true">Yes</option>
                 <option value="false">No</option>
               </select>
-              {!touched.has(field.key) && (
-                <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${fc.note}`}>
-                  <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
-                  {verified ? "Confirmed by you" : "Not yet verified"}
-                </span>
-              )}
-            </div>
-          );
-        })}
-        {ARRAY_REQUIREMENT_FIELDS.map((field) => {
-          const verified = metadata[field.key] !== null;
-          const fc = fieldClasses(verified);
-          return (
-            <div key={field.key} className="flex flex-col gap-1.5">
-              <label className="text-[10.5px] font-semibold tracking-[0.08em] uppercase text-ink-faint">
-                {field.label}
-              </label>
-              <input
-                type="text"
-                value={values[field.key] ?? ""}
-                onChange={(e) => markTouched(field.key, e.target.value)}
-                placeholder="Not yet verified (comma-separated)"
-                className={`w-full h-9.5 px-3 rounded-[7px] border font-sans text-[13px] text-ink outline-none focus:border-primary focus:shadow-focus-ring ${fc.input}`}
-              />
               {!touched.has(field.key) && (
                 <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${fc.note}`}>
                   <span className={`h-1.25 w-1.25 rounded-full ${fc.dot}`} />
