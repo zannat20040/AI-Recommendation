@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import student_submissions
+from app.services.alumni_extraction import DocumentExtraction
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     CandidateNotFoundError,
@@ -87,6 +89,56 @@ def test_submit_documents_raises_when_no_files() -> None:
 
 class _StopAfterExtraction(Exception):
     pass
+
+
+class _StopAtMerge(BaseException):
+    """Ends the run at the merge call without it being swallowed as a merge
+    failure (submit_documents catches Exception there)."""
+
+
+def test_submit_documents_reads_files_concurrently_and_keeps_their_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each file's LLM read and its storage upload take 0.3 s apiece. One after
+    # the other, three files would need 3 x (0.3 + 0.3) = 1.8 s; concurrently
+    # (and with the upload overlapping the read) they finish in well under a
+    # second. The merge input must still be in the files' original order.
+    merged_order: list[str] = []
+
+    async def slow_extract_profile(llm: object, text: str) -> DocumentExtraction:
+        await asyncio.sleep(0.3)
+        return DocumentExtraction(document_type="cv")
+
+    async def slow_upload(settings: object, redis: object, filename: str, data: bytes) -> str:
+        await asyncio.sleep(0.3)
+        return f"crm://{filename}"
+
+    async def capture_merge(llm: object, documents: list[Any]) -> None:
+        merged_order.extend(d.original_filename for d in documents)
+        raise _StopAtMerge
+
+    monkeypatch.setattr(student_submissions, "extract_document_text", lambda f, d, o: "text")
+    monkeypatch.setattr(student_submissions, "get_pdf_ocr", lambda settings: None)
+    monkeypatch.setattr(student_submissions, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(student_submissions, "extract_profile", slow_extract_profile)
+    monkeypatch.setattr(student_submissions, "_upload_document", slow_upload)
+    monkeypatch.setattr(student_submissions, "merge_documents", capture_merge)
+
+    started = time.monotonic()
+    with pytest.raises(_StopAtMerge):
+        asyncio.run(
+            submit_documents(
+                engine=None,  # type: ignore[arg-type]
+                settings=None,  # type: ignore[arg-type]
+                redis=None,  # type: ignore[arg-type]
+                files=[("a.pdf", b"x"), ("b.pdf", b"x"), ("c.pdf", b"x")],
+                metadata=_metadata(),
+            )
+        )
+    elapsed = time.monotonic() - started
+
+    assert merged_order == ["a.pdf", "b.pdf", "c.pdf"]
+    assert elapsed < 1.2, f"files were processed one after another ({elapsed:.2f}s)"
 
 
 def test_student_upload_limit_is_25mb_per_file(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -23,6 +23,7 @@ third-party historical record.
 import asyncio
 import logging
 import mimetypes
+import time
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -58,6 +59,11 @@ logger = logging.getLogger(__name__)
 # widget's upload step tells the student; deliberately its own constant, not
 # alumni_intake.MAX_DOCUMENT_BYTES (15 MB, the admin alumni upload's cap).
 STUDENT_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
+
+# How many of ONE upload's documents are read (OCR / LLM extraction) at once.
+# It only bounds in-flight work per request; the Gemini calls themselves are
+# still paced by llm_rate_limiter's shared per-minute budget.
+DOCUMENT_CONCURRENCY = 4
 
 
 class NoDocumentsError(Exception):
@@ -370,25 +376,26 @@ async def submit_documents(
     submission_id = f"sub-{uuid4().hex[:12]}"
 
     # ── stage 1: extract raw text for every file (mirrors
-    # alumni.py's _stage_documents, minus the staging-table/batch state) ──
+    # alumni.py's _stage_documents, minus the staging-table/batch state).
+    # Files are independent, so they run concurrently (bounded) -- a scanned
+    # PDF's OCR was making every later file in the upload wait behind it. ──
+    started = time.monotonic()
     pdf_ocr = get_pdf_ocr(settings)
-    raw_texts: list[str | None] = []
-    text_errors: list[str | None] = []
-    for filename, data in files:
+    concurrency = asyncio.Semaphore(DOCUMENT_CONCURRENCY)
+
+    async def _extract_text(filename: str, data: bytes) -> tuple[str | None, str | None]:
         if len(data) > STUDENT_MAX_DOCUMENT_BYTES:
-            raw_texts.append(None)
-            text_errors.append(
-                f"file is {len(data)} bytes; the limit is {STUDENT_MAX_DOCUMENT_BYTES}"
-            )
-            continue
-        try:
-            raw_texts.append(
-                await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr)
-            )
-            text_errors.append(None)
-        except Exception as exc:
-            raw_texts.append(None)
-            text_errors.append(str(exc))
+            return None, f"file is {len(data)} bytes; the limit is {STUDENT_MAX_DOCUMENT_BYTES}"
+        async with concurrency:
+            try:
+                return await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr), None
+            except Exception as exc:
+                return None, str(exc)
+
+    text_results = await asyncio.gather(*(_extract_text(f, d) for f, d in files))
+    raw_texts = [raw for raw, _error in text_results]
+    text_errors = [error for _raw, error in text_results]
+    extract_seconds = time.monotonic() - started
 
     # ── stage 2: names shared across this call's files, detected BEFORE
     # redacting any single one of them ──
@@ -397,66 +404,74 @@ async def submit_documents(
     )
 
     # ── stage 3: redact each document against its own signals + the
-    # shared list, then Pass 2 structured extraction ──
+    # shared list, then Pass 2 structured extraction. Documents are
+    # independent, so they run concurrently (bounded; the shared Gemini rate
+    # limiter still paces the actual calls), and each one's storage upload
+    # overlaps its own extraction instead of waiting for it. Results are put
+    # back in the files' original order so the merge input and the stored
+    # rows stay deterministic. ──
+    started = time.monotonic()
     llm = get_structured_llm(settings)
-    document_records: list[dict[str, Any]] = []
-    document_profiles: list[DocumentProfile] = []
-    document_errors: dict[str, str] = {}
 
-    for (filename, data), raw_text, text_error in zip(files, raw_texts, text_errors, strict=True):
+    async def _process_document(
+        filename: str, data: bytes, raw_text: str | None, text_error: str | None
+    ) -> tuple[dict[str, Any], DocumentProfile | None]:
         document_id = f"doc-{uuid4().hex[:12]}"
         extraction_error = text_error
         document_type: str | None = None
+        document_profile: DocumentProfile | None = None
 
-        if raw_text is not None:
-            redaction = redact_pii(raw_text, extra_names=shared_names)
-            try:
-                extracted = await extract_profile(llm, redaction.text)
-                document_type = extracted.document_type
-                document_profiles.append(
-                    DocumentProfile(
+        # starts now, awaited below: the file is stored while the LLM reads it
+        upload = asyncio.create_task(_upload_document(settings, redis, filename, data))
+        try:
+            if raw_text is not None:
+                redaction = redact_pii(raw_text, extra_names=shared_names)
+                try:
+                    async with concurrency:
+                        extracted = await extract_profile(llm, redaction.text)
+                    document_type = extracted.document_type
+                    document_profile = DocumentProfile(
                         upload_id=document_id, original_filename=filename, profile=extracted
                     )
-                )
-            except LLMRateLimitError:
-                extraction_error = (
-                    "we couldn't automatically read this document right now (high demand) -- "
-                    "please review and fill in the fields below manually"
-                )
-            except Exception as exc:
-                # Real, confirmed crash (2026-07-31): gemini-3.1-flash-lite is
-                # documented elsewhere in this codebase as unreliable at
-                # structured self-report, and a real LLMOutputError here
-                # ("gemini returned no parsed DocumentExtraction output") was
-                # propagating uncaught, 500ing the WHOLE request over ONE
-                # document's extraction failing -- same class of bug
-                # rank_candidates/generate_improvement_advice already guard
-                # against for the reasoning call. Broad on purpose, same
-                # justification: this call's real failure shapes aren't
-                # limited to LLMOutputError (a broken API key raises a
-                # provider-specific exception outside this codebase's own
-                # exception types entirely -- real-verified elsewhere this
-                # session). Degrades this ONE document via the existing
-                # document_errors/extraction_error mechanism -- the student
-                # still reaches the review screen and can fill in every
-                # field manually, same as the text-extraction-failure and
-                # merge-failure paths already handle per-record isolation.
-                logger.warning(
-                    "document extraction failed for %r (%s: %s) -- degrading to manual review",
-                    filename,
-                    type(exc).__name__,
-                    exc,
-                )
-                extraction_error = (
-                    "we couldn't automatically read this document -- please review and fill in "
-                    "the fields below manually"
-                )
+                except LLMRateLimitError:
+                    extraction_error = (
+                        "we couldn't automatically read this document right now (high demand) -- "
+                        "please review and fill in the fields below manually"
+                    )
+                except Exception as exc:
+                    # Real, confirmed crash (2026-07-31): gemini-3.1-flash-lite is
+                    # documented elsewhere in this codebase as unreliable at
+                    # structured self-report, and a real LLMOutputError here
+                    # ("gemini returned no parsed DocumentExtraction output") was
+                    # propagating uncaught, 500ing the WHOLE request over ONE
+                    # document's extraction failing -- same class of bug
+                    # rank_candidates/generate_improvement_advice already guard
+                    # against for the reasoning call. Broad on purpose, same
+                    # justification: this call's real failure shapes aren't
+                    # limited to LLMOutputError (a broken API key raises a
+                    # provider-specific exception outside this codebase's own
+                    # exception types entirely -- real-verified elsewhere this
+                    # session). Degrades this ONE document via the existing
+                    # document_errors/extraction_error mechanism -- the student
+                    # still reaches the review screen and can fill in every
+                    # field manually, same as the text-extraction-failure and
+                    # merge-failure paths already handle per-record isolation.
+                    logger.warning(
+                        "document extraction failed for %r (%s: %s) -- degrading to manual review",
+                        filename,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    extraction_error = (
+                        "we couldn't automatically read this document -- please review and fill "
+                        "in the fields below manually"
+                    )
+            storage_path = await upload
+        finally:
+            if not upload.done():
+                upload.cancel()
 
-        if extraction_error is not None:
-            document_errors[filename] = extraction_error
-
-        storage_path = await _upload_document(settings, redis, filename, data)
-        document_records.append(
+        return (
             {
                 "document_id": document_id,
                 "original_filename": filename,
@@ -464,16 +479,49 @@ async def submit_documents(
                 "document_type": document_type,
                 "extraction_error": extraction_error,
                 "file_size_bytes": len(data),
-            }
+            },
+            document_profile,
         )
 
+    tasks = [
+        asyncio.create_task(_process_document(filename, data, raw_text, text_error))
+        for (filename, data), raw_text, text_error in zip(
+            files, raw_texts, text_errors, strict=True
+        )
+    ]
+    try:
+        processed = await asyncio.gather(*tasks)
+    except BaseException:
+        # a storage failure is deliberately fatal (see _upload_document) --
+        # don't leave the sibling documents running in the background
+        for task in tasks:
+            task.cancel()
+        raise
+
+    document_records = [record for record, _profile in processed]
+    document_profiles = [profile for _record, profile in processed if profile is not None]
+    document_errors: dict[str, str] = {
+        record["original_filename"]: record["extraction_error"]
+        for record in document_records
+        if record["extraction_error"] is not None
+    }
+    extraction_seconds = time.monotonic() - started
+
     # ── Pass 3: AI merge over successfully-extracted documents ──
+    started = time.monotonic()
     merge_error: str | None = None
     try:
         merged = await merge_documents(llm, document_profiles)
     except Exception as exc:
         merged = None
         merge_error = str(exc)
+    logger.info(
+        "submit_documents timing: %d file(s), text %.1fs, extract+store %.1fs, merge %.1fs",
+        len(files),
+        extract_seconds,
+        extraction_seconds,
+        time.monotonic() - started,
+    )
 
     profile = merged.profile if merged is not None else ExtractedAlumniProfile()
 
