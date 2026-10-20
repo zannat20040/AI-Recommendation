@@ -107,6 +107,16 @@ class Settings(BaseSettings):
     # larger, more representative sample. Deliberately a SEPARATE field from
     # alumni_match_threshold, not shared -- the two content types warrant
     # independent tuning.
+    #
+    # Re-measured 2026-10-20 under Gemini embeddings (3 student profiles against
+    # 45 sampled chunks of each of 4 dev universities): the best chunk scored
+    # only 0.61 to 0.68 for every pair, and a medical query did not rank the
+    # medical school above the others (a business query scored it highest). So
+    # the vector score carries no usable relevance signal for raw university
+    # text and 0.85 is unreachable: every Tier 3 candidate is a "below
+    # threshold" one, shown as "Other option to consider". That is deliberate
+    # and honest -- do NOT lower this to make some of them "strong", it would
+    # label matches with no real evidence behind them as confirmed.
     university_match_threshold: float = 0.85
     ocr_enabled: bool = True  # local Tesseract fallback for scanned/image-only PDFs
     tesseract_cmd: str = ""  # override path to tesseract.exe if it isn't on PATH
