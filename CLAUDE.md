@@ -40,6 +40,7 @@ Read the relevant one before re-deriving something from code that's already docu
 
 - `docs/architecture.md` — current, living reference: the 4 real components and how they connect, the 3-tier matching flow, the staging→cutover lifecycle, and the 3 real data pipelines (university ingestion, alumni, student matching).
 - `docs/local-dev.md` — how to run every service locally (backend, Celery worker, admin, widget) plus real gotchas hit doing it.
+- `docs/SGE-AI-Counsellor-Project-Report.docx` — plain-English project report (Word) for all audiences, management to engineers: flow diagrams, architecture and stack, ER diagram, security facts, known gaps, and a costing section built from real provider prices (read 2026-10-19/20). Update its cost numbers when prices or models change.
 - `docs/demo-presentation.md` — the spoken demo script (student → counsellor → admin → matching engine), verified against the code, plus a fact sheet of thresholds/limits and a list of claims the code does NOT support. Read before changing what the demo says.
 - `docs/roadmap.md` — chronological log of how features were actually built, including deferred/reverted decisions and root-caused bugs; §9 ("Design Gotchas Worth Remembering") is worth reading for *why*, not just *what*. Historical record — where it conflicts with `docs/architecture.md` or `docs/schema.sql`, those two win.
 - `docs/schema.sql` — authoritative DB schema. Don't regenerate it, extend it.
