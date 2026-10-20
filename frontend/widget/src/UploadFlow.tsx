@@ -24,7 +24,7 @@ type Phase = "files" | "contact" | "uploading" | "review" | "submitting" | "resu
 // Mechanical translation of the old nested-ternary title/subtitle logic into
 // a lookup table -- every phase keeps exactly the fallback text it always
 // had (files/submitting/error weren't distinct cases in the old ternaries,
-// so they share "Upload documents" / "PDF, DOCX or JPG" here too).
+// so they share "Upload documents" / "PDF or DOCX" here too).
 const PHASE_TITLES: Record<Phase, string> = {
   files: "Upload documents",
   contact: "Upload documents",
@@ -35,13 +35,13 @@ const PHASE_TITLES: Record<Phase, string> = {
   error: "Upload documents",
 };
 const PHASE_SUBTITLES: Record<Phase, string> = {
-  files: "PDF, DOCX or JPG",
+  files: "PDF or DOCX",
   contact: "Last step before we analyse",
   uploading: "This usually takes a few seconds",
   review: "Everything here is editable before you submit",
-  submitting: "PDF, DOCX or JPG",
+  submitting: "PDF or DOCX",
   result: "We'll be in touch shortly",
-  error: "PDF, DOCX or JPG",
+  error: "PDF or DOCX",
 };
 
 // True on-screen (JSX) order of every error-bearing review field -- NOT the

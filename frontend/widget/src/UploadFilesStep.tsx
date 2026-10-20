@@ -35,7 +35,7 @@ export function UploadFilesStep({
           <UploadIcon />
         </span>
         <span class="tw:text-[13.5px] tw:font-semibold tw:text-[#0C1730]">Drop files here, or browse</span>
-        <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF, DOCX or JPG · up to 25 MB each</span>
+        <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF or DOCX · up to 25 MB each</span>
       </label>
 
       {files.length > 0 && (

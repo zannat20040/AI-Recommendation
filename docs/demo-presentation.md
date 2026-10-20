@@ -273,14 +273,14 @@ AI fail করলে retrieval-এর মূল ক্রমে university ত�
 5. **"Top 15 chunks overall."** It is top 15 per selected university.
 6. **"Counsellors see the complete report in the widget."** The widget is shallow for everyone; deep
    comes from `POST /crm/matches` or the emailed PDF report.
-7. **"Images are not supported."** The backend reads JPG/PNG with OCR, and the widget's step headings
-   say "PDF, DOCX or JPG", but its file picker only offers PDF/DOCX/TXT. Say "PDF or DOCX".
+7. **"Students can upload photos/images."** The widget only offers PDF and DOCX (TXT also works) and
+   its upload step says "PDF or DOCX". The backend can OCR JPG/PNG, but that is used by the admin
+   and CRM upload paths, not offered to students.
 
 ### Known gaps worth stating honestly if asked
 - MOI filtering only covers students who claim waived/MOI; a "conditional admission pathway" student gets
   no MOI filter because no university field records who runs such a pathway. A university with
   `moi_allowed` unconfirmed (NULL) is never excluded.
-- The widget advertises JPG upload that its file picker does not offer (see 7).
 - A thin result's near-miss advice is shown in the PDF report but not in the widget's normal result view.
 - The 10-point CGPA margin is a reasoned estimate (the alumni corpus was too small to measure), and the
   0.85 university threshold is a precision-biased choice; both are tunable settings.
