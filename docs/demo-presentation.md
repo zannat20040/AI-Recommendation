@@ -34,7 +34,7 @@ recommendation system, যা student-এর profile অনুযায়ী �
 এটা main interface, basically students use করবে। Student দুইভাবে profile submit করতে পারে:
 chat-এর কিছু question-এর answer দিয়ে, অথবা CV / transcript / relevant document upload করে।
 
-- Upload করা যায় **PDF ও DOCX** (per-file limit এবং image নিয়ে §6 দেখুন)।
+- Upload করা যায় **PDF ও DOCX** (TXT-ও চলে), প্রতি file সর্বোচ্চ **২৫ MB**।
 - File upload হলে system text extract করে। **AI-এর কাছে পাঠানোর আগেই** নাম, phone, email-এর মতো
   sensitive information automatically remove করা হয়।
 - Redacted text থেকে AI predefined fields populate করে। Student review করতে পারে, তথ্য যোগ করতে
@@ -145,7 +145,11 @@ Filtering হয় student-এর raw তথ্য দিয়ে, উদা�
 - Visa rejection-এর দেশ → সেই দেশের university বাদ।
 - Preferred country না থাকলে → country দিয়ে filter হয় না, বাকি requirement দিয়ে খোঁজা হয়।
 - Budget না থাকলে → budget দিয়ে filter হয় না।
-- English test না থাকলে → IELTS check হয় না। (MOI/waiver-ভিত্তিক university filtering এখন নেই; §6।)
+- English test না থাকলে → IELTS check হয় না। সাথে, student যদি বলে তার আগের পড়াশোনা পুরো English-এ
+  (waived) অথবা তার accepted MOI letter আছে, তাহলে যে university স্পষ্টভাবে MOI **নেয় না**
+  (`moi_allowed = FALSE`) সেটা বাদ। `moi_allowed` জানা না থাকলে (NULL) বাদ যায় না। Student যদি এর কোনোটাই
+  না হয় (conditional admission pathway), তাহলে MOI filter নেই — কোন university এমন pathway চালায় সেই
+  তথ্য আমাদের কাছে নেই।
 
 ### 3.2 Hard filter
 Student-এর profile university requirements-এর সঙ্গে সম্পূর্ণ rule-based logic দিয়ে মেলানো হয়।
@@ -159,6 +163,7 @@ Student-এর profile university requirements-এর সঙ্গে সম্�
 | Budget | Tuition NULL, অথবা ≤ student-এর budget |
 | CGPA | University-র min CGPA percentage scale (>10) হলে student-এর % ≥ সেটা |
 | IELTS | Student-এর test IELTS হলে score ≥ university-র min IELTS (PTE/TOEFL cross-convert করা হয় না) |
+| MOI | English test নেই এবং student waived/MOI-letter দাবি করলে university-র `moi_allowed` NULL অথবা TRUE |
 
 Tier 1 ও Tier 2-তে বাড়তি: alumnus/approved row-র nationality বা residence student-এর সঙ্গে confirmed
 না মিললে বাদ, আর alumnus-এর নিজের CGPA/English ওই university-র **বর্তমান** requirement-ও পূরণ না করলে
@@ -247,34 +252,35 @@ AI fail করলে retrieval-এর মূল ক্রমে university ত�
 | Thin result | ≤ 1 candidate → near-miss advice added | `THIN_RESULT_CANDIDATE_COUNT` |
 | Search cache | pre-reasoning result only; invalidated per university on any write; 24 h backstop | `search_cache.py` |
 | Document types (student upload) | `.pdf .docx .txt` in the picker; backend OCR also reads `.jpg/.jpeg/.png` | `document_text.py`, `UploadFilesStep.tsx` |
-| Per-file size limit (student upload) | 15 MB, enforced server-side | `alumni_intake.py` `MAX_DOCUMENT_BYTES` |
+| Per-file size limit (student upload) | 25 MB, enforced server-side (admin alumni upload stays 15 MB) | `student_submissions.py` `STUDENT_MAX_DOCUMENT_BYTES` |
+| Total request size | nginx allows 50 MB per request, so two 25 MB files fit, three do not | `nginx.conf` `client_max_body_size` |
 
 ---
 
 ## 6. Do not claim these (the code does not do them)
 
-1. **"English test না থাকলে শুধু MOI-accepting university consider করা হয়।"** Category B's resolution
-   (waived / MOI accepted / conditional pathway) is shown to the student but never read by the
-   matching engine; no university field records MOI acceptance. Say instead: category B tells the
-   student how their English requirement will be handled; matching skips the IELTS check for them.
-2. **"Categories set the filtering requirements."** Matching reads the raw profile, not the category
-   result (visa rejection → excluded countries works because the raw field is used).
-3. **"Strong if equal or better than the reference; 'Others to consider' if within 5%."** The real
+1. **"Categories set the filtering requirements."** Matching reads the raw profile, not the category
+   result. Visa rejection works because the raw field is used; MOI works because the raw
+   `moi_accepted` / `previous_education_fully_english` fields are used (see §3.2).
+2. **"Strong if equal or better than the reference; 'Others to consider' if within 5%."** The real
    rule is CGPA within 10 percentage points and English within the margins in §3.6, and *any*
    candidate that is not close is "Other option to consider", however far; budget is not part of it.
-4. **"'Others' tag on alternative universities when nothing matches."** Near-miss universities appear in
-   the "Advisor note" text, not as tagged cards.
-5. **"Similarity threshold is 79%."** It is 78% (Tier 1 and Tier 2).
-6. **"Top 15 chunks overall."** It is top 15 per selected university.
-7. **"Counsellors see the complete report in the widget."** The widget is shallow for everyone; deep
+3. **"'Others' tag / badge on alternative universities when nothing matches."** The only badge-like
+   label is the **"Other option to consider"** line on a ranked card that is not a close match
+   (`CandidateCard.tsx`). Near-miss universities from a no-match appear only inside the "Advisor note"
+   text.
+4. **"Similarity threshold is 79%."** It is 78% (Tier 1 and Tier 2).
+5. **"Top 15 chunks overall."** It is top 15 per selected university.
+6. **"Counsellors see the complete report in the widget."** The widget is shallow for everyone; deep
    comes from `POST /crm/matches` or the emailed PDF report.
-8. **"Max 25 MB; images not supported."** The widget's own label says "PDF, DOCX or JPG · up to 25 MB
-   each" but its file picker only offers PDF/DOCX/TXT, and the server rejects any file over 15 MB
-   (that file is then filled in by hand). Backend OCR does read JPG/PNG. Until the label and
-   limit are reconciled, say "PDF or DOCX, up to 15 MB each".
+7. **"Images are not supported."** The backend reads JPG/PNG with OCR, and the widget's step headings
+   say "PDF, DOCX or JPG", but its file picker only offers PDF/DOCX/TXT. Say "PDF or DOCX".
 
 ### Known gaps worth stating honestly if asked
-- Matching does not use MOI/waiver information (see 1).
+- MOI filtering only covers students who claim waived/MOI; a "conditional admission pathway" student gets
+  no MOI filter because no university field records who runs such a pathway. A university with
+  `moi_allowed` unconfirmed (NULL) is never excluded.
+- The widget advertises JPG upload that its file picker does not offer (see 7).
 - A thin result's near-miss advice is shown in the PDF report but not in the widget's normal result view.
 - The 10-point CGPA margin is a reasoned estimate (the alumni corpus was too small to measure), and the
   0.85 university threshold is a precision-biased choice; both are tunable settings.

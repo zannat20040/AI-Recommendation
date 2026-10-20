@@ -499,6 +499,49 @@ def test_fixed_constraint_predicates_can_leave_budget_out_for_near_miss() -> Non
     assert any("country" in p for p in no_budget)  # country is still a hard constraint
 
 
+_MOI_PREDICATE = "moi_allowed IS NULL OR um.moi_allowed = TRUE"
+
+
+def _has_moi_predicate(student: StudentProfilePayload) -> bool:
+    predicates, _params = _fixed_constraint_predicates(student, "um")
+    return any(_MOI_PREDICATE in p for p in predicates)
+
+
+def test_moi_predicate_applies_with_no_english_test_and_an_moi_letter() -> None:
+    assert _has_moi_predicate(_student(english_test=None, moi_accepted=True))
+
+
+def test_moi_predicate_applies_with_no_english_test_and_fully_english_education() -> None:
+    assert _has_moi_predicate(_student(english_test=None, previous_education_fully_english=True))
+
+
+def test_moi_predicate_absent_when_the_student_has_an_english_test() -> None:
+    # a real score always wins; a stale moi_accepted flag must not filter
+    student = _student(
+        english_test=EnglishTestSchema(test_type="ielts", score=6.5), moi_accepted=True
+    )
+    assert not _has_moi_predicate(student)
+
+
+def test_moi_predicate_absent_for_the_conditional_admission_pathway() -> None:
+    # neither waived nor an MOI letter: nothing on the university side
+    # records who runs such a pathway, so there is nothing to filter on
+    assert not _has_moi_predicate(_student(english_test=None))
+
+
+def test_moi_predicate_stays_in_near_miss_pool_filter() -> None:
+    student = _student(english_test=None, moi_accepted=True, budget_annual_gbp=12000)
+    predicates, _params = _fixed_constraint_predicates(student, "um", include_budget=False)
+    assert any(_MOI_PREDICATE in p for p in predicates)
+
+
+def test_moi_predicate_reaches_every_tier_through_the_shared_university_predicates() -> None:
+    predicates, _params = _university_requirement_predicates(
+        _student(english_test=None, moi_accepted=True), "um"
+    )
+    assert any(_MOI_PREDICATE in p for p in predicates)
+
+
 def test_find_near_miss_universities_surfaces_over_budget_university_with_budget_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

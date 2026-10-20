@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services import student_submissions
 from app.services.student_submission_admin import (
     AiResponseNotFoundError,
     CandidateNotFoundError,
@@ -82,6 +83,45 @@ def test_submit_documents_raises_when_no_files() -> None:
                 metadata=_metadata(),
             )
         )
+
+
+class _StopAfterExtraction(Exception):
+    pass
+
+
+def test_student_upload_limit_is_25mb_per_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 20 MB file must reach text extraction (the old shared 15 MB cap would
+    # have rejected it); one byte over 25 MB must not. The run is stopped at
+    # the first storage call -- only what reached extraction matters here.
+    extracted: list[str] = []
+
+    def fake_extract(filename: str, data: bytes, pdf_ocr: object) -> str:
+        extracted.append(filename)
+        return "plain text"
+
+    async def stop(*args: object, **kwargs: object) -> str:
+        raise _StopAfterExtraction
+
+    monkeypatch.setattr(student_submissions, "extract_document_text", fake_extract)
+    monkeypatch.setattr(student_submissions, "get_pdf_ocr", lambda settings: None)
+    monkeypatch.setattr(student_submissions, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(student_submissions, "_upload_document", stop)
+
+    with pytest.raises(_StopAfterExtraction):
+        asyncio.run(
+            submit_documents(
+                engine=None,  # type: ignore[arg-type]
+                settings=None,  # type: ignore[arg-type]
+                redis=None,  # type: ignore[arg-type]
+                files=[
+                    ("within.pdf", b"x" * (20 * 1024 * 1024)),
+                    ("too-big.pdf", b"x" * (25 * 1024 * 1024 + 1)),
+                ],
+                metadata=_metadata(),
+            )
+        )
+
+    assert extracted == ["within.pdf"]
 
 
 # ── nationality / current_residence_country (roadmap.md 9.8): document-

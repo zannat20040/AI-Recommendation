@@ -104,8 +104,12 @@ About" for a thin result).
 flow step 2) classifies the student for the widget and the stored submission;
 `/matching/search` does not read its result. It filters on the raw profile
 fields (e.g. `visa_rejection_history`, `preferred_countries`,
-`budget_annual_gbp`), and nothing in matching uses the category-B
-waived/MOI resolution.
+`budget_annual_gbp`). English-proof handling works the same way: a student
+with no `english_test` who has `previous_education_fully_english` or
+`moi_accepted` set is hard-filtered to universities whose `moi_allowed` is not
+FALSE (NULL passes); a "conditional admission pathway" student gets no such
+filter, since no university field records who runs one
+(`_fixed_constraint_predicates`, kept in the near-miss pool too).
 
 ---
 

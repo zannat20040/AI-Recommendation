@@ -37,7 +37,6 @@ from app.services.alumni_extraction import (
     ExtractedAlumniProfile,
     extract_profile,
 )
-from app.services.alumni_intake import MAX_DOCUMENT_BYTES
 from app.services.alumni_merge import DocumentProfile, MergedProfile, merge_documents
 from app.services.document_text import extract_document_text
 from app.services.file_storage import get_file_storage, upload_file
@@ -54,6 +53,11 @@ from app.services.widget import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Per-file cap on a student's own upload. Matches the "up to 25 MB each" the
+# widget's upload step tells the student; deliberately its own constant, not
+# alumni_intake.MAX_DOCUMENT_BYTES (15 MB, the admin alumni upload's cap).
+STUDENT_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 
 
 class NoDocumentsError(Exception):
@@ -371,9 +375,11 @@ async def submit_documents(
     raw_texts: list[str | None] = []
     text_errors: list[str | None] = []
     for filename, data in files:
-        if len(data) > MAX_DOCUMENT_BYTES:
+        if len(data) > STUDENT_MAX_DOCUMENT_BYTES:
             raw_texts.append(None)
-            text_errors.append(f"file is {len(data)} bytes; the limit is {MAX_DOCUMENT_BYTES}")
+            text_errors.append(
+                f"file is {len(data)} bytes; the limit is {STUDENT_MAX_DOCUMENT_BYTES}"
+            )
             continue
         try:
             raw_texts.append(

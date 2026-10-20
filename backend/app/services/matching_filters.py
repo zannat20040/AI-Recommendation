@@ -23,16 +23,26 @@ from app.services.widget import StudentProfilePayload
 def _fixed_constraint_predicates(
     student: StudentProfilePayload, alias: str, *, include_budget: bool = True
 ) -> tuple[list[str], dict[str, object]]:
-    """Country/visa/budget -- real constraints that more study/test prep
+    """Country/visa/budget/MOI -- real constraints that more study/test prep
     can't change (a country preference or a past visa rejection), plus
     budget. Split out from the academic half below (Sprint 9.5 near-miss
-    work) specifically so near-miss discovery can keep country/visa as hard
-    exclusions while relaxing the academic predicates into gap
+    work) specifically so near-miss discovery can keep country/visa/MOI as
+    hard exclusions while relaxing the academic predicates into gap
     computations. include_budget=False is for near-miss discovery only: a
     university over the student's stated budget is then surfaced with a
     real, computed budget gap (matching_near_miss._budget_gap) instead of
     being silently excluded -- every normal matching path keeps the default
-    True, so a real match is still always within budget."""
+    True, so a real match is still always within budget.
+
+    MOI (2026-10): a student with no English test who says their prior
+    education was fully in English (the "waived" signal) or that they hold an
+    accepted Medium of Instruction letter has nothing but that proof to
+    offer, so a university that explicitly does NOT accept MOI
+    (moi_allowed = FALSE) is excluded. NULL (never confirmed) passes, same
+    convention as every other predicate here. A student who is neither
+    (Category B's "conditional admission pathway") gets no MOI predicate --
+    nothing on the university side records which universities run such a
+    pathway, so there is nothing real to filter on."""
     predicates: list[str] = []
     params: dict[str, object] = {}
 
@@ -56,6 +66,11 @@ def _fixed_constraint_predicates(
             f"OR {alias}.average_tuition_fee_annual_gbp <= :budget)"
         )
         params["budget"] = student.budget_annual_gbp
+
+    if student.english_test is None and (
+        student.previous_education_fully_english or student.moi_accepted
+    ):
+        predicates.append(f"({alias}.moi_allowed IS NULL OR {alias}.moi_allowed = TRUE)")
 
     return predicates, params
 
