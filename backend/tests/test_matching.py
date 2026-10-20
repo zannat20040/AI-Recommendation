@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services import matching, matching_near_miss
+from app.services import matching, matching_near_miss, matching_retrieval
 from app.services.matching import MatchResult, search, select_depth
 from app.services.matching_advisor import NearMissGap, NearMissUniversity
 from app.services.matching_closeness import (
@@ -44,6 +44,7 @@ from app.services.matching_retrieval import (
     _desired_program_text,
     _query_text,
     _rerank_grounding_chunks,
+    _topic_grounding_chunks,
 )
 from app.services.widget import EnglishTestSchema, StudentProfilePayload
 
@@ -582,6 +583,136 @@ def test_find_near_miss_universities_surfaces_over_budget_university_with_budget
     assert [u.master_university_id for u in result] == ["uni-slightly-over", "uni-way-over"]
     assert result[0].gaps[0].field == "budget"
     assert result[0].gaps[0].gap_fraction == pytest.approx((13000 - 12000) / 13000)
+
+
+# ── topic-targeted grounding: intake / career chunks reach the reasoning call ──
+
+
+def _topic_match(chunk_id: int, score: float = 0.8) -> SimpleNamespace:
+    return SimpleNamespace(id=str(chunk_id), score=score, metadata={})
+
+
+def test_topic_chunks_are_appended_after_the_main_ones_without_duplicates() -> None:
+    chunks_by_id = {
+        1: _chunk(1),
+        2: _chunk(2),
+        3: _chunk(3),
+        4: _chunk(4),
+    }
+    extra = _topic_grounding_chunks(
+        topic_matches=[
+            [_topic_match(3), _topic_match(2)],
+            [_topic_match(4), _topic_match(3)],
+        ],  # intake, career
+        chunks_by_id=chunks_by_id,
+        already_used={1, 2},  # already in the main grounding set
+        desired_program_text="MSc International Business",
+    )
+    # 2 was already used; 3 appears under both topics but only once
+    assert [c.chunk_id for c in extra] == [3, 4]
+
+
+def test_topic_chunks_skip_a_chunk_about_a_different_program_but_keep_untagged_ones() -> None:
+    chunks_by_id = {
+        1: _chunk(1, tags=["MSc Nursing"]),  # clearly another program
+        2: _chunk(2, tags=["MSc International Business"]),
+        3: _chunk(3),  # general, untagged
+    }
+    extra = _topic_grounding_chunks(
+        topic_matches=[[_topic_match(1), _topic_match(2), _topic_match(3)]],
+        chunks_by_id=chunks_by_id,
+        already_used=set(),
+        desired_program_text="MSc International Business",
+    )
+    assert [c.chunk_id for c in extra] == [2, 3]
+
+
+def test_topic_chunks_ignore_a_chunk_that_no_longer_exists() -> None:
+    extra = _topic_grounding_chunks(
+        topic_matches=[[_topic_match(99)]],  # deleted between the query and the lookup
+        chunks_by_id={},
+        already_used=set(),
+        desired_program_text="",
+    )
+    assert extra == []
+
+
+def test_fetch_grounding_chunks_adds_intake_and_career_chunks_to_the_main_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, int] = {"topic_queries": 0}
+    pool = {i: _chunk(i) for i in range(1, 8)}  # 1-5 main, 6 intake, 7 career
+
+    def fake_main(settings, embedding, university_id):
+        return [_topic_match(i) for i in range(1, 6)]
+
+    def fake_topic_query(settings, embedding, university_id):
+        calls["topic_queries"] += 1
+        return [_topic_match(6)] if embedding == [1.0] else [_topic_match(7)]
+
+    async def fake_topic_embedding(settings, topic):
+        return [1.0] if topic == "intake" else [2.0]
+
+    async def fake_get_chunks(engine, ids):
+        return [pool[i] for i in ids if i in pool]
+
+    monkeypatch.setattr(matching_retrieval, "_query_one_universitys_chunks_sync", fake_main)
+    monkeypatch.setattr(matching_retrieval, "_query_topic_chunks_sync", fake_topic_query)
+    monkeypatch.setattr(matching_retrieval, "_topic_embedding", fake_topic_embedding)
+    monkeypatch.setattr(matching_retrieval, "get_chunks_by_ids", fake_get_chunks)
+
+    texts = asyncio.run(
+        matching_retrieval._fetch_grounding_chunks(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),  # type: ignore[arg-type]
+            query_embedding=[0.0],
+            master_university_id="uni-x",
+            student=_student(),
+        )
+    )
+
+    assert texts == [pool[i].raw_chunked_data for i in (1, 2, 3, 4, 5, 6, 7)]
+    assert calls["topic_queries"] == 2  # one per topic
+
+
+def test_fetch_grounding_chunks_survives_a_failing_topic_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = {i: _chunk(i) for i in range(1, 4)}
+
+    async def failing_topic_embedding(settings, topic):
+        raise RuntimeError("embedding service down")
+
+    async def fake_get_chunks(engine, ids):
+        return [pool[i] for i in ids if i in pool]
+
+    monkeypatch.setattr(
+        matching_retrieval,
+        "_query_one_universitys_chunks_sync",
+        lambda settings, embedding, uid: [_topic_match(i) for i in (1, 2, 3)],
+    )
+    monkeypatch.setattr(matching_retrieval, "_topic_embedding", failing_topic_embedding)
+    monkeypatch.setattr(matching_retrieval, "get_chunks_by_ids", fake_get_chunks)
+
+    texts = asyncio.run(
+        matching_retrieval._fetch_grounding_chunks(
+            engine=object(),  # type: ignore[arg-type]
+            settings=_FakeSettings(),  # type: ignore[arg-type]
+            query_embedding=[0.0],
+            master_university_id="uni-x",
+            student=_student(),
+        )
+    )
+    # the main chunks still reach the reasoning call
+    assert texts == [pool[i].raw_chunked_data for i in (1, 2, 3)]
+
+
+def test_reasoning_prompt_asks_for_intake_duration_and_career_outlook() -> None:
+    from app.services.matching_ranking import REASONING_SYSTEM_PROMPT
+
+    assert "Intake timing" in REASONING_SYSTEM_PROMPT
+    assert "Course length / study mode" in REASONING_SYSTEM_PROMPT
+    assert "post-study work" in REASONING_SYSTEM_PROMPT
 
 
 # ── Sprint 8 Part B: fuzzy program-match re-rank (never a hard Pinecone filter) ──

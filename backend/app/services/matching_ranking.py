@@ -320,8 +320,16 @@ exception noted below -- never invent one to fill a gap:
   `scholarship_required` isn't true, don't mention scholarships at all
   even when `scholarship_available` is true -- it isn't relevant to
   this student.
-- Intake timing: real intake/start dates if stated. Skip entirely if
-  not stated.
+- Intake timing: the real intakes / start months or dates for this
+  course or university (e.g. September and January) if stated. Skip
+  entirely if not stated.
+- Course length / study mode: the real duration and whether it is full-
+  or part-time, if stated. Skip entirely if not stated.
+- Career and post-study work outlook: what the content actually says
+  about graduate outcomes, careers or post-study work opportunities for
+  this course or university. State only what is written there -- never a
+  general claim about visas, work rights or salaries that the content
+  doesn't make. Skip entirely if not stated.
 - Any other real, concrete requirement or process detail worth knowing
   that doesn't fit the categories above (visa process, criminal record
   check, portfolio/interview, application deadline, etc.) -- only if

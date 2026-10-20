@@ -62,11 +62,18 @@ logger = logging.getLogger(__name__)
 SEARCH_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
+# Bump whenever what a cached entry CONTAINS changes (e.g. which grounding
+# chunks a candidate carries), so entries written by older code are simply
+# never read again instead of being served for the rest of the 24 h TTL.
+# v2: candidates now also carry intake / career grounding chunks.
+SEARCH_CACHE_VERSION = 2
+
+
 def cache_key(student_json: str) -> str:
     """student_json must already exclude fields irrelevant to matching (see
     matching.py's call site) -- this function only hashes what it's given."""
     digest = hashlib.sha256(student_json.encode()).hexdigest()
-    return f"search:{digest}"
+    return f"search:v{SEARCH_CACHE_VERSION}:{digest}"
 
 
 def _index_key(master_university_id: str) -> str:

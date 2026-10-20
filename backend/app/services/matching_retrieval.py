@@ -18,6 +18,7 @@ exactly (none of them reuse app.state.clients.pinecone or cache an Index
 handle)."""
 
 import asyncio
+import logging
 
 from pinecone import Pinecone
 from rapidfuzz import fuzz
@@ -36,6 +37,8 @@ from app.services.matching_constants import (
 )
 from app.services.matching_content_fetch import ChunkContent, get_chunks_by_ids
 from app.services.widget import StudentProfilePayload
+
+logger = logging.getLogger(__name__)
 
 
 def _query_text(student: StudentProfilePayload) -> str:
@@ -178,6 +181,112 @@ def _rerank_grounding_chunks(
     return [chunk for _score, chunk in scored[:PER_CANDIDATE_CHUNK_TOP_K]]
 
 
+# Topic-targeted grounding (2026-10). The main query above ranks a university's
+# chunks by how much they resemble the STUDENT'S PROFILE, which reliably
+# surfaces course, entry-requirement and fee pages -- and leaves intake dates
+# and career/post-study-work content (different pages that rarely resemble a
+# student profile) out of the top 15, so the report never mentioned them
+# even when the scraped data had them. Each topic below is its own small
+# query against the same university, so those pages get a seat regardless.
+# Topic embeddings are constants, embedded once per process.
+TOPIC_QUERIES: dict[str, str] = {
+    "intake": (
+        "When do the courses start? Available intakes and start dates, "
+        "such as September or January."
+    ),
+    "career": (
+        "Career prospects, graduate outcomes and post-study work opportunities "
+        "after completing the course."
+    ),
+}
+TOPIC_CHUNKS_PER_TOPIC = 2
+_topic_embedding_cache: dict[tuple[str, str], list[float]] = {}
+
+
+async def _topic_embedding(settings: Settings, topic: str) -> list[float]:
+    cache_key = (settings.gemini_embed_model, topic)
+    cached = _topic_embedding_cache.get(cache_key)
+    if cached is None:
+        cached = await _embed_query(settings, TOPIC_QUERIES[topic])
+        _topic_embedding_cache[cache_key] = cached
+    return cached
+
+
+def _query_topic_chunks_sync(
+    settings: Settings, query_embedding: list[float], master_university_id: str
+):
+    pinecone = Pinecone(api_key=settings.pinecone_api_key)
+    index = pinecone.Index(settings.pinecone_university_index)
+    result = index.query(
+        vector=query_embedding,
+        filter={"master_university_id": {"$eq": master_university_id}},
+        top_k=TOPIC_CHUNKS_PER_TOPIC,
+        include_metadata=True,
+    )
+    return result.matches
+
+
+async def _topic_matches(settings: Settings, master_university_id: str) -> list[list]:
+    """One list of Pinecone matches per topic, in TOPIC_QUERIES order. Never
+    raises: a topic lookup that fails just contributes nothing, it must never
+    cost the student the recommendation the main chunks already support."""
+    try:
+        embeddings = await asyncio.gather(*(_topic_embedding(settings, t) for t in TOPIC_QUERIES))
+        return list(
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        _query_topic_chunks_sync, settings, embedding, master_university_id
+                    )
+                    for embedding in embeddings
+                )
+            )
+        )
+    except Exception as exc:
+        logger.warning(
+            "topic chunk lookup failed for %s (%s: %s) -- continuing with the main chunks only",
+            master_university_id,
+            type(exc).__name__,
+            exc,
+        )
+        return []
+
+
+def _is_other_program(chunk: ChunkContent, desired_program_text: str) -> bool:
+    """True when the chunk is tagged for a program that clearly isn't the one
+    the student wants (same comparison _rerank_grounding_chunks softly
+    penalizes); an untagged chunk is general content and never "other"."""
+    if not chunk.detected_program_tags or not desired_program_text:
+        return False
+    best_ratio = max(
+        fuzz.token_set_ratio(desired_program_text, tag) for tag in chunk.detected_program_tags
+    )
+    return best_ratio < PROGRAM_TAG_MISMATCH_THRESHOLD
+
+
+def _topic_grounding_chunks(
+    topic_matches: list[list],
+    chunks_by_id: dict[int, ChunkContent],
+    already_used: set[int],
+    desired_program_text: str,
+) -> list[ChunkContent]:
+    """The extra intake/career chunks to append after the main grounding
+    chunks: in topic order then score order, skipping a chunk already present,
+    one that no longer exists, and one clearly about a different program."""
+    extra: list[ChunkContent] = []
+    seen = set(already_used)
+    for matches in topic_matches:
+        for match in matches:
+            chunk = chunks_by_id.get(int(match.id))
+            if chunk is None or chunk.chunk_id in seen:
+                continue
+            if _is_other_program(chunk, desired_program_text):
+                continue
+            extra.append(chunk)
+            seen.add(chunk.chunk_id)
+    return extra
+
+
 async def _fetch_grounding_chunks(
     engine: AsyncEngine,
     settings: Settings,
@@ -201,12 +310,25 @@ async def _fetch_grounding_chunks(
     PER_CANDIDATE_CHUNK_TOP_K. This runs inside _compute_path_and_candidates'
     call tree (via _build_alumni_candidates/_build_fallback_candidates), so
     Part A's cache stores the already-reranked chunk order -- a cache hit
-    never re-runs this fuzzy comparison."""
-    matches = await asyncio.to_thread(
-        _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
+    never re-runs this fuzzy comparison.
+
+    2026-10: the topic queries (TOPIC_QUERIES) run concurrently with the main
+    query and their chunks are appended after the main PER_CANDIDATE_CHUNK_TOP_K
+    ones, so a university's intake dates and career/post-study-work content
+    reach the reasoning call too (at most TOPIC_CHUNKS_PER_TOPIC per topic)."""
+    main_matches, topic_matches = await asyncio.gather(
+        asyncio.to_thread(
+            _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
+        ),
+        _topic_matches(settings, master_university_id),
     )
-    chunk_ids = [int(match.id) for match in matches]
-    chunks = await get_chunks_by_ids(engine, chunk_ids)
+    chunk_ids = {int(match.id) for match in main_matches}
+    chunk_ids |= {int(match.id) for matches in topic_matches for match in matches}
+    chunks = await get_chunks_by_ids(engine, list(chunk_ids))
     chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
-    reranked = _rerank_grounding_chunks(matches, chunks_by_id, _desired_program_text(student))
-    return [c.raw_chunked_data for c in reranked]
+    desired = _desired_program_text(student)
+    reranked = _rerank_grounding_chunks(main_matches, chunks_by_id, desired)
+    extra = _topic_grounding_chunks(
+        topic_matches, chunks_by_id, {c.chunk_id for c in reranked}, desired
+    )
+    return [c.raw_chunked_data for c in reranked + extra]
