@@ -13,7 +13,7 @@ import { validateCountryList, validateSingleCountry } from "./countries";
 import { PHONE_COUNTRIES } from "./phoneCountries";
 import { initialReviewForm, type ReviewForm } from "./reviewForm";
 import { ENGLISH_TEST_SCORE_RANGES } from "./steps";
-import { UploadFilesStep, isAcceptedUpload } from "./UploadFilesStep";
+import { MAX_TOTAL_UPLOAD_BYTES, UploadFilesStep, isAcceptedUpload } from "./UploadFilesStep";
 import { UploadContactStep } from "./UploadContactStep";
 import { UploadReviewStep } from "./UploadReviewStep";
 import { UploadResultStep } from "./UploadResultStep";
@@ -73,6 +73,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
   const [phase, setPhase] = useState<Phase>("files");
   const [files, setFiles] = useState<File[]>([]);
   const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
+  const [overLimitFiles, setOverLimitFiles] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -157,8 +158,22 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
 
   function handleFilesChosen(event: Event) {
     const picked = Array.from((event.target as HTMLInputElement).files ?? []);
-    setFiles((prev) => [...prev, ...picked.filter(isAcceptedUpload)]);
+    // the 25 MB limit is on the total across all files, so each new file is
+    // admitted only while the running total still fits
+    let runningTotal = files.reduce((sum, f) => sum + f.size, 0);
+    const admitted: File[] = [];
+    const overLimit: string[] = [];
+    for (const file of picked.filter(isAcceptedUpload)) {
+      if (runningTotal + file.size > MAX_TOTAL_UPLOAD_BYTES) {
+        overLimit.push(file.name);
+      } else {
+        admitted.push(file);
+        runningTotal += file.size;
+      }
+    }
+    setFiles((prev) => [...prev, ...admitted]);
     setSkippedFiles(picked.filter((f) => !isAcceptedUpload(f)).map((f) => f.name));
+    setOverLimitFiles(overLimit);
   }
 
   function removeFile(index: number) {
@@ -418,6 +433,7 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
           <UploadFilesStep
             files={files}
             skippedFiles={skippedFiles}
+            overLimitFiles={overLimitFiles}
             onFilesChosen={handleFilesChosen}
             onRemoveFile={removeFile}
             onContinue={() => setPhase("contact")}

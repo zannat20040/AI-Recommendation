@@ -1,5 +1,13 @@
 const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".txt"];
 
+// One upload may add up to this much in total, across every file -- not per
+// file. Mirrors the backend's STUDENT_MAX_TOTAL_UPLOAD_BYTES.
+export const MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+function megabytes(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
 // The file picker's accept= only filters its own dialog; a dragged-in file
 // (or "All files" in the dialog) bypasses it, so the same rule is applied to
 // whatever actually arrives. Photos/images are deliberately not accepted here.
@@ -20,6 +28,7 @@ function UploadIcon() {
 export function UploadFilesStep({
   files,
   skippedFiles,
+  overLimitFiles,
   onFilesChosen,
   onRemoveFile,
   onContinue,
@@ -27,6 +36,8 @@ export function UploadFilesStep({
   files: File[];
   // names turned away by the last selection (unsupported type), shown once
   skippedFiles: string[];
+  // names that did not fit under the 25 MB total, shown once
+  overLimitFiles: string[];
   onFilesChosen: (event: Event) => void;
   onRemoveFile: (index: number) => void;
   onContinue: () => void;
@@ -46,12 +57,24 @@ export function UploadFilesStep({
           <UploadIcon />
         </span>
         <span class="tw:text-[13.5px] tw:font-semibold tw:text-[#0C1730]">Drop files here, or browse</span>
-        <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF or DOCX · up to 25 MB each</span>
+        <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF or DOCX · up to 25 MB in total</span>
       </label>
 
       {skippedFiles.length > 0 && (
         <p role="alert" class="tw:rounded-lg tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-3 tw:py-2 tw:text-[12.5px] tw:leading-[1.5] tw:text-widget-error-tint">
           Only PDF or DOCX files can be uploaded, so {skippedFiles.length === 1 ? "this file was" : "these files were"} left out: {skippedFiles.join(", ")}
+        </p>
+      )}
+
+      {overLimitFiles.length > 0 && (
+        <p role="alert" class="tw:rounded-lg tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-3 tw:py-2 tw:text-[12.5px] tw:leading-[1.5] tw:text-widget-error-tint">
+          Your files can add up to 25 MB in total, so {overLimitFiles.length === 1 ? "this file" : "these files"} could not be added: {overLimitFiles.join(", ")}
+        </p>
+      )}
+
+      {files.length > 0 && (
+        <p class="tw:text-[11.5px] tw:text-[#8A93A3]">
+          {megabytes(files.reduce((n, f) => n + f.size, 0))} MB of 25 MB used
         </p>
       )}
 

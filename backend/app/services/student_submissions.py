@@ -55,10 +55,12 @@ from app.services.widget import (
 
 logger = logging.getLogger(__name__)
 
-# Per-file cap on a student's own upload. Matches the "up to 25 MB each" the
-# widget's upload step tells the student; deliberately its own constant, not
-# alumni_intake.MAX_DOCUMENT_BYTES (15 MB, the admin alumni upload's cap).
-STUDENT_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
+# Cap on the TOTAL size of everything one student uploads in a single go (not
+# per file), matching the "up to 25 MB in total" the widget's upload step
+# tells the student. Deliberately its own constant, not
+# alumni_intake.MAX_DOCUMENT_BYTES (15 MB per file, the admin alumni upload's
+# cap).
+STUDENT_MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024
 
 # How many of ONE upload's documents are read (OCR / LLM extraction) at once.
 # It only bounds in-flight work per request; the Gemini calls themselves are
@@ -69,6 +71,15 @@ DOCUMENT_CONCURRENCY = 4
 class NoDocumentsError(Exception):
     def __init__(self) -> None:
         super().__init__("at least one document must be uploaded")
+
+
+class UploadTooLargeError(Exception):
+    def __init__(self, total_bytes: int) -> None:
+        super().__init__(
+            f"your files add up to {total_bytes / (1024 * 1024):.1f} MB; the limit is "
+            f"{STUDENT_MAX_TOTAL_UPLOAD_BYTES // (1024 * 1024)} MB in total -- please remove "
+            "some files or upload smaller ones"
+        )
 
 
 class SubmissionNotFoundError(Exception):
@@ -372,6 +383,9 @@ async def submit_documents(
 ) -> SubmitDocumentsResponse:
     if not files:
         raise NoDocumentsError()
+    total_bytes = sum(len(data) for _filename, data in files)
+    if total_bytes > STUDENT_MAX_TOTAL_UPLOAD_BYTES:
+        raise UploadTooLargeError(total_bytes)
 
     submission_id = f"sub-{uuid4().hex[:12]}"
 
@@ -384,8 +398,6 @@ async def submit_documents(
     concurrency = asyncio.Semaphore(DOCUMENT_CONCURRENCY)
 
     async def _extract_text(filename: str, data: bytes) -> tuple[str | None, str | None]:
-        if len(data) > STUDENT_MAX_DOCUMENT_BYTES:
-            return None, f"file is {len(data)} bytes; the limit is {STUDENT_MAX_DOCUMENT_BYTES}"
         async with concurrency:
             try:
                 return await asyncio.to_thread(extract_document_text, filename, data, pdf_ocr), None

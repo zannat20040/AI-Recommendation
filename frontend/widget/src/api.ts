@@ -369,6 +369,12 @@ export async function submitDocuments(
       const detail = JSON.parse(body).detail as string | undefined;
       throw new Error(detail ?? "Too many requests. Please wait a few minutes and try again.");
     }
+    // 413: the files add up to more than the 25 MB total -- same plain
+    // surfacing of the backend's own message
+    if (response.status === 413) {
+      const detail = JSON.parse(body).detail as string | undefined;
+      throw new Error(detail ?? "Your files add up to more than 25 MB. Please remove some.");
+    }
     throw new Error(`submit-documents failed (${response.status}): ${body}`);
   }
   return v.parse(SubmitDocumentsResponseSchema, JSON.parse(body));

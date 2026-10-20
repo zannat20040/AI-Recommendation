@@ -26,6 +26,7 @@ from app.services.student_submissions import (
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    UploadTooLargeError,
     submit_documents,
 )
 from app.services.widget import WidgetSubmissionResponse
@@ -141,10 +142,12 @@ def test_submit_documents_reads_files_concurrently_and_keeps_their_order(
     assert elapsed < 1.2, f"files were processed one after another ({elapsed:.2f}s)"
 
 
-def test_student_upload_limit_is_25mb_per_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A 20 MB file must reach text extraction (the old shared 15 MB cap would
-    # have rejected it); one byte over 25 MB must not. The run is stopped at
-    # the first storage call -- only what reached extraction matters here.
+def test_student_upload_limit_is_25mb_in_total_not_per_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two 12 MB files (24 MB in total) are fine -- a per-file cap would never
+    # have been the issue -- but one more byte over 25 MB across ALL files is
+    # refused up front, before anything is read, stored, or sent to the LLM.
     extracted: list[str] = []
 
     def fake_extract(filename: str, data: bytes, pdf_ocr: object) -> str:
@@ -159,21 +162,44 @@ def test_student_upload_limit_is_25mb_per_file(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(student_submissions, "get_structured_llm", lambda settings: object())
     monkeypatch.setattr(student_submissions, "_upload_document", stop)
 
-    with pytest.raises(_StopAfterExtraction):
+    def run(files: list[tuple[str, bytes]]) -> None:
         asyncio.run(
             submit_documents(
                 engine=None,  # type: ignore[arg-type]
                 settings=None,  # type: ignore[arg-type]
                 redis=None,  # type: ignore[arg-type]
-                files=[
-                    ("within.pdf", b"x" * (20 * 1024 * 1024)),
-                    ("too-big.pdf", b"x" * (25 * 1024 * 1024 + 1)),
-                ],
+                files=files,
                 metadata=_metadata(),
             )
         )
 
-    assert extracted == ["within.pdf"]
+    mb = 1024 * 1024
+    with pytest.raises(_StopAfterExtraction):  # reached extraction -> allowed
+        run([("a.pdf", b"x" * (12 * mb)), ("b.pdf", b"x" * (12 * mb))])
+    assert extracted == ["a.pdf", "b.pdf"]
+
+    extracted.clear()
+    with pytest.raises(UploadTooLargeError) as excinfo:
+        run([("a.pdf", b"x" * (13 * mb)), ("b.pdf", b"x" * (12 * mb) + b"x")])
+    assert extracted == []  # refused before any file was read
+    assert "25 MB in total" in str(excinfo.value)
+
+
+def test_submit_documents_route_maps_an_oversized_upload_to_413(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def too_large(*args: object, **kwargs: object) -> object:
+        raise UploadTooLargeError(26 * 1024 * 1024)
+
+    monkeypatch.setattr("app.api.routes.widget.submit_documents_service", too_large)
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-documents",
+            files=[("files", ("cv.pdf", b"%PDF-", "application/pdf"))],
+            data={"metadata": _metadata().model_dump_json()},
+        )
+    assert response.status_code == 413
+    assert "in total" in response.json()["detail"]
 
 
 # ── nationality / current_residence_country (roadmap.md 9.8): document-

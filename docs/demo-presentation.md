@@ -34,9 +34,8 @@ recommendation system, যা student-এর profile অনুযায়ী �
 এটা main interface, basically students use করবে। Student দুইভাবে profile submit করতে পারে:
 chat-এর কিছু question-এর answer দিয়ে, অথবা CV / transcript / relevant document upload করে।
 
-- Upload করা যায় **PDF ও DOCX** (TXT-ও চলে), প্রতি file সর্বোচ্চ **২৫ MB**।
-- File upload হলে system text extract করে। **AI-এর কাছে পাঠানোর আগেই** নাম, phone, email-এর মতো
-  sensitive information automatically remove করা হয়।
+- Upload করা যায় **PDF ও DOCX** (TXT-ও চলে)। সব file মিলিয়ে সর্বোচ্চ **২৫ MB** (প্রতি file আলাদা করে না)। ছবি (JPG/PNG) নেওয়া হয় না।
+- File upload হলে system text extract করে। **AI-এর কাছে পাঠানোর আগেই** নাম, phone, email-এর মতো sensitive information automatically remove করা হয়।
 - Redacted text থেকে AI predefined fields populate করে। Student review করতে পারে, তথ্য যোগ করতে
   পারে, তারপর final submission।
 - Submit করার সঙ্গে সঙ্গে recommendation generate হয়। Suitable match না পেলে system requirements
@@ -252,8 +251,8 @@ AI fail করলে retrieval-এর মূল ক্রমে university ত�
 | Thin result | ≤ 1 candidate → near-miss advice added | `THIN_RESULT_CANDIDATE_COUNT` |
 | Search cache | pre-reasoning result only; invalidated per university on any write; 24 h backstop | `search_cache.py` |
 | Document types (student upload) | `.pdf .docx .txt` in the picker; backend OCR also reads `.jpg/.jpeg/.png` | `document_text.py`, `UploadFilesStep.tsx` |
-| Per-file size limit (student upload) | 25 MB, enforced server-side (admin alumni upload stays 15 MB) | `student_submissions.py` `STUDENT_MAX_DOCUMENT_BYTES` |
-| Total request size | nginx allows 50 MB per request, so two 25 MB files fit, three do not | `nginx.conf` `client_max_body_size` |
+| Size limit (student upload) | 25 MB in TOTAL across all files, not per file; enforced in the widget and again server-side (HTTP 413). The admin alumni upload keeps its own 15 MB per file | `student_submissions.py` `STUDENT_MAX_TOTAL_UPLOAD_BYTES`, `UploadFilesStep.tsx` `MAX_TOTAL_UPLOAD_BYTES` |
+| Request size at the proxy | nginx allows 50 MB per request, comfortably above the 25 MB total | `nginx.conf` `client_max_body_size` |
 
 ---
 

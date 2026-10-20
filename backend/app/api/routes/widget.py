@@ -34,6 +34,7 @@ from app.services.student_submissions import (
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    UploadTooLargeError,
     persist_chat_submission,
 )
 from app.services.student_submissions import review_submission as review_submission_service
@@ -125,6 +126,8 @@ async def submit_documents(
         )
     except NoDocumentsError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except UploadTooLargeError as exc:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
     except FileStorageNotConfiguredError as exc:
         # The CRM upload API (or R2, if file_storage_provider="r2") is the
         # only storage backend for real documents -- see
