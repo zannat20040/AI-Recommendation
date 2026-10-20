@@ -12,7 +12,7 @@ export function SearchProgress() {
     <div role="status" aria-live="polite" class="tw:mt-4 tw:flex tw:items-center tw:gap-2.5">
       <span
         aria-hidden="true"
-        class="tw:inline-block tw:h-[18px] tw:w-[18px] tw:shrink-0 tw:rounded-full tw:border-[2.5px] tw:border-widget-border tw:border-t-widget-brand tw:animate-[spin_0.9s_linear_infinite]"
+        class="tw:inline-block tw:h-[18px] tw:w-[18px] tw:text-green-600 tw:shrink-0 tw:rounded-full tw:border-[2.5px] tw:border-widget-border tw:border-t-widget-brand tw:animate-[spin_0.9s_linear_infinite]"
       />
       <span class="tw:sr-only">{SEARCH_LABEL}</span>
       <span aria-hidden="true" class="tw:font-semibold tw:text-widget-ink">
