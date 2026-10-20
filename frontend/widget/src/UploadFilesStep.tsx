@@ -1,4 +1,12 @@
-const ACCEPTED_EXTENSIONS = ".pdf,.docx,.txt";
+const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".txt"];
+
+// The file picker's accept= only filters its own dialog; a dragged-in file
+// (or "All files" in the dialog) bypasses it, so the same rule is applied to
+// whatever actually arrives. Photos/images are deliberately not accepted here.
+export function isAcceptedUpload(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return ACCEPTED_EXTENSIONS.some((ext) => name.endsWith(ext));
+}
 
 function UploadIcon() {
   return (
@@ -11,11 +19,14 @@ function UploadIcon() {
 
 export function UploadFilesStep({
   files,
+  skippedFiles,
   onFilesChosen,
   onRemoveFile,
   onContinue,
 }: {
   files: File[];
+  // names turned away by the last selection (unsupported type), shown once
+  skippedFiles: string[];
   onFilesChosen: (event: Event) => void;
   onRemoveFile: (index: number) => void;
   onContinue: () => void;
@@ -30,13 +41,19 @@ export function UploadFilesStep({
         onDragOver={(e) => { e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); onFilesChosen({ target: { files: e.dataTransfer?.files ?? null } } as unknown as Event); }}
       >
-        <input type="file" multiple accept={ACCEPTED_EXTENSIONS} onChange={onFilesChosen} class="tw:hidden" />
+        <input type="file" multiple accept={ACCEPTED_EXTENSIONS.join(",")} onChange={onFilesChosen} class="tw:hidden" />
         <span class="tw:flex tw:h-10 tw:w-10 tw:items-center tw:justify-center tw:rounded-[11px] tw:bg-widget-surface tw:border tw:border-[#DCE5F5] tw:text-widget-primary">
           <UploadIcon />
         </span>
         <span class="tw:text-[13.5px] tw:font-semibold tw:text-[#0C1730]">Drop files here, or browse</span>
         <span class="tw:text-[11.5px] tw:text-[#8A93A3]">PDF or DOCX · up to 25 MB each</span>
       </label>
+
+      {skippedFiles.length > 0 && (
+        <p role="alert" class="tw:rounded-lg tw:border tw:border-widget-error/25 tw:bg-widget-error-bg tw:px-3 tw:py-2 tw:text-[12.5px] tw:leading-[1.5] tw:text-widget-error-tint">
+          Only PDF or DOCX files can be uploaded, so {skippedFiles.length === 1 ? "this file was" : "these files were"} left out: {skippedFiles.join(", ")}
+        </p>
+      )}
 
       {files.length > 0 && (
         <ul class="tw:flex tw:flex-col tw:gap-2">
