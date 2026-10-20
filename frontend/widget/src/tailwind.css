@@ -88,38 +88,20 @@
   40% { transform: translateY(-5px); }
 }
 
-/* "Searching…" status and the typed-in result (streaming.tsx). Scoped under
- * the widget root like the base layer above so nothing leaks into the host page. */
-@keyframes widget-fade-in {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes widget-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+/* "Searching…" wave and the typed-in result's caret (streaming.tsx). Scoped
+ * under the widget root like the base layer above so nothing leaks into the
+ * host page. */
+@keyframes widget-wave {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-4px); }
 }
 @keyframes widget-caret-blink {
   50% { opacity: 0; }
 }
 
-#shabujglobal-widget .widget-fade-in {
-  animation: widget-fade-in 0.35s ease-out;
-}
-#shabujglobal-widget .widget-shimmer-text {
-  background: linear-gradient(90deg, #101B33 0%, #101B33 38%, #0D9488 50%, #101B33 62%, #101B33 100%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: widget-shimmer 2.4s linear infinite;
-}
-#shabujglobal-widget .widget-dot {
+#shabujglobal-widget .widget-wave-char {
   display: inline-block;
-  height: 4px;
-  width: 4px;
-  border-radius: 9999px;
-  background: #0D9488;
-  animation: widget-typing-bounce 1.2s infinite;
+  animation: widget-wave 1.4s ease-in-out infinite;
 }
 #shabujglobal-widget .widget-caret {
   display: inline-block;
@@ -132,14 +114,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #shabujglobal-widget .widget-fade-in,
-  #shabujglobal-widget .widget-dot,
+  #shabujglobal-widget .widget-wave-char,
   #shabujglobal-widget .widget-caret {
     animation: none;
-  }
-  #shabujglobal-widget .widget-shimmer-text {
-    animation: none;
-    background: none;
-    -webkit-text-fill-color: currentColor;
   }
 }

@@ -2,39 +2,29 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 // ── "Searching…" status ─────────────────────────────────────────────────
 //
-// POST /matching/search is one request/response -- the backend doesn't
-// report which step it's on, so these labels are a time-based walk through
-// the real order of the pipeline (filter -> evidence search -> AI writing),
-// not a live progress feed. They exist so the wait reads as work in progress
-// instead of a frozen line; the last label is deliberately honest about a
-// slow run rather than pretending to a precise step.
-const SEARCH_STAGES: { fromSecond: number; text: string }[] = [
-  { fromSecond: 0, text: "Checking which universities fit your profile" },
-  { fromSecond: 4, text: "Looking for similar students and past approvals" },
-  { fromSecond: 9, text: "Comparing with university requirements" },
-  { fromSecond: 15, text: "Writing your personalised recommendations" },
-  { fromSecond: 30, text: "Still working on it, this one is taking a little longer" },
-];
+// The original waiting line, made visibly alive: a spinner beside the text
+// with each letter rising and falling in a wave. Purely decorative -- the
+// backend doesn't report progress, so nothing here claims a step.
+const SEARCH_LABEL = "Finding your best-fit universities…";
 
 export function SearchProgress() {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const stage = [...SEARCH_STAGES].reverse().find((s) => seconds >= s.fromSecond) ?? SEARCH_STAGES[0];
-
   return (
     <div role="status" aria-live="polite" class="tw:mt-4 tw:flex tw:items-center tw:gap-2.5">
-      <span class="tw:inline-block tw:h-[18px] tw:w-[18px] tw:shrink-0 tw:rounded-full tw:border-[2.5px] tw:border-widget-border tw:border-t-widget-brand tw:animate-[spin_0.9s_linear_infinite]" />
-      {/* key restarts the fade each time the stage changes */}
-      <span key={stage.text} class="widget-fade-in tw:font-semibold tw:text-widget-ink">
-        <span class="widget-shimmer-text">{stage.text}</span>
-        <span aria-hidden="true" class="tw:ml-0.5 tw:inline-flex tw:gap-[3px] tw:align-middle">
-          <span class="widget-dot" />
-          <span class="widget-dot tw:[animation-delay:150ms]" />
-          <span class="widget-dot tw:[animation-delay:300ms]" />
-        </span>
+      <span
+        aria-hidden="true"
+        class="tw:inline-block tw:h-[18px] tw:w-[18px] tw:shrink-0 tw:rounded-full tw:border-[2.5px] tw:border-widget-border tw:border-t-widget-brand tw:animate-[spin_0.9s_linear_infinite]"
+      />
+      <span class="tw:sr-only">{SEARCH_LABEL}</span>
+      <span aria-hidden="true" class="tw:font-semibold tw:text-widget-ink">
+        {[...SEARCH_LABEL].map((char, i) => (
+          <span
+            key={i}
+            class="widget-wave-char"
+            style={{ animationDelay: `${i * 55}ms`, whiteSpace: "pre" }}
+          >
+            {char}
+          </span>
+        ))}
       </span>
     </div>
   );
