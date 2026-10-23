@@ -6,19 +6,27 @@
 # client component -- so it's a plain runtime env var at container-run
 # time, NOT a build ARG. Baking it in at image-build time would be wrong
 # (and unnecessary) here; a common Next.js Docker mistake this avoids.
+#
+# node:22.23.4-alpine, not node:20 (2026-10): Node 20 stopped receiving
+# security fixes entirely as of the 2026-10-21 advisory -- that release
+# also patched a real high-severity RCE, which 20.x can never get fixed
+# (host provider's own notice, not hypothetical). Pinned to the exact
+# minimum patched build the advisory names (not a floating node:22-alpine
+# tag) so this image's base is never silently older than what's actually
+# been verified fixed.
 
-FROM node:20-alpine AS deps
+FROM node:22.23.4-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM node:20-alpine AS builder
+FROM node:22.23.4-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runner
+FROM node:22.23.4-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
