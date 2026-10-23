@@ -422,13 +422,10 @@ export function UploadFlow({ onBack }: { onBack: () => void }) {
       title={PHASE_TITLES[phase]}
       subtitle={PHASE_SUBTITLES[phase]}
     >
-      <div
-        class={
-          phase === "review"
-            ? "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
-            : "tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5"
-        }
-      >
+      {/* min-w-0 (2026-10 real fix, same as ChatTranscript's own): a flex
+          item's default min-width:auto let this region demand more width
+          than a narrow viewport actually had instead of shrinking to fit. */}
+      <div class="tw:min-h-0 tw:min-w-0 tw:flex-1 tw:overflow-y-auto tw:px-[18px] tw:py-5">
         {phase === "files" && (
           <UploadFilesStep
             files={files}

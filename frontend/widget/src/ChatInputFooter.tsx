@@ -49,7 +49,7 @@ export function ChatInputFooter({
   inputError: string | null;
 }) {
   return (
-    <div class="tw:flex tw:shrink-0 tw:flex-col tw:gap-2 tw:border-t tw:border-widget-border-subtle tw:px-[18px] tw:py-[14px]">
+    <div class="tw:flex tw:min-w-0 tw:shrink-0 tw:flex-col tw:gap-2 tw:border-t tw:border-widget-border-subtle tw:px-[18px] tw:py-[14px]">
       {step.kind === "text" && (
         <form onSubmit={onTextSubmit} class="tw:flex tw:flex-wrap tw:gap-2">
           <input
@@ -108,7 +108,16 @@ export function ChatInputFooter({
             aria-label="Email address"
             class="tw:min-w-0 tw:flex-1 tw:h-10 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-[13px] tw:text-[13.5px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary tw:focus-visible:bg-widget-surface"
           />
-          <div class="tw:flex tw:min-w-0 tw:flex-1 tw:gap-2">
+          {/* flex-wrap + basis-full (2026-10 real fix): at a genuinely tiny
+              width the country-code button alone can exceed what's left
+              after the email field above already wrapped onto its own
+              line -- letting phone number drop to its own line below the
+              code button, instead of both being forced into one
+              unbreakable row, keeps every control fully usable instead of
+              squeezed. basis-full keeps this pair together as its own
+              row within the outer form's own flex-wrap, consistent with
+              email getting a full row of its own. */}
+          <div class="tw:flex tw:min-w-0 tw:w-full tw:flex-wrap tw:gap-2 tw:sm:w-auto tw:sm:flex-1">
             <PhoneCountrySelect value={phoneCountry} onChange={(c) => onPhoneCountryChange(c.iso2)} />
             <input
               type="tel"

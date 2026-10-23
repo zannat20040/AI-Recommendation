@@ -67,7 +67,7 @@ function ChoiceCard({
 
 function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => void }) {
   return (
-    <div class="tw:flex tw:flex-col tw:gap-[22px] tw:animate-[rise_0.22s_cubic-bezier(0.16,1,0.3,1)]">
+    <div class="tw:flex tw:min-w-0 tw:flex-col tw:gap-[22px] tw:animate-[rise_0.22s_cubic-bezier(0.16,1,0.3,1)]">
       <div class="tw:text-center tw:px-1">
         <span class="tw:inline-flex tw:items-center tw:gap-[7px] tw:h-[26px] tw:px-3 tw:rounded-full tw:bg-[#EEF2FB] tw:border tw:border-[#D6DEEF] tw:text-[11.5px] tw:font-semibold tw:text-widget-primary">
           <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-primary" />Free · about 5 minutes
@@ -76,7 +76,13 @@ function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => voi
         <p class="tw:mt-[10px] tw:mx-auto tw:max-w-[44ch] tw:text-[14.5px] tw:leading-[1.6] tw:text-widget-ink-muted tw:text-pretty">Tell us about yourself in a short chat, or drop in your documents and we'll read them for you.</p>
       </div>
 
-      <div class="tw:grid tw:gap-[14px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }}>
+      {/* Deterministic grid-cols-1 -> sm:grid-cols-2 (2026-10 real fix):
+          auto-fit/minmax reflows continuously and will still happily pack
+          2 narrow columns side by side the moment they mathematically
+          fit, even if each is too cramped to read comfortably -- the real
+          ask is "always one full-width card per row below sm," a fixed
+          breakpoint switch, not a fluid one. */}
+      <div class="tw:grid tw:grid-cols-1 tw:sm:grid-cols-2 tw:gap-[14px]">
         <ChoiceCard icon={<ChatIcon />} iconBg="#17356E" iconColor="#fff"
           title="Chat with us"
           description="A few quick questions, at your own pace. Skip anything you're unsure about."
@@ -106,13 +112,19 @@ export function App() {
 
   return (
     <div
-      // h-dvh (a fixed height), NOT min-h-dvh -- min-h-dvh has no upper
-      // bound, so once chat content grew past one screen the WHOLE host
-      // page scrolled instead of just the message list below (ChatFlow's
-      // own overflow-y-auto region needs a genuinely bounded ancestor
-      // height to have anything to scroll within; min-h-dvh never gives it
-      // one, it just keeps growing).
-      class="tw:flex tw:h-dvh tw:flex-col tw:items-center tw:px-5 tw:pb-14 tw:font-jakarta"
+      // h-dvh (a fixed height) for chat/upload -- NOT min-h-dvh, which has
+      // no upper bound, so once chat content grew past one screen the
+      // WHOLE host page scrolled instead of just the message list below
+      // (ChatFlow's/UploadFlow's own overflow-y-auto regions need a
+      // genuinely bounded ancestor height to have anything to scroll
+      // within; min-h-dvh never gives them one, it just keeps growing).
+      // The landing choice screen has no such scrollable region at all --
+      // forcing it to the full viewport height too just left a real, empty
+      // gap below short content (2026-10 real request) -- min-h-dvh there
+      // sizes to content (with a full-viewport floor) instead.
+      class={`tw:flex tw:flex-col tw:items-center tw:px-5 tw:pb-14 tw:font-jakarta ${
+        mode === "choose" ? "tw:min-h-dvh" : "tw:h-dvh"
+      }`}
       style={{
         backgroundImage: "radial-gradient(#E1E6F2 1px, transparent 1px)",
         backgroundSize: "22px 22px",
@@ -135,8 +147,15 @@ export function App() {
         </header>
       )} */}
 
-      {/* Content area */}
-      <div class="tw:flex tw:min-h-0 tw:flex-1 tw:w-full tw:max-w-[680px] tw:flex-col tw:gap-[18px]">
+      {/* Content area. min-w-0 (2026-10 real fix): a flex item's default
+          min-width:auto means it never shrinks below its own content's
+          intrinsic width, no matter what width/max-width also says -- with
+          Landing's card grid (or the chat shell) wide enough to want more
+          room than a narrow viewport actually has, that silently forced
+          this whole wrapper (and everything inside it) wider than the
+          screen instead of narrowing to fit. min-w-0 removes that floor so
+          width/max-width actually govern sizing down to any viewport. */}
+      <div class="tw:flex tw:min-h-0 tw:min-w-0 tw:flex-1 tw:w-full tw:max-w-[680px] tw:flex-col tw:gap-[18px]">
         {mode === "choose" && <Landing onChat={() => setMode("chat")} onUpload={() => setMode("upload")} />}
         {mode === "chat" && <ChatFlow onBack={goLanding} />}
         {mode === "upload" && <UploadFlow onBack={goLanding} />}
