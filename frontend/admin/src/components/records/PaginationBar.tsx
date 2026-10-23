@@ -4,18 +4,21 @@ export function PaginationBar({
   currentPage,
   totalPages,
   filteredLength,
-  narrow,
+  sidebarOffsetClass,
   onPageChange,
 }: {
   currentPage: number;
   totalPages: number;
   filteredLength: number;
-  narrow: boolean;
+  // Tailwind left-* class matching the sidebar's REAL current width (0 on
+  // the mobile overlay, 70px icon-rail, 250px full) -- see the caller's own
+  // sync effect, kept in lockstep with Sidebar.tsx's real breakpoints.
+  sidebarOffsetClass: string;
   onPageChange: (page: number | ((p: number) => number)) => void;
 }) {
   return (
     <div
-      className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
+      className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
     >
       <span className="text-[12.5px] text-ink-faint">
         Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filteredLength)}–{Math.min(currentPage * PER_PAGE, filteredLength)} of {filteredLength} records

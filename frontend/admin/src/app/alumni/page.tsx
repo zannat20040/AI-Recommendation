@@ -45,11 +45,19 @@ export default function AlumniPage() {
   const { email: myEmail } = usePermissions();
   const [page, setPage] = useState(1);
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set());
-  const [narrow, setNarrow] = useState(false);
+  // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10 fix):
+  // below 640 the sidebar is a toggled overlay that takes ZERO permanent
+  // layout width (not the old narrow-vs-full-only assumption this used to
+  // make) -- reserving left-17.5 for it there squeezed this fixed footer by
+  // a phantom 70px of space nothing actually occupies anymore.
+  const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
   const PER_PAGE = 4;
 
   useEffect(() => {
-    function sync() { setNarrow(window.innerWidth < 940); }
+    function sync() {
+      const width = window.innerWidth;
+      setSidebarOffsetClass(width < 640 ? "left-0" : width < 940 ? "left-17.5" : "left-62.5");
+    }
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
@@ -482,7 +490,7 @@ export default function AlumniPage() {
           currentPage={currentPage}
           totalPages={totalPages}
           onPageChange={setPage}
-          narrow={narrow}
+          sidebarOffsetClass={sidebarOffsetClass}
         />
       )}
 

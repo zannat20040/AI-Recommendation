@@ -37,11 +37,17 @@ export default function RecordsPage() {
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [narrow, setNarrow] = useState(false);
+  // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10
+  // fix, same as alumni/leads pages): below 640 the sidebar is a toggled
+  // overlay with ZERO permanent layout width, not just narrow-vs-full.
+  const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
   const [pendingId, setPendingId] = useState<string | null>(null);
 
   useEffect(() => {
-    function sync() { setNarrow(window.innerWidth < 940); }
+    function sync() {
+      const width = window.innerWidth;
+      setSidebarOffsetClass(width < 640 ? "left-0" : width < 940 ? "left-17.5" : "left-62.5");
+    }
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
@@ -218,7 +224,7 @@ export default function RecordsPage() {
               currentPage={currentPage}
               totalPages={totalPages}
               filteredLength={filtered.length}
-              narrow={narrow}
+              sidebarOffsetClass={sidebarOffsetClass}
               onPageChange={setPage}
             />
           )}

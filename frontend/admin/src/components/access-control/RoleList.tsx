@@ -15,8 +15,12 @@ export function RoleList({
   allPermissions: string[];
   onSelectRole: (roleId: string) => void;
 }) {
+  // min-w-0 below sm (2026-10 real request): a hard 250px floor plus the
+  // page's own side padding could exceed a genuinely narrow viewport (e.g.
+  // 320px), causing real horizontal overflow -- the fixed floor only
+  // applies once there's actually room for it.
   return (
-    <div className="flex-[1_1_260px] min-w-62.5 flex flex-col gap-2">
+    <div className="min-w-0 w-full flex-[1_1_260px] sm:min-w-62.5 sm:w-auto flex flex-col gap-2">
       <div className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle px-0.5 pb-0.5">Roles</div>
       {roles.map((r, i) => {
         const isActive = r.role_id === activeRoleId;

@@ -204,7 +204,7 @@ export default function AccessControlPage() {
               <SkeletonBlock key={i} className="h-11 w-full rounded-xl" />
             ))}
           </div>
-          <div className="flex-1 min-w-70 bg-white border border-line rounded-xl p-5 flex flex-col gap-3">
+          <div className="min-w-0 w-full flex-1 sm:min-w-70 sm:w-auto bg-white border border-line rounded-xl p-5 flex flex-col gap-3">
             <SkeletonBlock className="h-4 w-32" />
             {Array.from({ length: 6 }).map((_, i) => (
               <SkeletonBlock key={i} className="h-8 w-full rounded-md" />

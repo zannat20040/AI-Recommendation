@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
 import { getRequiredPermission } from "@/lib/route-permissions";
 import {
   IconActivity,
+  IconChevronLeft,
+  IconChevronRight,
   IconDatabase,
   IconFileText,
   IconGraduationCap,
@@ -76,6 +78,15 @@ const NAV_SECTIONS: NavSection[] = [
 
 const NARROW_BREAKPOINT_PX = 940;
 
+// Below this, the sidebar is never part of the page's flex layout -- it
+// toggles as a fixed overlay (with a backdrop) instead of the persistent
+// full/narrow rail above, so the main content area keeps its full width at
+// a width too small to spare for a permanent side column (2026-10 real
+// request). Also the point past which the manual collapse toggle (see
+// `open` below) defaults to closed on first load, rather than covering
+// content immediately.
+const MOBILE_BREAKPOINT_PX = 640;
+
 // One real API call per badge, each gated on the same permission its own
 // page already requires -- a role without it would just 403, so this skips
 // the wasted call and quietly shows no badge rather than an error state for
@@ -136,16 +147,36 @@ export function Sidebar() {
   const router = useRouter();
   const { email, roleId, permissionKeys } = usePermissions();
   const [narrow, setNarrow] = useState(false);
+  const [mobile, setMobile] = useState(false);
+  // Manual show/hide, independent of the narrow/mobile WIDTH checks above --
+  // those decide HOW the sidebar renders when open (full rail, icon rail, or
+  // overlay), this decides WHETHER it renders at all. Starts true (desktop
+  // default); the one-time mount effect below flips it closed on an initial
+  // mobile-width load only, so it never fights a later manual toggle on resize.
+  const [open, setOpen] = useState(true);
   const [counts, setCounts] = useState<Record<string, number>>({});
 
-  useEffect(() => {
+  // useLayoutEffect (not useEffect), both of these: a narrow/mobile load
+  // used to flash the full desktop sidebar for one frame before correcting
+  // itself, since useEffect only runs AFTER the browser paints -- most
+  // visible on a slow page precisely because the incorrect layout then
+  // sits there for the whole loading window instead of one frame. Running
+  // synchronously before paint (useLayoutEffect) means the first real
+  // paint is already correct.
+  useLayoutEffect(() => {
     function sync() {
-      setNarrow(window.innerWidth < NARROW_BREAKPOINT_PX);
+      const width = window.innerWidth;
+      setNarrow(width < NARROW_BREAKPOINT_PX);
+      setMobile(width < MOBILE_BREAKPOINT_PX);
     }
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
   }, []);
+
+  useLayoutEffect(() => {
+    if (window.innerWidth < MOBILE_BREAKPOINT_PX) setOpen(false);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reports this admin's own presence + current page -- needs no
   // permission (see activity.py's router docstring), so this runs
@@ -204,6 +235,12 @@ export function Sidebar() {
     return null;
   }
 
+  // On the mobile overlay, always render the full (labeled) rail -- the
+  // icon-only rail exists to save horizontal space in a PERSISTENT sidebar
+  // at a medium width, which doesn't apply once it's a toggled overlay that
+  // takes no permanent space at all.
+  const iconOnly = narrow && !mobile;
+
   // permissionKeys === null means the one /admin-auth/me fetch is still in
   // flight (same convention the COUNT_SOURCES effect above already uses) --
   // show every item until it resolves rather than flash an empty/wrong
@@ -227,31 +264,77 @@ export function Sidebar() {
   const initials = email ? email.slice(0, 2).toUpperCase() : "··";
 
   return (
-    <aside
-      className={`sticky top-0 flex h-screen shrink-0 flex-col gap-[22px] overflow-hidden border-r border-line bg-surface pt-[18px] px-3.5 pb-3.5 ${
-        narrow ? "w-17.5" : "w-62.5"
-      }`}
-    >
-      <div className="flex items-center gap-[11px] px-1">
-        <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-primary font-display text-base font-bold tracking-[-0.02em] text-white">
-          S
-        </span>
-        {!narrow && (
-          <div className="min-w-0">
-            <div className="truncate font-display text-[14.5px] font-bold tracking-[-0.02em] text-ink-strong">
-              AI COUNCELLOR
+    <>
+      {/* Mobile-only reopen toggle, shown while the overlay is closed --
+          large screens never hide the sidebar at all, so this never
+          renders there (see the `mobile &&` guard). */}
+      {mobile && !open && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title="Show sidebar"
+          aria-label="Show sidebar"
+          className="fixed top-3.5 left-3.5 z-50 flex h-9 w-9 items-center justify-center rounded-badge border border-line bg-surface text-ink-faint shadow-sm outline-none transition-opacity duration-200 hover:bg-hover-subtle hover:text-ink focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <IconChevronRight className="h-4 w-4" />
+        </button>
+      )}
+      {/* Mobile-overlay backdrop -- not part of the flex layout (fixed,
+          inset-0), so it never affects main content width; closes the
+          sidebar on click same as any standard overlay/modal scrim. Kept
+          mounted (not conditionally removed) while mobile so its own
+          opacity transition can actually animate instead of popping. */}
+      {mobile && (
+        <div
+          onClick={() => setOpen(false)}
+          aria-hidden="true"
+          className={`fixed inset-0 z-40 bg-black/40 transition-opacity duration-200 ${
+            open ? "opacity-100" : "pointer-events-none opacity-0"
+          }`}
+        />
+      )}
+      <aside
+        className={`flex h-screen shrink-0 flex-col gap-[22px] overflow-hidden border-r border-line bg-surface pt-[18px] px-3.5 pb-3.5 transition-transform duration-200 ease-in-out ${
+          mobile
+            ? `fixed inset-y-0 left-0 z-50 w-62.5 ${open ? "translate-x-0" : "-translate-x-full"}`
+            : `sticky top-0 ${iconOnly ? "w-17.5" : "w-62.5"}`
+        }`}
+      >
+        <div className="flex items-center gap-[11px] px-1">
+          <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-badge bg-primary font-display text-base font-bold tracking-[-0.02em] text-white">
+            S
+          </span>
+          {!iconOnly && (
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-display text-[14.5px] font-bold tracking-[-0.02em] text-ink-strong">
+                AI COUNCELLOR
+              </div>
+              <div className="mt-px truncate text-[11px] text-ink-faint">
+                ShabujGlobal Admin console
+              </div>
             </div>
-            <div className="mt-px truncate text-[11px] text-ink-faint">
-              ShabujGlobal Admin console
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+          {/* Large screens never get a way to hide the sidebar -- it's
+              meant to always stay visible there, fixed on the left; only
+              the mobile overlay (its own backdrop/nav-click already close
+              it too) gets an explicit close control. */}
+          {mobile && (
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              title="Hide sidebar"
+              aria-label="Hide sidebar"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint outline-none hover:bg-hover-subtle hover:text-ink focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <IconChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+        </div>
 
-      <nav className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
-        {visibleSections.map((section) => (
-          <div key={section.heading} className="flex flex-col gap-0.5">
-            {!narrow && (
+        <nav className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
+          {visibleSections.map((section) => (
+            <div key={section.heading} className="flex flex-col gap-0.5">
+            {!iconOnly && (
               <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.11em] text-ink-subtle">
                 {section.heading}
               </div>
@@ -283,6 +366,9 @@ export function Sidebar() {
                   key={item.href}
                   href={item.href}
                   title={item.label}
+                  onClick={() => {
+                    if (mobile) setOpen(false);
+                  }}
                   className={`flex items-center gap-[11px] px-2.5 py-[9px] text-[13.5px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     active
                       ? "rounded-r-lg bg-[#eef2fb] font-semibold text-primary shadow-[inset_2px_0_0_var(--color-primary)]"
@@ -292,7 +378,7 @@ export function Sidebar() {
                   <Icon
                     className={`h-[17px] w-[17px] shrink-0 ${iconColorClass}`}
                   />
-                  {!narrow && (
+                  {!iconOnly && (
                     <>
                       <span className="truncate">{item.label}</span>
                       {counts[item.href] !== undefined && (
@@ -309,41 +395,42 @@ export function Sidebar() {
             })}
           </div>
         ))}
-      </nav>
+        </nav>
 
-      {/* Narrow (icon-rail) mode stacks avatar above the logout button --
-          side by side they need ~68px (30px avatar + 10px gap + 28px
-          button) but the rail's own content width is only ~42px
-          (70px rail minus the aside's 14px+14px horizontal padding), so a
-          row layout overflowed the rail into the page below it. */}
-      <div
-        className={`flex border-t border-line pt-3 ${
-          narrow ? "flex-col items-center gap-2" : "items-center gap-2.5"
-        }`}
-      >
-        <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#dde5f4] text-[11.5px] font-bold text-primary">
-          {initials}
-        </span>
-        {!narrow && (
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[12.5px] font-semibold text-ink">
-              {email ?? "…"}
-            </div>
-            <div className="truncate text-[11px] text-ink-faint">
-              {roleId ?? ""}
-            </div>
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={logOut}
-          title="Log out"
-          aria-label="Log out"
-          className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md border border-line text-ink-faint outline-none hover:bg-hover-subtle hover:text-ink focus-visible:ring-2 focus-visible:ring-primary"
+        {/* Icon-only rail mode stacks avatar above the logout button --
+            side by side they need ~68px (30px avatar + 10px gap + 28px
+            button) but the rail's own content width is only ~42px
+            (70px rail minus the aside's 14px+14px horizontal padding), so a
+            row layout overflowed the rail into the page below it. */}
+        <div
+          className={`flex border-t border-line pt-3 ${
+            iconOnly ? "flex-col items-center gap-2" : "items-center gap-2.5"
+          }`}
         >
-          <IconLogout className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </aside>
+          <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#dde5f4] text-[11.5px] font-bold text-primary">
+            {initials}
+          </span>
+          {!iconOnly && (
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[12.5px] font-semibold text-ink">
+                {email ?? "…"}
+              </div>
+              <div className="truncate text-[11px] text-ink-faint">
+                {roleId ?? ""}
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={logOut}
+            title="Log out"
+            aria-label="Log out"
+            className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md border border-line text-ink-faint outline-none hover:bg-hover-subtle hover:text-ink focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <IconLogout className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </aside>
+    </>
   );
 }

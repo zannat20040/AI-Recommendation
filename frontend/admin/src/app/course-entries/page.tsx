@@ -125,7 +125,7 @@ export default function CourseEntriesPickerPage() {
         activeTab={statusFilter}
         onTabChange={setStatusFilter}
         trailing={
-          <span className="relative inline-block min-w-45">
+          <span className="relative block w-full sm:inline-block sm:w-auto sm:min-w-45">
             <select
               value={sortOrder}
               onChange={(e) => setSortOrder(e.target.value as typeof sortOrder)}
@@ -170,69 +170,75 @@ export default function CourseEntriesPickerPage() {
             {filtered.map((u, i) => (
               <div
                 key={u.master_university_id}
-                className={`flex items-center gap-3 py-3.5 px-5 transition-colors hover:bg-hover-subtle ${
+                className={`flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5 px-5 transition-colors hover:bg-hover-subtle ${
                   i < filtered.length - 1 ? "border-b border-[#F2F4F8]" : ""
                 }`}
               >
+                {/* Full width of its own line below sm (2026-10 real
+                    request) -- forces the badge row below to wrap onto a
+                    genuine second line instead of all 5 flex items fighting
+                    for one cramped row and visually overlapping. */}
                 <Link
                   href={`/course-entries/${u.master_university_id}`}
-                  className="flex flex-1 min-w-0 items-center gap-3"
+                  className="flex w-full min-w-0 items-center gap-3 sm:w-auto sm:flex-1"
                 >
                   <span className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-primary/10 text-primary">
                     <IconFileText className="h-4 w-4" />
                   </span>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13.5px] font-semibold text-ink-strong text-pretty">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13.5px] font-semibold text-ink-strong">
                       {u.university_name}
                     </div>
-                    <div className="font-mono text-[11px] text-ink-subtle">
+                    <div className="truncate font-mono text-[11px] text-ink-subtle">
                       {u.master_university_id}
                     </div>
                   </div>
                 </Link>
 
-                <span
-                  className="inline-flex flex-none items-center gap-1 rounded-full border border-line bg-surface px-2.25 py-0.75 font-mono text-[11px] font-semibold text-ink-nav"
-                  title={`${u.course_entry_count} course${u.course_entry_count === 1 ? "" : "s"} added`}
-                >
-                  {u.course_entry_count}
-                </span>
-
-                {u.new_course_count > 0 && (
+                <div className="flex flex-none flex-wrap items-center gap-2">
                   <span
-                    className="inline-flex flex-none items-center rounded-full bg-status-green-bg px-2.25 py-0.75 text-[11px] font-semibold text-status-green"
-                    title={`${u.new_course_count} new course${u.new_course_count === 1 ? "" : "s"} added since last download`}
+                    className="inline-flex flex-none items-center gap-1 rounded-full border border-line bg-surface px-2.25 py-0.75 font-mono text-[11px] font-semibold text-ink-nav"
+                    title={`${u.course_entry_count} course${u.course_entry_count === 1 ? "" : "s"} added`}
                   >
-                    {u.new_course_count} new
+                    {u.course_entry_count}
                   </span>
-                )}
 
-                <span
-                  className="inline-flex flex-none items-center font-mono text-[11px] font-semibold text-ink-nav"
-                  title="Average field-completeness across this university's course entries"
-                >
-                  {u.course_fill_percent}%
-                </span>
+                  {u.new_course_count > 0 && (
+                    <span
+                      className="inline-flex flex-none items-center rounded-full bg-status-green-bg px-2.25 py-0.75 text-[11px] font-semibold text-status-green"
+                      title={`${u.new_course_count} new course${u.new_course_count === 1 ? "" : "s"} added since last download`}
+                    >
+                      {u.new_course_count} new
+                    </span>
+                  )}
 
-                <span
-                  className={`inline-flex flex-none items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 ${
-                    u.course_pdf_status === "complete"
-                      ? "text-status-green bg-status-green-bg"
-                      : "text-status-amber bg-status-amber-bg"
-                  }`}
-                  title="Fully automatic -- reflects the current fill-state of every course, never manually set"
-                >
                   <span
-                    className={`h-1.25 w-1.25 rounded-full ${
-                      u.course_pdf_status === "complete" ? "bg-status-green-dot" : "bg-status-amber"
+                    className="inline-flex flex-none items-center font-mono text-[11px] font-semibold text-ink-nav"
+                    title="Average field-completeness across this university's course entries"
+                  >
+                    {u.course_fill_percent}%
+                  </span>
+
+                  <span
+                    className={`inline-flex flex-none items-center gap-1.25 text-[11px] font-semibold whitespace-nowrap rounded-full py-0.75 px-2.25 ${
+                      u.course_pdf_status === "complete"
+                        ? "text-status-green bg-status-green-bg"
+                        : "text-status-amber bg-status-amber-bg"
                     }`}
-                  />
-                  {u.course_pdf_status === "complete"
-                    ? "Complete"
-                    : u.course_pdf_status === "partially_complete"
-                      ? "Partially Complete"
-                      : "Pending"}
-                </span>
+                    title="Fully automatic -- reflects the current fill-state of every course, never manually set"
+                  >
+                    <span
+                      className={`h-1.25 w-1.25 rounded-full ${
+                        u.course_pdf_status === "complete" ? "bg-status-green-dot" : "bg-status-amber"
+                      }`}
+                    />
+                    {u.course_pdf_status === "complete"
+                      ? "Complete"
+                      : u.course_pdf_status === "partially_complete"
+                        ? "Partially Complete"
+                        : "Pending"}
+                  </span>
+                </div>
               </div>
             ))}
           </div>

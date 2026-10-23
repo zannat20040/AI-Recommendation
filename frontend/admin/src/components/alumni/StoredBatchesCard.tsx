@@ -10,7 +10,7 @@ export function StoredBatchesCard({
   currentPage,
   totalPages,
   onPageChange,
-  narrow,
+  sidebarOffsetClass,
 }: {
   loading: boolean;
   batches: StagedBatch[];
@@ -19,7 +19,10 @@ export function StoredBatchesCard({
   currentPage: number;
   totalPages: number;
   onPageChange: (page: number | ((p: number) => number)) => void;
-  narrow: boolean;
+  // Tailwind left-* class matching the sidebar's REAL current width (0 on
+  // the mobile overlay, 70px icon-rail, 250px full) -- see alumni/page.tsx's
+  // own sync effect, kept in lockstep with Sidebar.tsx's real breakpoints.
+  sidebarOffsetClass: string;
 }) {
   const PER_PAGE = 4;
   return (
@@ -29,11 +32,13 @@ export function StoredBatchesCard({
         <div className="mt-1 text-[12.5px] text-ink-faint max-w-[76ch] text-pretty">A document found after storage can be added to its batch — that reopens it for review and updates the existing record instead of creating a duplicate. If the profile was deleted, confirming an outcome creates a new record.</div>
       </div>
       {loading ? (
-        <ul>
-          {Array.from({ length: 3 }).map((_, i) => (
-            <SkeletonListRow key={i} actionCount={2} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className="min-w-200">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonListRow key={i} actionCount={2} />
+            ))}
+          </ul>
+        </div>
       ) : totalCount === 0 ? (
         <div className="py-12 px-5 text-center">
           <div className="font-display text-[15px] font-semibold text-ink-strong">No batches match this filter</div>
@@ -42,10 +47,18 @@ export function StoredBatchesCard({
       ) : (
         <>
           <div className="overflow-x-auto">
-            <div className="min-w-105">
+            {/* 2026-10 real fix: the row's own fixed-width columns (Files
+                w-44 + Status w-26 + actions w-55, plus gaps/padding) alone
+                already need ~590px -- the old min-w-105 (420px) floor was
+                narrower than the row's real minimum content width, so the
+                browser clipped content at the viewport edge instead of
+                giving this region something wide enough to actually
+                scroll through. 200 (800px) leaves real room for the Batch
+                name column too. */}
+            <div className="min-w-200">
               <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle">
                 <span className="flex-1 min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Batch</span>
-                <span className="hidden sm:block sm:w-44 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Files</span>
+                <span className="w-44 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Files</span>
                 <span className="w-26 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
                 <span className="w-55 flex-none" />
               </div>
@@ -54,7 +67,7 @@ export function StoredBatchesCard({
           </div>
           {totalCount > 0 && (
             <div
-              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
+              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
             >
               <span className="text-[12.5px] text-ink-faint">
                 Showing {Math.min((currentPage - 1) * PER_PAGE + 1, totalCount)}–{Math.min(currentPage * PER_PAGE, totalCount)} of {totalCount} batches

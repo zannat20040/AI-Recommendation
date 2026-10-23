@@ -223,11 +223,11 @@ export function BatchRow({
             </div>
           )}
         </div>
-        <div className="sm:w-44 flex-none flex items-center gap-1.75 text-ink-nav">
+        <div className="w-44 flex-none flex items-center gap-1.75 text-ink-nav">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`transition-transform duration-[.12s] ease-[ease] ${isOpen ? "rotate-90" : "rotate-0"}`}><path d="m9 18 6-6-6-6"></path></svg>
-          <span className="hidden sm:inline text-[12.5px]">{batch.documents.length === 1 ? "1 file" : `${batch.documents.length} files`}</span>
+          <span className="text-[12.5px]">{batch.documents.length === 1 ? "1 file" : `${batch.documents.length} files`}</span>
           {failedCount > 0 && (
-            <span className="hidden sm:inline text-[10.5px] font-bold text-status-red bg-status-red/10 rounded-full py-px px-1.75 whitespace-nowrap">
+            <span className="text-[10.5px] font-bold text-status-red bg-status-red/10 rounded-full py-px px-1.75 whitespace-nowrap">
               {failedCount} failed
             </span>
           )}
@@ -290,7 +290,12 @@ export function BatchRow({
       </div>
       {isOpen && (
         <div className="pt-1 px-5 pb-4.5 flex flex-wrap gap-6.5 animate-[fin_0.16s_ease-out]">
-          <div className="flex-[1_1_380px] min-w-0 flex flex-col border-t border-[#F2F4F8]">
+          {/* Bounded + internally scrollable (2026-10 real request): a
+              batch with many documents used to grow this list without any
+              limit, pushing the whole expanded row taller and taller and
+              causing real page-level overflow instead of staying contained
+              within its own card. */}
+          <div className="flex-[1_1_380px] min-w-0 max-h-80 overflow-y-auto flex flex-col border-t border-[#F2F4F8]">
             {batch.documents.map((doc) => {
               const isNewDoc = newDocIds.has(doc.upload_id);
               return (

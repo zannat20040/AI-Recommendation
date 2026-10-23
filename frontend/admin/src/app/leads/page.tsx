@@ -56,10 +56,16 @@ export default function LeadsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
-  const [narrow, setNarrow] = useState(false);
+  // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10
+  // fix, same as alumni/page.tsx): below 640 the sidebar is a toggled
+  // overlay with ZERO permanent layout width, not just narrow-vs-full.
+  const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
 
   useEffect(() => {
-    function sync() { setNarrow(window.innerWidth < 940); }
+    function sync() {
+      const width = window.innerWidth;
+      setSidebarOffsetClass(width < 640 ? "left-0" : width < 940 ? "left-17.5" : "left-62.5");
+    }
     sync();
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
@@ -422,7 +428,7 @@ export default function LeadsPage() {
           {/* Pagination */}
           {sorted.length > 0 && (
             <div
-              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${narrow ? "left-17.5" : "left-62.5"}`}
+              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
             >
               <span className="text-[12.5px] text-ink-faint">
                 Showing {Math.min((currentPage - 1) * PER_PAGE + 1, sorted.length)}–{Math.min(currentPage * PER_PAGE, sorted.length)} of {sorted.length} leads

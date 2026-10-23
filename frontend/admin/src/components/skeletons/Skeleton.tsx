@@ -57,7 +57,13 @@ export function SkeletonStatCards({ count = 4 }: { count?: number }) {
 }
 
 // Generic row -- matches the shared shape of BatchRow/RecordRow/leads/staff
-// rows (avatar + two text lines + a status pill + N action buttons).
+// rows (avatar + two text lines + a status pill + N action buttons). No
+// `hidden sm:` column here (2026-10 real request, same as the real rows
+// this mirrors): every real table now shows every column at every width,
+// scrollable instead of narrowed, so its own loading placeholder must not
+// quietly show fewer columns than the real row it's about to be replaced
+// by -- the caller wraps this in a scrollable, min-width-floored container
+// (see SKELETON_LIST_MIN_W below) instead.
 export function SkeletonListRow({ showAvatar = true, actionCount = 2 }: { showAvatar?: boolean; actionCount?: number }) {
   return (
     <li className="flex items-center gap-4 py-3.5 px-5 border-b border-[#F2F4F8]">
@@ -66,7 +72,7 @@ export function SkeletonListRow({ showAvatar = true, actionCount = 2 }: { showAv
         <SkeletonBlock className="h-3.5 w-40 max-w-[60%]" />
         <SkeletonBlock className="h-3 w-28 max-w-[45%]" />
       </div>
-      <SkeletonBlock className="hidden sm:block h-3 w-24 shrink-0" />
+      <SkeletonBlock className="h-3 w-24 shrink-0" />
       <SkeletonBlock className="h-5 w-20 rounded-full shrink-0" />
       <div className="flex-none flex gap-1.5">
         {Array.from({ length: actionCount }).map((_, i) => (
@@ -76,6 +82,18 @@ export function SkeletonListRow({ showAvatar = true, actionCount = 2 }: { showAv
     </li>
   );
 }
+
+// Real minimum content width of one SkeletonListRow at a given actionCount
+// (avatar 32 + text ~150 + two badges 96+80 + gap-4 x5 80 + px-5 40, plus
+// actionCount x (64 + gap)) -- rounded up to a Tailwind spacing step.
+// Reused by every composed skeleton below so a card's loading placeholder
+// scrolls horizontally instead of overflowing, the same real fix already
+// applied to the actual tables these stand in for (2026-10).
+const SKELETON_LIST_MIN_W: Record<number, string> = {
+  1: "min-w-140",
+  2: "min-w-160",
+  3: "min-w-200",
+};
 
 // Distinct card-row shape used only by the Universities list.
 export function SkeletonUniversityRow() {
@@ -148,18 +166,22 @@ export function AlumniPageSkeleton() {
       <SkeletonBlock className="h-22 w-full rounded-xl" />
       <SkeletonToolbar />
       <SkeletonCard>
-        <ul>
-          {Array.from({ length: 2 }).map((_, i) => (
-            <SkeletonListRow key={i} actionCount={3} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className={SKELETON_LIST_MIN_W[3]}>
+            {Array.from({ length: 2 }).map((_, i) => (
+              <SkeletonListRow key={i} actionCount={3} />
+            ))}
+          </ul>
+        </div>
       </SkeletonCard>
       <SkeletonCard>
-        <ul>
-          {Array.from({ length: 3 }).map((_, i) => (
-            <SkeletonListRow key={i} actionCount={2} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className={SKELETON_LIST_MIN_W[2]}>
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonListRow key={i} actionCount={2} />
+            ))}
+          </ul>
+        </div>
       </SkeletonCard>
     </div>
   );
@@ -171,11 +193,13 @@ export function RecordsPageSkeleton() {
       <SkeletonPageHeader />
       <SkeletonToolbar />
       <SkeletonCard title={false}>
-        <ul>
-          {Array.from({ length: 6 }).map((_, i) => (
-            <SkeletonListRow key={i} showAvatar={false} actionCount={1} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className={SKELETON_LIST_MIN_W[1]}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonListRow key={i} showAvatar={false} actionCount={1} />
+            ))}
+          </ul>
+        </div>
       </SkeletonCard>
     </div>
   );
@@ -188,11 +212,13 @@ export function LeadsPageSkeleton() {
       <SkeletonStatCards count={4} />
       <SkeletonToolbar />
       <SkeletonCard title={false}>
-        <ul>
-          {Array.from({ length: 6 }).map((_, i) => (
-            <SkeletonListRow key={i} actionCount={2} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className={SKELETON_LIST_MIN_W[2]}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonListRow key={i} actionCount={2} />
+            ))}
+          </ul>
+        </div>
       </SkeletonCard>
     </div>
   );
@@ -204,11 +230,13 @@ export function UserManagementSkeleton() {
       <SkeletonPageHeader withAction />
       <SkeletonToolbar />
       <SkeletonCard title={false}>
-        <ul>
-          {Array.from({ length: 6 }).map((_, i) => (
-            <SkeletonListRow key={i} actionCount={2} />
-          ))}
-        </ul>
+        <div className="overflow-x-auto">
+          <ul className={SKELETON_LIST_MIN_W[2]}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonListRow key={i} actionCount={2} />
+            ))}
+          </ul>
+        </div>
       </SkeletonCard>
     </div>
   );
@@ -224,7 +252,7 @@ export function AccessControlSkeleton() {
             <SkeletonBlock key={i} className="h-11 w-full rounded-xl" />
           ))}
         </div>
-        <div className="flex-1 min-w-70 bg-white border border-line rounded-xl p-5 flex flex-col gap-3">
+        <div className="min-w-0 w-full flex-1 sm:min-w-70 sm:w-auto bg-white border border-line rounded-xl p-5 flex flex-col gap-3">
           <SkeletonBlock className="h-4 w-32" />
           {Array.from({ length: 6 }).map((_, i) => (
             <SkeletonBlock key={i} className="h-8 w-full rounded-md" />

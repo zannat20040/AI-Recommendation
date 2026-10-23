@@ -48,7 +48,11 @@ export function TabsBar<K extends string>({
           </button>
         ))}
       </div>
-      {trailing && <div className="ml-auto pb-1.75">{trailing}</div>}
+      {/* Full width below sm (2026-10 real request: a sort/search control
+          cramped into ml-auto's leftover space on a wrapped mobile row was
+          unusably narrow) -- back to its normal inline-right placement
+          from sm up, where there's room to spare. */}
+      {trailing && <div className="w-full pb-1.75 sm:w-auto sm:ml-auto">{trailing}</div>}
     </div>
   );
 }

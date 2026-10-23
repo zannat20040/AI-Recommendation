@@ -35,8 +35,9 @@ easy silent regression during a restyle since the field still renders fine witho
 
 Each batch table wraps its header + rows in `overflow-x: auto` with an inner `min-width` floor, so
 tight combinations (e.g. Review + Retry-merge + Add + Discard all shown at once) scroll within the
-card instead of overflowing the page. The "Documents"/"Extracted" columns hide below the `sm:`
-breakpoint (`hidden sm:block`) — secondary info already visible once a row is expanded.
+card instead of overflowing the page. 2026-10, real request: every column (including "Files")
+always renders, at every width — an earlier pass hid it below the `sm:` breakpoint, but the real
+preference is "the full table, just horizontally scrollable," not fewer columns on a narrow screen.
 
 **Gotcha**: the page root is a column flexbox (`display: flex; flexDirection: column`). Flex items
 default to `min-width: auto`, which lets a card grow to fit its widest descendant instead of

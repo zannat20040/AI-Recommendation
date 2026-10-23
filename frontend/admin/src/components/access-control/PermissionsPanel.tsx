@@ -27,15 +27,22 @@ export function PermissionsPanel({
   onDraftChange: (next: string[] | null) => void;
 }) {
   const permissionGroups = groupPermissions(allPermissions);
+  // min-w-0 below sm, same reasoning as RoleList's own fix -- a hard 300px
+  // floor plus the page's side padding could exceed a genuinely narrow
+  // viewport, causing real horizontal overflow.
   return (
-    <div className="flex-[2_1_520px] min-w-75 bg-surface border border-line rounded-xl flex flex-col">
+    <div className="min-w-0 w-full flex-[2_1_520px] sm:min-w-75 sm:w-auto bg-surface border border-line rounded-xl flex flex-col">
       {/* Panel header */}
       <div className="flex flex-wrap items-center gap-3 py-4 px-5 border-b border-[#EEF0F5]">
         <div className="flex-[1_1_200px] min-w-0">
           <div className="font-display text-[16px] font-bold tracking-[-0.025em] text-ink-strong">{activeRole.display_name}</div>
           <div className="mt-0.75 font-mono text-[11.5px] text-[#8A93A3]">{activeRole.role_id}</div>
         </div>
-        <div className="flex items-center gap-2">
+        {/* flex-wrap (2026-10 real request): status text + 2 buttons had no
+            way to shrink below their own content width -- on a narrow
+            panel (this card can go down to min-w-75) that forced real
+            horizontal overflow on the whole card instead of wrapping. */}
+        <div className="flex flex-wrap items-center gap-2">
           <span className={`text-[12px] whitespace-nowrap ${!isAdmin && dirty ? "text-[#B4791A]" : "text-ink-subtle"}`}>
             {isAdmin ? "" : dirty ? "Unsaved changes" : "All changes saved"}
           </span>

@@ -56,22 +56,28 @@ export default function SettingsUsersPage(){
     <div className="flex flex-wrap items-center gap-4.5 border-b border-line">
       <div className="flex flex-wrap gap-4.5">{tabs.map(t=>(<button key={t.id} type="button" onClick={()=>setTab(t.id)} className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-ink ${tab===t.id?"font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]":"font-medium text-ink-faint shadow-none"}`}>{t.label} <span className="text-[#A7AEBC] font-medium">{tabCounts[t.id]??0}</span></button>))}</div>
       <div className="ml-auto pb-1.75 relative min-w-50"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-0 top-2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search email or user id" className="w-full h-6.5 border-0 bg-transparent pl-5.5 font-sans text-[13px] text-ink outline-none"/></div></div>
-    {/* Table */}
-    <div className="bg-surface border border-line rounded-xl">
-      <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
+    {/* Table -- min-w-0 on the card + overflow-x-auto/min-w floor on the
+        scroll region is this project's own established responsive-table
+        pattern (see docs/alumni-ui.md's "Responsive table pattern"): a
+        narrow viewport scrolls the table within its own card instead of
+        squeezing every fixed-width column until they visually overlap. */}
+    <div className="bg-surface border border-line rounded-xl min-w-0">
+      <div className="overflow-x-auto">
+      <div className="min-w-160 flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
         <span className="flex-[1_1_240px] min-w-45 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Account</span>
         <span className="w-42 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Role</span>
         <span className="w-26 flex-none text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
         <span className="w-19 flex-none"/>
       </div>
-      {!users?<ul>{Array.from({length:6}).map((_,i)=>(<SkeletonListRow key={i} actionCount={2} />))}</ul>
-      :filtered.length===0?<div className="py-12 px-5 text-center"><div className="font-display text-[15px] font-semibold text-ink-strong">No accounts match this filter</div><div className="mt-1.25 text-[12.5px] text-ink-faint">Try another role or clear the search.</div></div>
-      :<ul>{filtered.map((u,i)=>{const pair=AV_PAIRS[i%AV_PAIRS.length];return(<li key={u.user_id} className="flex items-center gap-4 py-3 px-5 border-b border-[#F2F4F8] hover:bg-surface-subtle">
+      {!users?<ul className="min-w-160">{Array.from({length:6}).map((_,i)=>(<SkeletonListRow key={i} actionCount={2} />))}</ul>
+      :filtered.length===0?<div className="min-w-160 py-12 px-5 text-center"><div className="font-display text-[15px] font-semibold text-ink-strong">No accounts match this filter</div><div className="mt-1.25 text-[12.5px] text-ink-faint">Try another role or clear the search.</div></div>
+      :<ul className="min-w-160">{filtered.map((u,i)=>{const pair=AV_PAIRS[i%AV_PAIRS.length];return(<li key={u.user_id} className="flex items-center gap-4 py-3 px-5 border-b border-[#F2F4F8] hover:bg-surface-subtle">
         <div className="flex-[1_1_240px] min-w-45 flex items-center gap-2.75"><div className={`w-8 h-8 flex-none rounded-full grid place-items-center text-[11.5px] font-bold ${u.is_active?`${pair.bg} ${pair.fg}`:"bg-hover-subtle text-ink-subtle"}`}>{u.email.slice(0,2).toUpperCase()}</div><div className="min-w-0"><div className={`text-[13.5px] font-semibold whitespace-nowrap overflow-hidden text-ellipsis ${u.is_active?"text-ink-strong":"text-[#8A93A3]"}`}>{u.email}</div><div className="mt-0.5 font-mono text-[11px] text-ink-subtle whitespace-nowrap overflow-hidden text-ellipsis">{u.user_id}</div></div></div>
         <div className="w-42 flex-none"><select value={u.role_id} onChange={e=>changeRole(u,e.target.value)} className="w-full h-8 border border-line rounded-md px-2 py-0 font-sans text-[12.5px] text-ink bg-surface outline-none cursor-pointer">{roleOpts.map(r=>(<option key={r.role_id} value={r.role_id}>{r.display_name}</option>))}</select></div>
         <div className="w-26 flex-none"><button type="button" onClick={()=>toggleActive(u)} title={u.is_active?"Suspend":"Reactivate"} className={`inline-flex items-center gap-1.75 h-6.5 px-2.5 py-0 rounded-full font-sans text-[12px] font-semibold cursor-pointer hover:brightness-[.98] ${u.is_active?"border border-[#C9E9DC] bg-[#ECF8F3] text-status-green":"border border-line bg-paper text-[#8A93A3]"}`}><span className={`w-1.5 h-1.5 rounded-full flex-none ${u.is_active?"bg-status-green-dot":"bg-[#B9C2D2]"}`}/>{u.is_active?"Active":"Suspended"}</button></div>
         <div className="w-19 flex-none flex justify-end gap-1.5"><button type="button" title="Send password reset" aria-label="Send password reset" onClick={()=>requestPasswordReset(u)} disabled={resettingUserId===u.user_id} className={`grid place-items-center w-7.5 h-7.5 rounded-md border border-line bg-surface text-ink-nav hover:bg-hover-subtle ${resettingUserId===u.user_id?"cursor-not-allowed opacity-50":"cursor-pointer opacity-100"}`}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></button><button type="button" title="Remove account" aria-label="Remove account" onClick={()=>requestRemoveUser(u)} disabled={removingUserId===u.user_id} className={`grid place-items-center w-7.5 h-7.5 rounded-md border border-[#F5D3DA] bg-[#FEF3F5] text-[#D6224A] hover:bg-[#FBE3E8] ${removingUserId===u.user_id?"cursor-not-allowed opacity-50":"cursor-pointer opacity-100"}`}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6"></path></svg></button></div>
       </li>)})}</ul>}
+      </div>
       <div className="py-3 px-5 text-[12.5px] text-ink-faint">{filtered.length} {filtered.length===1?"account":"accounts"} · {activeCount} active · {suspendedCount} suspended</div>
     </div>
   </div>)
