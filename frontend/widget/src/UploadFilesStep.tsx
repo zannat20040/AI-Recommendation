@@ -79,7 +79,7 @@ export function UploadFilesStep({
       )}
 
       {files.length > 0 && (
-        <ul class="tw:flex tw:flex-col tw:gap-2">
+        <ul class="tw:m-0 tw:flex tw:flex-col tw:list-none tw:gap-2 tw:p-0">
           {files.map((f, i) => (
             <li key={`${f.name}-${f.size}-${f.lastModified}`} class="tw:flex tw:items-center tw:gap-[11px] tw:rounded-[9px] tw:border tw:border-[#E9EDF5] tw:bg-[#FBFCFE] tw:px-3 tw:py-[9px]">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94A0B4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tw:shrink-0"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>

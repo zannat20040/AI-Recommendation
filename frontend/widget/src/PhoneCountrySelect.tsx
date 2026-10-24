@@ -127,7 +127,7 @@ export function PhoneCountrySelect({
             aria-activedescendant={filtered[highlighted] ? `phone-option-${filtered[highlighted].iso2}` : undefined}
             class="tw:m-2 tw:rounded-lg tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:px-3 tw:py-2 tw:text-[13px] tw:text-widget-ink tw:outline-none tw:focus-visible:border-widget-primary"
           />
-          <ul id="phone-country-listbox" role="listbox" class="tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:px-1 tw:pb-1.5">
+          <ul id="phone-country-listbox" role="listbox" class="tw:m-0 tw:min-h-0 tw:flex-1 tw:list-none tw:overflow-y-auto tw:px-1 tw:pb-1.5">
             {filtered.length === 0 && (
               <li class="tw:px-3 tw:py-2 tw:text-[12.5px] tw:text-widget-ink-muted">No matches</li>
             )}

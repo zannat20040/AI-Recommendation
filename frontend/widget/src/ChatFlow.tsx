@@ -34,7 +34,18 @@ function progressLabel(stepId: StepId): string {
   return `Step ${STEP_ORDER.indexOf(stepId) + 1} of ${STEP_ORDER.length}`;
 }
 
-export function ChatFlow({ onBack }: { onBack: () => void }) {
+export function ChatFlow({
+  onBack,
+  onTerminalChange,
+}: {
+  onBack: () => void;
+  // Reports whether the flow has reached a terminal phase (result/error,
+  // no more input coming) -- App.tsx uses this to stop forcing h-dvh's
+  // full-viewport height once there's nothing left to scroll through
+  // (2026-10 real fix: a short result left a real, awkward empty gap
+  // below it, same root cause as the landing screen's own earlier fix).
+  onTerminalChange?: (terminal: boolean) => void;
+}) {
   const [stepId, setStepId] = useState<StepId>(FIRST_STEP);
   const [answers, setAnswers] = useState<Answers>({});
   const [messages, setMessages] = useState<Message[]>([
@@ -73,6 +84,11 @@ export function ChatFlow({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, phase, stepId]);
+
+  useEffect(() => {
+    onTerminalChange?.(phase === "result" || phase === "error");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   async function runMatchSearch(payload: StudentProfilePayload) {
     setMatchPayload(payload);

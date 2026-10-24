@@ -10,10 +10,17 @@ const SEARCH_LABEL = "Finding your best-fit universities…";
 export function SearchProgress() {
   return (
     <div role="status" aria-live="polite" class="tw:mt-4 tw:flex tw:items-center tw:gap-2.5">
-      <span
-        aria-hidden="true"
-        class="tw:inline-block tw:h-[18px] tw:w-[18px] tw:text-green-600 tw:shrink-0 tw:rounded-full tw:border-[2.5px] tw:border-widget-border tw:border-t-widget-brand tw:animate-[spin_0.9s_linear_infinite]"
-      />
+      {/* Three green bouncing dots (2026-10 real request: a different
+          animation + green), reusing the exact widget-typing-bounce
+          keyframe TypingIndicator (ChatAvatar.tsx) already defines, just
+          tw:bg-widget-brand (this project's established teal-green) instead
+          of its gray -- consistent with the rest of the widget's own
+          vocabulary rather than a one-off new animation/color. */}
+      <span aria-hidden="true" class="tw:flex tw:shrink-0 tw:items-center tw:gap-1">
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-brand tw:animate-[widget-typing-bounce_1.2s_infinite]" />
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-brand tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:150ms]" />
+        <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-brand tw:animate-[widget-typing-bounce_1.2s_infinite] tw:[animation-delay:300ms]" />
+      </span>
       <span class="tw:sr-only">{SEARCH_LABEL}</span>
       <span aria-hidden="true" class="tw:font-semibold tw:text-widget-ink">
         {[...SEARCH_LABEL].map((char, i) => (

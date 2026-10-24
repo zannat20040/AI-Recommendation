@@ -29,7 +29,7 @@ export function ClassificationResult({ result }: { result: WidgetSubmissionRespo
     return (
       <>
         <p class="tw:font-semibold tw:text-widget-ink">We need a bit more before we can match you:</p>
-        <ul class="tw:mt-2 tw:list-disc tw:pl-4.5 tw:space-y-1 tw:text-widget-ink-muted">
+        <ul class="tw:m-0 tw:mt-2 tw:list-disc tw:pl-4.5 tw:space-y-1 tw:text-widget-ink-muted">
           {result.problems.map((p, i) => (<li key={i}>{p}</li>))}
         </ul>
       </>
@@ -38,7 +38,7 @@ export function ClassificationResult({ result }: { result: WidgetSubmissionRespo
   return (
     <>
       <p class="tw:font-semibold tw:text-widget-ink">Thanks! We've classified your profile. Here's your category summary:</p>
-      <ul class="tw:mt-2 tw:list-disc tw:pl-4.5 tw:space-y-1 tw:text-widget-ink-muted">
+      <ul class="tw:m-0 tw:mt-2 tw:list-disc tw:pl-4.5 tw:space-y-1 tw:text-widget-ink-muted">
         {result.assigned_categories.map((c) => (<li key={c}>{CATEGORY_BLURBS[c](result)}</li>))}
       </ul>
     </>

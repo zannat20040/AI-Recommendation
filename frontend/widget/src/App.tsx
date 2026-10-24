@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useLayoutEffect, useState } from "preact/hooks";
 import { ChatFlow } from "./ChatFlow";
 import { UploadFlow } from "./UploadFlow";
 
@@ -65,10 +65,30 @@ function ChoiceCard({
   );
 }
 
+// Matches Tailwind's default `sm:` breakpoint value (40rem = 640px).
+// Decided in JS, not CSS (2026-10 real fix): Tailwind v4 compiles `sm:`
+// into the modern `@media (width >= 40rem)` RANGE syntax instead of the
+// classic `min-width:`. Confirmed live via a real DevTools Styles-panel
+// check that this exact rule reads as active/matching at viewports far
+// below 640px in this environment -- a real range-syntax evaluation gap,
+// not a mistake in the class list itself (which was always correct).
+// window.innerWidth comparison has no such ambiguity in any browser.
+const TWO_COL_BREAKPOINT_PX = 640;
+
 function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => void }) {
+  const [twoCol, setTwoCol] = useState(false);
+  useLayoutEffect(() => {
+    function sync() {
+      setTwoCol(window.innerWidth >= TWO_COL_BREAKPOINT_PX);
+    }
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+
   return (
     <div class="tw:flex tw:min-w-0 tw:flex-col tw:gap-[22px] tw:animate-[rise_0.22s_cubic-bezier(0.16,1,0.3,1)]">
-      <div class="tw:text-center tw:px-1">
+      <div class="tw:text-center tw:px-1 tw:pt-2.5">
         <span class="tw:inline-flex tw:items-center tw:gap-[7px] tw:h-[26px] tw:px-3 tw:rounded-full tw:bg-[#EEF2FB] tw:border tw:border-[#D6DEEF] tw:text-[11.5px] tw:font-semibold tw:text-widget-primary">
           <span class="tw:h-[6px] tw:w-[6px] tw:rounded-full tw:bg-widget-primary" />Free · about 5 minutes
         </span>
@@ -76,13 +96,7 @@ function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => voi
         <p class="tw:mt-[10px] tw:mx-auto tw:max-w-[44ch] tw:text-[14.5px] tw:leading-[1.6] tw:text-widget-ink-muted tw:text-pretty">Tell us about yourself in a short chat, or drop in your documents and we'll read them for you.</p>
       </div>
 
-      {/* Deterministic grid-cols-1 -> sm:grid-cols-2 (2026-10 real fix):
-          auto-fit/minmax reflows continuously and will still happily pack
-          2 narrow columns side by side the moment they mathematically
-          fit, even if each is too cramped to read comfortably -- the real
-          ask is "always one full-width card per row below sm," a fixed
-          breakpoint switch, not a fluid one. */}
-      <div class="tw:grid tw:grid-cols-1 tw:sm:grid-cols-2 tw:gap-[14px]">
+      <div class={`tw:grid tw:gap-[14px] ${twoCol ? "tw:grid-cols-2" : "tw:grid-cols-1"}`}>
         <ChoiceCard icon={<ChatIcon />} iconBg="#17356E" iconColor="#fff"
           title="Chat with us"
           description="A few quick questions, at your own pace. Skip anything you're unsure about."
@@ -95,7 +109,13 @@ function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => voi
         />
       </div>
 
-      <ul class="tw:flex tw:flex-wrap tw:justify-center tw:gap-2">
+      {/* list-none/p-0/m-0 (2026-10 real fix): Preflight (Tailwind's base
+          reset) is deliberately omitted project-wide (tailwind.css's own
+          comment -- never touch a host page's elements), so every <ul>
+          here keeps the browser's own default bullet marker + ~40px
+          left padding unless it's reset right on itself. Nothing resets
+          this globally; each <ul> in this codebase needs its own. */}
+      <ul class="tw:flex tw:flex-wrap tw:list-none tw:justify-center tw:gap-2 tw:p-0 tw:m-0">
         {["No account needed", "242 partner universities", "Real counsellors, not bots"].map((label) => (
           <li key={label} class="tw:inline-flex tw:items-center tw:gap-[7px] tw:h-7 tw:px-3 tw:rounded-full tw:bg-widget-surface tw:border tw:border-widget-border tw:text-xs tw:text-[#5A6577]">
             <CheckIcon />{label}
@@ -108,22 +128,38 @@ function Landing({ onChat, onUpload }: { onChat: () => void; onUpload: () => voi
 
 export function App() {
   const [mode, setMode] = useState<Mode>("choose");
-  const goLanding = () => setMode("choose");
+  // Whether the active chat/upload flow has reached a terminal phase
+  // (result/error -- no more input coming, nothing left to scroll
+  // through). Reset on every real mode change so a fresh chat/upload run
+  // always starts back at the full-height, scroll-ready layout.
+  const [terminal, setTerminal] = useState(false);
+  const goLanding = () => {
+    setMode("choose");
+    setTerminal(false);
+  };
+  function startMode(next: Mode) {
+    setTerminal(false);
+    setMode(next);
+  }
+
+  // No scrollable region needs the full-viewport floor once there's
+  // nothing left to grow into: the landing screen (always) and a
+  // finished chat/upload run (2026-10 real fix -- a short result used to
+  // leave a real, empty gap below it, same root cause the landing fix
+  // already addressed).
+  const sizeToContent = mode === "choose" || terminal;
 
   return (
     <div
-      // h-dvh (a fixed height) for chat/upload -- NOT min-h-dvh, which has
-      // no upper bound, so once chat content grew past one screen the
-      // WHOLE host page scrolled instead of just the message list below
-      // (ChatFlow's/UploadFlow's own overflow-y-auto regions need a
-      // genuinely bounded ancestor height to have anything to scroll
-      // within; min-h-dvh never gives them one, it just keeps growing).
-      // The landing choice screen has no such scrollable region at all --
-      // forcing it to the full viewport height too just left a real, empty
-      // gap below short content (2026-10 real request) -- min-h-dvh there
-      // sizes to content (with a full-viewport floor) instead.
-      class={`tw:flex tw:flex-col tw:items-center tw:px-5 tw:pb-14 tw:font-jakarta ${
-        mode === "choose" ? "tw:min-h-dvh" : "tw:h-dvh"
+      // h-dvh (a fixed height) while actively chatting/uploading -- NOT
+      // min-h-dvh, which has no upper bound, so once chat content grew
+      // past one screen the WHOLE host page scrolled instead of just the
+      // message list below (ChatFlow's/UploadFlow's own overflow-y-auto
+      // regions need a genuinely bounded ancestor height to have anything
+      // to scroll within; min-h-dvh never gives them one, it just keeps
+      // growing).
+      class={`tw:flex tw:flex-col tw:items-center tw:px-5 tw:pb-6 tw:font-jakarta ${
+        sizeToContent ? "tw:min-h-dvh" : "tw:h-dvh"
       }`}
       style={{
         backgroundImage: "radial-gradient(#E1E6F2 1px, transparent 1px)",
@@ -156,9 +192,11 @@ export function App() {
           screen instead of narrowing to fit. min-w-0 removes that floor so
           width/max-width actually govern sizing down to any viewport. */}
       <div class="tw:flex tw:min-h-0 tw:min-w-0 tw:flex-1 tw:w-full tw:max-w-[680px] tw:flex-col tw:gap-[18px]">
-        {mode === "choose" && <Landing onChat={() => setMode("chat")} onUpload={() => setMode("upload")} />}
-        {mode === "chat" && <ChatFlow onBack={goLanding} />}
-        {mode === "upload" && <UploadFlow onBack={goLanding} />}
+        {mode === "choose" && (
+          <Landing onChat={() => startMode("chat")} onUpload={() => startMode("upload")} />
+        )}
+        {mode === "chat" && <ChatFlow onBack={goLanding} onTerminalChange={setTerminal} />}
+        {mode === "upload" && <UploadFlow onBack={goLanding} onTerminalChange={setTerminal} />}
         <footer class="tw:text-center tw:text-[11.5px] tw:text-widget-ink-subtle">Your details stay private and are only shared with ShabujGlobal counsellors.</footer>
       </div>
     </div>

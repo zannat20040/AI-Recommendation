@@ -156,7 +156,7 @@ export function MatchResults({
     <div class="tw:mt-4">
       {result.data_quality_note && <DataQualityNote note={result.data_quality_note} />}
       <p class="tw:font-semibold tw:text-widget-ink">{typed(0)}</p>
-      <ul class="tw:mt-2 tw:space-y-3">
+      <ul class="tw:m-0 tw:mt-2 tw:list-none tw:space-y-3 tw:p-0">
         {result.ranked_candidates.map(
           (candidate, i) =>
             reached(i + 1) && (

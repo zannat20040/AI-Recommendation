@@ -55,7 +55,7 @@ export function ReportRequestPanel({
   }
 
   return (
-    <div class="tw:mt-4 tw:rounded-xl tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:p-4">
+    <div class="tw:mt-4 tw:min-w-0 tw:rounded-xl tw:border tw:border-widget-border tw:bg-[#FBFCFE] tw:p-4">
       <p class="tw:text-[13.5px] tw:font-bold tw:text-[#0C1730]">
         Want the full details?
       </p>
@@ -76,7 +76,7 @@ export function ReportRequestPanel({
           <button
             type="submit"
             disabled={stage === "sending"}
-            class="tw:shrink-0 tw:rounded-lg tw:bg-widget-navy-deep tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary"
+            class="tw:min-w-0 tw:shrink tw:whitespace-normal tw:rounded-lg tw:bg-widget-navy-deep tw:px-4 tw:py-2.5 tw:text-[12.5px] tw:font-bold tw:text-white tw:outline-none tw:disabled:opacity-50 tw:hover:bg-widget-primary"
           >
             {stage === "sending" ? "Sending..." : "Email me the full report"}
           </button>

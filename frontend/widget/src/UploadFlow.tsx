@@ -1,4 +1,4 @@
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   reviewSubmission,
   searchMatchesWithRetry,
@@ -69,8 +69,21 @@ const FIELD_ORDER = [
   "priority",
 ] as const;
 
-export function UploadFlow({ onBack }: { onBack: () => void }) {
+export function UploadFlow({
+  onBack,
+  onTerminalChange,
+}: {
+  onBack: () => void;
+  // Same reasoning as ChatFlow's own onTerminalChange -- see its comment.
+  onTerminalChange?: (terminal: boolean) => void;
+}) {
   const [phase, setPhase] = useState<Phase>("files");
+
+  useEffect(() => {
+    onTerminalChange?.(phase === "result" || phase === "error");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   const [files, setFiles] = useState<File[]>([]);
   const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
   const [overLimitFiles, setOverLimitFiles] = useState<string[]>([]);

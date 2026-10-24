@@ -71,7 +71,7 @@ export function CandidateCard({
           href={candidate.apply_url}
           target="_blank"
           rel="noopener noreferrer"
-          class="tw:mt-2 tw:inline-block tw:font-semibold tw:text-widget-brand tw:underline"
+          class="tw:mt-2 tw:inline-block tw:font-semibold tw:text-widget-primary tw:underline"
         >
           Apply now
         </a>

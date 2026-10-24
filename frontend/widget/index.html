@@ -2,6 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Real root cause found live (2026-10): without this, a browser (and
+         DevTools' own device emulation) renders this page at the default
+         DESKTOP layout viewport (~980px) and visually scales it down to
+         fit a narrow simulated frame -- window.innerWidth AND every CSS
+         media query still read ~980px regardless, so every responsive
+         check here always evaluated "wide," no matter how narrow the
+         frame looked. A real production embed inherits the HOST page's
+         own <head> (this file is dev-preview only, never shipped in
+         widget.js), so this specific gap was local-testing-only -- but
+         real enough to make every responsive fix this session look like
+         it silently did nothing. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Widget dev preview</title>
     <!-- Dev-only reset -- production embeds land inside a host page's own
          styled body, not this bare shell, so this never ships in widget.js.

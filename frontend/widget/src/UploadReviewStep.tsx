@@ -24,7 +24,12 @@ export function SourceTag({ source }: { source?: FieldSourceInfo }) {
   return (
     <span
       title={source.conflicting ? `Sources disagree: ${filenames}` : filenames}
-      class={`tw:max-w-[220px] tw:truncate tw:rounded-full tw:border tw:px-[9px] tw:h-5 tw:text-[10px] tw:font-semibold tw:leading-5 tw:font-mono tw:inline-flex tw:items-center ${cls}`}
+      // max-w-[min(220px,100%)] (2026-10 real fix): a plain fixed 220px cap
+      // could exceed a narrow review card's actual available width, so the
+      // pill itself overflowed the card before `truncate`'s own ellipsis
+      // ever got a chance to kick in -- capping it at the container's own
+      // width too means it always truncates to whatever room really exists.
+      class={`tw:max-w-[min(220px,100%)] tw:min-w-0 tw:truncate tw:rounded-full tw:border tw:px-[9px] tw:h-5 tw:text-[10px] tw:font-semibold tw:leading-5 tw:font-mono tw:inline-flex tw:items-center ${cls}`}
     >
       {filenames}
     </span>

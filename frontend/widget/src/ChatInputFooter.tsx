@@ -1,7 +1,15 @@
+import { useLayoutEffect, useState } from "preact/hooks";
 import { SendButton, SkipButton } from "./ChatButtons";
 import { PhoneCountrySelect } from "./PhoneCountrySelect";
 import { TagChipInput } from "./TagChipInput";
 import { getNumberStepAttr, type Answers, type Step, type StepId } from "./steps";
+
+// Matches Tailwind's default `sm:` breakpoint (640px) -- decided in JS, not
+// a `sm:` CSS class (2026-10 real fix, same root cause as App.tsx's own
+// TWO_COL_BREAKPOINT_PX): Tailwind v4's `sm:` compiles to the modern
+// `@media (width >= 40rem)` range syntax, confirmed live (DevTools Styles
+// panel) to read as active/matching well below 640px in this environment.
+const WIDE_BREAKPOINT_PX = 640;
 
 export function ChatInputFooter({
   step,
@@ -48,6 +56,16 @@ export function ChatInputFooter({
   onContactSubmit: (event: Event) => void;
   inputError: string | null;
 }) {
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    function sync() {
+      setWide(window.innerWidth >= WIDE_BREAKPOINT_PX);
+    }
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+
   return (
     <div class="tw:flex tw:min-w-0 tw:shrink-0 tw:flex-col tw:gap-2 tw:border-t tw:border-widget-border-subtle tw:px-[18px] tw:py-[14px]">
       {step.kind === "text" && (
@@ -85,13 +103,20 @@ export function ChatInputFooter({
 
       {step.kind === "tags" && (
         <form onSubmit={onTagsContinue} class="tw:flex tw:flex-wrap tw:items-start tw:gap-2">
-          <TagChipInput
-            chips={tagChips}
-            onAdd={onTagAdd}
-            onRemove={onTagRemove}
-            placeholder="Type a country and press Enter..."
-            ariaLabel={step.prompt}
-          />
+          {/* Its own full-width row below the wide breakpoint (2026-10 real
+              fix, same pattern as the contact step's phone-group): chips +
+              Skip + Send fighting for one row left the chip input squeezed
+              down to its own min-w-[100px] floor, cramped and cutting off
+              typed text. */}
+          <div class={wide ? "tw:min-w-0 tw:flex-1" : "tw:w-full"}>
+            <TagChipInput
+              chips={tagChips}
+              onAdd={onTagAdd}
+              onRemove={onTagRemove}
+              placeholder="Type a country and press Enter..."
+              ariaLabel={step.prompt}
+            />
+          </div>
           {showSkip && <SkipButton onClick={onSkip} />}
           <SendButton />
         </form>
@@ -117,7 +142,7 @@ export function ChatInputFooter({
               squeezed. basis-full keeps this pair together as its own
               row within the outer form's own flex-wrap, consistent with
               email getting a full row of its own. */}
-          <div class="tw:flex tw:min-w-0 tw:w-full tw:flex-wrap tw:gap-2 tw:sm:w-auto tw:sm:flex-1">
+          <div class={`tw:flex tw:min-w-0 tw:flex-wrap tw:gap-2 ${wide ? "tw:w-auto tw:flex-1" : "tw:w-full"}`}>
             <PhoneCountrySelect value={phoneCountry} onChange={(c) => onPhoneCountryChange(c.iso2)} />
             <input
               type="tel"
