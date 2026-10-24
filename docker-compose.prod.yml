@@ -56,6 +56,16 @@ services:
     restart: unless-stopped
 
   backend:
+    # image: pinned explicitly (not left to Compose's per-service default
+    # name) so celery-worker below, which shares this exact build context
+    # and Dockerfile, resolves to the SAME image tag. Without this, Compose
+    # treats backend/celery-worker as two independent images and builds the
+    # identical Dockerfile (including its slow apt-get tesseract-ocr layer)
+    # TWICE, in parallel -- real incident, 2026-10-24: that doubled build
+    # doubled peak RAM/network usage during `--build` and got OOM-killed
+    # (exit 137) on the VPS. One image, two processes, like the Dockerfile's
+    # own header comment always said -- this just makes Compose honor it.
+    image: ai-recom-backend:latest
     build:
       context: ./backend
     env_file: .env
@@ -69,6 +79,7 @@ services:
     restart: unless-stopped
 
   celery-worker:
+    image: ai-recom-backend:latest
     build:
       context: ./backend
     env_file: .env
