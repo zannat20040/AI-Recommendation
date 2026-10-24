@@ -29,13 +29,25 @@ COPY pyproject.toml ./
 # English .name via .lookup()/.search_fuzzy(), never .translations() or any
 # locale-aware API. pycountry/databases/ (the real ISO 3166 data those calls
 # actually use, ~1.4MB) is untouched. Real weight audit, 2026-08-09.
-# --timeout/--retries: pip's default 15s read timeout is too short for this
-# VPS's real network -- confirmed live, 2026-10-24: a single 876KB wheel
-# download from PyPI stalled mid-transfer and hit that 15s ceiling, failing
-# the whole image build. Raising the per-connection timeout and letting pip
-# retry a stalled connection instead of giving up after one costs nothing on
-# a healthy network and survives this VPS's real transient network hiccups.
-RUN pip install --no-cache-dir --timeout 100 --retries 5 . \
+# Whole-command retry loop, pip's own cache kept ON during install (NOT
+# --no-cache-dir here): raising --timeout alone (first attempt at this,
+# 2026-10-24) was not enough -- confirmed live, same day, a later deploy:
+# a 3.8MB package stalled mid-download (180s+ with under 1MB transferred)
+# and still timed out despite --timeout 100 already in place, because
+# pip's --retries only covers a failed CONNECTION ATTEMPT, not a stall
+# mid-stream once a download is already in progress. Re-running the whole
+# `pip install` after a real failure, with pip's download cache left on
+# across attempts, means packages that already finished on a prior attempt
+# are NOT re-fetched -- only whatever actually failed gets retried. Cache
+# is purged at the end so the final image is the same size as before.
+RUN ok=0; \
+    for attempt in 1 2 3; do \
+        pip install --timeout 100 --retries 5 . && { ok=1; break; }; \
+        echo "pip install attempt $attempt failed, retrying in 15s..." >&2; \
+        sleep 15; \
+    done; \
+    [ "$ok" = "1" ] || exit 1; \
+    pip cache purge \
     && find /usr/local/lib -type d -path "*/pycountry/locales" -exec rm -rf {} +
 
 COPY app ./app
