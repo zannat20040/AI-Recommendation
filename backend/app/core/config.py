@@ -188,38 +188,47 @@ class Settings(BaseSettings):
     # pointing at this app from outside it.
     backend_base_url: str = "http://localhost:8000"
 
-    # Cloudflare R2 (2026-08-06) -- app/services/file_storage.py, the real
-    # backend behind POST /files/upload. S3-compatible (minio, since
-    # 2026-08-09's boto3->minio weight-audit swap; endpoint=
-    # {r2_account_id}.r2.cloudflarestorage.com, region="auto"), NOT a
-    # hand-rolled httpx call the way Resend/EmailJS are -- SigV4 request
-    # signing without a real SDK is a genuine correctness/security risk to
-    # get subtly wrong, unlike those two providers' plain bearer-token JSON
-    # POSTs. Free tier: 10GB storage, 1M writes/10M
-    # reads/month, free egress -- but Cloudflare requires a card on file to
-    # activate R2 at all, even to stay within the free tier.
+    # Cloudflare R2 upload (app/services/file_storage.py's R2FileStorage,
+    # the minio dependency it needed, and the account_id/access_key/secret/
+    # bucket_name fields that used to live here) was removed 2026-10-24 --
+    # CRM (below) had already been the sole live upload backend since
+    # 2026-10-01, R2 was only an unexercised "one-field revert" safety net,
+    # and cutting it trims one more package out of an already slow/fragile
+    # backend Docker build (docs/roadmap.md 9.62/9.63).
     #
-    # r2_public_base_url is the bucket's "Public Development URL"
-    # (pub-<hex>.r2.dev, enabled once per-bucket in the R2 dashboard) --
-    # Cloudflare's own docs call this a rate-limited "debug hostname, not a
-    # production CDN," used here because a real custom domain needs
-    # shabujglobal.com on Cloudflare, blocked on the same DNS-access gap as
-    # Resend's domain verification above. Switching to a custom domain
-    # later is a config-only change to this one field, no code change --
-    # same reasoning as resend_from_email's own comment.
+    # r2_public_base_url is KEPT, deliberately -- it's the bucket's old
+    # "Public Development URL" (pub-<hex>.r2.dev), needed only by
+    # file_storage.resolve_r2_url to resolve a PRE-2026-10-01 `r2://<key>`
+    # storage_path (real rows written before the CRM switch) back into a
+    # real, fetchable download URL. No new upload ever reads this field;
+    # leaving it blank only breaks downloading files that predate the
+    # switch, it does not disable or re-enable any upload path.
+    r2_public_base_url: str = ""
+
+    # r2_account_id/r2_access_key_id/r2_secret_access_key/r2_bucket_name
+    # are ALSO kept, but unlike r2_public_base_url above, no code reads
+    # them any more -- nothing in this codebase uses them. They stay
+    # declared here purely because this class has no `extra = "ignore"`
+    # (model_config above), so pydantic-settings hard-fails Settings() at
+    # import time if the real, already-deployed .env.prod sets an env var
+    # this class doesn't recognize -- confirmed live, 2026-10-24: deleting
+    # these four fields broke `pytest` locally with exactly that
+    # ValidationError, because this project's own real .env still has real
+    # values for all four. Removing the values from .env.prod on the VPS
+    # (and this field declaration) is safe to do later, at leisure, with
+    # no code change needed either way; leaving the values set costs
+    # nothing (blank string, same as every unused setting default here).
     r2_account_id: str = ""
     r2_access_key_id: str = ""
     r2_secret_access_key: str = ""
     r2_bucket_name: str = ""
-    r2_public_base_url: str = ""
 
     # file_storage_provider (2026-10-01): which backend app.services.
-    # file_storage.get_file_storage returns -- "crm" (the real CRM's own
+    # file_storage.get_file_storage returns. "crm" (the real CRM's own
     # POST {crm_api_base_url}/upload, reusing crm_api_email/password auth)
-    # or "r2" (Cloudflare, above). Switched to "crm" as the default/live
-    # backend per product decision -- R2 config/code is kept, not deleted,
-    # so this is a one-field revert if ever needed, same reasoning as
-    # llm_provider's own branch in get_structured_llm.
+    # is the only valid value for a new upload -- "r2" was removed
+    # 2026-10-24 and now makes get_file_storage raise
+    # FileStorageNotConfiguredError rather than return anything.
     file_storage_provider: str = "crm"
 
     @property

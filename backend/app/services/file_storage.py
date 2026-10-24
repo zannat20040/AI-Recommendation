@@ -1,89 +1,56 @@
-"""FileStorage abstraction (2026-08-06) -- backs POST /files/upload with a
-real Cloudflare R2 bucket today, designed to be swapped for a different real
-backend (e.g. the CRM team's own file-storage API, once one exists) without
-touching the endpoint contract.
+"""FileStorage abstraction (2026-08-06) -- backs POST /files/upload and the
+widget's student-document uploads.
 
 Modeled on app.services.llm's StructuredLLM Protocol + get_structured_llm
 factory (also used by app.services.ocr's PdfOcr), NOT app.services.email's
 provider-precedence chain -- this is "one active backend, chosen by
-config," not "try A, fall back to B." A future CrmFileStorage implementing
-the same FileStorage Protocol would only need a new branch in
-get_file_storage below; nothing else in this codebase would change.
+config," not "try A, fall back to B."
 
 The Protocol is deliberately minimal (upload only) -- read/delete would be
 the natural next additions (matching pdf_sources.py's own read/write/delete
 trio for local-disk PDFs) whenever something actually needs them, not
 speculatively added now.
 
-R2 via minio (real S3-compatible endpoint, confirmed via Cloudflare's own
-docs, not assumed): endpoint=f"{account_id}.r2.cloudflarestorage.com",
-region="auto". Switched from boto3 2026-08-09 (real weight audit): boto3's
-real installed size (boto3+botocore+s3transfer+jmespath) was 22.62MB, 76%
-of which was botocore/data/'s JSON service definitions for 431 AWS services
-this project never calls -- real usage was always exactly one client + one
-put_object call. minio is a real, vetted S3-compatible-only SDK with its
-own complete AWS SigV4 signer (minio/signer.py, confirmed by reading it) --
-same class of real signing library boto3 was, just scoped to S3, not a
-hand-rolled implementation. minio is sync-only, same as boto3 was; wrapped
-in asyncio.to_thread rather than switching to httpx (this project's usual
-"no SDK needed for one POST" convention -- see email.py's own docstring)
-because AWS SigV4 request signing by hand is a real correctness/security
-risk to get subtly wrong, unlike Resend/EmailJS's plain bearer-token JSON
-POSTs. Same asyncio.to_thread escape hatch pdf_sources.py already uses for
-its own sync (pathlib) I/O.
-
-Objects are served via the bucket's "Public Development URL"
-(pub-<hex>.r2.dev, config.py's r2_public_base_url) -- Cloudflare's own docs
-call this a rate-limited debug hostname, not a production CDN. A custom
-domain needs shabujglobal.com added to Cloudflare, blocked on the same
-DNS-access gap as Resend's domain verification (email.py); switching later
-is a config-only change to that one field.
-
 No local-disk fallback here, unlike email.py's log-the-code dev fallback:
 an upload endpoint with nothing to actually store to should fail loudly
 (503 via FileStorageNotConfiguredError), not silently pretend to succeed.
 
-2026-08-06, second real caller: student_submissions.py's widget document
-uploads switched from local disk to this same abstraction, storing
-`r2://<key>` in student_submission_documents.storage_path -- the exact
-same scheme-prefixed-string-in-one-TEXT-column convention
-university_pdf_sources.storage_path already documents (`local://` dev,
-never-built `spaces://` prod). resolve_r2_url below is the read-side
-counterpart, resolving that prefix back to a real URL without needing a
-live client. The two download routes now issue a real redirect to that
-URL for r2:// rows instead of proxying bytes through this backend --
-content_disposition on upload is what keeps "downloads as the original
-filename" working once the browser talks to R2 directly instead of this
-backend's own Content-Disposition header.
+2026-10-01: CrmFileStorage is the real, sole upload backend -- the CRM's
+own POST {crm_api_base_url}/upload (real contract confirmed live, see
+crm_client.upload_file's own docstring), reusing the same Sanctum-login/
+token-cache auth crm_client.py already has for the course-sync pipeline.
+The CRM assigns its own final, unpredictable URL (its own timestamp-
+prefixed filename, foreign domain) -- storage_path for a crm:// row stores
+that FULL url, not a key, and resolving it back needs no settings at all
+(resolve_crm_url is a pure strip-the-prefix). The CRM also gives us no
+per-object Content-Disposition control, so the crm:// download path
+proxies bytes through this backend (like the legacy local:// rows already
+do) rather than redirecting, to keep "downloads as the original filename"
+working.
 
-2026-10-01: CrmFileStorage below is that predicted future second backend,
-now real -- the CRM's own POST {crm_api_base_url}/upload (real contract
-confirmed live, see crm_client.upload_file's own docstring), reusing the
-same Sanctum-login/token-cache auth crm_client.py already has for the
-course-sync pipeline. Selected via settings.file_storage_provider, now
-the live default ("crm"); R2 stays fully implemented and selectable
-("r2") as a one-field revert, not deleted. Unlike R2's relative `key`
-(rebuildable from r2_public_base_url at read time, so a future base-URL
-change needs no backfill), the CRM assigns its own final, unpredictable
-URL (its own timestamp-prefixed filename, foreign domain) -- storage_path
-for a crm:// row stores that FULL url, not a key, and resolving it back
-needs no settings at all (resolve_crm_url is a pure strip-the-prefix).
-The CRM also gives us no per-object Content-Disposition control the way
-R2's metadata does, so the crm:// download path proxies bytes through
-this backend (like the legacy local:// rows already do) rather than
-redirecting, to keep "downloads as the original filename" working.
+2026-08-06 to 2026-10-01, the live backend was Cloudflare R2 (via minio,
+S3-compatible). That upload path (R2FileStorage, the minio dependency, and
+the r2_account_id/access_key/secret/bucket_name config it needed) was
+removed 2026-10-24 -- CRM had already been the sole live upload path for
+three weeks, R2 was only an unexercised "one-field revert" safety net, and
+cutting it trims one more package out of an already slow/fragile backend
+Docker build (see docs/roadmap.md 9.62/9.63). resolve_r2_url below is
+DELIBERATELY KEPT, not removed: it's a pure string function (builds a URL
+from settings.r2_public_base_url, no minio import, no network call) that
+real files uploaded before the CRM switch still need -- a student_
+submission_documents row with a pre-2026-10-01 `r2://<key>` storage_path
+must stay downloadable, even though no new upload will ever produce one.
+This is a read-only historical-data accommodation, not evidence R2 is
+still a live upload backend.
 """
 
 from __future__ import annotations
 
-import asyncio
-import io
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
 import httpx
-from minio import Minio
 from redis.asyncio import Redis
 
 from app.core.config import Settings
@@ -124,51 +91,6 @@ class FileStorage(Protocol):
         ...
 
 
-class R2FileStorage:
-    """The real Cloudflare R2 implementation of FileStorage -- see this
-    module's own docstring for why minio (not raw httpx) and why the
-    r2.dev public URL rather than a signed/expiring one."""
-
-    def __init__(
-        self,
-        account_id: str,
-        access_key_id: str,
-        secret_access_key: str,
-        bucket_name: str,
-        public_base_url: str,
-    ) -> None:
-        self._bucket_name = bucket_name
-        self._public_base_url = public_base_url.rstrip("/")
-        self._client = Minio(
-            f"{account_id}.r2.cloudflarestorage.com",
-            access_key=access_key_id,
-            secret_key=secret_access_key,
-            region="auto",
-        )
-
-    async def upload(
-        self, data: bytes, key: str, content_type: str, content_disposition: str | None = None
-    ) -> str:
-        # minio's put_object takes a metadata dict, not per-header kwargs --
-        # "content-disposition" (lowercase) is one of the real headers it
-        # recognizes and sends as-is rather than prefixing with
-        # X-Amz-Meta- (confirmed by reading minio/helpers.py's
-        # normalize_headers/guess_user_metadata).
-        metadata: dict[str, str] | None = None
-        if content_disposition is not None:
-            metadata = {"content-disposition": content_disposition}
-        await asyncio.to_thread(
-            self._client.put_object,
-            self._bucket_name,
-            key,
-            io.BytesIO(data),
-            length=len(data),
-            content_type=content_type,
-            metadata=metadata,
-        )
-        return f"{self._public_base_url}/{key}"
-
-
 class CrmFileStorage:
     """The real CRM-backed implementation of FileStorage -- see this
     module's own docstring for the real, confirmed upload contract and why
@@ -201,35 +123,25 @@ def get_file_storage(settings: Settings, redis: Redis | None = None) -> FileStor
     """Raises FileStorageNotConfiguredError (never returns a fake/no-op
     storage) when the selected backend isn't fully configured -- an upload
     endpoint with nothing to store to must fail loudly, not silently
-    pretend to work. Branches on settings.file_storage_provider the same
-    way app.services.llm.get_structured_llm branches on settings.
-    llm_provider -- not a change to this function's callers or to
-    FileStorage itself. redis is only required for the "crm" branch
-    (token caching, same as crm_client's course-sync usage); R2 callers
-    can omit it."""
-    if settings.file_storage_provider == "crm":
-        if redis is None:
-            raise FileStorageNotConfiguredError("redis (required for the crm file storage backend)")
-        if not (settings.crm_api_email and settings.crm_api_password):
-            raise FileStorageNotConfiguredError("CRM_API_EMAIL/CRM_API_PASSWORD")
-        return CrmFileStorage(settings, redis)
-    if not (
-        settings.r2_account_id
-        and settings.r2_access_key_id
-        and settings.r2_secret_access_key
-        and settings.r2_bucket_name
-        and settings.r2_public_base_url
-    ):
+    pretend to work. "crm" is the only real upload provider (R2 upload was
+    removed 2026-10-24, see this module's own docstring) -- redis is
+    required for it (token caching, same as crm_client's course-sync
+    usage). Any other settings.file_storage_provider value, including the
+    historical "r2", raises here rather than returning something: reading
+    an already-uploaded r2:// file still works via resolve_r2_url below,
+    completely independent of this function, but nothing can upload a NEW
+    file via R2 any more."""
+    if settings.file_storage_provider != "crm":
         raise FileStorageNotConfiguredError(
-            "R2_ACCOUNT_ID/R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY/R2_BUCKET_NAME/R2_PUBLIC_BASE_URL"
+            f"file_storage_provider={settings.file_storage_provider!r} "
+            '(R2 upload was removed 2026-10-24; only "crm" is a valid upload provider now -- '
+            "reading a pre-existing r2:// file still works via resolve_r2_url)"
         )
-    return R2FileStorage(
-        settings.r2_account_id,
-        settings.r2_access_key_id,
-        settings.r2_secret_access_key,
-        settings.r2_bucket_name,
-        settings.r2_public_base_url,
-    )
+    if redis is None:
+        raise FileStorageNotConfiguredError("redis (required for the crm file storage backend)")
+    if not (settings.crm_api_email and settings.crm_api_password):
+        raise FileStorageNotConfiguredError("CRM_API_EMAIL/CRM_API_PASSWORD")
+    return CrmFileStorage(settings, redis)
 
 
 async def upload_file(

@@ -1,11 +1,10 @@
 """app.api.routes.files -- POST /files/upload. Real per-user RBAC
 (files:write, migration 54b86bdbec58), same conftest.py admin-login bypass
 every other admin-panel route test relies on (the fixture user's role_id=
-'admin' has every real permission, files:write included). The real R2
-network call is mocked at the minio client boundary (see test_file_storage
-.py's own comment on why not an httpx layer) -- this test file only proves
-the ROUTE's own wiring (permission gate, multipart handling, error
-mapping), not the storage backend itself."""
+'admin' has every real permission, files:write included). get_file_storage
+and upload_file are monkeypatched directly here -- this test file only
+proves the ROUTE's own wiring (permission gate, multipart handling, error
+mapping), not the storage backend itself (see test_file_storage.py)."""
 
 from __future__ import annotations
 
@@ -122,9 +121,9 @@ def test_upload_rejects_a_role_without_files_write(monkeypatch: pytest.MonkeyPat
         asyncio.run(cleanup(email))
 
 
-def test_upload_returns_503_when_r2_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upload_returns_503_when_storage_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     def raising_get_file_storage(settings: object, redis: object = None) -> object:
-        raise file_storage.FileStorageNotConfiguredError("R2_ACCOUNT_ID")
+        raise file_storage.FileStorageNotConfiguredError("CRM_API_EMAIL")
 
     monkeypatch.setattr("app.api.routes.files.get_file_storage", raising_get_file_storage)
 
