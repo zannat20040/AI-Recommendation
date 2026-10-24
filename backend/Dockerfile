@@ -29,7 +29,13 @@ COPY pyproject.toml ./
 # English .name via .lookup()/.search_fuzzy(), never .translations() or any
 # locale-aware API. pycountry/databases/ (the real ISO 3166 data those calls
 # actually use, ~1.4MB) is untouched. Real weight audit, 2026-08-09.
-RUN pip install --no-cache-dir . \
+# --timeout/--retries: pip's default 15s read timeout is too short for this
+# VPS's real network -- confirmed live, 2026-10-24: a single 876KB wheel
+# download from PyPI stalled mid-transfer and hit that 15s ceiling, failing
+# the whole image build. Raising the per-connection timeout and letting pip
+# retry a stalled connection instead of giving up after one costs nothing on
+# a healthy network and survives this VPS's real transient network hiccups.
+RUN pip install --no-cache-dir --timeout 100 --retries 5 . \
     && find /usr/local/lib -type d -path "*/pycountry/locales" -exec rm -rf {} +
 
 COPY app ./app
