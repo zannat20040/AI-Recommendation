@@ -42,6 +42,12 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 128M
 
   redis:
     image: redis:7-alpine
@@ -54,6 +60,12 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 128M
 
   backend:
     # image: pinned explicitly (not left to Compose's per-service default
@@ -77,12 +89,23 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
 
   celery-worker:
     image: ai-recom-backend:latest
-    build:
-      context: ./backend
     env_file: .env
+    depends_on:
+      backend:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     # --pool=solo matches local dev (docs/local-dev.md) and, more
     # importantly, matches a real assumption baked into the code itself:
     # app/services/llm_rate_limiter.py's GEMINI_CALLS_PER_MINUTE limiter is
@@ -99,12 +122,13 @@ services:
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--pool=solo"]
     volumes:
       - pdf_storage_prod_v2:/app/storage/pdfs
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+        reservations:
+          memory: 192M
 
   admin-frontend:
     build:
@@ -113,6 +137,12 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+        reservations:
+          memory: 192M
 
   nginx:
     build:
