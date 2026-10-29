@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # Dev/prod environment separation (docs/roadmap.md Sprint 1/10 DevOps goals).
     # Nothing in this codebase branched on this before -- it exists so
@@ -208,16 +208,14 @@ class Settings(BaseSettings):
     # r2_account_id/r2_access_key_id/r2_secret_access_key/r2_bucket_name
     # are ALSO kept, but unlike r2_public_base_url above, no code reads
     # them any more -- nothing in this codebase uses them. They stay
-    # declared here purely because this class has no `extra = "ignore"`
-    # (model_config above), so pydantic-settings hard-fails Settings() at
-    # import time if the real, already-deployed .env.prod sets an env var
-    # this class doesn't recognize -- confirmed live, 2026-10-24: deleting
-    # these four fields broke `pytest` locally with exactly that
-    # ValidationError, because this project's own real .env still has real
-    # values for all four. Removing the values from .env.prod on the VPS
-    # (and this field declaration) is safe to do later, at leisure, with
-    # no code change needed either way; leaving the values set costs
-    # nothing (blank string, same as every unused setting default here).
+    # declared here purely as historical accommodation; model_config now
+    # sets extra="ignore" (2026-10), so unrecognized env vars in a real
+    # .env.prod (BOOTSTRAP_ADMIN_*, POSTGRES_*, NEXT_PUBLIC_*, etc.) no
+    # longer crash Settings() at import time. Removing these four fields
+    # (and their values from .env.prod on the VPS) is safe to do later,
+    # at leisure, with no code change needed either way; leaving the
+    # values set costs nothing (blank string, same as every unused setting
+    # default here).
     r2_account_id: str = ""
     r2_access_key_id: str = ""
     r2_secret_access_key: str = ""
