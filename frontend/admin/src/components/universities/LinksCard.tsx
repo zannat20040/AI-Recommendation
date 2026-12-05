@@ -2,7 +2,6 @@ import { api, type WhitelistUrlRow } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { StatusPill } from "./StatusPill";
 import { SmallButton } from "./SmallButton";
-import { DiscoverPanel } from "./DiscoverPanel";
 import type { RunFn } from "./types";
 
 export function LinksCard({
@@ -81,9 +80,6 @@ export function LinksCard({
           ))}
         </div>
       )}
-      <div className="py-4.5 px-5 bg-surface-subtle border-t border-[#EEF0F5]">
-        <DiscoverPanel id={id} busy={busy} run={run} />
-      </div>
     </section>
   );
 }
