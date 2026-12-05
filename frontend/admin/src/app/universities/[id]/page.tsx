@@ -751,24 +751,6 @@ export default function UniversityDetailPage() {
             selected={selectedPdfIds}
             onToggle={(pdfId) => setSelectedPdfIds((prev) => toggleIn(prev, pdfId))}
           />
-          <section className="bg-white border border-line rounded-xl overflow-hidden">
-            <div className="py-4 px-5 flex flex-wrap items-center gap-3">
-              <div className="min-w-50">
-                <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
-                  Course PDFs
-                </div>
-                <div className="mt-1 text-[12.5px] text-ink-faint">
-                  Structured per-course data sheets, managed on their own dedicated page.
-                </div>
-              </div>
-              <Link
-                href={`/course-entries/${id}`}
-                className="ml-auto inline-flex items-center gap-1 h-8 px-3 rounded-md text-[12.5px] font-semibold font-sans bg-navy-deep text-white no-underline hover:bg-primary"
-              >
-                Manage course entries →
-              </Link>
-            </div>
-          </section>
         </>
       )}
     </div>
