@@ -50,13 +50,16 @@ _MONTH_NAMES = (
 # ── identity ──────────────────────────────────────────────────────────
 
 
-def _norm(value: str) -> str:
+def normalize_text(value: str) -> str:
     """Lowercase, '&' -> 'and', punctuation-insensitive, whitespace-collapsed
     -- so 'MSc Accounting & Finance' and 'MSc  Accounting and Finance' are
     one course. Single definition: never reimplemented per caller."""
     value = value.strip().lower().replace("&", " and ")
     value = re.sub(r"[^\w\s]", " ", value)
     return " ".join(value.split())
+
+
+_norm = normalize_text
 
 
 def build_identity_key(course_name: str, degree_level: str, campus: str, study_mode: str) -> str:
@@ -391,6 +394,34 @@ _SET_INTAKE_PUSHED = text(f"""
     RETURNING {_INTAKE_COLUMNS}
     """)
 
+_SELECT_COURSE_BY_KEY = text(f"""
+    SELECT {_COURSE_COLUMNS} FROM course
+    WHERE master_university_id = :master_university_id AND identity_key = :identity_key
+    """)
+
+_SELECT_INTAKE_BY_MONTH = text(f"""
+    SELECT {_INTAKE_COLUMNS} FROM course_intake
+    WHERE course_id = :course_id AND intake_month = :intake_month AND intake_year = :intake_year
+    """)
+
+_MARK_REFRESH_RESULT = text("""
+    UPDATE course_intake
+    SET last_refresh_state = CAST(:state AS VARCHAR), last_refresh_error = :error,
+        last_refreshed_at = CASE WHEN CAST(:state AS VARCHAR) = 'ok' THEN CURRENT_TIMESTAMP
+                                 ELSE last_refreshed_at END
+    WHERE id = :id
+    """)
+
+_UPSERT_COURSE_SOURCE = text("""
+    INSERT INTO course_source
+        (course_id, intake_id, url, normalized_url, role, state, content_hash, last_fetch_error)
+    VALUES
+        (:course_id, :intake_id, :url, :normalized_url, :role, :state, :content_hash, :error)
+    ON CONFLICT (course_id, normalized_url) DO UPDATE SET
+        role = EXCLUDED.role, state = EXCLUDED.state, content_hash = EXCLUDED.content_hash,
+        last_fetch_error = EXCLUDED.last_fetch_error, last_seen_at = CURRENT_TIMESTAMP
+    """)
+
 _LAST_HISTORY_AT = text("""
     SELECT MAX(changed_at) FROM course_intake_history WHERE intake_id = :intake_id
     """)
@@ -610,8 +641,10 @@ async def update_intake_data(
     *,
     source: str = "manual",
     actor: str | None = None,
+    field_sources: dict[str, str] | None = None,
 ) -> Intake:
-    """Replaces the intake's data. Every CHANGED field is stamped in
+    """Replaces the intake's data. `field_sources` overrides `source` for
+    specific fields (e.g. scrape_inherited). Every CHANGED field is stamped in
     field_provenance with its source (a manual edit also sets locked=True so
     a later scrape can never silently overwrite a human's value) and the
     diff is recorded in the history table. No change -> no write at all."""
@@ -626,7 +659,12 @@ async def update_intake_data(
         provenance = dict(current.field_provenance)
         now = datetime.now().isoformat(timespec="seconds")
         for field in diff:
-            provenance[field] = {"source": source, "at": now, "locked": source == "manual"}
+            field_source = (field_sources or {}).get(field, source)
+            provenance[field] = {
+                "source": field_source,
+                "at": now,
+                "locked": field_source == "manual",
+            }
         updated = (
             await conn.execute(
                 _UPDATE_INTAKE_DATA,
@@ -668,8 +706,9 @@ async def set_intake_status(
         if current.status == status:
             return current
         if status == "active" and current.inactive_at is not None:
-            last = (await conn.execute(_LAST_HISTORY_AT, {"intake_id": intake_id})).scalar()
-            if last is None or last <= current.inactive_at:
+            last_history = (await conn.execute(_LAST_HISTORY_AT, {"intake_id": intake_id})).scalar()
+            fresh = [t for t in (last_history, current.last_refreshed_at) if t is not None]
+            if not fresh or max(fresh) <= current.inactive_at:
                 raise ReactivationNeedsFreshDataError()
         updated = (
             await conn.execute(
@@ -716,3 +755,73 @@ async def set_intake_pushed(engine: AsyncEngine, intake_id: int, pdf_id: str) ->
     if row is None:
         raise IntakeNotFoundError(intake_id)
     return _row_to_intake(row)
+
+
+async def find_course_by_identity(
+    engine: AsyncEngine,
+    master_university_id: str,
+    course_name: str,
+    degree_level: str,
+    campus: str,
+    study_mode: str,
+) -> Course | None:
+    key = build_identity_key(course_name, degree_level, campus, study_mode)
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                _SELECT_COURSE_BY_KEY,
+                {"master_university_id": master_university_id, "identity_key": key},
+            )
+        ).first()
+    return _row_to_course(row) if row else None
+
+
+async def find_intake(
+    engine: AsyncEngine, course_id: int, intake_month: int, intake_year: int
+) -> Intake | None:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                _SELECT_INTAKE_BY_MONTH,
+                {"course_id": course_id, "intake_month": intake_month, "intake_year": intake_year},
+            )
+        ).first()
+    return _row_to_intake(row) if row else None
+
+
+async def mark_intake_refresh_result(
+    engine: AsyncEngine, intake_id: int, state: str, error: str | None = None
+) -> None:
+    """Records how the last refresh went. last_refreshed_at only advances on
+    state == 'ok': a failed attempt must never count as fresh data (it would
+    otherwise unlock reactivation of a stale intake)."""
+    async with engine.begin() as conn:
+        await conn.execute(_MARK_REFRESH_RESULT, {"id": intake_id, "state": state, "error": error})
+
+
+async def upsert_course_source(
+    engine: AsyncEngine,
+    course_id: int,
+    url: str,
+    normalized_url: str,
+    *,
+    role: str = "course_page",
+    state: str = "ok",
+    content_hash: str | None = None,
+    error: str | None = None,
+    intake_id: int | None = None,
+) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            _UPSERT_COURSE_SOURCE,
+            {
+                "course_id": course_id,
+                "intake_id": intake_id,
+                "url": url,
+                "normalized_url": normalized_url,
+                "role": role,
+                "state": state,
+                "content_hash": content_hash,
+                "error": error,
+            },
+        )

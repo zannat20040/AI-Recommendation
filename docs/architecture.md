@@ -232,6 +232,12 @@ unit of data and of refresh (`app/services/courses.py`,
   skipped -> `staging` chunks. Live chunks keep serving until the manual cutover.
   Deactivating/deleting flags the source first (Pinecone-confirmed) and only then
   changes Postgres.
+- **Discovery + extraction** (`sitemap_discovery.py`, `page_fetch.py`,
+  `course_extraction.py`, `course_ingest.py`): sitemap -> filtered URL list -> AI
+  classifies URLs by index -> light httpx fetch (no browser) -> AI extracts courses with
+  per-field quotes -> deterministic guards (quote on page, numbers on page, no home-only
+  fee, no wrong-year fee) -> catalog merge that never lets a null or a scrape overwrite a
+  hand-edited field. A thin/blocked page is left blank and surfaced for a human to paste.
 - The legacy one-JSONB-blob course model (`university_pdf_course_entries`,
   CRM import) still runs until the final phase retires it.
 

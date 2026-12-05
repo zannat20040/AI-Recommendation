@@ -934,3 +934,25 @@ dropped for the new feature only.
 - **Order note:** the admin UI (ADR phase 3) is built AFTER the discovery/extractor
   and run-engine backends (phases 4-5), because its screens (needs-paste tab,
   run progress) are views over those endpoints.
+- **Phase 4a (done): fetch, discover, extract, ingest (backend, no HTTP routes yet).**
+  - `page_fetch.py`: httpx + a small lxml HTML->text converter (no browser, no new
+    heavy dependency: `lxml` was already in the image via python-docx and is now a
+    declared direct dependency). Thin/blocked/gone are *results*, not exceptions; robots.txt
+    honoured, per-host interval, body cap, bounded retries, SSRF guard (public http(s) hosts
+    only). Thin-content detection is code (length + course vocabulary), never AI.
+  - `sitemap_discovery.py`: robots `Sitemap:` -> nested sitemap indexes (XXE-safe parser,
+    gzip, loop/size caps) -> code pre-filter -> the AI classifies the URL list only, by
+    NUMBERED INDEX, so a URL not in the sitemap can never come back.
+  - `course_extraction.py`: the LLM proposes 0..N courses per page; code verifies. Every
+    text field needs a quote that really occurs in the page (matching ignores case,
+    punctuation, smart quotes), every number in a value must occur in the page, course
+    name/intake/dates/scholarships must be on the page, a HOME-only fee is dropped, a fee
+    labelled for a different academic year than the intake is dropped, a single un-labelled
+    fee is inherited by the page's intakes (provenance `scrape_inherited`), >8 courses = a
+    listing page.
+  - `course_ingest.py`: match by identity key else create an AI-created course; null never
+    overwrites; a hand-edited (locked) field is never overwritten by a scrape and the
+    disagreement is reported; unchanged refreshes write no history. A successful refresh
+    (even with identical data) counts as fresh for reactivation; a failed one does not.
+  - Real-DB bug the smoke test caught again: `CASE WHEN :state = 'ok'` with an untyped
+    parameter (same class as Phase 1) -- cast explicitly.

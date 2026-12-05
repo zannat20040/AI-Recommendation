@@ -1,6 +1,6 @@
 # ADR: Intake-based course data model + automated course discovery/refresh
 
-Status: **Accepted. Phases 0-2 done; implementation continuing phase by phase** — 2026-12-05
+Status: **Accepted. Phases 0-2 and 4a (backend building blocks) done; implementation continuing phase by phase** — 2026-12-05
 Branch: `feature/intake-based-courses` (never merged to `main` until the owner says so)
 
 ## Context
@@ -115,4 +115,5 @@ chunks immediately and would blank the data before cutover).  3. Admin UI: cours
 4. `PageFetcher` + discovery + extractor + guards (test on Bloomsbury Institute London first, then
 Nottingham Trent London).  5. Refresh-run engine.  6. Reset-university action.  7. CRM removal.
 
+Phase 4a = fetcher, sitemap discovery, extractor + guards, catalog ingest (services only); 4b = discovery persistence + routes; 5 = refresh-run engine.
 Build order change: UI (3) follows the backend phases 4-5 it visualises; see roadmap section 11.
