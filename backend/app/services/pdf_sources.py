@@ -63,6 +63,14 @@ class PdfSourceRead(BaseModel):
     uploaded_at: datetime
 
 
+class PdfContentRead(BaseModel):
+    pdf_id: str
+    original_filename: str
+    status: str
+    char_count: int
+    extracted_text: str
+
+
 class PdfRemovedEntry(BaseModel):
     pdf_id: str
     original_filename: str
@@ -335,4 +343,33 @@ async def replace_pdf_content(
         original_filename=row.original_filename,
         status=row.status,
         uploaded_at=row.uploaded_at,
+    )
+
+
+async def read_pdf_content(
+    engine: AsyncEngine, master_university_id: str, pdf_id: str
+) -> PdfContentRead:
+    """The raw extracted text of one PDF (what chunking/scraping actually
+    reads). Removed PDFs stay readable -- an admin may want to see what was
+    flagged -- so unlike scrape this does not filter on status."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT pdf_id, original_filename, status, extracted_text "
+                    "FROM university_pdf_sources "
+                    "WHERE pdf_id = :pdf_id AND master_university_id = :uid"
+                ),
+                {"pdf_id": pdf_id, "uid": master_university_id},
+            )
+        ).first()
+    if row is None:
+        raise PdfNotFoundError(pdf_id)
+    body = row[3] or ""
+    return PdfContentRead(
+        pdf_id=row[0],
+        original_filename=row[1],
+        status=row[2],
+        char_count=len(body),
+        extracted_text=body,
     )

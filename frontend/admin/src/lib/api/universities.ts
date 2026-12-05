@@ -39,6 +39,14 @@ export const WhitelistUrlRowSchema = z.object({
 });
 export type WhitelistUrlRow = z.infer<typeof WhitelistUrlRowSchema>;
 
+export const PdfContentSchema = z.object({
+  pdf_id: z.string(),
+  original_filename: z.string(),
+  status: z.string(),
+  char_count: z.number(),
+  extracted_text: z.string(),
+});
+
 export const PdfRowSchema = z.object({
   pdf_id: z.string(),
   original_filename: z.string(),
@@ -411,6 +419,8 @@ export const universitiesApi = {
     request(AnyReport, `/universities/${id}/whitelist/${urlId}/restore`, {
       method: "POST",
     }),
+  pdfContent: (id: string, pdfId: string) =>
+    request(PdfContentSchema, `/universities/${id}/pdfs/${pdfId}/content`),
   removePdf: (id: string, pdfId: string) =>
     request(AnyReport, `/universities/${id}/pdfs/${pdfId}/remove`, {
       method: "POST",
