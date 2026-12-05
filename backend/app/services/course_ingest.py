@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.services import courses
-from app.services.course_extraction import VerifiedPage
+from app.services.course_extraction import VerifiedCourse, VerifiedPage
 from app.services.courses import IntakeData
 from app.services.sitemap_discovery import normalize_candidate
 
@@ -75,6 +75,19 @@ class IngestReport(BaseModel):
     intake_ids: list[int] = Field(default_factory=list)
 
 
+def _same_page_course(
+    linked: list[courses.Course], vc: VerifiedCourse, courses_on_page: int
+) -> courses.Course | None:
+    """No identity match: reuse the course this page already produced before.
+    A page that lists one course and had one linked course is the same course;
+    otherwise the (normalised) name must agree."""
+    if courses_on_page == 1 and len(linked) == 1:
+        return linked[0]
+    wanted = courses.normalize_text(vc.course_name)
+    named = [c for c in linked if courses.normalize_text(c.course_name) == wanted]
+    return named[0] if len(named) == 1 else None
+
+
 async def apply_page(
     engine: AsyncEngine,
     master_university_id: str,
@@ -91,10 +104,13 @@ async def apply_page(
     also happens to describe."""
     report = IngestReport()
     normalized = normalize_candidate(page_url)
+    linked = await courses.find_courses_by_source_url(engine, master_university_id, normalized)
     for vc in verified.courses:
         course = await courses.find_course_by_identity(
             engine, master_university_id, vc.course_name, vc.degree_level, vc.campus, vc.study_mode
         )
+        if course is None:
+            course = _same_page_course(linked, vc, len(verified.courses))
         if only_intake_ids is not None and course is None:
             continue
         if course is None:

@@ -97,6 +97,14 @@ async def _scenario() -> None:
         assert [len(await courses.list_intake_history(engine, i.id)) for i in intakes] == before
         assert (await courses.list_courses(engine, uid)).total == 1
 
+        # the AI phrases campus/study mode differently on a later run of the SAME page:
+        # it must land on the same course, not create a second one
+        reworded = _page("The fee is GBP 12,000.", inherited=True)
+        reworded.courses[0].campus = "7 Bedford Square, central London"
+        reworded.courses[0].study_mode = "Full-time, from 2 days a week"
+        await course_ingest.apply_page(engine, uid, URL, reworded, content_hash="h1b")
+        assert (await courses.list_courses(engine, uid)).total == 1
+
         # a page that says nothing about fees must not erase them
         silent = await course_ingest.apply_page(
             engine,

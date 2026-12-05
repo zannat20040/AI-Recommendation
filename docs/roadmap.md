@@ -1018,3 +1018,14 @@ dropped for the new feature only.
 - Requirements rollup reads the `fees` paragraph (no numeric headline any more).
 - Old JSON rows that still carry the removed keys are read fine (unknown keys are ignored); a re-save drops them.
   The legacy course-entries flow (CRM era, removed in phase 7) keeps its own date fields untouched.
+
+### 11.ab Duplicate courses when the same page is run twice (2026-12-05)
+
+- Symptom: two runs of the same course page produced the course twice (26 courses for ~16 pages).
+- Cause: the identity key includes free-text `campus` and `study_mode`, and the AI words them differently on each run
+  ("7 Bedford Square, London" vs "... in central London"; "Full-time" vs "Full-time, from 2 days a week").
+- Fix (`course_ingest._same_page_course`, `courses.find_courses_by_source_url`): when the identity key finds nothing,
+  reuse the course this exact page was already linked to (single course on both sides, or matching normalised name).
+  New pages and genuinely different courses on a listing page still create new courses.
+- Not fixed by this: duplicates that already exist stay until removed (deactivate/delete in the UI, or the planned
+  Reset-university action). Two different pages describing the same course also still count as two courses.

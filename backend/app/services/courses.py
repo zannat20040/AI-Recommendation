@@ -762,6 +762,27 @@ async def find_course_by_identity(
     return _row_to_course(row) if row else None
 
 
+async def find_courses_by_source_url(
+    engine: AsyncEngine, master_university_id: str, normalized_url: str
+) -> list[Course]:
+    """Courses already linked to this exact page. Lets a re-run of the same page
+    land on the same course even when the AI phrases the campus / study mode
+    differently this time (those free-text parts are in the identity key)."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT {_COURSE_COLUMNS} FROM course "
+                    "WHERE master_university_id = :uid AND id IN ("
+                    "  SELECT course_id FROM course_source WHERE normalized_url = :url)"
+                    " ORDER BY id"
+                ),
+                {"uid": master_university_id, "url": normalized_url},
+            )
+        ).all()
+    return [_row_to_course(r) for r in rows]
+
+
 async def find_intake(
     engine: AsyncEngine, course_id: int, intake_month: int, intake_year: int
 ) -> Intake | None:
