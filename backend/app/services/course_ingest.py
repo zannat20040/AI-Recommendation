@@ -84,13 +84,19 @@ async def apply_page(
     content_hash: str | None,
     source_state: str = "ok",
     actor: str | None = None,
+    only_intake_ids: set[int] | None = None,
 ) -> IngestReport:
+    """only_intake_ids (a per-intake refresh): touch ONLY those existing intakes;
+    never create a course or an intake, never touch another intake the page
+    also happens to describe."""
     report = IngestReport()
     normalized = normalize_candidate(page_url)
     for vc in verified.courses:
         course = await courses.find_course_by_identity(
             engine, master_university_id, vc.course_name, vc.degree_level, vc.campus, vc.study_mode
         )
+        if only_intake_ids is not None and course is None:
+            continue
         if course is None:
             course = await courses.create_course(
                 engine,
@@ -105,17 +111,11 @@ async def apply_page(
                 ai_created=True,
             )
             report.courses_created += 1
-        await courses.upsert_course_source(
-            engine,
-            course.id,
-            page_url,
-            normalized,
-            role="course_page",
-            state=source_state,
-            content_hash=content_hash,
-        )
+        touched = False
         for vi in vc.intakes:
             intake = await courses.find_intake(engine, course.id, vi.intake_month, vi.intake_year)
+            if only_intake_ids is not None and (intake is None or intake.id not in only_intake_ids):
+                continue
             if intake is None:
                 intake = await courses.create_intake(
                     engine,
@@ -148,4 +148,15 @@ async def apply_page(
                 report.intakes_unchanged += 1
             await courses.mark_intake_refresh_result(engine, intake.id, "ok")
             report.intake_ids.append(intake.id)
+            touched = True
+        if touched:
+            await courses.upsert_course_source(
+                engine,
+                course.id,
+                page_url,
+                normalized,
+                role="course_page",
+                state=source_state,
+                content_hash=content_hash,
+            )
     return report

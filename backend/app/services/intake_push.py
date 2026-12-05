@@ -47,7 +47,7 @@ class IntakeInactiveError(Exception):
 class PushResult(BaseModel):
     intake: courses.Intake
     pdf_id: str
-    scrape: Literal["enqueued", "busy"]
+    scrape: Literal["enqueued", "busy", "deferred"]
     task_id: str | None
 
 
@@ -64,10 +64,10 @@ async def _university_name(engine: AsyncEngine, university_id: str) -> str:
     return str(name) if name else university_id
 
 
-async def _enqueue_scrape(
-    redis: Redis, university_id: str, pdf_id: str
+async def enqueue_scrape_many(
+    redis: Redis, university_id: str, pdf_ids: list[str]
 ) -> tuple[Literal["enqueued", "busy"], str | None]:
-    """Selective scrape of ONLY this PDF, delta check skipped. A scrape
+    """Selective scrape of ONLY these PDFs, delta check skipped. A scrape
     already running for the university (lock held) is not an error: the
     content is saved, and the next scrape -- or the next push -- picks it up."""
     from app.worker import scrape_university  # local: worker imports the services layer
@@ -78,13 +78,19 @@ async def _enqueue_scrape(
     try:
         scrape_university.apply_async(
             args=[university_id],
-            kwargs={"url_ids": None, "pdf_ids": [pdf_id], "skip_delta_check": True},
+            kwargs={"url_ids": None, "pdf_ids": pdf_ids, "skip_delta_check": True},
             task_id=task_id,
         )
     except Exception:
         await scrape_lock.release(redis, university_id, task_id, kind="scrape")
         raise
     return "enqueued", task_id
+
+
+async def _enqueue_scrape(
+    redis: Redis, university_id: str, pdf_id: str
+) -> tuple[Literal["enqueued", "busy"], str | None]:
+    return await enqueue_scrape_many(redis, university_id, [pdf_id])
 
 
 async def push_intake(
@@ -94,7 +100,12 @@ async def push_intake(
     university_id: str,
     course_id: int,
     intake_id: int,
+    *,
+    enqueue: bool = True,
 ) -> PushResult:
+    """enqueue=False saves the PDF + records the push but starts no scrape: a
+    refresh run pushes many intakes and enqueues ONE scrape at the end (a scrape
+    per intake would collide with the per-university scrape lock)."""
     course = await courses.get_course(engine, university_id, course_id)
     intake = await courses.get_intake(engine, intake_id)
     if intake.course_id != course.id:
@@ -121,6 +132,8 @@ async def push_intake(
         ).pdf_id
     )
     pushed = await courses.set_intake_pushed(engine, intake_id, pdf_id)
+    if not enqueue:
+        return PushResult(intake=pushed, pdf_id=pdf_id, scrape="deferred", task_id=None)
     state, task_id = await _enqueue_scrape(redis, university_id, pdf_id)
     return PushResult(intake=pushed, pdf_id=pdf_id, scrape=state, task_id=task_id)
 

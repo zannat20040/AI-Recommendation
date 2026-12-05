@@ -885,3 +885,64 @@ CREATE TABLE course_intake_history (
     diff        JSONB NOT NULL             -- {"fields": {name: {old, new}}} | {"status": {old, new}} | {"created": true, ...}
 );
 CREATE INDEX ix_course_intake_history_intake ON course_intake_history (intake_id, changed_at DESC);
+
+
+-- ─────────────────────────────────────────────
+-- Intake-based courses, phases 4b/5 (migration b7d41c9e5a02; ADR docs/adr-intake-based-courses.md)
+-- ─────────────────────────────────────────────
+
+-- One row per URL sitemap discovery ever saw. `gone` = no longer in the sitemap (flagged, never deleted).
+CREATE TABLE discovered_url (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    url                   TEXT NOT NULL,
+    normalized_url        TEXT NOT NULL,
+    category              VARCHAR(30) NOT NULL DEFAULT 'other',  -- AI, from the URL text only
+    course_name_hint      TEXT,
+    lastmod               VARCHAR(40),
+    content_hash          VARCHAR(64),
+    state                 VARCHAR(20) NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'accepted', 'ignored', 'gone')),
+    last_ingested_at      TIMESTAMP,
+    first_seen_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_discovered_url UNIQUE (master_university_id, normalized_url)
+);
+CREATE INDEX ix_discovered_url_university_state ON discovered_url (master_university_id, state, category);
+
+-- One durable refresh/ingest job per university. The checkpoint is refresh_run_item, not Celery memory.
+CREATE TABLE refresh_run (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    status                VARCHAR(30) NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'running', 'paused', 'completed', 'completed_with_errors', 'cancelled')),
+    pause_reason          TEXT,                     -- e.g. AI quota exhausted
+    mode                  VARCHAR(20) NOT NULL DEFAULT 'refresh' CHECK (mode IN ('refresh', 'ingest')),
+    scope                 JSONB NOT NULL DEFAULT '{}'::jsonb,   -- {"intake_ids": [...]} or {} = whole university
+    result                JSONB NOT NULL DEFAULT '{}'::jsonb,   -- pdf_ids pushed, scrape state/task id
+    task_id               VARCHAR(100),
+    created_by            VARCHAR(100),
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at            TIMESTAMP,
+    finished_at           TIMESTAMP,
+    updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_refresh_run_university ON refresh_run (master_university_id, created_at DESC);
+
+-- One PAGE in a run (a page can describe several courses/intakes; the paste box is per URL).
+CREATE TABLE refresh_run_item (
+    id             SERIAL PRIMARY KEY,
+    run_id         INTEGER NOT NULL REFERENCES refresh_run(id) ON DELETE CASCADE,
+    url            TEXT NOT NULL,
+    normalized_url TEXT NOT NULL,
+    position       INTEGER NOT NULL,
+    state          VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending', 'running', 'done', 'skipped', 'needs_paste')),
+    error_class    VARCHAR(30),      -- thin | blocked | gone | fetch_error | extraction_failed | unexpected
+    error_detail   TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    result         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    started_at     TIMESTAMP,
+    finished_at    TIMESTAMP,
+    CONSTRAINT uq_refresh_run_item UNIQUE (run_id, normalized_url)
+);
+CREATE INDEX ix_refresh_run_item_run ON refresh_run_item (run_id, state, position);

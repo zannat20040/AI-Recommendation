@@ -12,6 +12,7 @@ from app.api.routes import (
     alumni,
     course_entries,
     course_entry_import,
+    course_refresh,
     courses,
     files,
     health,
@@ -54,6 +55,7 @@ app.include_router(pdfs.router)
 app.include_router(course_entries.router)
 app.include_router(course_entries.picker_router)
 app.include_router(courses.router)
+app.include_router(course_refresh.router)
 app.include_router(course_entry_import.router)
 app.include_router(alumni.router)
 app.include_router(widget.router)

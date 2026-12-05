@@ -1,0 +1,738 @@
+"""Durable university-by-university refresh / ingest runs
+(docs/adr-intake-based-courses.md, "Batch runs").
+
+A run = one university. Its items = PAGE URLs. The checkpoint is the item
+table, not Celery memory, so a crash, a restart or a quota pause resumes at
+the first still-pending item.
+
+Per item (one page): fetch -> [unchanged? skip] -> AI extract -> code guards
+-> apply to the catalog (scoped) -> render+save the intake PDFs WITHOUT
+enqueueing. After the loop ONE selective scrape of every pushed pdf is enqueued
+(a scrape per intake would fight the per-university scrape lock).
+
+Failure policy:
+  quota / credits exhausted (LLMRateLimitError)  -> run PAUSED, item back to
+        pending, nothing lost; resumes automatically (beat) or by hand
+  thin / blocked page                            -> item needs_paste (data stays blank)
+  gone / fetch error / unreadable AI output      -> item skipped with error_class,
+        retried by hand ("retry skipped"), never blocks the rest
+Nothing here cuts over; students see nothing new until the manual cutover.
+"""
+
+import logging
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.core.config import Settings
+from app.services import courses, intake_push, scrape_lock
+from app.services.course_extraction import (
+    Issue,
+    VerifiedPage,
+    extract_courses_from_page,
+    verify_extraction,
+)
+from app.services.course_ingest import IngestReport, apply_page
+from app.services.llm import LLMOutputError, LLMRateLimitError, StructuredLLM
+from app.services.page_fetch import PageFetcher, content_hash
+from app.services.sitemap_discovery import normalize_candidate
+
+logger = logging.getLogger(__name__)
+
+RunStatus = Literal[
+    "queued", "running", "paused", "completed", "completed_with_errors", "cancelled"
+]
+RunMode = Literal["refresh", "ingest"]
+ACTIVE_STATUSES = ("queued", "running", "paused")
+MAX_ITEMS_PER_RUN = 2000
+REFRESH_LOCK_KIND = "refresh"
+
+
+class RunNotFoundError(Exception):
+    def __init__(self, run_id: int) -> None:
+        super().__init__(f"refresh run {run_id!r} not found")
+        self.run_id = run_id
+
+
+class RunAlreadyActiveError(Exception):
+    def __init__(self, run_id: int) -> None:
+        super().__init__(f"refresh run {run_id!r} is already active for this university")
+        self.run_id = run_id
+
+
+class NothingToRefreshError(Exception):
+    pass
+
+
+class RunStateError(Exception):
+    pass
+
+
+class RunItem(BaseModel):
+    id: int
+    run_id: int
+    url: str
+    position: int
+    state: str
+    error_class: str | None
+    error_detail: str | None
+    attempts: int
+    result: dict[str, Any]
+
+
+class Run(BaseModel):
+    id: int
+    master_university_id: str
+    status: str
+    pause_reason: str | None
+    mode: str
+    scope: dict[str, Any]
+    result: dict[str, Any]
+    created_by: str | None
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+# ── SQL ───────────────────────────────────────────────────────────────
+
+_RUN_COLS = (
+    "id, master_university_id, status, pause_reason, mode, scope, result, created_by, "
+    "created_at, started_at, finished_at"
+)
+_ITEM_COLS = "id, run_id, url, position, state, error_class, error_detail, attempts, result"
+
+_INSERT_RUN = text(f"""
+    INSERT INTO refresh_run (master_university_id, mode, scope, created_by)
+    VALUES (:uid, :mode, CAST(:scope AS JSONB), :created_by) RETURNING {_RUN_COLS}
+""")
+_INSERT_ITEM = text("""
+    INSERT INTO refresh_run_item (run_id, url, normalized_url, position)
+    VALUES (:run_id, :url, :norm, :position) ON CONFLICT DO NOTHING
+""")
+_SELECT_RUN = text(f"SELECT {_RUN_COLS} FROM refresh_run WHERE id = :id")
+_SELECT_ACTIVE = text(
+    "SELECT id FROM refresh_run WHERE master_university_id = :uid "
+    "AND status IN ('queued', 'running', 'paused') LIMIT 1"
+)
+_COUNTS = text("SELECT state, count(*) FROM refresh_run_item WHERE run_id = :id GROUP BY state")
+_NEXT_PENDING = text(f"""
+    SELECT {_ITEM_COLS} FROM refresh_run_item
+    WHERE run_id = :id AND state = 'pending' ORDER BY position LIMIT 1
+""")
+_SET_RUN = text("""
+    UPDATE refresh_run SET
+        status = CAST(:status AS VARCHAR),
+        pause_reason = :pause_reason,
+        task_id = COALESCE(CAST(:task_id AS VARCHAR), task_id),
+        started_at = CASE WHEN CAST(:status AS VARCHAR) = 'running' AND started_at IS NULL
+                          THEN CURRENT_TIMESTAMP ELSE started_at END,
+        finished_at = CASE WHEN CAST(:status AS VARCHAR) IN ('completed', 'completed_with_errors', 'cancelled')
+                           THEN CURRENT_TIMESTAMP ELSE NULL END,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = :id
+""")
+_SET_RUN_RESULT = text(
+    "UPDATE refresh_run SET result = CAST(:result AS JSONB), updated_at = CURRENT_TIMESTAMP "
+    "WHERE id = :id"
+)
+_SET_ITEM = text("""
+    UPDATE refresh_run_item SET
+        state = CAST(:state AS VARCHAR), error_class = :error_class, error_detail = :error_detail,
+        result = CAST(:result AS JSONB),
+        attempts = attempts + CASE WHEN CAST(:state AS VARCHAR) IN ('pending') THEN 0 ELSE 1 END,
+        started_at = CASE WHEN CAST(:state AS VARCHAR) = 'running' THEN CURRENT_TIMESTAMP ELSE started_at END,
+        finished_at = CASE WHEN CAST(:state AS VARCHAR) IN ('done', 'skipped', 'needs_paste')
+                           THEN CURRENT_TIMESTAMP ELSE NULL END
+    WHERE id = :id
+""")
+_SELECT_ITEM = text(
+    f"SELECT {_ITEM_COLS} FROM refresh_run_item WHERE id = :id AND run_id = :run_id"
+)
+_REQUEUE_SKIPPED = text("""
+    UPDATE refresh_run_item SET state = 'pending', error_class = NULL, error_detail = NULL,
+        finished_at = NULL
+    WHERE run_id = :id AND state = 'skipped'
+""")
+_REQUEUE_RUNNING = text(
+    "UPDATE refresh_run_item SET state = 'pending' WHERE run_id = :id AND state = 'running'"
+)
+_UNIVERSITY_NAME = text(
+    "SELECT university_name FROM university_metadata WHERE master_university_id = :uid"
+)
+_SOURCES_FOR_SCOPE = text("""
+    SELECT DISTINCT ON (cs.normalized_url) cs.url, cs.normalized_url
+    FROM course_source cs JOIN course c ON c.id = cs.course_id
+    WHERE c.master_university_id = :uid AND cs.state != 'gone'
+      AND (CAST(:no_scope AS BOOLEAN) OR EXISTS (
+            SELECT 1 FROM course_intake ci
+            WHERE ci.course_id = c.id AND ci.id = ANY(:intake_ids) AND ci.status = 'active'))
+    ORDER BY cs.normalized_url
+""")
+_ACCEPTED_URLS = text("""
+    SELECT url, normalized_url FROM discovered_url
+    WHERE master_university_id = :uid AND state = 'accepted'
+      AND category = 'course_detail'
+    ORDER BY normalized_url
+""")
+_MARK_SOURCE_GONE = text("""
+    UPDATE course_source SET state = 'gone', last_seen_at = CURRENT_TIMESTAMP
+    WHERE normalized_url = :norm
+      AND course_id IN (SELECT id FROM course WHERE master_university_id = :uid)
+""")
+_SOURCE_HASHES = text("""
+    SELECT cs.content_hash, cs.state FROM course_source cs
+    JOIN course c ON c.id = cs.course_id
+    WHERE c.master_university_id = :uid AND cs.normalized_url = :norm
+""")
+_MARK_INGESTED = text(
+    "UPDATE discovered_url SET last_ingested_at = CURRENT_TIMESTAMP, content_hash = :hash "
+    "WHERE master_university_id = :uid AND normalized_url = :norm"
+)
+_RESOLVE_MONTH_YEAR = text("""
+    SELECT ci.id FROM course_intake ci JOIN course c ON c.id = ci.course_id
+    WHERE c.master_university_id = :uid AND ci.intake_month = :month
+      AND ci.intake_year = :year AND ci.status = 'active'
+""")
+
+
+def _js(value: Any) -> str:
+    import json
+
+    return json.dumps(value, default=str)
+
+
+def _row_to_run(row: Any, counts: dict[str, int]) -> Run:
+    return Run(
+        id=row[0],
+        master_university_id=row[1],
+        status=row[2],
+        pause_reason=row[3],
+        mode=row[4],
+        scope=row[5] or {},
+        result=row[6] or {},
+        created_by=row[7],
+        created_at=row[8].isoformat(),
+        started_at=row[9].isoformat() if row[9] else None,
+        finished_at=row[10].isoformat() if row[10] else None,
+        counts=counts,
+    )
+
+
+def _row_to_item(row: Any) -> RunItem:
+    return RunItem(
+        id=row[0],
+        run_id=row[1],
+        url=row[2],
+        position=row[3],
+        state=row[4],
+        error_class=row[5],
+        error_detail=row[6],
+        attempts=row[7],
+        result=row[8] or {},
+    )
+
+
+# ── reads ─────────────────────────────────────────────────────────────
+
+
+async def get_run(engine: AsyncEngine, run_id: int) -> Run:
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_RUN, {"id": run_id})).first()
+        if row is None:
+            raise RunNotFoundError(run_id)
+        counts = {s: int(n) for s, n in (await conn.execute(_COUNTS, {"id": run_id})).all()}
+    return _row_to_run(row, counts)
+
+
+async def get_university_run(engine: AsyncEngine, university_id: str, run_id: int) -> Run:
+    run = await get_run(engine, run_id)
+    if run.master_university_id != university_id:
+        raise RunNotFoundError(run_id)
+    return run
+
+
+async def latest_run(engine: AsyncEngine, university_id: str) -> Run | None:
+    async with engine.connect() as conn:
+        run_id = (
+            await conn.execute(
+                text(
+                    "SELECT id FROM refresh_run WHERE master_university_id = :uid "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1"
+                ),
+                {"uid": university_id},
+            )
+        ).scalar()
+    return await get_run(engine, int(run_id)) if run_id else None
+
+
+async def list_items(
+    engine: AsyncEngine,
+    run_id: int,
+    *,
+    state: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[RunItem]:
+    where = "run_id = :id" + (" AND state = :state" if state else "")
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT {_ITEM_COLS} FROM refresh_run_item WHERE {where} "
+                    "ORDER BY position LIMIT :limit OFFSET :offset"
+                ),
+                {"id": run_id, "state": state, "limit": limit, "offset": offset},
+            )
+        ).all()
+    return [_row_to_item(r) for r in rows]
+
+
+# ── create / control ──────────────────────────────────────────────────
+
+
+async def create_run(
+    engine: AsyncEngine,
+    university_id: str,
+    *,
+    mode: RunMode,
+    intake_ids: list[int] | None = None,
+    month: int | None = None,
+    year: int | None = None,
+    created_by: str | None = None,
+) -> Run:
+    """refresh: pages of the existing courses' sources (optionally only those
+    describing the given intakes / one month+year). ingest: every accepted
+    course_detail page from discovery. One active run per university."""
+    async with engine.connect() as conn:
+        active = (await conn.execute(_SELECT_ACTIVE, {"uid": university_id})).scalar()
+        if active:
+            raise RunAlreadyActiveError(int(active))
+        scoped: list[int] = list(intake_ids or [])
+        if month is not None and year is not None:
+            scoped += [
+                int(r[0])
+                for r in (
+                    await conn.execute(
+                        _RESOLVE_MONTH_YEAR, {"uid": university_id, "month": month, "year": year}
+                    )
+                ).all()
+            ]
+        scoped = sorted(set(scoped))
+        if mode == "ingest":
+            rows = (await conn.execute(_ACCEPTED_URLS, {"uid": university_id})).all()
+            scope: dict[str, Any] = {}
+        else:
+            filtered = bool(intake_ids) or (month is not None and year is not None)
+            rows = (
+                await conn.execute(
+                    _SOURCES_FOR_SCOPE,
+                    {"uid": university_id, "no_scope": not filtered, "intake_ids": scoped},
+                )
+            ).all()
+            scope = {"intake_ids": scoped} if filtered else {}
+    if not rows:
+        raise NothingToRefreshError(
+            "no pages to process: run discovery and accept course pages first"
+            if mode == "ingest"
+            else "no source pages recorded for these courses yet; ingest them first"
+        )
+    rows = rows[:MAX_ITEMS_PER_RUN]
+    async with engine.begin() as conn:
+        run_row = (
+            await conn.execute(
+                _INSERT_RUN,
+                {"uid": university_id, "mode": mode, "scope": _js(scope), "created_by": created_by},
+            )
+        ).one()
+        await conn.execute(
+            _INSERT_ITEM,
+            [
+                {"run_id": run_row[0], "url": r[0], "norm": r[1], "position": i}
+                for i, r in enumerate(rows)
+            ],
+        )
+    return await get_run(engine, run_row[0])
+
+
+async def _set_run(
+    engine: AsyncEngine,
+    run_id: int,
+    status: RunStatus,
+    *,
+    pause_reason: str | None = None,
+    task_id: str | None = None,
+) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            _SET_RUN,
+            {"id": run_id, "status": status, "pause_reason": pause_reason, "task_id": task_id},
+        )
+
+
+async def _set_item(
+    engine: AsyncEngine,
+    item_id: int,
+    state: str,
+    *,
+    error_class: str | None = None,
+    error_detail: str | None = None,
+    result: dict[str, Any] | None = None,
+) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            _SET_ITEM,
+            {
+                "id": item_id,
+                "state": state,
+                "error_class": error_class,
+                "error_detail": (error_detail or "")[:500] or None,
+                "result": _js(result or {}),
+            },
+        )
+
+
+async def cancel_run(engine: AsyncEngine, university_id: str, run_id: int) -> Run:
+    run = await get_university_run(engine, university_id, run_id)
+    if run.status not in ACTIVE_STATUSES:
+        raise RunStateError(f"run is {run.status}, not active")
+    await _set_run(engine, run_id, "cancelled")
+    return await get_run(engine, run_id)
+
+
+async def prepare_resume(
+    engine: AsyncEngine, university_id: str, run_id: int, *, retry_skipped: bool = False
+) -> Run:
+    """Makes a paused run (or a finished-with-errors one, with retry_skipped)
+    runnable again; the caller enqueues the Celery task."""
+    run = await get_university_run(engine, university_id, run_id)
+    if run.status == "paused":
+        pass
+    elif run.status == "completed_with_errors" and retry_skipped:
+        pass
+    else:
+        raise RunStateError(f"run is {run.status}; nothing to resume")
+    async with engine.begin() as conn:
+        await conn.execute(_REQUEUE_RUNNING, {"id": run_id})
+        if retry_skipped:
+            await conn.execute(_REQUEUE_SKIPPED, {"id": run_id})
+    await _set_run(engine, run_id, "queued")
+    return await get_run(engine, run_id)
+
+
+# ── processing ────────────────────────────────────────────────────────
+
+
+class ItemOutcome(BaseModel):
+    state: Literal["done", "skipped", "needs_paste"]
+    error_class: str | None = None
+    error_detail: str | None = None
+    result: dict[str, Any] = Field(default_factory=dict)
+    pushed_pdf_ids: list[str] = Field(default_factory=list)
+
+
+def _issues_summary(issues: list[Issue]) -> list[dict[str, Any]]:
+    return [i.model_dump() for i in issues[:20]]
+
+
+async def _unchanged(engine: AsyncEngine, university_id: str, norm: str, hash_: str) -> bool:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SOURCE_HASHES, {"uid": university_id, "norm": norm})).all()
+    return bool(rows) and all(r[0] == hash_ and r[1] == "ok" for r in rows)
+
+
+async def _extract_apply_push(
+    engine: AsyncEngine,
+    settings: Settings,
+    redis: Redis,
+    llm: StructuredLLM,
+    university_id: str,
+    university_name: str,
+    url: str,
+    page_text: str,
+    page_hash: str | None,
+    *,
+    source_state: str,
+    only_intake_ids: set[int] | None,
+    actor: str | None,
+) -> ItemOutcome:
+    try:
+        extraction = await extract_courses_from_page(
+            llm, university_name=university_name, page_url=url, page_text=page_text
+        )
+    except LLMOutputError as exc:
+        return ItemOutcome(state="skipped", error_class="extraction_failed", error_detail=str(exc))
+    verified: VerifiedPage = verify_extraction(page_text, extraction)
+    if not verified.courses:
+        return ItemOutcome(
+            state="done",
+            result={
+                "no_courses": True,
+                "is_course_page": verified.is_course_page,
+                "issues": _issues_summary(verified.issues),
+            },
+        )
+    report: IngestReport = await apply_page(
+        engine,
+        university_id,
+        url,
+        verified,
+        content_hash=page_hash,
+        source_state=source_state,
+        actor=actor,
+        only_intake_ids=only_intake_ids,
+    )
+    pushed: list[str] = []
+    for intake_id in report.intake_ids:
+        intake = await courses.get_intake(engine, intake_id)
+        if intake.status != "active" or not intake.needs_push:
+            continue
+        course_id = intake.course_id
+        result = await intake_push.push_intake(
+            engine, settings, redis, university_id, course_id, intake_id, enqueue=False
+        )
+        pushed.append(result.pdf_id)
+    return ItemOutcome(
+        state="done",
+        result={
+            **report.model_dump(exclude={"intake_ids"}),
+            "issues": _issues_summary(verified.issues),
+        },
+        pushed_pdf_ids=pushed,
+    )
+
+
+async def process_item(
+    engine: AsyncEngine,
+    settings: Settings,
+    redis: Redis,
+    fetcher: PageFetcher,
+    llm: StructuredLLM,
+    run: Run,
+    item: RunItem,
+    university_name: str,
+    actor: str | None = None,
+) -> ItemOutcome:
+    """LLMRateLimitError propagates: the caller pauses the run."""
+    uid = run.master_university_id
+    norm = normalize_candidate(item.url)
+    fetched = await fetcher.fetch(item.url)
+    if fetched.kind in ("thin", "blocked"):
+        return ItemOutcome(
+            state="needs_paste",
+            error_class=fetched.kind,
+            error_detail=fetched.reason,
+            result={"reason": fetched.reason},
+        )
+    if fetched.kind == "gone":
+        async with engine.begin() as conn:
+            await conn.execute(_MARK_SOURCE_GONE, {"uid": uid, "norm": norm})
+        return ItemOutcome(state="skipped", error_class="gone", error_detail=fetched.reason)
+    if fetched.kind == "error":
+        return ItemOutcome(state="skipped", error_class="fetch_error", error_detail=fetched.reason)
+    if (
+        run.mode == "refresh"
+        and fetched.content_hash
+        and await _unchanged(engine, uid, norm, fetched.content_hash)
+    ):
+        return ItemOutcome(state="done", result={"unchanged": True})
+    only = set(run.scope.get("intake_ids", [])) if run.scope.get("intake_ids") else None
+    outcome = await _extract_apply_push(
+        engine,
+        settings,
+        redis,
+        llm,
+        uid,
+        university_name,
+        item.url,
+        fetched.text,
+        fetched.content_hash,
+        source_state="ok",
+        only_intake_ids=only if run.mode == "refresh" else None,
+        actor=actor,
+    )
+    if run.mode == "ingest" and outcome.state == "done":
+        async with engine.begin() as conn:
+            await conn.execute(
+                _MARK_INGESTED, {"uid": uid, "norm": norm, "hash": fetched.content_hash}
+            )
+    return outcome
+
+
+async def _merge_pushed(engine: AsyncEngine, run_id: int, new_ids: list[str]) -> None:
+    if not new_ids:
+        return
+    async with engine.begin() as conn:
+        current = (
+            await conn.execute(
+                text("SELECT result FROM refresh_run WHERE id = :id"), {"id": run_id}
+            )
+        ).scalar() or {}
+        merged = sorted({*current.get("pdf_ids", []), *new_ids})
+        current["pdf_ids"] = merged
+        await conn.execute(_SET_RUN_RESULT, {"id": run_id, "result": _js(current)})
+
+
+async def _finish(engine: AsyncEngine, redis: Redis, university_id: str, run_id: int) -> Run:
+    """Enqueue the ONE scrape for everything pushed, then settle the status."""
+    run = await get_run(engine, run_id)
+    pdf_ids: list[str] = list(run.result.get("pdf_ids", []))
+    result = dict(run.result)
+    if pdf_ids and not result.get("scrape_task_id"):
+        state, task_id = await intake_push.enqueue_scrape_many(redis, university_id, pdf_ids)
+        result["scrape"] = state
+        result["scrape_task_id"] = task_id
+        async with engine.begin() as conn:
+            await conn.execute(_SET_RUN_RESULT, {"id": run_id, "result": _js(result)})
+    counts = run.counts
+    troubled = counts.get("skipped", 0) + counts.get("needs_paste", 0)
+    await _set_run(engine, run_id, "completed_with_errors" if troubled else "completed")
+    return await get_run(engine, run_id)
+
+
+async def run_refresh(
+    engine: AsyncEngine,
+    settings: Settings,
+    redis: Redis,
+    fetcher: PageFetcher,
+    llm: StructuredLLM,
+    run_id: int,
+    task_id: str | None = None,
+) -> Run:
+    """Processes pending items until none are left, the run is cancelled, or
+    the AI quota runs out (-> paused). Safe to call again after any stop."""
+    task_id = task_id or uuid.uuid4().hex
+    run = await get_run(engine, run_id)
+    uid = run.master_university_id
+    if run.status in ("cancelled", "completed", "completed_with_errors"):
+        return run
+    if not await scrape_lock.acquire(redis, uid, task_id, kind=REFRESH_LOCK_KIND):
+        return run  # another worker is already driving this university
+    try:
+        async with engine.connect() as conn:
+            name = (await conn.execute(_UNIVERSITY_NAME, {"uid": uid})).scalar() or uid
+        await _set_run(engine, run_id, "running", task_id=task_id)
+        while True:
+            await scrape_lock.renew(redis, uid, task_id, kind=REFRESH_LOCK_KIND)
+            current = await get_run(engine, run_id)
+            if current.status == "cancelled":
+                return current
+            async with engine.connect() as conn:
+                row = (await conn.execute(_NEXT_PENDING, {"id": run_id})).first()
+            if row is None:
+                break
+            item = _row_to_item(row)
+            await _set_item(engine, item.id, "running")
+            try:
+                outcome = await process_item(
+                    engine, settings, redis, fetcher, llm, current, item, str(name)
+                )
+            except LLMRateLimitError as exc:
+                await _set_item(engine, item.id, "pending")
+                await _set_run(engine, run_id, "paused", pause_reason=f"AI quota: {exc}"[:300])
+                return await get_run(engine, run_id)
+            except Exception as exc:  # one broken page must never stop the batch
+                logger.exception("refresh item %s failed", item.id)
+                outcome = ItemOutcome(
+                    state="skipped", error_class="unexpected", error_detail=repr(exc)
+                )
+            await _set_item(
+                engine,
+                item.id,
+                outcome.state,
+                error_class=outcome.error_class,
+                error_detail=outcome.error_detail,
+                result=outcome.result,
+            )
+            await _merge_pushed(engine, run_id, outcome.pushed_pdf_ids)
+        return await _finish(engine, redis, uid, run_id)
+    finally:
+        await scrape_lock.release(redis, uid, task_id, kind=REFRESH_LOCK_KIND)
+
+
+# ── paste (thin / blocked pages) ──────────────────────────────────────
+
+
+async def paste_item(
+    engine: AsyncEngine,
+    settings: Settings,
+    redis: Redis,
+    llm: StructuredLLM,
+    university_id: str,
+    run_id: int,
+    item_id: int,
+    pasted_text: str,
+    actor: str | None = None,
+) -> RunItem:
+    """The admin pasted the page text for a needs_paste (or skipped) item: the
+    same extract -> guards -> apply -> push path, source state 'pasted'. The
+    pasted text is used once and never stored, so a later run cannot silently
+    reuse stale text. LLMRateLimitError propagates (item stays as it was)."""
+    run = await get_university_run(engine, university_id, run_id)
+    async with engine.connect() as conn:
+        row = (await conn.execute(_SELECT_ITEM, {"id": item_id, "run_id": run_id})).first()
+        name = (
+            await conn.execute(_UNIVERSITY_NAME, {"uid": university_id})
+        ).scalar() or university_id
+    if row is None:
+        raise RunNotFoundError(run_id)
+    item = _row_to_item(row)
+    if item.state not in ("needs_paste", "skipped"):
+        raise RunStateError(f"item is {item.state}; only needs_paste or skipped can take a paste")
+    only = set(run.scope.get("intake_ids", [])) if run.scope.get("intake_ids") else None
+    outcome = await _extract_apply_push(
+        engine,
+        settings,
+        redis,
+        llm,
+        university_id,
+        str(name),
+        item.url,
+        pasted_text,
+        content_hash(pasted_text),
+        source_state="pasted",
+        only_intake_ids=only if run.mode == "refresh" else None,
+        actor=actor,
+    )
+    await _set_item(
+        engine,
+        item.id,
+        outcome.state,
+        error_class=outcome.error_class,
+        error_detail=outcome.error_detail,
+        result=outcome.result,
+    )
+    if outcome.pushed_pdf_ids:
+        state, task_id = await intake_push.enqueue_scrape_many(
+            redis, university_id, outcome.pushed_pdf_ids
+        )
+        await _merge_pushed(engine, run_id, outcome.pushed_pdf_ids)
+        logger.info("paste push: scrape %s task %s", state, task_id)
+    await _settle_if_finished(engine, run_id)
+    async with engine.connect() as conn:
+        updated = (await conn.execute(_SELECT_ITEM, {"id": item_id, "run_id": run_id})).one()
+    return _row_to_item(updated)
+
+
+async def _settle_if_finished(engine: AsyncEngine, run_id: int) -> None:
+    run = await get_run(engine, run_id)
+    if run.status not in ("completed", "completed_with_errors"):
+        return
+    troubled = run.counts.get("skipped", 0) + run.counts.get("needs_paste", 0)
+    await _set_run(engine, run_id, "completed_with_errors" if troubled else "completed")
+
+
+async def paused_run_ids(engine: AsyncEngine) -> list[int]:
+    """For the periodic auto-resume beat."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT id FROM refresh_run WHERE status = 'paused' ORDER BY id")
+            )
+        ).all()
+    return [int(r[0]) for r in rows]

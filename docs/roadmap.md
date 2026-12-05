@@ -956,3 +956,25 @@ dropped for the new feature only.
     (even with identical data) counts as fresh for reactivation; a failed one does not.
   - Real-DB bug the smoke test caught again: `CASE WHEN :state = 'ok'` with an untyped
     parameter (same class as Phase 1) -- cast explicitly.
+
+
+### 11.x Phases 4b/5: discovery persistence + durable refresh runs (2026-12-05)
+
+- Migration `b7d41c9e5a02` (`discovered_url`, `refresh_run`, `refresh_run_item`), verified up/down/up on the blank DB.
+- `course_discovery.py`: persists the sitemap discovery and diffs it (new/changed/gone). "Gone" is only
+  declared when the sitemap was read completely (a truncated read would mark every unread URL gone).
+  Quota failure during classification persists nothing.
+- `refresh_engine.py`: item = page URL; pause on `LLMRateLimitError` (item returns to pending);
+  thin/blocked -> `needs_paste`; gone/fetch/extract failure -> `skipped`; unexpected exception on one page
+  never stops the batch; unchanged content hash -> no AI call; ONE scrape enqueued at the end for all pushed
+  pdf ids (`intake_push.enqueue_scrape_many`; `push_intake(enqueue=False)` for runs).
+- `apply_page(only_intake_ids=...)`: scoped refresh never creates courses/intakes and never touches other
+  intakes the page also lists; the page's `course_source` hash is only updated when an in-scope intake was
+  processed (otherwise a later full run would wrongly see the page as unchanged).
+- Pasted text is used once and never stored -> a later run cannot silently reuse stale text; a refresh of a
+  page whose live fetch is thin asks for a fresh paste again.
+- Routes: `/universities/{id}/course-sources/{discovery,discovered,discovered/state,runs,runs/latest,
+  runs/{id},runs/{id}/items,runs/{id}/resume,runs/{id}/cancel,runs/{id}/items/{item}/paste}`.
+- Beat: `resume_paused_course_runs` every 30 min (needs a celery beat process; manual resume works without).
+- Gotcha repeated: asyncpg untyped parameter in assignment + CASE -> `CAST(:x AS VARCHAR)`.
+- Process note: running `black` on `tests/` reformatted unrelated files; format only the files you touched.

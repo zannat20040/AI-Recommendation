@@ -13,6 +13,7 @@ from typing import Any
 from celery import Celery
 from celery.result import AsyncResult
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
@@ -309,3 +310,118 @@ def process_alumni_zip_upload(
             attempt_id, temp_zip_path, zip_filename, password, uploaded_by
         )
     )
+
+
+# ── intake-based course catalog (docs/adr-intake-based-courses.md) ────────
+
+_DISCOVERY_STATUS_TTL_SECONDS = 60 * 60
+
+
+def discovery_status_key(master_university_id: str) -> str:
+    return f"course_discovery:{master_university_id}"
+
+
+async def _run_discovery_with_fresh_engine(
+    master_university_id: str, base_url: str | None
+) -> dict[str, Any]:
+    import json
+
+    from app.services import course_discovery
+    from app.services.llm import LLMRateLimitError, get_structured_llm
+    from app.services.page_fetch import HttpxPageFetcher
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    key = discovery_status_key(master_university_id)
+    await redis.set(key, json.dumps({"status": "running"}), ex=_DISCOVERY_STATUS_TTL_SECONDS)
+    try:
+        resolved = await course_discovery.resolve_base_url(engine, master_university_id, base_url)
+        async with HttpxPageFetcher() as fetcher:
+            report = await course_discovery.discover(
+                engine, fetcher, get_structured_llm(settings), master_university_id, resolved
+            )
+        payload = {"status": "done", "report": report.model_dump()}
+    except LLMRateLimitError as exc:
+        payload = {"status": "failed", "error_class": "ai_quota", "error": str(exc)[:300]}
+    except Exception as exc:
+        payload = {"status": "failed", "error_class": "error", "error": str(exc)[:300]}
+    try:
+        await redis.set(key, json.dumps(payload), ex=_DISCOVERY_STATUS_TTL_SECONDS)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+    return payload
+
+
+@celery_app.task(name="discover_university_courses")
+def discover_university_courses(
+    master_university_id: str, base_url: str | None = None
+) -> dict[str, Any]:
+    """Sitemap discovery as a task (not inline in the request: a big sitemap +
+    AI classification would 504). Status lives in Redis, see discovery_status_key."""
+    return asyncio.run(_run_discovery_with_fresh_engine(master_university_id, base_url))
+
+
+async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> dict[str, Any]:
+    from app.services import refresh_engine
+    from app.services.llm import get_structured_llm
+    from app.services.page_fetch import HttpxPageFetcher
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        async with HttpxPageFetcher() as fetcher:
+            run = await refresh_engine.run_refresh(
+                engine, settings, redis, fetcher, get_structured_llm(settings), run_id, task_id
+            )
+        return {"run_id": run.id, "status": run.status, "counts": run.counts}
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="run_course_refresh", bind=True)
+def run_course_refresh(self: Any, run_id: int) -> dict[str, Any]:
+    """Drives one durable refresh/ingest run; safe to enqueue again after any
+    stop (the checkpoint is the item table)."""
+    return asyncio.run(_run_course_refresh_with_fresh_engine(run_id, self.request.id))
+
+
+async def _resume_paused_runs_with_fresh_engine() -> list[int]:
+    from app.services import refresh_engine
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    try:
+        resumed: list[int] = []
+        for run_id in await refresh_engine.paused_run_ids(engine):
+            async with engine.begin() as conn:
+                row = (
+                    await conn.execute(
+                        text("SELECT master_university_id FROM refresh_run WHERE id = :id"),
+                        {"id": run_id},
+                    )
+                ).scalar()
+            await refresh_engine.prepare_resume(engine, str(row), run_id)
+            run_course_refresh.delay(run_id)
+            resumed.append(run_id)
+        return resumed
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="resume_paused_course_runs")
+def resume_paused_course_runs() -> list[int]:
+    """Beat probe (every 30 min): a run paused on AI quota is retried; if the
+    quota is still out the run simply pauses again after its first item."""
+    return asyncio.run(_resume_paused_runs_with_fresh_engine())
+
+
+celery_app.conf.beat_schedule = {
+    "resume-paused-course-runs": {
+        "task": "resume_paused_course_runs",
+        "schedule": 30 * 60.0,
+    }
+}

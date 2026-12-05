@@ -36,6 +36,7 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   courses (intake-based course catalog, see docs/adr-intake-based-courses.md),
 │   │   │                     #   intake_pdf/intake_push (per-intake PDF + push to the scrape pipeline),
 │   │   │                     #   page_fetch/sitemap_discovery/course_extraction/course_ingest (new course discovery + extraction),
+│   │   │                     #   course_discovery/refresh_engine (discovered-URL diff, durable refresh/ingest runs; routes/course_refresh.py),
 │   │   │                     #   gemini_embed (text embedding via Gemini, replaced Pinecone's hosted
 │   │   │                     #   inference 2026-10 -- see roadmap §9.51), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,

@@ -1,6 +1,6 @@
 # ADR: Intake-based course data model + automated course discovery/refresh
 
-Status: **Accepted. Phases 0-2 and 4a (backend building blocks) done; implementation continuing phase by phase** — 2026-12-05
+Status: **Accepted. Phases 0-2, 4a and 4b/5 (backend complete) done; implementation continuing phase by phase** — 2026-12-05
 Branch: `feature/intake-based-courses` (never merged to `main` until the owner says so)
 
 ## Context
@@ -115,5 +115,12 @@ chunks immediately and would blank the data before cutover).  3. Admin UI: cours
 4. `PageFetcher` + discovery + extractor + guards (test on Bloomsbury Institute London first, then
 Nottingham Trent London).  5. Refresh-run engine.  6. Reset-university action.  7. CRM removal.
 
-Phase 4a = fetcher, sitemap discovery, extractor + guards, catalog ingest (services only); 4b = discovery persistence + routes; 5 = refresh-run engine.
+Phase 4a = fetcher, sitemap discovery, extractor + guards, catalog ingest (services only) -- done.
+Phase 4b/5 -- done: `course_discovery.py` (discovered_url diff new/changed/gone, accept/ignore, Celery task +
+Redis status, no inline 504), `refresh_engine.py` (durable runs, item = PAGE url; quota -> `paused` + auto-resume
+beat every 30 min + manual resume; thin/blocked -> `needs_paste`; gone/fetch/extract failure -> `skipped`,
+"retry skipped"; cancel; per-university `refresh` lock; per-run ONE selective scrape of all pushed pdf ids;
+per-item paste endpoint, pasted text used once and never stored), routes `/universities/{id}/course-sources/*`.
+A scoped refresh (`only_intake_ids`) touches only the chosen intakes and never creates courses/intakes.
+Unchanged page (content hash) -> no AI call. Remaining: 3 admin UI, 6 Reset-university, 7 CRM removal.
 Build order change: UI (3) follows the backend phases 4-5 it visualises; see roadmap section 11.
