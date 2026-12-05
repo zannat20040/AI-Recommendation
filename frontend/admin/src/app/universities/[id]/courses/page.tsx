@@ -1,15 +1,25 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, CourseFormSchema, type CourseSummary } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  CourseFormSchema,
+  EMPTY_INTAKE_DATA,
+  IntakeDataFormSchema,
+  type CourseSummary,
+  type IntakeData,
+} from "@/lib/api";
+import { PARAGRAPHS } from "@/components/courses/IntakeEditor";
 import { CourseSourcesPanel } from "@/components/courses/CourseSourcesPanel";
 import { Btn, Card, Field, Pill, inputCls } from "@/components/courses/ui";
 
 const PAGE_SIZE = 50;
 const EMPTY = { course_name: "", degree_level: "", campus: "", study_mode: "", duration: "" };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export default function UniversityCoursesPage() {
   const params = useParams<{ id: string }>();
@@ -22,6 +32,11 @@ export default function UniversityCoursesPage() {
   const [form, setForm] = useState(EMPTY);
   const [showForm, setShowForm] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const router = useRouter();
+  const [month, setMonth] = useState(10);
+  const [year, setYear] = useState(new Date().getFullYear() + 1);
+  const [intake, setIntake] = useState<IntakeData>(EMPTY_INTAKE_DATA);
+  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -43,18 +58,37 @@ export default function UniversityCoursesPage() {
 
   async function create() {
     const parsed = CourseFormSchema.safeParse(form);
-    if (!parsed.success) {
-      setErrors(parsed.error.issues.map((i) => i.message));
+    const parsedIntake = IntakeDataFormSchema.safeParse(intake);
+    if (!parsed.success || !parsedIntake.success) {
+      const issues = [...(parsed.success ? [] : parsed.error.issues), ...(parsedIntake.success ? [] : parsedIntake.error.issues)];
+      setErrors(issues.map((i) => i.message));
+      return;
+    }
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      setErrors(["Enter a valid intake year"]);
       return;
     }
     setErrors([]);
+    setCreating(true);
     try {
-      await api.createCourse(uid, parsed.data);
-      setForm(EMPTY);
-      setShowForm(false);
-      await load();
+      const course = await api.createCourse(uid, parsed.data);
+      const created = await api.createIntake(uid, course.id, month, year);
+      let toSave = parsedIntake.data;
+      try {
+        // your typed notes are rewritten by the AI into clean paragraphs; if the AI is
+        // unavailable your own text is saved as typed
+        const rewritten = await api.rewriteIntake(uid, course.id, created.id, parsedIntake.data);
+        toSave = rewritten.data;
+      } catch {
+        toast.message("Saved as you typed it. The AI rewrite was not available.");
+      }
+      await api.saveIntakeData(uid, course.id, created.id, toSave);
+      toast.success("Course created. Review the text, then send it to staging to make the PDF.");
+      router.push(`/universities/${encodeURIComponent(uid)}/courses/${course.id}`);
     } catch (err) {
       setErrors([err instanceof ApiError ? err.message : "Could not create the course"]);
+    } finally {
+      setCreating(false);
     }
   }
 
@@ -83,8 +117,45 @@ export default function UniversityCoursesPage() {
             <Field label="Study mode"><input className={inputCls} value={form.study_mode} onChange={(e) => setForm({ ...form, study_mode: e.target.value })} /></Field>
             <Field label="Duration"><input className={inputCls} value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} /></Field>
           </div>
+          <p className="mt-4 text-xs font-semibold text-ink-nav">First intake</p>
+          <div className="mt-1 grid gap-3 sm:grid-cols-2">
+            <Field label="Intake month">
+              <select className={inputCls} value={month} onChange={(e) => setMonth(Number(e.target.value))}>
+                {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+              </select>
+            </Field>
+            <Field label="Intake year"><input type="number" className={inputCls} value={year} onChange={(e) => setYear(Number(e.target.value))} /></Field>
+          </div>
+          <p className="mt-4 text-xs text-ink-muted">
+            Write each part in your own words. The AI rewrites it into clear paragraphs for the PDF
+            (it never changes a number or date). You can edit the result afterwards.
+          </p>
+          <div className="mt-2 space-y-3">
+            {PARAGRAPHS.map(({ key, label, hint }) => (
+              <Field key={key} label={label} hint={hint}>
+                <textarea
+                  rows={3}
+                  className={inputCls}
+                  value={intake[key] ?? ""}
+                  onChange={(e) => setIntake({ ...intake, [key]: e.target.value.trim() === "" ? null : e.target.value })}
+                />
+              </Field>
+            ))}
+            <Field label="Required documents" hint="One per line.">
+              <textarea
+                rows={3}
+                className={inputCls}
+                value={intake.required_documents.join("\n")}
+                onChange={(e) => setIntake({ ...intake, required_documents: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) })}
+              />
+            </Field>
+          </div>
           {errors.map((e) => <p key={e} className="mt-2 text-xs text-status-red">{e}</p>)}
-          <div className="mt-3"><Btn tone="primary" onClick={() => void create()}>Create course</Btn></div>
+          <div className="mt-3">
+            <Btn tone="primary" disabled={creating} onClick={() => void create()}>
+              {creating ? "Creating…" : "Create course"}
+            </Btn>
+          </div>
         </Card>
       )}
 

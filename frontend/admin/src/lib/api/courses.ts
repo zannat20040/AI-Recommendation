@@ -29,6 +29,27 @@ export const IntakeDataSchema = z.object({
 });
 export type IntakeData = z.infer<typeof IntakeDataSchema>;
 
+export const RewriteResultSchema = z.object({
+  data: IntakeDataSchema,
+  rewritten: z.array(z.string()),
+  kept_original: z.array(z.string()),
+});
+export type RewriteResult = z.infer<typeof RewriteResultSchema>;
+
+export const EMPTY_INTAKE_DATA: IntakeData = {
+  academic_requirement: null,
+  english_requirement: null,
+  country_specific_requirement: null,
+  required_documents: [],
+  additional_requirements: null,
+  fees: null,
+  scholarships: [],
+  no_scholarship: false,
+  university_accommodation: null,
+  private_accommodation: null,
+  key_dates: null,
+};
+
 export const CourseSchema = z.object({
   id: z.number(),
   master_university_id: z.string(),
@@ -233,6 +254,8 @@ export const coursesApi = {
       `${base(uid)}/courses/${courseId}/intakes`,
       json({ intake_month: month, intake_year: year }),
     ),
+  rewriteIntake: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>
+    request(RewriteResultSchema, `${base(uid)}/courses/${courseId}/intakes/${intakeId}/rewrite`, json(data)),
   saveIntakeData: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>
     request(IntakeSchema, `${base(uid)}/courses/${courseId}/intakes/${intakeId}/data`, {
       method: "PUT",

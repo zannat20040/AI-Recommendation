@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import courses as courses_service
-from app.services import intake_push
+from app.services import intake_push, intake_rewrite
 from app.services.courses import (
     Course,
     CourseAlreadyExistsError,
@@ -29,6 +29,7 @@ from app.services.courses import (
     IntakeStatusChange,
     ReactivationNeedsFreshDataError,
 )
+from app.services.llm import LLMRateLimitError, get_structured_llm
 from app.services.pdf_sources import InvalidPdfError, PdfTooLargeError
 from app.services.universities import UniversityNotFoundError
 
@@ -165,6 +166,30 @@ async def update_intake_data(
     return await courses_service.update_intake_data(
         request.app.state.clients.engine, intake_id, payload, actor=user.user_id
     )
+
+
+@router.post(
+    "/{course_id}/intakes/{intake_id}/rewrite", response_model=intake_rewrite.RewriteResult
+)
+async def rewrite_intake_text(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    intake_id: int,
+    payload: IntakeData,
+    user: AdminUser = _write_user,
+) -> intake_rewrite.RewriteResult:
+    """AI-polishes the typed paragraphs (the body = the editor's current, maybe
+    unsaved, text). Returns the result for review; nothing is saved."""
+    intake = await _intake_in_course(request, university_id, course_id, intake_id)
+    try:
+        return await intake_rewrite.rewrite_intake(
+            get_structured_llm(request.app.state.settings), payload, intake.label
+        )
+    except LLMRateLimitError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "The AI is busy or out of quota; try again later."
+        ) from exc
 
 
 @router.put("/{course_id}/intakes/{intake_id}/status", response_model=Intake)

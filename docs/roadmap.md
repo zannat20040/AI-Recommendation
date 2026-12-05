@@ -1049,3 +1049,16 @@ dropped for the new feature only.
   `paste_item` marks the page ingested. Changed pages are the refresh run's job, not ingest's.
 - Known remaining limit: the same course worded with genuinely different names (not just casing / hons / duration
   prefix) is still two courses; the admin sees both and can deactivate one.
+
+### 11.ad Manual course form = same fields as the AI, plus AI rewrite (2026-12-05)
+
+- The "New course" form now asks for the first intake (month, year) and every narrative field the AI fills
+  (academic / English / country-specific / additional requirements, fees, key dates, accommodation, required
+  documents). On create: course + intake are created, the typed text goes through `intake_rewrite.rewrite_intake`
+  (one AI call), the result is saved, and the admin lands on the course page to review, then "Send to staging".
+- Guard (`intake_rewrite.apply_rewrite`): a rewritten field is accepted only if its set of numbers equals the typed
+  one (no number/date added, dropped or changed); otherwise the typed text is kept for that field and reported.
+  AI unavailable -> the typed text is saved unchanged.
+- Same rewrite is a "Rewrite with AI" button in the intake editor: `POST .../intakes/{id}/rewrite` takes the
+  editor's current (unsaved) text and returns the result for review; nothing is saved until the admin presses Save.
+- The PDF itself is still made by "Send to staging" (it writes staging chunks to Pinecone), not at create time.

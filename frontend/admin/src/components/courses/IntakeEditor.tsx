@@ -16,7 +16,7 @@ type TextField =
   | "university_accommodation"
   | "private_accommodation";
 
-const PARAGRAPHS: { key: TextField; label: string; hint?: string }[] = [
+export const PARAGRAPHS: { key: TextField; label: string; hint?: string }[] = [
   { key: "academic_requirement", label: "Academic requirement" },
   { key: "english_requirement", label: "English requirement", hint: "One paragraph: accepted tests, scores, exemptions." },
   { key: "country_specific_requirement", label: "Country-specific requirement" },
@@ -91,6 +91,23 @@ export function IntakeEditor({
       onChanged();
     });
 
+  const rewrite = () =>
+    run(async () => {
+      const parsed = IntakeDataFormSchema.safeParse(data);
+      if (!parsed.success) {
+        setErrors(parsed.error.issues.map((i) => i.message));
+        return;
+      }
+      setErrors([]);
+      const result = await api.rewriteIntake(uid, courseId, intake.id, parsed.data);
+      setData(result.data);
+      toast.success(
+        result.kept_original.length > 0
+          ? `Rewritten. Kept your own text for: ${result.kept_original.join(", ")} (the AI changed a number). Review, then Save.`
+          : "Rewritten. Review it, then Save.",
+      );
+    });
+
   const refresh = () =>
     run(async () => {
       await api.createRun(uid, { mode: "refresh", intake_ids: [intake.id] });
@@ -162,6 +179,7 @@ export function IntakeEditor({
           {errors.map((e) => <p key={e} className="text-xs text-status-red">{e}</p>)}
           <div className="flex flex-wrap gap-2 border-t border-line pt-3">
             <Btn tone="primary" disabled={busy} onClick={() => void save()}>Save</Btn>
+            <Btn disabled={busy || inactive} onClick={() => void rewrite()}>Rewrite with AI</Btn>
             <Btn disabled={busy || inactive} onClick={() => void push()}>
               Send to students&apos; data (staging)
             </Btn>
