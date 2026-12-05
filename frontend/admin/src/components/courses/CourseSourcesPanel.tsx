@@ -7,13 +7,6 @@ import { Btn, Card, Pill, inputCls } from "./ui";
 
 const ACTIVE = ["queued", "running"];
 
-function runTone(status: Run["status"]): "green" | "amber" | "red" | "muted" {
-  if (status === "completed") return "green";
-  if (status === "paused" || status === "completed_with_errors") return "amber";
-  if (status === "cancelled") return "red";
-  return "muted";
-}
-
 function message(err: unknown): string {
   return err instanceof ApiError || err instanceof Error ? err.message : "Request failed";
 }
@@ -97,7 +90,6 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
   return (
     <Card
       title="Course pages"
-      right={run && <Pill tone={runTone(run.status)}>{`Run #${run.id}: ${run.status.replaceAll("_", " ")}`}</Pill>}
     >
       <div className="space-y-5">
         {newOnes.length + acceptedOnes.length > 0 && (
@@ -130,7 +122,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
                 <li key={item.id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
                   <span className="min-w-0 flex-1 truncate" title={item.url}>
                     <span className="font-semibold text-ink">{item.course_name_hint ?? "Course"}</span>{" "}
-                    <span className="text-ink-subtle">{item.url}</span>
+                    <a href={item.url} target="_blank" rel="noreferrer" className="text-ink-subtle underline hover:text-ink">{item.url}</a>
                   </span>
                   {item.state === "accepted" ? (
                     <Pill tone="green">accepted</Pill>
@@ -193,7 +185,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
             {problems.map((item) => (
               <div key={item.id} className="rounded-badge border border-line p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="min-w-0 truncate text-ink-subtle" title={item.url}>{item.url}</span>
+                  <a href={item.url} target="_blank" rel="noreferrer" className="min-w-0 truncate text-ink-subtle underline hover:text-ink" title={item.url}>{item.url}</a>
                   <Pill tone={item.state === "needs_paste" ? "amber" : "red"}>
                     {item.state === "needs_paste" ? "paste the page text" : `skipped: ${item.error_class}`}
                   </Pill>

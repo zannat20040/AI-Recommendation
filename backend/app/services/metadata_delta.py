@@ -192,6 +192,40 @@ async def store_staged_delta(
     return ids
 
 
+async def apply_fields_directly(
+    engine: AsyncEngine,
+    master_university_id: str,
+    delta: dict[str, dict[str, Any]],
+    model_used: str,
+) -> list[str]:
+    """Writes the fields live right away, no review step (the automatic course
+    rollup). Each is still recorded as an applied row in the staging history, and
+    any older pending proposal for the same field is superseded."""
+    if not delta:
+        return []
+    fields = sorted(f for f in delta if f in ALLOWED_METADATA_FIELDS)
+    async with engine.begin() as conn:
+        await conn.execute(
+            _SUPERSEDE_PENDING_FIELDS,
+            {"master_university_id": master_university_id, "field_names": fields},
+        )
+        for field in fields:
+            await conn.execute(
+                _update_one_field_statement(field),
+                {"value": delta[field]["proposed"], "master_university_id": master_university_id},
+            )
+            await conn.execute(
+                _INSERT_HUMAN_OVERRIDE,
+                {
+                    "master_university_id": master_university_id,
+                    "field_name": field,
+                    "proposed_changes": json.dumps(delta[field]),
+                    "model_used": model_used,
+                },
+            )
+    return fields
+
+
 # ── per-field resolution: keep-current / accept-proposed / edit-custom ──────
 # Unlike the old whole-delta review, this acts on ONE pending field-row and
 # applies live immediately -- there is no separate "apply at the next

@@ -7,12 +7,12 @@ so the admin page stays light for universities with hundreds of courses.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import courses as courses_service
-from app.services import intake_push, intake_rewrite
+from app.services import intake_push, intake_rewrite, refresh_engine, universities
 from app.services.courses import (
     Course,
     CourseAlreadyExistsError,
@@ -95,6 +95,38 @@ async def create_course(
         detail=course.course_name,
     )
     return course
+
+
+class FromTextRequest(BaseModel):
+    text: str = Field(min_length=200, max_length=120_000)
+    source_url: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/from-text", response_model=refresh_engine.TextImportResult)
+async def create_from_text(
+    request: Request, university_id: str, payload: FromTextRequest, user: AdminUser = _write_user
+) -> refresh_engine.TextImportResult:
+    """Add course manually: the pasted text (all intakes together) is read by the same
+    AI extraction as a website page, so intakes are separated and an existing course is
+    updated rather than duplicated."""
+    engine = request.app.state.clients.engine
+    if not await universities.university_exists(engine, university_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"university {university_id!r} not found")
+    try:
+        return await refresh_engine.add_from_text(
+            engine,
+            request.app.state.settings,
+            request.app.state.clients.redis,
+            get_structured_llm(request.app.state.settings),
+            university_id,
+            payload.text,
+            source_url=payload.source_url,
+            actor=user.user_id,
+        )
+    except LLMRateLimitError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "The AI is busy or out of quota; try again later."
+        ) from exc
 
 
 @router.get("/{course_id}", response_model=CourseDetail, dependencies=[_read])

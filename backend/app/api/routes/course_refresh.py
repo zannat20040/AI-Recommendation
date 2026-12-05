@@ -110,8 +110,8 @@ async def start_discovery(
 async def start_requirements_rollup(
     request: Request, university_id: str, user: AdminUser = _write_user
 ) -> DiscoveryStarted:
-    """Propose the university-level requirement fields from the course intakes
-    (lowest number, any-True boolean) into the fact-check queue."""
+    """Fill the university-level requirement fields from the course intakes
+    (lowest number, any-True boolean), written straight to the university."""
     from app.worker import rollup_university_requirements
 
     await _require_university(request, university_id)

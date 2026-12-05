@@ -23,6 +23,7 @@ from app.services.course_extraction import (
     PageExtraction,
 )
 from app.services.llm import LLMRateLimitError
+from app.services.metadata_delta import ExtractedUniversityMetadata
 from app.services.page_fetch import FetchResult, content_hash
 from tests.test_course_extraction import PAGE
 
@@ -52,8 +53,14 @@ class FakeLLM:
     def __init__(self) -> None:
         self.fail_with_quota = True
         self.calls = 0
+        self.rollup_calls = 0
+
+    model = "fake"
 
     async def generate_structured(self, *, system: str, user: str, schema: Any) -> Any:
+        if schema is ExtractedUniversityMetadata:  # the per-page requirements rollup
+            self.rollup_calls += 1
+            return ExtractedUniversityMetadata(min_ielts_required=6.0, moi_allowed=True)
         self.calls += 1
         if self.fail_with_quota:
             raise LLMRateLimitError("quota exhausted")
@@ -168,12 +175,31 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
                 engine, settings, redis, llm, uid, run.id, items[URL_OK].id, PAGE
             )
 
-        # a later "create courses" run must NOT ask again for pages that already
-        # produced a course (live or pasted): only the removed page is left
+        # facts found on the pages went straight into the university's fields
+        async with engine.connect() as conn:
+            meta = (
+                await conn.execute(
+                    text(
+                        "SELECT min_ielts_required, moi_allowed FROM university_metadata "
+                        "WHERE master_university_id = :id"
+                    ),
+                    {"id": uid},
+                )
+            ).one()
+        assert meta.min_ielts_required == 6.0 and meta.moi_allowed is True
+
+        # checking the same pages again: unchanged -> no AI call; the pasted page's live text
+        # is too thin to compare -> not asked for again; only the removed page is skipped
+        calls_before_again = llm.calls
         again = await refresh_engine.create_run(engine, uid, mode="ingest")
-        assert again.counts == {"pending": 1}
-        assert [i.url for i in await refresh_engine.list_items(engine, again.id)] == [URL_GONE]
-        await refresh_engine.cancel_run(engine, uid, again.id)
+        again_done = await refresh_engine.run_refresh(
+            engine, settings, redis, fetcher, llm, again.id
+        )
+        assert again_done.counts == {"done": 2, "skipped": 1}
+        assert llm.calls == calls_before_again
+        by_again = {i.url: i for i in await refresh_engine.list_items(engine, again.id)}
+        assert by_again[URL_OK].result == {"unchanged": True}
+        assert by_again[URL_THIN].result == {"unverifiable": True}
 
         # scoped refresh of that intake: its two source pages are re-read. The
         # unchanged one is skipped without an AI call; the pasted one is still

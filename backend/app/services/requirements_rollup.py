@@ -8,8 +8,11 @@ EACH active intake, then combines the answers deterministically in code:
   numbers   -> the LOWEST stated value; 0 / not stated is ignored ("0" means unset)
   booleans  -> True if ANY intake says True (a False is never proposed)
 
-The combined result goes through the normal fact-check queue
-(university_metadata_staging); nothing here touches the live row.
+The result is written straight to the university's requirement fields (no review
+step -- the admin chose automatic): a number only when the field is empty or the new
+value is LOWER, a boolean only when it becomes True. Every write is kept in the
+university_metadata_staging history. It runs after each page of a run, so the
+fields fill in one page at a time.
 """
 
 import hashlib
@@ -54,7 +57,7 @@ _SELECT_CURRENT = text(
 class RollupReport(BaseModel):
     intakes_considered: int
     intakes_extracted: int
-    fields_proposed: list[str]
+    fields_applied: list[str]
 
 
 def intake_text(data: dict[str, Any]) -> str:
@@ -84,31 +87,48 @@ def combine(per_intake: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-async def rollup(engine: AsyncEngine, llm: StructuredLLM, university_id: str) -> RollupReport:
-    """LLMRateLimitError propagates; nothing is staged unless every extraction
-    finished, so a quota failure leaves the fact-check queue as it was."""
+def merge_with_current(current: dict[str, Any], found: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What changes live: a number only when the field is empty/0 or the new one is
+    LOWER; a boolean only when it becomes True."""
+    delta: dict[str, dict[str, Any]] = {}
+    for field, value in found.items():
+        have = current.get(field)
+        if field in _BOOL_FIELDS:
+            if value is True and have is not True:
+                delta[field] = {"current": have, "proposed": True}
+        elif not have or value < have:
+            delta[field] = {"current": have, "proposed": value}
+    return delta
+
+
+async def apply_for_intakes(
+    engine: AsyncEngine, llm: StructuredLLM, university_id: str, intakes: list[dict[str, Any]]
+) -> RollupReport:
+    """Reads the facts out of these intakes and writes them straight to the
+    university's requirement fields by the rule above. Called after every page
+    of a run, so the fields fill in one page at a time."""
     async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_INTAKES, {"uid": university_id})).all()
         current_row = (await conn.execute(_SELECT_CURRENT, {"uid": university_id})).scalar()
     current: dict[str, Any] = dict(current_row or {})
-
-    texts = [intake_text(r[0] if isinstance(r[0], dict) else json.loads(r[0])) for r in rows]
     unique: dict[str, str] = {}
-    for body in texts:
+    for data in intakes:
+        body = intake_text(data)
         if body:
             unique.setdefault(hashlib.sha256(body.encode()).hexdigest(), body)
-
     extracted: list[dict[str, Any]] = []
     for body in unique.values():
         result = await metadata_delta.extract_metadata(llm, current, body)
         extracted.append(result.model_dump(exclude_none=True))
-
-    combined = metadata_delta.ExtractedUniversityMetadata(**combine(extracted))
-    delta = metadata_delta.compute_metadata_delta(current, combined)
-    if delta:
-        await metadata_delta.store_staged_delta(engine, university_id, delta, llm.model)
+    delta = merge_with_current(current, combine(extracted))
+    applied = await metadata_delta.apply_fields_directly(engine, university_id, delta, llm.model)
     return RollupReport(
-        intakes_considered=len(rows),
-        intakes_extracted=len(unique),
-        fields_proposed=sorted(delta),
+        intakes_considered=len(intakes), intakes_extracted=len(unique), fields_applied=applied
     )
+
+
+async def rollup(engine: AsyncEngine, llm: StructuredLLM, university_id: str) -> RollupReport:
+    """The same over every active intake (the "Fill from courses" button)."""
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SELECT_INTAKES, {"uid": university_id})).all()
+    datas = [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in rows]
+    return await apply_for_intakes(engine, llm, university_id, datas)

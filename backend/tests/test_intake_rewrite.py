@@ -82,3 +82,37 @@ def test_rewrite_route_returns_without_saving(monkeypatch: pytest.MonkeyPatch) -
         )
     assert response.status_code == 200
     assert response.json()["data"]["fees"] == "GBP 12000 per year."
+
+
+def test_add_course_from_text_goes_through_the_page_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import refresh_engine, universities
+
+    async def exists(engine: object, uid: str) -> bool:
+        return True
+
+    seen: dict[str, Any] = {}
+
+    async def fake_add(
+        engine: Any, settings: Any, redis: Any, llm: Any, uid: str, text: str, **kw: Any
+    ) -> Any:
+        seen.update(uid=uid, text=text, **kw)
+        return refresh_engine.TextImportResult(
+            courses_created=1,
+            intakes_created=3,
+            intakes_updated=0,
+            pdfs_pushed=3,
+            scrape="enqueued",
+        )
+
+    monkeypatch.setattr(universities, "university_exists", exists)
+    monkeypatch.setattr(refresh_engine, "add_from_text", fake_add)
+    monkeypatch.setattr("app.api.routes.courses.get_structured_llm", lambda s: object())
+    body = {"text": "BSc Accounting. Intakes Feb, Jun, Oct 2027. " * 10}
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        ok = client.post("/universities/uni-x/courses/from-text", json=body)
+        short = client.post("/universities/uni-x/courses/from-text", json={"text": "too short"})
+    assert ok.status_code == 200 and ok.json()["intakes_created"] == 3
+    assert seen["uid"] == "uni-x" and seen["source_url"] is None
+    assert short.status_code == 422

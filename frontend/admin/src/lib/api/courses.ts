@@ -29,6 +29,16 @@ export const IntakeDataSchema = z.object({
 });
 export type IntakeData = z.infer<typeof IntakeDataSchema>;
 
+export const TextImportResultSchema = z.object({
+  courses_created: z.number(),
+  intakes_created: z.number(),
+  intakes_updated: z.number(),
+  pdfs_pushed: z.number(),
+  scrape: z.string(),
+  issues: z.array(z.string()),
+  message: z.string().nullable(),
+});
+
 export const RewriteResultSchema = z.object({
   data: IntakeDataSchema,
   rewritten: z.array(z.string()),
@@ -254,6 +264,8 @@ export const coursesApi = {
       `${base(uid)}/courses/${courseId}/intakes`,
       json({ intake_month: month, intake_year: year }),
     ),
+  createFromText: (uid: string, text: string, sourceUrl: string | null) =>
+    request(TextImportResultSchema, `${base(uid)}/courses/from-text`, json({ text, source_url: sourceUrl })),
   rewriteIntake: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>
     request(RewriteResultSchema, `${base(uid)}/courses/${courseId}/intakes/${intakeId}/rewrite`, json(data)),
   saveIntakeData: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>

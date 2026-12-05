@@ -1,25 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import {
-  ApiError,
-  api,
-  CourseFormSchema,
-  EMPTY_INTAKE_DATA,
-  IntakeDataFormSchema,
-  type CourseSummary,
-  type IntakeData,
-} from "@/lib/api";
-import { PARAGRAPHS } from "@/components/courses/IntakeEditor";
+import { ApiError, api, type CourseSummary } from "@/lib/api";
 import { CourseSourcesPanel } from "@/components/courses/CourseSourcesPanel";
 import { Btn, Card, Field, Pill, inputCls } from "@/components/courses/ui";
 
 const PAGE_SIZE = 50;
-const EMPTY = { course_name: "", degree_level: "", campus: "", study_mode: "", duration: "" };
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export default function UniversityCoursesPage() {
   const params = useParams<{ id: string }>();
@@ -29,13 +18,10 @@ export default function UniversityCoursesPage() {
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState(EMPTY);
   const [showForm, setShowForm] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
-  const router = useRouter();
-  const [month, setMonth] = useState(10);
-  const [year, setYear] = useState(new Date().getFullYear() + 1);
-  const [intake, setIntake] = useState<IntakeData>(EMPTY_INTAKE_DATA);
+  const [text, setText] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
@@ -57,34 +43,25 @@ export default function UniversityCoursesPage() {
   }, [load]);
 
   async function create() {
-    const parsed = CourseFormSchema.safeParse(form);
-    const parsedIntake = IntakeDataFormSchema.safeParse(intake);
-    if (!parsed.success || !parsedIntake.success) {
-      const issues = [...(parsed.success ? [] : parsed.error.issues), ...(parsedIntake.success ? [] : parsedIntake.error.issues)];
-      setErrors(issues.map((i) => i.message));
-      return;
-    }
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
-      setErrors(["Enter a valid intake year"]);
+    if (text.trim().length < 200) {
+      setErrors(["Paste at least 200 characters of course information."]);
       return;
     }
     setErrors([]);
     setCreating(true);
     try {
-      const course = await api.createCourse(uid, parsed.data);
-      const created = await api.createIntake(uid, course.id, month, year);
-      let toSave = parsedIntake.data;
-      try {
-        // your typed notes are rewritten by the AI into clean paragraphs; if the AI is
-        // unavailable your own text is saved as typed
-        const rewritten = await api.rewriteIntake(uid, course.id, created.id, parsedIntake.data);
-        toSave = rewritten.data;
-      } catch {
-        toast.message("Saved as you typed it. The AI rewrite was not available.");
+      const r = await api.createFromText(uid, text, sourceUrl.trim() || null);
+      if (r.message) {
+        setErrors([r.message]);
+        return;
       }
-      await api.saveIntakeData(uid, course.id, created.id, toSave);
-      toast.success("Course created. Review the text, then send it to staging to make the PDF.");
-      router.push(`/universities/${encodeURIComponent(uid)}/courses/${course.id}`);
+      toast.success(
+        `${r.courses_created} course(s) created, ${r.intakes_created} intake(s) created, ${r.intakes_updated} updated. Review them, then cut over to make them live.`,
+      );
+      setText("");
+      setSourceUrl("");
+      setShowForm(false);
+      await load();
     } catch (err) {
       setErrors([err instanceof ApiError ? err.message : "Could not create the course"]);
     } finally {
@@ -109,51 +86,29 @@ export default function UniversityCoursesPage() {
       <CourseSourcesPanel uid={uid} onCatalogChanged={() => void load()} />
 
       {showForm && (
-        <Card title="New course">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Course name"><input className={inputCls} value={form.course_name} onChange={(e) => setForm({ ...form, course_name: e.target.value })} /></Field>
-            <Field label="Degree level"><input className={inputCls} value={form.degree_level} onChange={(e) => setForm({ ...form, degree_level: e.target.value })} /></Field>
-            <Field label="Campus"><input className={inputCls} value={form.campus} onChange={(e) => setForm({ ...form, campus: e.target.value })} /></Field>
-            <Field label="Study mode"><input className={inputCls} value={form.study_mode} onChange={(e) => setForm({ ...form, study_mode: e.target.value })} /></Field>
-            <Field label="Duration"><input className={inputCls} value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} /></Field>
-          </div>
-          <p className="mt-4 text-xs font-semibold text-ink-nav">First intake</p>
-          <div className="mt-1 grid gap-3 sm:grid-cols-2">
-            <Field label="Intake month">
-              <select className={inputCls} value={month} onChange={(e) => setMonth(Number(e.target.value))}>
-                {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-              </select>
-            </Field>
-            <Field label="Intake year"><input type="number" className={inputCls} value={year} onChange={(e) => setYear(Number(e.target.value))} /></Field>
-          </div>
-          <p className="mt-4 text-xs text-ink-muted">
-            Write each part in your own words. The AI rewrites it into clear paragraphs for the PDF
-            (it never changes a number or date). You can edit the result afterwards.
+        <Card title="Add course manually">
+          <p className="text-xs text-ink-muted">
+            Paste everything about the course in one go, all its intakes together. The AI reads it,
+            separates the intakes and fills in the course, exactly like it does for a website page.
+            If the course already exists it is updated, not duplicated.
           </p>
-          <div className="mt-2 space-y-3">
-            {PARAGRAPHS.map(({ key, label, hint }) => (
-              <Field key={key} label={label} hint={hint}>
-                <textarea
-                  rows={3}
-                  className={inputCls}
-                  value={intake[key] ?? ""}
-                  onChange={(e) => setIntake({ ...intake, [key]: e.target.value.trim() === "" ? null : e.target.value })}
-                />
-              </Field>
-            ))}
-            <Field label="Required documents" hint="One per line.">
-              <textarea
-                rows={3}
-                className={inputCls}
-                value={intake.required_documents.join("\n")}
-                onChange={(e) => setIntake({ ...intake, required_documents: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) })}
-              />
-            </Field>
-          </div>
+          <textarea
+            rows={12}
+            className={`${inputCls} mt-3`}
+            placeholder="Course name, degree level, campus, study mode, duration, every intake (month and year), entry requirements, English requirement, fees, key dates, scholarships, accommodation…"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <input
+            className={`${inputCls} mt-2`}
+            placeholder="Page address (optional)"
+            value={sourceUrl}
+            onChange={(e) => setSourceUrl(e.target.value)}
+          />
           {errors.map((e) => <p key={e} className="mt-2 text-xs text-status-red">{e}</p>)}
           <div className="mt-3">
             <Btn tone="primary" disabled={creating} onClick={() => void create()}>
-              {creating ? "Creating…" : "Create course"}
+              {creating ? "Reading…" : "Create from text"}
             </Btn>
           </div>
         </Card>

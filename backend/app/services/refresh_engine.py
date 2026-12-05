@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services import courses, intake_push, scrape_lock
+from app.services import courses, intake_push, requirements_rollup, scrape_lock
 from app.services.course_extraction import (
     Issue,
     VerifiedPage,
@@ -180,11 +180,6 @@ _ACCEPTED_URLS = text("""
     SELECT url, normalized_url FROM discovered_url
     WHERE master_university_id = :uid AND state = 'accepted'
       AND category = 'course_detail'
-      AND last_ingested_at IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM course_source cs JOIN course c ON c.id = cs.course_id
-          WHERE c.master_university_id = :uid AND cs.normalized_url = discovered_url.normalized_url
-      )
     ORDER BY normalized_url
 """)
 _MARK_SOURCE_GONE = text("""
@@ -453,6 +448,12 @@ async def _unchanged(engine: AsyncEngine, university_id: str, norm: str, hash_: 
     return bool(rows) and all(r[0] == hash_ and r[1] == "ok" for r in rows)
 
 
+async def _has_source(engine: AsyncEngine, university_id: str, norm: str) -> bool:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_SOURCE_HASHES, {"uid": university_id, "norm": norm})).all()
+    return bool(rows)
+
+
 async def _extract_apply_push(
     engine: AsyncEngine,
     settings: Settings,
@@ -495,8 +496,10 @@ async def _extract_apply_push(
         only_intake_ids=only_intake_ids,
     )
     pushed: list[str] = []
+    page_intakes: list[dict[str, Any]] = []
     for intake_id in report.intake_ids:
         intake = await courses.get_intake(engine, intake_id)
+        page_intakes.append(intake.data.model_dump(mode="json"))
         if intake.status != "active" or not intake.needs_push:
             continue
         course_id = intake.course_id
@@ -504,6 +507,13 @@ async def _extract_apply_push(
             engine, settings, redis, university_id, course_id, intake_id, enqueue=False
         )
         pushed.append(result.pdf_id)
+    # facts found on THIS page go straight into the university's requirement fields
+    # (lowest number / any-True). Best effort: a failure here must not undo the page;
+    # the "Fill from courses" button re-reads everything.
+    try:
+        await requirements_rollup.apply_for_intakes(engine, llm, university_id, page_intakes)
+    except Exception:  # noqa: BLE001
+        logger.exception("requirements rollup failed for %s", url)
     return ItemOutcome(
         state="done",
         result={
@@ -530,6 +540,10 @@ async def process_item(
     norm = normalize_candidate(item.url)
     fetched = await fetcher.fetch(item.url)
     if fetched.kind in ("thin", "blocked"):
+        if run.mode == "ingest" and await _has_source(engine, uid, norm):
+            # already turned into a course earlier (e.g. from pasted text) and the live page
+            # is too thin to compare: nothing to re-read, and no new paste is asked for
+            return ItemOutcome(state="done", result={"unverifiable": True})
         return ItemOutcome(
             state="needs_paste",
             error_class=fetched.kind,
@@ -542,11 +556,8 @@ async def process_item(
         return ItemOutcome(state="skipped", error_class="gone", error_detail=fetched.reason)
     if fetched.kind == "error":
         return ItemOutcome(state="skipped", error_class="fetch_error", error_detail=fetched.reason)
-    if (
-        run.mode == "refresh"
-        and fetched.content_hash
-        and await _unchanged(engine, uid, norm, fetched.content_hash)
-    ):
+    if fetched.content_hash and await _unchanged(engine, uid, norm, fetched.content_hash):
+        # same raw content as last time: no AI call, nothing to update
         return ItemOutcome(state="done", result={"unchanged": True})
     only = set(run.scope.get("intake_ids", [])) if run.scope.get("intake_ids") else None
     outcome = await _extract_apply_push(
@@ -663,6 +674,76 @@ async def run_refresh(
 
 
 # ── paste (thin / blocked pages) ──────────────────────────────────────
+
+
+class TextImportResult(BaseModel):
+    courses_created: int
+    intakes_created: int
+    intakes_updated: int
+    pdfs_pushed: int
+    scrape: str
+    issues: list[str] = Field(default_factory=list)
+    message: str | None = None
+
+
+async def add_from_text(
+    engine: AsyncEngine,
+    settings: Settings,
+    redis: Redis,
+    llm: StructuredLLM,
+    university_id: str,
+    text_: str,
+    *,
+    source_url: str | None = None,
+    actor: str | None = None,
+) -> TextImportResult:
+    """ "Add course manually": the admin pastes everything about a course (all its
+    intakes together). It goes through the SAME extraction, guards and apply path
+    as a website page, so the AI separates the intakes and an existing course is
+    updated, never duplicated. LLMRateLimitError propagates."""
+    async with engine.connect() as conn:
+        name = (await conn.execute(_UNIVERSITY_NAME, {"uid": university_id})).scalar()
+    digest = content_hash(text_)
+    url = (source_url or "").strip() or f"manual://text/{digest[:16]}"
+    outcome = await _extract_apply_push(
+        engine,
+        settings,
+        redis,
+        llm,
+        university_id,
+        str(name or university_id),
+        url,
+        text_,
+        digest,
+        source_state="pasted",
+        only_intake_ids=None,
+        actor=actor,
+    )
+    result = outcome.result
+    scrape = "none"
+    if outcome.pushed_pdf_ids:
+        scrape, _ = await intake_push.enqueue_scrape_many(
+            redis, university_id, outcome.pushed_pdf_ids
+        )
+    if outcome.state != "done" or result.get("no_courses"):
+        return TextImportResult(
+            courses_created=0,
+            intakes_created=0,
+            intakes_updated=0,
+            pdfs_pushed=0,
+            scrape=scrape,
+            issues=list(result.get("issues", [])),
+            message=outcome.error_detail
+            or "No course could be read from this text. Include the course name and its details.",
+        )
+    return TextImportResult(
+        courses_created=int(result.get("courses_created", 0)),
+        intakes_created=int(result.get("intakes_created", 0)),
+        intakes_updated=int(result.get("intakes_updated", 0)),
+        pdfs_pushed=len(outcome.pushed_pdf_ids),
+        scrape=scrape,
+        issues=list(result.get("issues", [])),
+    )
 
 
 async def paste_item(

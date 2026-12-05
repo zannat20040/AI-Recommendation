@@ -1086,3 +1086,21 @@ dropped for the new feature only.
   server, so closing the tab does not stop them (progress is visible in Courses and intakes).
 - Gotcha: the worker keeps the OLD code until restarted. After a backend change the Celery worker must be restarted
   too, otherwise a task (e.g. discovery) runs old logic ("no website known" right after the field was added).
+
+### 11.ag Simplification pass after admin feedback (2026-12-05)
+
+- **Add course manually** = paste everything about the course (all intakes together) -> `POST .../courses/from-text`
+  -> the SAME extraction + guards + apply as a website page (`refresh_engine.add_from_text`). The AI separates the
+  intakes; an existing course is updated, not duplicated; PDFs are pushed and one scrape enqueued. The old
+  field-by-field form (and its rewrite-on-create) is gone; "Rewrite with AI" stays in the intake editor.
+- **Re-checking pages by content hash**: an ingest run now covers every accepted course page again. Page text is
+  fetched and hashed; same hash as the stored source -> no AI call, no update; changed or new -> extract and apply
+  (hand-edited fields stay locked). A page that is too thin to read live but already became a course (pasted
+  earlier) is "unverifiable" and is NOT asked for again (a refresh run still asks, that is an explicit re-read).
+  Supersedes the 11.ac "only never-ingested pages" selection.
+- **Facts fill in page by page, automatically**: after each page is applied, the facts in that page's intakes are
+  read (`requirements_rollup.apply_for_intakes`) and written straight to the university's requirement fields:
+  a number only if the field is empty or the new value is LOWER, a boolean only when it becomes True. No
+  fact-check step; every write is kept in `university_metadata_staging` history. This replaces the end-of-run
+  rollup and the proposals (11.z); the "Fill from courses" button now writes directly too.
+- UI: "Run #N: status" pill removed; "Pages needing attention" URLs are clickable.
