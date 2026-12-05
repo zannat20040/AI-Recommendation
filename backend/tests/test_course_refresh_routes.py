@@ -228,3 +228,20 @@ def test_requirements_rollup_enqueues(
         response = client.post(f"{BASE}/requirements-rollup")
     assert response.status_code == 202 and response.json() == {"task_id": "t-9"}
     assert sent == [("uni-route-x",)]
+
+
+def test_official_website_is_saved_apart_from_the_whitelist(
+    monkeypatch: pytest.MonkeyPatch, university_exists: None
+) -> None:
+    saved: list[str | None] = []
+
+    async def fake_set(engine: object, uid: str, url: str | None) -> None:
+        saved.append(url)
+
+    monkeypatch.setattr(course_discovery, "set_official_website", fake_set)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        ok = client.put(f"{BASE}/website", json={"url": " https://bil.ac.uk "})
+        bad = client.put(f"{BASE}/website", json={"url": "bil.ac.uk"})
+    assert ok.status_code == 200 and ok.json() == {"url": "https://bil.ac.uk"}
+    assert bad.status_code == 422
+    assert saved == ["https://bil.ac.uk"]

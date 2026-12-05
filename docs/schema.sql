@@ -946,3 +946,8 @@ CREATE TABLE refresh_run_item (
     CONSTRAINT uq_refresh_run_item UNIQUE (run_id, normalized_url)
 );
 CREATE INDEX ix_refresh_run_item_run ON refresh_run_item (run_id, state, position);
+
+-- Official website (root domain) used ONLY as the starting point of course-page discovery.
+-- Not a whitelist row on purpose: whitelist links are scraped, a root domain must never be.
+-- (migration d4b7f2a91c58)
+ALTER TABLE university_metadata ADD COLUMN official_website TEXT;

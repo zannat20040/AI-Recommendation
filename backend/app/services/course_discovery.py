@@ -61,6 +61,12 @@ class DiscoveredUrlPage(BaseModel):
     offset: int
 
 
+_SELECT_WEBSITE = text(
+    "SELECT official_website FROM university_metadata WHERE master_university_id = :uid"
+)
+_SET_WEBSITE = text(
+    "UPDATE university_metadata SET official_website = :url WHERE master_university_id = :uid"
+)
 _SELECT_BASE = text(
     "SELECT url FROM university_whitelist_urls "
     "WHERE master_university_id = :uid AND status = 'active' ORDER BY id LIMIT 1"
@@ -94,10 +100,23 @@ async def resolve_base_url(engine: AsyncEngine, university_id: str, base_url: st
     if base_url and base_url.strip():
         return base_url.strip()
     async with engine.connect() as conn:
-        found = (await conn.execute(_SELECT_BASE, {"uid": university_id})).scalar()
+        found = (await conn.execute(_SELECT_WEBSITE, {"uid": university_id})).scalar()
+        if not found:  # universities set up before the official-website field existed
+            found = (await conn.execute(_SELECT_BASE, {"uid": university_id})).scalar()
     if not found:
         raise NoBaseUrlError(university_id)
     return str(found)
+
+
+async def get_official_website(engine: AsyncEngine, university_id: str) -> str | None:
+    async with engine.connect() as conn:
+        value = (await conn.execute(_SELECT_WEBSITE, {"uid": university_id})).scalar()
+    return str(value) if value else None
+
+
+async def set_official_website(engine: AsyncEngine, university_id: str, url: str | None) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(_SET_WEBSITE, {"uid": university_id, "url": url})
 
 
 async def discover(

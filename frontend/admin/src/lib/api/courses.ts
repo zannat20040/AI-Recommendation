@@ -284,6 +284,13 @@ export const coursesApi = {
 
   startDiscovery: (uid: string, baseUrl: string | null) =>
     request(z.object({ task_id: z.string() }), `${base(uid)}/course-sources/discovery`, json({ base_url: baseUrl })),
+  getOfficialWebsite: (uid: string) =>
+    request(z.object({ url: z.string().nullable() }), `${base(uid)}/course-sources/website`),
+  setOfficialWebsite: (uid: string, url: string) =>
+    request(z.object({ url: z.string().nullable() }), `${base(uid)}/course-sources/website`, {
+      method: "PUT",
+      body: JSON.stringify({ url }),
+    }),
   requirementsRollup: (uid: string) =>
     request(z.object({ task_id: z.string() }), `${base(uid)}/course-sources/requirements-rollup`, json({})),
   discoveryStatus: (uid: string) =>

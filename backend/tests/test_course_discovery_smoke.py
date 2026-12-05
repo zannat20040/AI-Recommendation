@@ -91,7 +91,9 @@ async def _scenario() -> None:
                 {"id": uid},
             )
         base = await course_discovery.resolve_base_url(engine, uid, None)
-        assert base == "https://x.ac.uk/home"
+        assert base == "https://x.ac.uk/home"  # legacy fallback: first active whitelist link
+        await course_discovery.set_official_website(engine, uid, "https://x.ac.uk")
+        assert await course_discovery.resolve_base_url(engine, uid, None) == "https://x.ac.uk"
 
         first = await course_discovery.discover(engine, fetcher, LabelLLM(), uid, base)
         assert (first.new, first.gone, first.changed) == (3, 0, 0)

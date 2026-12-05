@@ -47,6 +47,37 @@ class DiscoveryStarted(BaseModel):
     task_id: str
 
 
+class OfficialWebsite(BaseModel):
+    url: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/website", response_model=OfficialWebsite, dependencies=[_read])
+async def get_website(request: Request, university_id: str) -> OfficialWebsite:
+    await _require_university(request, university_id)
+    url = await course_discovery.get_official_website(
+        request.app.state.clients.engine, university_id
+    )
+    return OfficialWebsite(url=url)
+
+
+@router.put("/website", response_model=OfficialWebsite)
+async def set_website(
+    request: Request, university_id: str, payload: OfficialWebsite, user: AdminUser = _write_user
+) -> OfficialWebsite:
+    """The root website is stored apart from the whitelist on purpose: whitelist
+    links get scraped, a root domain must never be."""
+    await _require_university(request, university_id)
+    url = (payload.url or "").strip() or None
+    if url is not None and not url.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "address must start with http:// or https://"
+        )
+    await course_discovery.set_official_website(
+        request.app.state.clients.engine, university_id, url
+    )
+    return OfficialWebsite(url=url)
+
+
 @router.post("/discovery", response_model=DiscoveryStarted, status_code=status.HTTP_202_ACCEPTED)
 async def start_discovery(
     request: Request,

@@ -725,7 +725,7 @@ export default function UniversityDetailPage() {
             <span>Courses and intakes</span>
             <span className="text-xs font-normal text-ink-muted">Find pages, edit intakes, refresh</span>
           </Link>
-          <OfficialWebsiteCard id={id} whitelist={detail.whitelist} busy={busy} run={run} />
+          <OfficialWebsiteCard id={id} busy={busy} run={run} />
           <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
           <ChunksCard id={id} detail={detail} busy={busy} run={run} />
           <DeltaCard

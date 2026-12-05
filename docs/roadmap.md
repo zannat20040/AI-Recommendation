@@ -1062,3 +1062,16 @@ dropped for the new feature only.
 - Same rewrite is a "Rewrite with AI" button in the intake editor: `POST .../intakes/{id}/rewrite` takes the
   editor's current (unsaved) text and returns the result for review; nothing is saved until the admin presses Save.
 - The PDF itself is still made by "Send to staging" (it writes staging chunks to Pinecone), not at create time.
+
+### 11.ae Official website is never scraped (2026-12-05)
+
+- The "Official website" card used to add the root URL to the whitelist and scrape it (3 staging chunks + a
+  fee proposal from a homepage). A root domain has nothing worth scraping, so that is gone.
+- The website is now `university_metadata.official_website` (migration `d4b7f2a91c58`, additive), saved via
+  `PUT /universities/{id}/course-sources/website`. It is NOT a whitelist row, so no scrape (single or full) can
+  ever read it. `resolve_base_url` uses it first and falls back to the first active whitelist link for
+  universities set up before this field existed.
+- Setup now = save website + start course-page discovery. Admission requirements come from the courses
+  (`requirements_rollup`, roadmap 11.z), not from the site root.
+- Old data on the blank dev DB from the earlier behaviour (the root link in the whitelist and its 3 staging chunks)
+  is left as is; remove the link in "Approved web pages" (Remove = flag, restorable) if unwanted.
