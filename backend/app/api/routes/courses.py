@@ -1,0 +1,198 @@
+"""Admin API for the intake-based course catalog (docs/adr-intake-based-courses.md).
+
+Reuses the existing course_entries:read / course_entries:write permission
+keys (no RBAC migration): the same people who manage course data sheets
+manage this. Every list endpoint is paginated and returns summaries only,
+so the admin page stays light for universities with hundreds of courses.
+"""
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel
+
+from app.core.admin_auth import AdminUser, require_permission
+from app.services import activity as activity_service
+from app.services import courses as courses_service
+from app.services.courses import (
+    Course,
+    CourseAlreadyExistsError,
+    CourseCreate,
+    CourseNotFoundError,
+    CoursePage,
+    CourseUpdate,
+    Intake,
+    IntakeAlreadyExistsError,
+    IntakeCreate,
+    IntakeData,
+    IntakeHistoryEntry,
+    IntakeNotFoundError,
+    IntakeStatusChange,
+    ReactivationNeedsFreshDataError,
+)
+from app.services.universities import UniversityNotFoundError
+
+router = APIRouter(prefix="/universities/{university_id}/courses", tags=["courses"])
+
+_read = Depends(require_permission("course_entries:read"))
+_write_user = Depends(require_permission("course_entries:write"))
+
+
+class CourseDetail(BaseModel):
+    course: Course
+    intakes: list[Intake]
+
+
+async def _intake_in_course(request: Request, university_id: str, course_id: int, intake_id: int):
+    """404 unless the intake really belongs to this course AND this
+    university -- an id from another course/university must never resolve."""
+    engine = request.app.state.clients.engine
+    try:
+        await courses_service.get_course(engine, university_id, course_id)
+        intake = await courses_service.get_intake(engine, intake_id)
+    except (CourseNotFoundError, IntakeNotFoundError) as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if intake.course_id != course_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"intake {intake_id!r} not in this course")
+    return intake
+
+
+@router.get("", response_model=CoursePage, dependencies=[_read])
+async def list_courses(
+    request: Request,
+    university_id: str,
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> CoursePage:
+    return await courses_service.list_courses(
+        request.app.state.clients.engine, university_id, q=q, limit=limit, offset=offset
+    )
+
+
+@router.post("", response_model=Course, status_code=status.HTTP_201_CREATED)
+async def create_course(
+    request: Request,
+    university_id: str,
+    payload: CourseCreate,
+    user: AdminUser = _write_user,
+) -> Course:
+    engine = request.app.state.clients.engine
+    try:
+        course = await courses_service.create_course(engine, university_id, payload)
+    except UniversityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except CourseAlreadyExistsError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_created",
+        entity_type="university",
+        entity_id=university_id,
+        detail=course.course_name,
+    )
+    return course
+
+
+@router.get("/{course_id}", response_model=CourseDetail, dependencies=[_read])
+async def get_course(request: Request, university_id: str, course_id: int) -> CourseDetail:
+    engine = request.app.state.clients.engine
+    try:
+        course = await courses_service.get_course(engine, university_id, course_id)
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    intakes = await courses_service.list_intakes(engine, university_id, course_id)
+    return CourseDetail(course=course, intakes=intakes)
+
+
+@router.put("/{course_id}", response_model=Course)
+async def update_course(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    payload: CourseUpdate,
+    user: AdminUser = _write_user,
+) -> Course:
+    engine = request.app.state.clients.engine
+    try:
+        course = await courses_service.update_course(engine, university_id, course_id, payload)
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except CourseAlreadyExistsError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_updated",
+        entity_type="university",
+        entity_id=university_id,
+        detail=course.course_name,
+    )
+    return course
+
+
+@router.post("/{course_id}/intakes", response_model=Intake, status_code=status.HTTP_201_CREATED)
+async def create_intake(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    payload: IntakeCreate,
+    user: AdminUser = _write_user,
+) -> Intake:
+    engine = request.app.state.clients.engine
+    try:
+        return await courses_service.create_intake(
+            engine, university_id, course_id, payload, actor=user.user_id
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except IntakeAlreadyExistsError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+@router.put("/{course_id}/intakes/{intake_id}/data", response_model=Intake)
+async def update_intake_data(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    intake_id: int,
+    payload: IntakeData,
+    user: AdminUser = _write_user,
+) -> Intake:
+    await _intake_in_course(request, university_id, course_id, intake_id)
+    return await courses_service.update_intake_data(
+        request.app.state.clients.engine, intake_id, payload, actor=user.user_id
+    )
+
+
+@router.put("/{course_id}/intakes/{intake_id}/status", response_model=Intake)
+async def set_intake_status(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    intake_id: int,
+    payload: IntakeStatusChange,
+    user: AdminUser = _write_user,
+) -> Intake:
+    await _intake_in_course(request, university_id, course_id, intake_id)
+    try:
+        return await courses_service.set_intake_status(
+            request.app.state.clients.engine,
+            intake_id,
+            payload.status,
+            payload.reason,
+            actor=user.user_id,
+        )
+    except ReactivationNeedsFreshDataError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+@router.get(
+    "/{course_id}/intakes/{intake_id}/history",
+    response_model=list[IntakeHistoryEntry],
+    dependencies=[_read],
+)
+async def intake_history(
+    request: Request, university_id: str, course_id: int, intake_id: int
+) -> list[IntakeHistoryEntry]:
+    await _intake_in_course(request, university_id, course_id, intake_id)
+    return await courses_service.list_intake_history(request.app.state.clients.engine, intake_id)

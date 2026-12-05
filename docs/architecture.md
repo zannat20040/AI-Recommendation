@@ -211,6 +211,24 @@ every write site above).
    returns `select_depth(result, "deep")` immediately: no lock, no email
    gate, no PDF.
 
+### Intake-based course catalog (in progress, branch `feature/intake-based-courses`)
+Courses are a stable `course` row (university + name + degree + campus +
+study mode) with one `course_intake` row per (month, year); the intake is the
+unit of data and of refresh (`app/services/courses.py`,
+`app/api/routes/courses.py`). Full design, decisions and phase plan:
+`docs/adr-intake-based-courses.md`. Key facts:
+- **It does not touch matching.** Matching reads only chunks +
+  `university_metadata`; a course/intake reaches students solely through
+  chunks, and only after a manual cutover. The course record being visible in
+  admin therefore exposes nothing.
+- **Per-intake replacement reuses the existing per-source machinery.** One
+  `university_pdf_sources` row per intake (`course_intake.pushed_pdf_source_id`);
+  a selective scrape (`run_scrape(pdf_ids=...)`) stages new chunks and cutover
+  already retires live chunks only for sources that have fresh staging chunks.
+  No chunk-level `intake_id` is needed.
+- The legacy one-JSONB-blob course model (`university_pdf_course_entries`,
+  CRM import) still runs until the final phase retires it.
+
 ---
 
 ## See also

@@ -880,3 +880,41 @@ Deliberately NOT removed: `resolve_r2_url` and the `r2_public_base_url` setting.
 | DevOps/QA | Infra, CI/CD, edge-case testing, load testing | 0, 3, 4, 9, 10 |
 
 A team of 2–3 engineers can run this sequentially in roughly the sprint order above. A team of 4–5 can parallelize tracks and compress to ~12–14 weeks.
+
+
+---
+
+## 11. Intake-based course model (2026-12, branch `feature/intake-based-courses`)
+
+Not merged to `main`. Decisions and the code-verified Phase 0 findings live in
+`docs/adr-intake-based-courses.md`; this is the build log.
+
+**Rollout rules set by the product owner:** migrations are written and verified
+(up/down/up) only against a blank local database (`ai_recom_blank`, same local
+Postgres container as `ai_recom`, created with `CREATE DATABASE`); never against
+the real database. One university at a time, its old data cleared first and
+re-entered from scratch. No auto-cutover; cutover stays manual. Firecrawl is
+dropped for the new feature only.
+
+- **Phase 0 (done):** ADR + branch. Finding that reshaped the plan: scrape
+  supersede and cutover are already per-source, so a chunk-level `intake_id` is
+  unnecessary -- one pdf_source per intake is enough.
+- **Phase 1 (done):** migration `a0b2426d0b29` (`course`, `course_intake`,
+  `course_source`, `course_intake_history`), `app/services/courses.py`,
+  `/universities/{id}/courses` routes (list is paginated and summary-only;
+  identity key includes campus + study mode; edits lock fields against scrape and
+  write history; reactivation refused until data changed since deactivation).
+  Reuses the existing `course_entries:*` permission keys (no RBAC migration).
+  Verified up/down/up on the blank DB; unit/route tests plus a real-Postgres
+  smoke test. The smoke test caught a real bug the mocked tests could not: an
+  untyped `:status` parameter used in both an assignment and a `CASE` comparison
+  fails under asyncpg ("could not determine data type") -- cast it explicitly.
+- **Blank-DB gotcha:** running every migration from scratch needs
+  `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` set (migration
+  `a1c7e5f92d34` refuses to leave `admin_users` empty). Use throwaway values for
+  a local blank DB.
+- **Finding for Phase 2:** the legacy re-push flags the OLD pdf_source first, and
+  flagging cascades to its LIVE chunks immediately -- so students lose that
+  data before the new chunks are cut over. The intake push must instead
+  replace content under the SAME `pdf_id` (`pdf_sources.replace_pdf_content`) and
+  scrape just that id, so live chunks stay live until the manual cutover.
