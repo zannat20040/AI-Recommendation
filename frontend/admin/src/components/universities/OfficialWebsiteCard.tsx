@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { RunFn } from "./types";
 
 const WebsiteSchema = z
@@ -10,7 +10,7 @@ const WebsiteSchema = z
   .refine((v) => /^https?:\/\//i.test(v), "Address must start with http:// or https://");
 
 type StepState = "waiting" | "working" | "done" | "failed";
-type Steps = { site: StepState; courses: StepState };
+type Steps = { site: StepState; courses: StepState; accept: StepState; create: StepState };
 
 const STEP_LABEL: Record<StepState, string> = {
   waiting: "Waiting",
@@ -51,28 +51,77 @@ export function OfficialWebsiteCard({
       .catch(() => undefined);
   }, [id]);
 
-  async function waitForDiscovery(): Promise<void> {
+  const patch = (p: Partial<Steps>) => setSteps((prev) => (prev ? { ...prev, ...p } : prev));
+
+  // Returns true when course pages were found and the next steps may run.
+  async function waitForDiscovery(): Promise<boolean> {
     for (let i = 0; i < 150; i++) {
       const st = await api.discoveryStatus(id);
       if (st.status === "done") {
         const r = st.report;
-        setSteps((p) => (p ? { ...p, courses: "done" } : p));
-        setNote(
-          r?.sitemap_found
-            ? `${r.candidates} pages found (${r.new} new). Open "Courses and intakes", accept the course pages and create the courses. Admission requirements are then filled from the courses.`
-            : "No sitemap found on this site. Add course pages by hand in Courses and intakes.",
-        );
-        return;
+        patch({ courses: "done" });
+        if (r?.sitemap_found) {
+          setNote(`${r.candidates} pages found (${r.new} new).`);
+          return true;
+        }
+        setNote("No sitemap found on this site. Add course pages by hand in Courses and intakes.");
+        return false;
       }
       if (st.status === "failed") {
-        setSteps((p) => (p ? { ...p, courses: "failed" } : p));
+        patch({ courses: "failed" });
         setNote(st.error ?? "Course search failed.");
-        return;
+        return false;
       }
       await sleep(2000);
     }
-    setSteps((p) => (p ? { ...p, courses: "failed" } : p));
+    patch({ courses: "failed" });
     setNote("Still running after 5 minutes. Check Courses and intakes later.");
+    return false;
+  }
+
+  // Accept every course page that was found, then create the courses from them.
+  async function createCourses(): Promise<void> {
+    patch({ accept: "working" });
+    const found = await api.listDiscovered(id, "new", "course_detail", 500, 0);
+    if (found.items.length > 0) {
+      await api.setDiscoveredState(id, found.items.map((i) => i.id), "accepted");
+    }
+    patch({ accept: "done", create: "working" });
+    try {
+      await api.createRun(id, { mode: "ingest" });
+    } catch (exc) {
+      if (exc instanceof ApiError) {
+        patch({ create: "done" });
+        setNote(`No new course pages to create courses from (${exc.message}).`);
+        return;
+      }
+      throw exc;
+    }
+    for (let i = 0; i < 600; i++) {
+      await sleep(3000);
+      const run = await api.latestRun(id);
+      if (!run) continue;
+      const c = run.counts;
+      const progress = Object.entries(c).map(([k, v]) => `${v} ${k.replaceAll("_", " ")}`).join(", ");
+      setNote(`Creating courses: ${progress}`);
+      if (run.status === "completed" || run.status === "completed_with_errors" || run.status === "cancelled") {
+        patch({ create: run.status === "cancelled" ? "failed" : "done" });
+        const paste = c.needs_paste ?? 0;
+        setNote(
+          `Courses created (${progress}).` +
+            (paste > 0 ? ` ${paste} page(s) have too little text: paste it in Courses and intakes.` : "") +
+            " Admission requirements are proposed from the courses in Fact-check review below.",
+        );
+        return;
+      }
+      if (run.status === "paused") {
+        patch({ create: "failed" });
+        setNote(`Paused: ${run.pause_reason ?? "AI quota used up"}. It resumes automatically, or open Courses and intakes.`);
+        return;
+      }
+    }
+    patch({ create: "failed" });
+    setNote("Still running. Follow it in Courses and intakes.");
   }
 
   async function setUp() {
@@ -83,18 +132,18 @@ export function OfficialWebsiteCard({
     }
     setError(null);
     setNote("");
-    setSteps({ site: "working", courses: "waiting" });
+    setSteps({ site: "working", courses: "waiting", accept: "waiting", create: "waiting" });
     await run("Official website setup finished", async () => {
       try {
         await api.setOfficialWebsite(id, parsed.data);
         setSaved(true);
-        setSteps({ site: "done", courses: "working" });
+        setSteps({ site: "done", courses: "working", accept: "waiting", create: "waiting" });
       } catch (exc) {
-        setSteps({ site: "failed", courses: "waiting" });
+        setSteps({ site: "failed", courses: "waiting", accept: "waiting", create: "waiting" });
         throw exc;
       }
       await api.startDiscovery(id, null);
-      await waitForDiscovery();
+      if (await waitForDiscovery()) await createCourses();
       return {};
     });
   }
@@ -102,6 +151,8 @@ export function OfficialWebsiteCard({
   const rows: { key: keyof Steps; title: string }[] = [
     { key: "site", title: "Save the website" },
     { key: "courses", title: "Find the course pages" },
+    { key: "accept", title: "Accept the course pages" },
+    { key: "create", title: "Create the courses" },
   ];
 
   return (
@@ -111,8 +162,8 @@ export function OfficialWebsiteCard({
           Official website
         </div>
         <div className="mt-1 text-[12.5px] text-ink-faint">
-          Add the university&apos;s website once. We use it only to find its course pages; the website
-          itself is not scraped. Everything else comes from the courses.
+          Add the university&apos;s website once. We find its course pages, create the courses from them
+          and propose the admission requirements for your review. The website itself is not scraped.
         </div>
         <div className="mt-3 flex flex-wrap gap-2.5">
           <input

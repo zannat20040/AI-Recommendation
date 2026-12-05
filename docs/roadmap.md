@@ -1075,3 +1075,14 @@ dropped for the new feature only.
   (`requirements_rollup`, roadmap 11.z), not from the site root.
 - Old data on the blank dev DB from the earlier behaviour (the root link in the whitelist and its 3 staging chunks)
   is left as is; remove the link in "Approved web pages" (Remove = flag, restorable) if unwanted.
+
+### 11.af One-click setup runs the whole chain (2026-12-05)
+
+- The Official website card now does: save website -> find course pages (discovery) -> accept every new
+  `course_detail` page -> start an ingest run and follow it to the end (progress counts, needs-paste hint).
+  The requirements rollup (11.z) runs on the worker when that run finishes, so the proposals appear in
+  Fact-check review. Each step is shown with its state in the card.
+- The chain is driven from the browser only for display: the discovery task and the ingest run are durable on the
+  server, so closing the tab does not stop them (progress is visible in Courses and intakes).
+- Gotcha: the worker keeps the OLD code until restarted. After a backend change the Celery worker must be restarted
+  too, otherwise a task (e.g. discovery) runs old logic ("no website known" right after the field was added).
