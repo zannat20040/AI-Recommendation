@@ -73,6 +73,21 @@ async def start_discovery(
     return DiscoveryStarted(task_id=task.id)
 
 
+@router.post(
+    "/requirements-rollup", response_model=DiscoveryStarted, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_requirements_rollup(
+    request: Request, university_id: str, user: AdminUser = _write_user
+) -> DiscoveryStarted:
+    """Propose the university-level requirement fields from the course intakes
+    (lowest number, any-True boolean) into the fact-check queue."""
+    from app.worker import rollup_university_requirements
+
+    await _require_university(request, university_id)
+    task = rollup_university_requirements.delay(university_id)
+    return DiscoveryStarted(task_id=task.id)
+
+
 @router.get("/discovery", dependencies=[_read])
 async def discovery_status(request: Request, university_id: str) -> dict[str, Any]:
     from app.worker import discovery_status_key

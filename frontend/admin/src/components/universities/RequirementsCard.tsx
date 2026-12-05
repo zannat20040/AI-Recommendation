@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type UniversityMetadata } from "@/lib/api";
+import { pollTaskUntilTerminal } from "@/lib/pollTask";
 import type { RunFn } from "./types";
 
 const NUMERIC_REQUIREMENT_FIELDS = [
@@ -165,8 +166,25 @@ export function RequirementsCard({
             What students need to qualify, and what it costs — shown to students once confirmed.
           </div>
         </div>
+        <button
+          type="button"
+          disabled={busy}
+          title="Proposes values from the course intakes: lowest number, true if any course says yes. You confirm them in Fact-check review."
+          onClick={() =>
+            void run("Fill from courses", async () => {
+              const { task_id } = await api.requirementsRollup(id);
+              const outcome = await pollTaskUntilTerminal(task_id, 150);
+              if (outcome.kind === "failure") throw new Error(outcome.error);
+              if (outcome.kind === "timeout") throw new Error("Still running; check Fact-check review shortly.");
+              return outcome.kind === "success" ? outcome.result : {};
+            })
+          }
+          className="ml-auto h-8 px-3 rounded-[7px] border border-line bg-white text-[12px] font-semibold text-ink-strong cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Fill from courses
+        </button>
         <div
-          className={`ml-auto inline-flex items-center gap-1.75 text-[12px] font-semibold whitespace-nowrap ${
+          className={`inline-flex items-center gap-1.75 text-[12px] font-semibold whitespace-nowrap ${
             unverifiedCount === 0 ? "text-status-green" : "text-status-amber"
           }`}
         >

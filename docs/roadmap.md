@@ -991,3 +991,16 @@ dropped for the new feature only.
 - Verified: `npx tsc --noEmit` clean. NOT verified in a browser (needs an admin login + running stack).
 - Dev Pinecone is the same project as prod (cannot be split: free tier is at its 5-index cap and the dev data
   would be lost). Decision 2026-12-05: never touch existing data; real tests use a brand-new test university only.
+
+### 11.z University requirements rollup (2026-12-05)
+
+- Intake data is narrative text per course, so the university-level minimums (IELTS, PTE, fee, scholarship...)
+  were not filled by anything after the intake flow skips the scrape delta-check. `services/requirements_rollup.py`
+  now asks the SAME extraction as the delta-check (`metadata_delta.extract_metadata`) about each active intake
+  (identical texts are asked once) and combines the answers in code, by the admin's rule: **numbers = lowest
+  stated value, 0/unstated ignored; booleans = True if any intake says True (False is never proposed)**.
+- The result goes to `university_metadata_staging` (Fact-check review), never the live row; the admin confirms.
+- Runs automatically at the end of a completed ingest/refresh run (best effort, never fails the run) and on
+  demand: `POST /universities/{id}/course-sources/requirements-rollup` (Celery `rollup_university_requirements`),
+  "Fill from courses" button on the Admission requirements card.
+- Quota failure mid-way stages nothing (all-or-nothing), so the queue is never left half-updated.

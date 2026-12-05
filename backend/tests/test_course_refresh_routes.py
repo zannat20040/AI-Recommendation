@@ -214,3 +214,17 @@ def test_paste_validates_length_and_maps_errors(monkeypatch: pytest.MonkeyPatch)
     assert short.status_code == 422
     assert ok.json()["state"] == "done"
     assert wrong_state.status_code == 409 and quota.status_code == 503
+
+
+def test_requirements_rollup_enqueues(
+    monkeypatch: pytest.MonkeyPatch, university_exists: None
+) -> None:
+    sent: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        "app.worker.rollup_university_requirements.delay",
+        lambda *a: sent.append(a) or SimpleNamespace(id="t-9"),
+    )
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.post(f"{BASE}/requirements-rollup")
+    assert response.status_code == 202 and response.json() == {"task_id": "t-9"}
+    assert sent == [("uni-route-x",)]

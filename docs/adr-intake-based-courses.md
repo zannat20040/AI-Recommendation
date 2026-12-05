@@ -124,3 +124,8 @@ per-item paste endpoint, pasted text used once and never stored), routes `/unive
 A scoped refresh (`only_intake_ids`) touches only the chosen intakes and never creates courses/intakes.
 Unchanged page (content hash) -> no AI call. Phase 3 (admin UI) built 2026-12-05, type-checked but NOT yet browser-verified. Remaining: 6 Reset-university, 7 CRM removal.
 Build order change: UI (3) follows the backend phases 4-5 it visualises; see roadmap section 11.
+
+
+## Addendum 2026-12-05: requirements rollup
+
+University-level minimums are proposed from the intakes by `requirements_rollup.py` (lowest non-zero number, any-True boolean) into the Fact-check queue; see roadmap 11.z.

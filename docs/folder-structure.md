@@ -71,3 +71,5 @@ Conventions:
 - One-off/manual migration or backfill tools live in `backend/scripts/`, not `app/services/` — they're invoked directly (`python scripts/<name>.py`), not from a route or Celery task.
 
 - `frontend/admin/src/components/courses/` and `src/app/universities/[id]/courses/` — intake-based course catalog UI (see docs/adr-intake-based-courses.md).
+
+- `backend/app/services/requirements_rollup.py` -- rolls per-intake course data up into university-level requirement proposals (see roadmap 11.z).

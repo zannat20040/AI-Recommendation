@@ -7,6 +7,7 @@ available in the worker process.
 
 import asyncio
 import contextlib
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,8 @@ from app.services import (
     scraping,
     upload_status,
 )
+
+logger = logging.getLogger(__name__)
 
 celery_app = Celery(
     "ai_recom",
@@ -364,7 +367,7 @@ def discover_university_courses(
 
 
 async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> dict[str, Any]:
-    from app.services import refresh_engine
+    from app.services import refresh_engine, requirements_rollup
     from app.services.llm import get_structured_llm
     from app.services.page_fetch import HttpxPageFetcher
 
@@ -376,10 +379,43 @@ async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> di
             run = await refresh_engine.run_refresh(
                 engine, settings, redis, fetcher, get_structured_llm(settings), run_id, task_id
             )
-        return {"run_id": run.id, "status": run.status, "counts": run.counts}
+        rolled: dict[str, Any] | None = None
+        if run.status in ("completed", "completed_with_errors"):
+            # Best effort: a failed rollup must never fail the finished run.
+            try:
+                rolled = (
+                    await requirements_rollup.rollup(
+                        engine, get_structured_llm(settings), run.master_university_id
+                    )
+                ).model_dump()
+            except Exception:  # noqa: BLE001
+                logger.exception("requirements rollup failed after run %s", run_id)
+        return {"run_id": run.id, "status": run.status, "counts": run.counts, "rollup": rolled}
     finally:
         await redis.aclose()
         await engine.dispose()
+
+
+async def _run_rollup_with_fresh_engine(university_id: str) -> dict[str, Any]:
+    from app.services import requirements_rollup
+    from app.services.llm import get_structured_llm
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    try:
+        report = await requirements_rollup.rollup(
+            engine, get_structured_llm(settings), university_id
+        )
+        return report.model_dump()
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(name="rollup_university_requirements")
+def rollup_university_requirements(university_id: str) -> dict[str, Any]:
+    """Propose university-level requirement fields from the course intakes
+    (lowest number, any-True boolean) into the fact-check queue."""
+    return asyncio.run(_run_rollup_with_fresh_engine(university_id))
 
 
 @celery_app.task(name="run_course_refresh", bind=True)

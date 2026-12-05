@@ -277,6 +277,8 @@ export const coursesApi = {
 
   startDiscovery: (uid: string, baseUrl: string | null) =>
     request(z.object({ task_id: z.string() }), `${base(uid)}/course-sources/discovery`, json({ base_url: baseUrl })),
+  requirementsRollup: (uid: string) =>
+    request(z.object({ task_id: z.string() }), `${base(uid)}/course-sources/requirements-rollup`, json({})),
   discoveryStatus: (uid: string) =>
     request(DiscoveryStatusSchema, `${base(uid)}/course-sources/discovery`),
   listDiscovered: (uid: string, state: string, category: string, limit: number, offset: number) =>
