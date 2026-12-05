@@ -384,6 +384,13 @@ _UPDATE_INTAKE_STATUS = text(f"""
     RETURNING {_INTAKE_COLUMNS}
     """)
 
+_SET_INTAKE_PUSHED = text(f"""
+    UPDATE course_intake
+    SET pushed_pdf_source_id = :pdf_id, pushed_at = CURRENT_TIMESTAMP
+    WHERE id = :id
+    RETURNING {_INTAKE_COLUMNS}
+    """)
+
 _LAST_HISTORY_AT = text("""
     SELECT MAX(changed_at) FROM course_intake_history WHERE intake_id = :intake_id
     """)
@@ -698,3 +705,14 @@ async def list_intake_history(
         )
         for r in rows
     ]
+
+
+async def set_intake_pushed(engine: AsyncEngine, intake_id: int, pdf_id: str) -> Intake:
+    """Records which university_pdf_sources row now carries this intake's
+    data. Deliberately does NOT bump updated_at, so Intake.needs_push (a live
+    updated_at > pushed_at comparison) turns False right after a push."""
+    async with engine.begin() as conn:
+        row = (await conn.execute(_SET_INTAKE_PUSHED, {"id": intake_id, "pdf_id": pdf_id})).first()
+    if row is None:
+        raise IntakeNotFoundError(intake_id)
+    return _row_to_intake(row)

@@ -918,3 +918,19 @@ dropped for the new feature only.
   data before the new chunks are cut over. The intake push must instead
   replace content under the SAME `pdf_id` (`pdf_sources.replace_pdf_content`) and
   scrape just that id, so live chunks stay live until the manual cutover.
+- **Phase 2 (done):** `run_scrape(skip_delta_check=...)` (+ worker task kwarg) so an
+  intake PDF's course-level numbers are never proposed as university-level
+  metadata; `app/services/intake_pdf.py` (deterministic per-intake PDF: intake
+  label in the title and every section heading, absence stated not invented, `£`
+  written as `GBP` for xhtml2pdf); `app/services/intake_push.py` (push replaces
+  content under the SAME `pdf_id` and scrapes only that id; a removed source gets a
+  NEW one rather than being resurrected; deactivate flags the source first and a
+  failed flag leaves the intake active; delete flags first = Pinecone before
+  Postgres; a busy scrape lock reports `busy` instead of failing). Routes:
+  `POST .../intakes/{id}/push`, `DELETE` for intake/course
+  (`course_entries:delete`), status change now goes through the orchestrator.
+  Real-Postgres smoke tests prove one source per intake, no cross-intake bleed,
+  re-push keeps the pdf_id, and the flag-before-delete order.
+- **Order note:** the admin UI (ADR phase 3) is built AFTER the discovery/extractor
+  and run-engine backends (phases 4-5), because its screens (needs-paste tab,
+  run progress) are views over those endpoints.

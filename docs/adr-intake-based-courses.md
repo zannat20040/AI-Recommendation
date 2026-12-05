@@ -1,6 +1,6 @@
 # ADR: Intake-based course data model + automated course discovery/refresh
 
-Status: **Accepted. Phase 0 and Phase 1 done; implementation continuing phase by phase** — 2026-12-05
+Status: **Accepted. Phases 0-2 done; implementation continuing phase by phase** — 2026-12-05
 Branch: `feature/intake-based-courses` (never merged to `main` until the owner says so)
 
 ## Context
@@ -110,7 +110,9 @@ courses/intakes) and `course_pdf_status/course_pdf_downloaded` (replaced by per-
 ## Phases
 
 0. This ADR + branch (done).  1. Blank-DB migration (up/down/up) -- done.  2. `skip_delta_check` +
-per-intake push (replace content under the SAME pdf_id, never flag-then-create: flagging cascades to LIVE
+per-intake push -- done (replace content under the SAME pdf_id, never flag-then-create: flagging cascades to LIVE
 chunks immediately and would blank the data before cutover).  3. Admin UI: course/intake pages, narrative form, status toggle, needs-paste tab.
 4. `PageFetcher` + discovery + extractor + guards (test on Bloomsbury Institute London first, then
 Nottingham Trent London).  5. Refresh-run engine.  6. Reset-university action.  7. CRM removal.
+
+Build order change: UI (3) follows the backend phases 4-5 it visualises; see roadmap section 11.

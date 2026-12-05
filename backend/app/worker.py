@@ -75,6 +75,7 @@ async def _run_scrape_with_fresh_engine(
     task_id: str,
     url_ids: list[int] | None,
     pdf_ids: list[str] | None,
+    skip_delta_check: bool = False,
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -92,6 +93,7 @@ async def _run_scrape_with_fresh_engine(
             url_ids=url_ids,
             pdf_ids=pdf_ids,
             task_id=task_id,
+            skip_delta_check=skip_delta_check,
         )
         await scrape_progress.finish_run(engine, task_id, "success", result=report.model_dump())
         return report.model_dump()
@@ -116,14 +118,18 @@ def scrape_university(
     master_university_id: str,
     url_ids: list[int] | None = None,
     pdf_ids: list[str] | None = None,
+    skip_delta_check: bool = False,
 ) -> dict[str, Any]:
     """Scrape sources, stage chunks + embeddings, stage the metadata delta.
 
     url_ids/pdf_ids narrow the run to specific sources (per-item
     re-scrape); both None = full scrape of every active source.
+    skip_delta_check: see scraping.run_scrape (used by the intake flow).
     """
     return asyncio.run(
-        _run_scrape_with_fresh_engine(master_university_id, self.request.id, url_ids, pdf_ids)
+        _run_scrape_with_fresh_engine(
+            master_university_id, self.request.id, url_ids, pdf_ids, skip_delta_check
+        )
     )
 
 

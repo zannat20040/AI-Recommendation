@@ -226,6 +226,12 @@ unit of data and of refresh (`app/services/courses.py`,
   a selective scrape (`run_scrape(pdf_ids=...)`) stages new chunks and cutover
   already retires live chunks only for sources that have fresh staging chunks.
   No chunk-level `intake_id` is needed.
+- **Push** (`app/services/intake_push.py`): render the intake's PDF
+  (`intake_pdf.py`) -> replace content under the SAME `pdf_id` (first time: new
+  source) -> selective scrape of just that id with the metadata delta check
+  skipped -> `staging` chunks. Live chunks keep serving until the manual cutover.
+  Deactivating/deleting flags the source first (Pinecone-confirmed) and only then
+  changes Postgres.
 - The legacy one-JSONB-blob course model (`university_pdf_course_entries`,
   CRM import) still runs until the final phase retires it.
 

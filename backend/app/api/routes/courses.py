@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import activity as activity_service
 from app.services import courses as courses_service
+from app.services import intake_push
 from app.services.courses import (
     Course,
     CourseAlreadyExistsError,
@@ -28,12 +29,14 @@ from app.services.courses import (
     IntakeStatusChange,
     ReactivationNeedsFreshDataError,
 )
+from app.services.pdf_sources import InvalidPdfError, PdfTooLargeError
 from app.services.universities import UniversityNotFoundError
 
 router = APIRouter(prefix="/universities/{university_id}/courses", tags=["courses"])
 
 _read = Depends(require_permission("course_entries:read"))
 _write_user = Depends(require_permission("course_entries:write"))
+_delete_user = Depends(require_permission("course_entries:delete"))
 
 
 class CourseDetail(BaseModel):
@@ -175,12 +178,15 @@ async def set_intake_status(
 ) -> Intake:
     await _intake_in_course(request, university_id, course_id, intake_id)
     try:
-        return await courses_service.set_intake_status(
+        return await intake_push.change_status(
             request.app.state.clients.engine,
+            request.app.state.settings,
+            request.app.state.clients.redis,
+            university_id,
             intake_id,
             payload.status,
             payload.reason,
-            actor=user.user_id,
+            user.user_id,
         )
     except ReactivationNeedsFreshDataError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
@@ -196,3 +202,100 @@ async def intake_history(
 ) -> list[IntakeHistoryEntry]:
     await _intake_in_course(request, university_id, course_id, intake_id)
     return await courses_service.list_intake_history(request.app.state.clients.engine, intake_id)
+
+
+@router.post("/{course_id}/intakes/{intake_id}/push", response_model=intake_push.PushResult)
+async def push_intake(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    intake_id: int,
+    user: AdminUser = _write_user,
+) -> intake_push.PushResult:
+    """Renders this intake's PDF into its own pdf_source and scrapes just that
+    source into STAGING chunks. Nothing reaches students until the manual
+    cutover. `scrape: "busy"` = the content is saved but another scrape of
+    this university is running; push again (or scrape) when it finishes."""
+    await _intake_in_course(request, university_id, course_id, intake_id)
+    engine = request.app.state.clients.engine
+    try:
+        result = await intake_push.push_intake(
+            engine,
+            request.app.state.settings,
+            request.app.state.clients.redis,
+            university_id,
+            course_id,
+            intake_id,
+        )
+    except intake_push.IntakeInactiveError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except (InvalidPdfError, PdfTooLargeError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_intake_pushed",
+        entity_type="university",
+        entity_id=university_id,
+        detail=f"{course_id}/{intake_id}",
+    )
+    return result
+
+
+@router.delete("/{course_id}/intakes/{intake_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_intake(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    intake_id: int,
+    user: AdminUser = _delete_user,
+) -> None:
+    """Hard delete of the catalog row. Its PDF source is flagged first (Pinecone
+    before Postgres); the retired chunks are only hard-deleted by Purge. To
+    merely stop an intake being offered, set it inactive instead."""
+    await _intake_in_course(request, university_id, course_id, intake_id)
+    engine = request.app.state.clients.engine
+    await intake_push.delete_intake(
+        engine,
+        request.app.state.settings,
+        request.app.state.clients.redis,
+        university_id,
+        course_id,
+        intake_id,
+    )
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_intake_deleted",
+        entity_type="university",
+        entity_id=university_id,
+        detail=f"{course_id}/{intake_id}",
+    )
+
+
+@router.delete("/{course_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_course(
+    request: Request,
+    university_id: str,
+    course_id: int,
+    user: AdminUser = _delete_user,
+) -> None:
+    engine = request.app.state.clients.engine
+    try:
+        await intake_push.delete_course(
+            engine,
+            request.app.state.settings,
+            request.app.state.clients.redis,
+            university_id,
+            course_id,
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    await activity_service.log_action(
+        engine,
+        user.user_id,
+        "course_deleted",
+        entity_type="university",
+        entity_id=university_id,
+        detail=str(course_id),
+    )

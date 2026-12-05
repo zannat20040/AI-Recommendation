@@ -784,3 +784,44 @@ def test_upsert_embeddings_metadata_branches_on_source_type(
     # metadata values must never be null — untagged chunks carry ""
     assert pdf_metadata["data_type"] == ""
     assert calls["vectors"][0]["id"] == "1"  # chunk_id reused as the vector id
+
+
+def test_skip_delta_check_never_calls_the_llm_or_stages_a_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Intake mode: an intake PDF's COURSE-level numbers must never be
+    proposed as UNIVERSITY-level metadata, and no LLM call is spent on it."""
+    calls = _patch_pipeline(
+        monkeypatch,
+        urls=[],
+        pdf_sections=[_PDF_SOURCE],
+        extracted=ExtractedUniversityMetadata(average_tuition_fee_annual_gbp=15000),
+    )
+
+    report = asyncio.run(
+        run_scrape(
+            None,  # type: ignore[arg-type]
+            Settings(),
+            "uni-x",
+            pdf_ids=["pdf-abc123"],
+            skip_delta_check=True,
+        )
+    )
+
+    assert report.chunks_created == 1  # chunks still staged
+    assert report.delta_fields == [] and report.staged_delta_ids == []
+    assert report.delta_check_error is None
+    assert "extract_content" not in calls  # extract_metadata never ran
+    assert calls["staged_delta"] is None  # nothing staged for the university
+
+
+def test_default_scrape_still_runs_the_delta_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_pipeline(
+        monkeypatch,
+        urls=[],
+        pdf_sections=[_PDF_SOURCE],
+        extracted=ExtractedUniversityMetadata(average_tuition_fee_annual_gbp=15000),
+    )
+    report = asyncio.run(run_scrape(None, Settings(), "uni-x", pdf_ids=["pdf-abc123"]))  # type: ignore[arg-type]
+    assert "extract_content" in calls
+    assert report.delta_fields == ["average_tuition_fee_annual_gbp"]
