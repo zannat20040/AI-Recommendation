@@ -13,7 +13,6 @@ AI reasoning can tell October 2027 from February 2027).
 """
 
 import io
-from datetime import date
 from html import escape
 
 from xhtml2pdf import pisa
@@ -101,14 +100,6 @@ def _fees(d: IntakeData) -> list[str]:
     sentences: list[str] = []
     if fees := _text(d.fees):
         sentences.append(fees)
-    if d.tuition_annual_gbp is not None:
-        sentences.append(f"Headline annual tuition fee: GBP {d.tuition_annual_gbp:,}.")
-    if d.deposit_amount_gbp is not None:
-        sentences.append(
-            "No deposit is required to secure a place."
-            if d.deposit_amount_gbp == 0
-            else f"A deposit of GBP {d.deposit_amount_gbp:,} is required."
-        )
     return sentences or ["No fee information is listed for this intake."]
 
 
@@ -149,31 +140,8 @@ def _accommodation(d: IntakeData) -> list[str]:
     ]
 
 
-def _dated(label: str, value: date | None, absent: str) -> str:
-    return f"{label}: {_fmt_date(value)}." if value else absent
-
-
 def _dates(d: IntakeData) -> list[str]:
-    return [
-        _dated(
-            "Application deadline", d.application_deadline, "No application deadline has been set."
-        ),
-        _dated(
-            "Scholarship deadline", d.scholarship_deadline, "No scholarship deadline has been set."
-        ),
-        _dated("Deposit deadline", d.deposit_deadline, "No deposit deadline has been set."),
-        _dated("CAS deadline", d.cas_deadline, "No CAS deadline has been set."),
-    ]
-
-
-def _enrolment(d: IntakeData) -> list[str]:
-    return [
-        _dated("Induction date", d.induction_date, "No induction date has been set."),
-        _dated("Course start date", d.course_start_date, "No course start date has been set."),
-        _dated(
-            "Latest arrival date", d.latest_arrival_date, "No latest arrival date has been set."
-        ),
-    ]
+    return [_text(d.key_dates) or "No key dates have been set."]
 
 
 def _sections(course: Course, intake: Intake) -> list[tuple[str, list[str]]]:
@@ -185,7 +153,6 @@ def _sections(course: Course, intake: Intake) -> list[tuple[str, list[str]]]:
         ("Scholarships", _scholarships(d)),
         ("Accommodation", _accommodation(d)),
         ("Important Dates", _dates(d)),
-        ("Enrolment", _enrolment(d)),
     ]
 
 

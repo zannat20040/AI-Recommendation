@@ -12,36 +12,20 @@ type TextField =
   | "country_specific_requirement"
   | "additional_requirements"
   | "fees"
+  | "key_dates"
   | "university_accommodation"
   | "private_accommodation";
-type DateField =
-  | "application_deadline"
-  | "scholarship_deadline"
-  | "deposit_deadline"
-  | "cas_deadline"
-  | "induction_date"
-  | "course_start_date"
-  | "latest_arrival_date";
 
 const PARAGRAPHS: { key: TextField; label: string; hint?: string }[] = [
   { key: "academic_requirement", label: "Academic requirement" },
   { key: "english_requirement", label: "English requirement", hint: "One paragraph: accepted tests, scores, exemptions." },
   { key: "country_specific_requirement", label: "Country-specific requirement" },
   { key: "additional_requirements", label: "Additional requirements" },
-  { key: "fees", label: "Fees", hint: "One paragraph: tuition, per year or total, who it applies to, deposit." },
+  { key: "fees", label: "Fees", hint: "One paragraph with every money detail: tuition, per year or total, who it applies to, deposit, other charges." },
+  { key: "key_dates", label: "Key dates", hint: "One paragraph: application, scholarship, deposit and CAS deadlines, induction, start and arrival dates." },
   { key: "university_accommodation", label: "University accommodation" },
   { key: "private_accommodation", label: "Private accommodation" },
 ];
-const DATES: { key: DateField; label: string }[] = [
-  { key: "application_deadline", label: "Application deadline" },
-  { key: "scholarship_deadline", label: "Scholarship deadline" },
-  { key: "deposit_deadline", label: "Deposit deadline" },
-  { key: "cas_deadline", label: "CAS deadline" },
-  { key: "induction_date", label: "Induction date" },
-  { key: "course_start_date", label: "Course start date" },
-  { key: "latest_arrival_date", label: "Latest arrival date" },
-];
-
 function sourceOf(intake: Intake, field: string): string | null {
   const entry = intake.field_provenance[field] as { source?: string; locked?: boolean } | undefined;
   if (!entry?.source) return null;
@@ -155,19 +139,6 @@ export function IntakeEditor({
               {sourceOf(intake, key) && <span className="text-[11px] text-ink-subtle">Source: {sourceOf(intake, key)}</span>}
             </Field>
           ))}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Tuition per year (GBP)">
-              <input type="number" min={0} className={inputCls} value={data.tuition_annual_gbp ?? ""} onChange={(e) => set("tuition_annual_gbp", e.target.value === "" ? null : Number(e.target.value))} />
-            </Field>
-            <Field label="Deposit (GBP)">
-              <input type="number" min={0} className={inputCls} value={data.deposit_amount_gbp ?? ""} onChange={(e) => set("deposit_amount_gbp", e.target.value === "" ? null : Number(e.target.value))} />
-            </Field>
-            {DATES.map(({ key, label }) => (
-              <Field key={key} label={label}>
-                <input type="date" className={inputCls} value={data[key] ?? ""} onChange={(e) => set(key, e.target.value || null)} />
-              </Field>
-            ))}
-          </div>
           <Field label="Required documents" hint="One per line.">
             <textarea rows={3} className={inputCls} value={data.required_documents.join("\n")} onChange={(e) => set("required_documents", e.target.value.split("\n").map((l) => l.trim()).filter(Boolean))} />
           </Field>

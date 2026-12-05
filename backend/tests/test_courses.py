@@ -4,7 +4,7 @@ Real-Postgres behavior (uniqueness, history, reactivation) is covered by
 tests/test_courses_smoke.py.
 """
 
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -106,24 +106,16 @@ def test_fill_percentage_empty_is_zero_and_full_is_hundred() -> None:
         required_documents=["Passport"],
         additional_requirements="y",
         fees="GBP 12,000",
-        tuition_annual_gbp=12000,
-        deposit_amount_gbp=0,
         no_scholarship=True,
         university_accommodation="a",
         private_accommodation="b",
-        application_deadline=date(2027, 1, 1),
-        scholarship_deadline=date(2027, 1, 1),
-        deposit_deadline=date(2027, 1, 1),
-        cas_deadline=date(2027, 1, 1),
-        induction_date=date(2027, 1, 1),
-        course_start_date=date(2027, 1, 1),
-        latest_arrival_date=date(2027, 1, 1),
+        key_dates="Applications close on 1 January 2027.",
     )
     assert compute_intake_fill_percentage(full) == 100
 
 
-def test_fill_percentage_zero_deposit_counts_but_blank_string_does_not() -> None:
-    assert compute_intake_fill_percentage(IntakeData(deposit_amount_gbp=0)) > 0
+def test_fill_percentage_counts_key_dates_but_blank_string_does_not() -> None:
+    assert compute_intake_fill_percentage(IntakeData(key_dates="Starts 1 October 2027.")) > 0
     assert compute_intake_fill_percentage(IntakeData(fees="   ")) == 0
 
 

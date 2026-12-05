@@ -8,7 +8,6 @@ creates its own university and deletes it (cascading) at the end.
 """
 
 import asyncio
-from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -76,7 +75,9 @@ async def _scenario() -> None:
         edited = await courses.update_intake_data(
             engine,
             intake.id,
-            courses.IntakeData(fees="GBP 12,000 per year.", application_deadline=date(2027, 9, 1)),
+            courses.IntakeData(
+                fees="GBP 12,000 per year.", key_dates="Applications close 1 September 2027."
+            ),
             actor="tester",
         )
         assert edited.data.fees == "GBP 12,000 per year."

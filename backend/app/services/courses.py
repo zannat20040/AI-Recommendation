@@ -91,23 +91,17 @@ class IntakeData(BaseModel):
     country_specific_requirement: str | None = Field(default=None, max_length=4000)
     required_documents: list[str] = Field(default_factory=list)
     additional_requirements: str | None = Field(default=None, max_length=4000)
-    # ONE paragraph with all fee information (tuition, per-year/total,
-    # home vs international, deposit, other charges).
+    # ONE paragraph with ALL money information: tuition (per-year/total,
+    # home vs international), deposit, other charges.
     fees: str | None = Field(default=None, max_length=4000)
-    tuition_annual_gbp: int | None = Field(default=None, ge=0)  # optional headline number
-    deposit_amount_gbp: int | None = Field(default=None, ge=0)
     scholarships: list[IntakeScholarship] = Field(default_factory=list)
     # explicit "reviewed, genuinely none" -- an empty list alone means "not entered yet"
     no_scholarship: bool = False
     university_accommodation: str | None = Field(default=None, max_length=4000)
     private_accommodation: str | None = Field(default=None, max_length=4000)
-    application_deadline: date | None = None
-    scholarship_deadline: date | None = None
-    deposit_deadline: date | None = None
-    cas_deadline: date | None = None
-    induction_date: date | None = None
-    course_start_date: date | None = None
-    latest_arrival_date: date | None = None
+    # ONE paragraph with every date the page gives (application, scholarship,
+    # deposit and CAS deadlines, induction, start, latest arrival).
+    key_dates: str | None = Field(default=None, max_length=4000)
 
 
 # fields that count toward an intake's fill percentage (every IntakeData field)
@@ -118,18 +112,10 @@ _COUNTED_FIELDS: tuple[str, ...] = (
     "required_documents",
     "additional_requirements",
     "fees",
-    "tuition_annual_gbp",
-    "deposit_amount_gbp",
     "scholarships",  # also satisfied by no_scholarship
     "university_accommodation",
     "private_accommodation",
-    "application_deadline",
-    "scholarship_deadline",
-    "deposit_deadline",
-    "cas_deadline",
-    "induction_date",
-    "course_start_date",
-    "latest_arrival_date",
+    "key_dates",
 )
 
 

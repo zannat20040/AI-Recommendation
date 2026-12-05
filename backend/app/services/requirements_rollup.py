@@ -29,7 +29,6 @@ _NARRATIVE_KEYS = (
     "country_specific_requirement",
     "additional_requirements",
     "fees",
-    "tuition_annual_gbp",
 )
 _BOOL_FIELDS = ("moi_allowed", "ielts_equivalent_allowed", "scholarship_available")
 _NUMERIC_FIELDS = (

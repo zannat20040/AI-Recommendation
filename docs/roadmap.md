@@ -1004,3 +1004,17 @@ dropped for the new feature only.
   demand: `POST /universities/{id}/course-sources/requirements-rollup` (Celery `rollup_university_requirements`),
   "Fill from courses" button on the Admission requirements card.
 - Quota failure mid-way stages nothing (all-or-nothing), so the queue is never left half-updated.
+
+### 11.aa Intake dates and money folded into two paragraphs (2026-12-05)
+
+- Decision: an intake no longer has 7 separate date fields or numeric `tuition_annual_gbp` / `deposit_amount_gbp`.
+  Dates are ONE `key_dates` paragraph (application, scholarship, deposit and CAS deadlines, induction, start,
+  latest arrival) written by the AI; ALL money (tuition, deposit, other charges) lives in the single `fees`
+  paragraph. The per-scholarship `deadline` stays (it belongs to that scholarship).
+- Extraction guards: `key_dates` is a text field, so it needs an exact supporting quote and every number in it must
+  appear on the page (same guards as `fees`); the old invented-date check and numeric-headline check are gone.
+  `fee_year_mismatch` / `home_fee_only` now act on `fees` only.
+- Intake PDF: the "Enrolment" section is gone; "Important Dates" prints `key_dates`.
+- Requirements rollup reads the `fees` paragraph (no numeric headline any more).
+- Old JSON rows that still carry the removed keys are read fine (unknown keys are ignored); a re-save drops them.
+  The legacy course-entries flow (CRM era, removed in phase 7) keeps its own date fields untouched.

@@ -5,7 +5,6 @@ Self-cleaning (own university, cascade delete).
 """
 
 import asyncio
-from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -22,13 +21,13 @@ URL = "https://bil.ac.uk/courses/accounting-finance/msc-accounting-and-finance?u
 
 
 def _page(
-    fees: str | None, *, deadline: date | None = None, inherited: bool = False
+    fees: str | None, *, key_dates: str | None = None, inherited: bool = False
 ) -> VerifiedPage:
     intakes = [
         VerifiedIntake(
             intake_month=month,
             intake_year=2027,
-            data=courses.IntakeData(fees=fees, application_deadline=deadline),
+            data=courses.IntakeData(fees=fees, key_dates=key_dates),
             inherited_fields=["fees"] if (inherited and fees) else [],
         )
         for month in (2, 10)
@@ -100,11 +99,15 @@ async def _scenario() -> None:
 
         # a page that says nothing about fees must not erase them
         silent = await course_ingest.apply_page(
-            engine, uid, URL, _page(None, deadline=date(2027, 1, 8)), content_hash="h2"
+            engine,
+            uid,
+            URL,
+            _page(None, key_dates="Applications close 8 January 2027."),
+            content_hash="h2",
         )
         assert silent.intakes_updated == 2
         for i in await courses.list_intakes(engine, uid, course.id):
-            assert i.data.fees == "The fee is GBP 12,000." and i.data.application_deadline
+            assert i.data.fees == "The fee is GBP 12,000." and i.data.key_dates
 
         # a hand edit locks the field: a later scrape reports the conflict, keeps the value
         feb = intakes[0]

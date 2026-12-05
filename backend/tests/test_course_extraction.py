@@ -1,7 +1,6 @@
 """Extraction guards: the LLM proposes, deterministic code verifies."""
 
 import asyncio
-from datetime import date
 
 import pytest
 
@@ -120,24 +119,28 @@ def test_thousands_separator_is_normalised_when_checking_numbers() -> None:
     assert result.courses[0].intakes[0].data.fees.startswith("The fee is")
 
 
-def test_headline_numbers_must_be_on_the_page() -> None:
-    ok = _verify(_course(intakes=[_good_intake(tuition_annual_gbp=12000, deposit_amount_gbp=7000)]))
-    assert ok.courses[0].intakes[0].data.tuition_annual_gbp == 12000
-    bad = _verify(_course(intakes=[_good_intake(tuition_annual_gbp=13500)]))
-    assert bad.courses[0].intakes[0].data.tuition_annual_gbp is None
-    assert ("tuition_annual_gbp", "number_not_on_page") in _codes(bad)
+def test_fee_numbers_must_be_on_the_page() -> None:
+    quote = _quote("fees", "Home £12,000 (£7,000 with scholarship")
+    ok = _verify(
+        _course(intakes=[_good_intake(fees="Tuition is £12,000 per year.", evidence=[quote])])
+    )
+    assert ok.courses[0].intakes[0].data.fees == "Tuition is £12,000 per year."
+    bad = _verify(
+        _course(intakes=[_good_intake(fees="Tuition is £13,500 per year.", evidence=[quote])])
+    )
+    assert bad.courses[0].intakes[0].data.fees is None
+    assert ("fees", "number_not_on_page") in _codes(bad)
 
 
 def test_home_only_fee_is_dropped_because_students_are_international() -> None:
     home = _good_intake(
         fees="Home fee £12,000.",
         fees_applies_to="home",
-        tuition_annual_gbp=12000,
         evidence=[_quote("fees", "Home £12,000 (£7,000 with scholarship")],
     )
     result = _verify(_course(intakes=[home]))
     data = result.courses[0].intakes[0].data
-    assert data.fees is None and data.tuition_annual_gbp is None
+    assert data.fees is None
     assert ("fees", "home_fee_only") in _codes(result)
 
 
@@ -239,19 +242,19 @@ def test_duplicate_intakes_are_collapsed() -> None:
     assert len(result.courses[0].intakes) == 1
 
 
-def test_dates_must_be_supported_by_the_page() -> None:
-    good = _good_intake(application_deadline="2027-01-08")  # 'January' + '2027' are on the page
-    bad = _good_intake(intake_month=6, cas_deadline="2027-04-20")  # 'April' is not on the page
+def test_key_dates_need_quote_evidence_and_numbers_on_the_page() -> None:
+    quote = _quote("key_dates", "Apply by 12pm, Friday 8 January 2027")
+    good = _good_intake(key_dates="Apply by 12pm on 8 January 2027.", evidence=[quote])
+    bad = _good_intake(
+        intake_month=6,
+        key_dates="CAS deadline is 20 April 2031.",
+        evidence=[_quote("key_dates", "Apply by 12pm, Friday 8 January 2027")],
+    )
     result = _verify(_course(intakes=[good, bad]))
     by_month = {i.intake_month: i for i in result.courses[0].intakes}
-    assert by_month[10].data.application_deadline == date(2027, 1, 8)
-    assert by_month[6].data.cas_deadline is None
-    assert ("cas_deadline", "date_not_on_page") in _codes(result)
-
-
-def test_unparseable_date_is_dropped_not_raised() -> None:
-    result = _verify(_course(intakes=[_good_intake(application_deadline="next Friday")]))
-    assert result.courses[0].intakes[0].data.application_deadline is None
+    assert by_month[10].data.key_dates == "Apply by 12pm on 8 January 2027."
+    assert by_month[6].data.key_dates is None
+    assert ("key_dates", "number_not_on_page") in _codes(result)
 
 
 def test_scholarships_must_be_named_on_the_page() -> None:

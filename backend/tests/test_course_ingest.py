@@ -1,7 +1,5 @@
 """merge_scraped_data: null never overwrites, manual edits are locked."""
 
-from datetime import date
-
 from app.services.course_ingest import merge_scraped_data
 from app.services.courses import IntakeData, IntakeScholarship
 
@@ -12,7 +10,7 @@ def test_scraped_value_fills_an_empty_field() -> None:
 
 
 def test_null_never_overwrites_an_existing_value() -> None:
-    current = IntakeData(fees="GBP 12,000", application_deadline=date(2027, 1, 8))
+    current = IntakeData(fees="GBP 12,000", key_dates="Applications close 8 January 2027.")
     result = merge_scraped_data(current, {}, IntakeData())  # page said nothing
     assert result.data == current and result.changed == [] and result.locked_skipped == []
 

@@ -21,19 +21,11 @@ export const IntakeDataSchema = z.object({
   required_documents: z.array(z.string()),
   additional_requirements: NullableText,
   fees: NullableText,
-  tuition_annual_gbp: z.number().nullable(),
-  deposit_amount_gbp: z.number().nullable(),
   scholarships: z.array(IntakeScholarshipSchema),
   no_scholarship: z.boolean(),
   university_accommodation: NullableText,
   private_accommodation: NullableText,
-  application_deadline: NullableDate,
-  scholarship_deadline: NullableDate,
-  deposit_deadline: NullableDate,
-  cas_deadline: NullableDate,
-  induction_date: NullableDate,
-  course_start_date: NullableDate,
-  latest_arrival_date: NullableDate,
+  key_dates: NullableText,
 });
 export type IntakeData = z.infer<typeof IntakeDataSchema>;
 
@@ -200,8 +192,6 @@ export const IntakeDataFormSchema = z.object({
   required_documents: z.array(z.string().trim().min(1)),
   additional_requirements: Paragraph,
   fees: Paragraph,
-  tuition_annual_gbp: z.number().int().min(0).nullable(),
-  deposit_amount_gbp: z.number().int().min(0).nullable(),
   scholarships: z.array(
     z.object({
       name: z.string().trim().min(1, "Scholarship name is required").max(255),
@@ -213,13 +203,7 @@ export const IntakeDataFormSchema = z.object({
   no_scholarship: z.boolean(),
   university_accommodation: Paragraph,
   private_accommodation: Paragraph,
-  application_deadline: NullableDate,
-  scholarship_deadline: NullableDate,
-  deposit_deadline: NullableDate,
-  cas_deadline: NullableDate,
-  induction_date: NullableDate,
-  course_start_date: NullableDate,
-  latest_arrival_date: NullableDate,
+  key_dates: Paragraph,
 });
 
 const base = (uid: string) => `/universities/${encodeURIComponent(uid)}`;
