@@ -19,7 +19,6 @@ function message(err: unknown): string {
 }
 
 export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onCatalogChanged: () => void }) {
-  const [baseUrl, setBaseUrl] = useState("");
   const [discovery, setDiscovery] = useState<DiscoveryStatus>({ status: "idle" });
   const [found, setFound] = useState<DiscoveredUrl[]>([]);
   const [run, setRun] = useState<Run | null>(null);
@@ -102,18 +101,15 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
     >
       <div className="space-y-5">
         <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-64 flex-1">
-            <span className="mb-1 block text-xs font-semibold text-ink-nav">
-              University website (optional, defaults to its first active link)
-            </span>
-            <input className={inputCls} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://www.example.ac.uk" />
-          </div>
+          <p className="min-w-64 flex-1 text-xs text-ink-muted">
+            Uses the university&apos;s Official website (set on the university page).
+          </p>
           <Btn
             tone="primary"
             disabled={busy || discovery.status === "running"}
             onClick={() =>
               void guard(async () => {
-                await api.startDiscovery(uid, baseUrl.trim() || null);
+                await api.startDiscovery(uid, null);
                 setDiscovery({ status: "running" });
               })
             }
