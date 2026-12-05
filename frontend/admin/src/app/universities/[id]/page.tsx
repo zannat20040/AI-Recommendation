@@ -31,6 +31,7 @@ import {
   IconX,
 } from "@/components/icons";
 import { useBreadcrumb } from "@/components/TopBar";
+import { OfficialWebsiteCard } from "@/components/universities/OfficialWebsiteCard";
 import { RequirementsCard } from "@/components/universities/RequirementsCard";
 import { ChunksCard } from "@/components/universities/ChunksCard";
 import { DeltaCard } from "@/components/universities/DeltaCard";
@@ -724,6 +725,7 @@ export default function UniversityDetailPage() {
             <span>Courses and intakes</span>
             <span className="text-xs font-normal text-ink-muted">Find pages, edit intakes, refresh</span>
           </Link>
+          <OfficialWebsiteCard id={id} whitelist={detail.whitelist} busy={busy} run={run} />
           <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
           <ChunksCard id={id} detail={detail} busy={busy} run={run} />
           <DeltaCard
