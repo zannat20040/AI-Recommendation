@@ -55,6 +55,15 @@ async def _scenario() -> None:
             engine, uid, body.model_copy(update={"campus": "Dundee"}), ai_created=True
         )
         assert ai.ai_created and ai.needs_review
+        # the same campus worded differently, and the same mode worded differently: still ONE course
+        with pytest.raises(courses.CourseAlreadyExistsError):
+            await courses.create_course(
+                engine,
+                uid,
+                body.model_copy(
+                    update={"campus": "Central London", "study_mode": "full time, evenings"}
+                ),
+            )
 
         # intake uniqueness + range
         intake = await courses.create_intake(

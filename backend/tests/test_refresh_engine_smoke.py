@@ -168,6 +168,13 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
                 engine, settings, redis, llm, uid, run.id, items[URL_OK].id, PAGE
             )
 
+        # a later "create courses" run must NOT ask again for pages that already
+        # produced a course (live or pasted): only the removed page is left
+        again = await refresh_engine.create_run(engine, uid, mode="ingest")
+        assert again.counts == {"pending": 1}
+        assert [i.url for i in await refresh_engine.list_items(engine, again.id)] == [URL_GONE]
+        await refresh_engine.cancel_run(engine, uid, again.id)
+
         # scoped refresh of that intake: its two source pages are re-read. The
         # unchanged one is skipped without an AI call; the pasted one is still
         # thin when fetched live, so it asks for a fresh paste (pasted text is

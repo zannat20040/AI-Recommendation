@@ -132,7 +132,8 @@ _SET_RUN = text("""
         task_id = COALESCE(CAST(:task_id AS VARCHAR), task_id),
         started_at = CASE WHEN CAST(:status AS VARCHAR) = 'running' AND started_at IS NULL
                           THEN CURRENT_TIMESTAMP ELSE started_at END,
-        finished_at = CASE WHEN CAST(:status AS VARCHAR) IN ('completed', 'completed_with_errors', 'cancelled')
+        finished_at = CASE WHEN CAST(:status AS VARCHAR)
+                                IN ('completed', 'completed_with_errors', 'cancelled')
                            THEN CURRENT_TIMESTAMP ELSE NULL END,
         updated_at = CURRENT_TIMESTAMP
     WHERE id = :id
@@ -146,7 +147,8 @@ _SET_ITEM = text("""
         state = CAST(:state AS VARCHAR), error_class = :error_class, error_detail = :error_detail,
         result = CAST(:result AS JSONB),
         attempts = attempts + CASE WHEN CAST(:state AS VARCHAR) IN ('pending') THEN 0 ELSE 1 END,
-        started_at = CASE WHEN CAST(:state AS VARCHAR) = 'running' THEN CURRENT_TIMESTAMP ELSE started_at END,
+        started_at = CASE WHEN CAST(:state AS VARCHAR) = 'running'
+                          THEN CURRENT_TIMESTAMP ELSE started_at END,
         finished_at = CASE WHEN CAST(:state AS VARCHAR) IN ('done', 'skipped', 'needs_paste')
                            THEN CURRENT_TIMESTAMP ELSE NULL END
     WHERE id = :id
@@ -178,6 +180,11 @@ _ACCEPTED_URLS = text("""
     SELECT url, normalized_url FROM discovered_url
     WHERE master_university_id = :uid AND state = 'accepted'
       AND category = 'course_detail'
+      AND last_ingested_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM course_source cs JOIN course c ON c.id = cs.course_id
+          WHERE c.master_university_id = :uid AND cs.normalized_url = discovered_url.normalized_url
+      )
     ORDER BY normalized_url
 """)
 _MARK_SOURCE_GONE = text("""
@@ -707,6 +714,17 @@ async def paste_item(
         error_detail=outcome.error_detail,
         result=outcome.result,
     )
+    if run.mode == "ingest" and outcome.state == "done":
+        # a pasted page counts as ingested: a later "create courses" run must not ask for it again
+        async with engine.begin() as conn:
+            await conn.execute(
+                _MARK_INGESTED,
+                {
+                    "uid": university_id,
+                    "norm": normalize_candidate(item.url),
+                    "hash": content_hash(pasted_text),
+                },
+            )
     if outcome.pushed_pdf_ids:
         state, task_id = await intake_push.enqueue_scrape_many(
             redis, university_id, outcome.pushed_pdf_ids

@@ -62,8 +62,85 @@ def normalize_text(value: str) -> str:
 _norm = normalize_text
 
 
+# A course must never be created twice, however the AI words it this time. The
+# stored key is therefore built from CANONICAL parts only:
+#   name        lower-case, "(Hons)" dropped, "1-Year Top-Up" == "Top-Up"
+#   degree      collapsed to a class (undergraduate / postgraduate / professional)
+#   study mode  collapsed to full time / part time / blended / online
+# Campus is free text and cannot be canonicalised, so it is NOT in the base key:
+# two campus strings are the same place when they share most of their words
+# (_campus_compatible); only clearly different campuses get their own course.
+
+_YEARS_BEFORE_VARIANT_RE = re.compile(
+    r"\b(?:\d+|one|two|three|four)\s*year\s+(?=top\s*up|accelerated)"
+)
+_UNDERGRAD_WORDS = frozenset(
+    "undergraduate ba bsc beng llb bed bachelor bachelors hnd hnc foundation".split()
+)
+_POSTGRAD_WORDS = frozenset(
+    "postgraduate masters master msc ma mba llm meng mres mphil phd pgce pgdip".split()
+)
+_PROFESSIONAL_WORDS = frozenset("professional acca cima cmi cilex qualification".split())
+_CAMPUS_STOPWORDS = frozenset("in at the campus of and".split())
+
+
+def canonical_course_name(name: str) -> str:
+    text_ = _norm(name)
+    text_ = re.sub(r"\bhons\b", " ", text_)
+    text_ = _YEARS_BEFORE_VARIANT_RE.sub("", text_)
+    return " ".join(text_.split())
+
+
+def canonical_degree_class(degree: str) -> str:
+    words = set(_norm(degree).split())
+    if words & _POSTGRAD_WORDS:
+        return "postgraduate"
+    if words & _UNDERGRAD_WORDS:
+        return "undergraduate"
+    if words & _PROFESSIONAL_WORDS:
+        return "professional"
+    return _norm(degree)
+
+
+def canonical_study_mode(mode: str) -> str:
+    text_ = _norm(mode)
+    found = [
+        label
+        for label, needle in (
+            ("full time", "full time"),
+            ("part time", "part time"),
+            ("blended", "blended"),
+            ("online", "online"),
+            ("distance", "distance"),
+        )
+        if needle in text_
+    ]
+    return "+".join(found) if found else text_
+
+
+def campus_tokens(campus: str) -> frozenset[str]:
+    return frozenset(w for w in _norm(campus).split() if w not in _CAMPUS_STOPWORDS)
+
+
+def campus_compatible(a: str, b: str) -> bool:
+    """Same place? An unstated campus fits any; otherwise more than half of the
+    smaller word set must be shared ("London" fits "7 Bedford Square, central
+    London"; "Birmingham" does not)."""
+    ta, tb = campus_tokens(a), campus_tokens(b)
+    if not ta or not tb:
+        return True
+    return len(ta & tb) / min(len(ta), len(tb)) > 0.5
+
+
 def build_identity_key(course_name: str, degree_level: str, campus: str, study_mode: str) -> str:
-    return "|".join(_norm(p) for p in (course_name, degree_level, campus, study_mode))
+    """Base key (campus deliberately ignored, see above)."""
+    return "|".join(
+        (
+            canonical_course_name(course_name),
+            canonical_degree_class(degree_level),
+            canonical_study_mode(study_mode),
+        )
+    )
 
 
 def month_label(month: int, year: int) -> str:
@@ -293,9 +370,11 @@ _INSERT_COURSE = text(f"""
     RETURNING {_COURSE_COLUMNS}
     """)
 
-_SELECT_COURSE_BY_IDENTITY = text("""
-    SELECT id FROM course WHERE master_university_id = :master_university_id
-      AND identity_key = :identity_key
+_SELECT_COURSES_BY_BASE_KEY = text(f"""
+    SELECT {_COURSE_COLUMNS}, identity_key FROM course
+    WHERE master_university_id = :master_university_id
+      AND (identity_key = :base_key OR identity_key LIKE :base_key || '|%')
+    ORDER BY id
     """)
 
 _SELECT_ONE_COURSE = text(f"""
@@ -380,11 +459,6 @@ _SET_INTAKE_PUSHED = text(f"""
     RETURNING {_INTAKE_COLUMNS}
     """)
 
-_SELECT_COURSE_BY_KEY = text(f"""
-    SELECT {_COURSE_COLUMNS} FROM course
-    WHERE master_university_id = :master_university_id AND identity_key = :identity_key
-    """)
-
 _SELECT_INTAKE_BY_MONTH = text(f"""
     SELECT {_INTAKE_COLUMNS} FROM course_intake
     WHERE course_id = :course_id AND intake_month = :intake_month AND intake_year = :intake_year
@@ -466,9 +540,18 @@ async def create_course(
     AI-created course is flagged needs_review so an admin can see it came
     from extraction, not manual entry (ADR decision 4: no approve step --
     nothing reaches students before the manual cutover anyway)."""
-    key = build_identity_key(
-        payload.course_name, payload.degree_level, payload.campus, payload.study_mode
+    if not await universities.university_exists(engine, master_university_id):
+        raise universities.UniversityNotFoundError(master_university_id)
+    existing, key = await resolve_identity(
+        engine,
+        master_university_id,
+        payload.course_name,
+        payload.degree_level,
+        payload.campus,
+        payload.study_mode,
     )
+    if existing is not None:
+        raise CourseAlreadyExistsError(existing.id)
     params = {
         "master_university_id": master_university_id,
         **payload.model_dump(),
@@ -476,18 +559,19 @@ async def create_course(
         "ai_created": ai_created,
         "needs_review": ai_created,
     }
-    if not await universities.university_exists(engine, master_university_id):
-        raise universities.UniversityNotFoundError(master_university_id)
     async with engine.begin() as conn:
         row = (await conn.execute(_INSERT_COURSE, params)).first()
-        if row is None:
-            existing = (
-                await conn.execute(
-                    _SELECT_COURSE_BY_IDENTITY,
-                    {"master_university_id": master_university_id, "identity_key": key},
-                )
-            ).scalar_one()
-            raise CourseAlreadyExistsError(existing)
+    if row is None:
+        # lost a race with another writer on the same key
+        raced, _ = await resolve_identity(
+            engine,
+            master_university_id,
+            payload.course_name,
+            payload.degree_level,
+            payload.campus,
+            payload.study_mode,
+        )
+        raise CourseAlreadyExistsError(raced.id if raced else 0)
     return _row_to_course(row)
 
 
@@ -534,9 +618,17 @@ async def list_courses(
 async def update_course(
     engine: AsyncEngine, master_university_id: str, course_id: int, payload: CourseUpdate
 ) -> Course:
-    key = build_identity_key(
-        payload.course_name, payload.degree_level, payload.campus, payload.study_mode
+    existing, key = await resolve_identity(
+        engine,
+        master_university_id,
+        payload.course_name,
+        payload.degree_level,
+        payload.campus,
+        payload.study_mode,
+        exclude_id=course_id,
     )
+    if existing is not None:
+        raise CourseAlreadyExistsError(existing.id)
     params = {
         "id": course_id,
         "master_university_id": master_university_id,
@@ -544,14 +636,6 @@ async def update_course(
         "identity_key": key,
     }
     async with engine.begin() as conn:
-        clash = (
-            await conn.execute(
-                _SELECT_COURSE_BY_IDENTITY,
-                {"master_university_id": master_university_id, "identity_key": key},
-            )
-        ).scalar_one_or_none()
-        if clash is not None and clash != course_id:
-            raise CourseAlreadyExistsError(clash)
         row = (await conn.execute(_UPDATE_COURSE, params)).first()
     if row is None:
         raise CourseNotFoundError(course_id)
@@ -743,6 +827,39 @@ async def set_intake_pushed(engine: AsyncEngine, intake_id: int, pdf_id: str) ->
     return _row_to_intake(row)
 
 
+async def resolve_identity(
+    engine: AsyncEngine,
+    master_university_id: str,
+    course_name: str,
+    degree_level: str,
+    campus: str,
+    study_mode: str,
+    *,
+    exclude_id: int | None = None,
+) -> tuple[Course | None, str]:
+    """(existing course this really is, or None) and the identity_key a NEW row
+    would get. Same canonical base key + compatible campus = the same course;
+    same base key but a clearly different campus = a separate course whose key
+    carries the campus."""
+    base = build_identity_key(course_name, degree_level, campus, study_mode)
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                _SELECT_COURSES_BY_BASE_KEY,
+                {"master_university_id": master_university_id, "base_key": base},
+            )
+        ).all()
+    candidates = [r for r in rows if exclude_id is None or r.id != exclude_id]
+    for candidate in candidates:
+        if campus_compatible(candidate.campus, campus):
+            return _row_to_course(candidate), str(candidate.identity_key)
+    taken = {str(c.identity_key) for c in candidates}
+    if base not in taken:
+        return None, base
+    suffix = "-".join(sorted(campus_tokens(campus))) or "other"
+    return None, f"{base}|{suffix}"
+
+
 async def find_course_by_identity(
     engine: AsyncEngine,
     master_university_id: str,
@@ -751,15 +868,10 @@ async def find_course_by_identity(
     campus: str,
     study_mode: str,
 ) -> Course | None:
-    key = build_identity_key(course_name, degree_level, campus, study_mode)
-    async with engine.connect() as conn:
-        row = (
-            await conn.execute(
-                _SELECT_COURSE_BY_KEY,
-                {"master_university_id": master_university_id, "identity_key": key},
-            )
-        ).first()
-    return _row_to_course(row) if row else None
+    existing, _ = await resolve_identity(
+        engine, master_university_id, course_name, degree_level, campus, study_mode
+    )
+    return existing
 
 
 async def find_courses_by_source_url(

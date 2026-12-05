@@ -114,19 +114,23 @@ async def apply_page(
         if only_intake_ids is not None and course is None:
             continue
         if course is None:
-            course = await courses.create_course(
-                engine,
-                master_university_id,
-                courses.CourseCreate(
-                    course_name=vc.course_name,
-                    degree_level=vc.degree_level,
-                    campus=vc.campus,
-                    study_mode=vc.study_mode,
-                    duration=vc.duration,
-                ),
-                ai_created=True,
-            )
-            report.courses_created += 1
+            try:
+                course = await courses.create_course(
+                    engine,
+                    master_university_id,
+                    courses.CourseCreate(
+                        course_name=vc.course_name,
+                        degree_level=vc.degree_level,
+                        campus=vc.campus,
+                        study_mode=vc.study_mode,
+                        duration=vc.duration,
+                    ),
+                    ai_created=True,
+                )
+                report.courses_created += 1
+            except courses.CourseAlreadyExistsError as exc:
+                # another writer created it between our lookup and insert
+                course = await courses.get_course(engine, master_university_id, exc.existing_id)
         touched = False
         for vi in vc.intakes:
             intake = await courses.find_intake(engine, course.id, vi.intake_month, vi.intake_year)

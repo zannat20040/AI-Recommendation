@@ -23,6 +23,7 @@ from app.services.courses import (
     IntakeNotFoundError,
     ReactivationNeedsFreshDataError,
     build_identity_key,
+    campus_compatible,
     compute_data_diff,
     compute_intake_fill_percentage,
     month_label,
@@ -81,12 +82,35 @@ def test_identity_key_ignores_case_spacing_punctuation_and_ampersand() -> None:
     assert a == b
 
 
-def test_identity_key_separates_campus_and_study_mode() -> None:
-    """The real Strathclyde case: same name/degree, different campus or
-    mode, must be different courses."""
+def test_identity_key_separates_study_mode_but_not_wording() -> None:
     base = build_identity_key("Global MBA", "MBA", "Dundee", "Full-time")
-    assert base != build_identity_key("Global MBA", "MBA", "London", "Full-time")
     assert base != build_identity_key("Global MBA", "MBA", "Dundee", "Part-time")
+    # the same mode worded differently is the same course
+    assert base == build_identity_key("Global MBA", "Master", "London", "Full-time, 2 days a week")
+
+
+def test_identity_key_survives_the_rewordings_seen_in_real_runs() -> None:
+    a = build_identity_key(
+        "BA (Hons) Business Management — 1-Year Top-Up", "Undergraduate", "x", "Full-time"
+    )
+    b = build_identity_key("BA Business Management, Top-Up", "BA", "y", "full time")
+    assert a == b
+    # an accelerated course is still not the standard one
+    assert a != build_identity_key("BA (Hons) Business Management", "BA", "x", "Full-time")
+    assert build_identity_key("BA Business Management Accelerated", "BA", "x", "Full-time") == (
+        build_identity_key(
+            "BA (Hons) Business Management — 2-Year Accelerated", "BA", "x", "Full-time"
+        )
+    )
+
+
+def test_campus_compatibility() -> None:
+    assert campus_compatible("7 Bedford Square, London", "7 Bedford Square in central London")
+    assert campus_compatible("London", "7 Bedford Square, central London")
+    assert campus_compatible("", "Dundee")
+    assert not campus_compatible("Birmingham", "London")
+    # two different London campuses stay apart
+    assert not campus_compatible("Greenwich, London", "7 Bedford Square, London")
 
 
 def test_month_label() -> None:

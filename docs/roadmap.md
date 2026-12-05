@@ -1029,3 +1029,23 @@ dropped for the new feature only.
   New pages and genuinely different courses on a listing page still create new courses.
 - Not fixed by this: duplicates that already exist stay until removed (deactivate/delete in the UI, or the planned
   Reset-university action). Two different pages describing the same course also still count as two courses.
+
+### 11.ac Duplicate-proof course identity (2026-12-05, supersedes the limit noted in 11.ab)
+
+- Requirement (admin): a course must not be duplicated however the page is reached -- re-run, paste, a different
+  page, different AI wording.
+- Identity key is now built from CANONICAL parts only (`courses.build_identity_key`): name (lower-case, "(Hons)"
+  dropped, "1-Year Top-Up" == "Top-Up", an accelerated course stays separate), degree collapsed to a class
+  (undergraduate / postgraduate / professional), study mode collapsed to full time / part time / blended / online.
+- Campus is free text so it is NOT in the base key; `courses.resolve_identity` treats two campus strings as the same
+  place when more than half of the smaller word set is shared ("London" ~ "7 Bedford Square, central London";
+  "Birmingham" != "London"; "Greenwich, London" != "7 Bedford Square, London"). Only a clearly different campus
+  creates a separate course (key gets a campus suffix). Used by create, update and ingest alike; the unique
+  constraint still guards races (`CourseAlreadyExistsError` -> ingest re-reads the existing course).
+- Migration `c3a5e70d19b4` recomputes existing keys; pre-existing duplicates are NOT merged/deleted, they get a
+  `|dup<id>` suffix so they stay visible (blank dev DB: 26 courses -> 12 real + 14 `dup`).
+- Paste bug fixed: a pasted page was never marked ingested, so the next "Create courses" run asked for the same
+  paste again. Ingest runs now select only accepted pages with no `last_ingested_at` AND no linked `course_source`;
+  `paste_item` marks the page ingested. Changed pages are the refresh run's job, not ingest's.
+- Known remaining limit: the same course worded with genuinely different names (not just casing / hons / duration
+  prefix) is still two courses; the admin sees both and can deactivate one.
