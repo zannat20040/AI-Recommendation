@@ -96,40 +96,10 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
 
   return (
     <Card
-      title="Find and refresh course pages"
+      title="Course pages"
       right={run && <Pill tone={runTone(run.status)}>{`Run #${run.id}: ${run.status.replaceAll("_", " ")}`}</Pill>}
     >
       <div className="space-y-5">
-        <div className="flex flex-wrap items-end gap-2">
-          <p className="min-w-64 flex-1 text-xs text-ink-muted">
-            Uses the university&apos;s Official website (set on the university page).
-          </p>
-          <Btn
-            tone="primary"
-            disabled={busy || discovery.status === "running"}
-            onClick={() =>
-              void guard(async () => {
-                await api.startDiscovery(uid, null);
-                setDiscovery({ status: "running" });
-              })
-            }
-          >
-            {discovery.status === "running" ? "Finding pages…" : "Find course pages"}
-          </Btn>
-        </div>
-        {discovery.status === "failed" && (
-          <p className="text-xs text-status-red">
-            Discovery failed{discovery.error_class === "ai_quota" ? " (AI quota used up, try later)" : ""}: {discovery.error}
-          </p>
-        )}
-        {discovery.status === "done" && discovery.report && (
-          <p className="text-xs text-ink-muted">
-            {discovery.report.sitemap_found
-              ? `${discovery.report.candidates} candidate pages · ${discovery.report.new} new · ${discovery.report.changed} changed · ${discovery.report.gone} gone`
-              : "No sitemap found. Add course pages by pasting them later."}
-          </p>
-        )}
-
         {newOnes.length + acceptedOnes.length > 0 && (
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
