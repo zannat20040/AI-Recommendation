@@ -122,5 +122,5 @@ beat every 30 min + manual resume; thin/blocked -> `needs_paste`; gone/fetch/ext
 "retry skipped"; cancel; per-university `refresh` lock; per-run ONE selective scrape of all pushed pdf ids;
 per-item paste endpoint, pasted text used once and never stored), routes `/universities/{id}/course-sources/*`.
 A scoped refresh (`only_intake_ids`) touches only the chosen intakes and never creates courses/intakes.
-Unchanged page (content hash) -> no AI call. Remaining: 3 admin UI, 6 Reset-university, 7 CRM removal.
+Unchanged page (content hash) -> no AI call. Phase 3 (admin UI) built 2026-12-05, type-checked but NOT yet browser-verified. Remaining: 6 Reset-university, 7 CRM removal.
 Build order change: UI (3) follows the backend phases 4-5 it visualises; see roadmap section 11.

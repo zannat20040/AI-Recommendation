@@ -978,3 +978,16 @@ dropped for the new feature only.
 - Beat: `resume_paused_course_runs` every 30 min (needs a celery beat process; manual resume works without).
 - Gotcha repeated: asyncpg untyped parameter in assignment + CASE -> `CAST(:x AS VARCHAR)`.
 - Process note: running `black` on `tests/` reformatted unrelated files; format only the files you touched.
+
+### 11.y Phase 3: admin UI (2026-12-05)
+
+- `frontend/admin/src/lib/api/courses.ts` (Zod schemas mirroring the backend + `coursesApi`); pages
+  `/universities/[id]/courses` (paginated summary list, search, manual add, discovery + run panel) and
+  `/universities/[id]/courses/[courseId]` (course fields, one editor card per intake: narrative paragraphs,
+  dates, scholarships, source labels, Save / Send to staging / Refresh from website / Deactivate-Reactivate).
+  Components in `src/components/courses/`. Entry link added on the university detail page.
+- The run panel polls a small status endpoint every 4 s ONLY while a run/discovery is active; needs-paste and
+  skipped pages show a per-URL paste box (min 200 chars, matching the backend).
+- Verified: `npx tsc --noEmit` clean. NOT verified in a browser (needs an admin login + running stack).
+- Dev Pinecone is the same project as prod (cannot be split: free tier is at its 5-index cap and the dev data
+  would be lost). Decision 2026-12-05: never touch existing data; real tests use a brand-new test university only.

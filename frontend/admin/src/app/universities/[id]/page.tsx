@@ -717,6 +717,13 @@ export default function UniversityDetailPage() {
         <LoadingState />
       ) : detail === null ? null : (
         <>
+          <Link
+            href={`/universities/${encodeURIComponent(id)}/courses`}
+            className="flex items-center justify-between rounded-xl border border-line bg-white px-5 py-4 text-sm font-semibold text-ink-strong hover:bg-hover-subtle"
+          >
+            <span>Courses and intakes</span>
+            <span className="text-xs font-normal text-ink-muted">Find pages, edit intakes, refresh</span>
+          </Link>
           <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
           <ChunksCard id={id} detail={detail} busy={busy} run={run} />
           <DeltaCard

@@ -69,3 +69,5 @@ Conventions:
 - Connection lifecycles are owned by `app/core/clients.py` (created/closed in the FastAPI lifespan, exposed on `app.state.clients`).
 - Business logic goes in `app/services/`; routes stay thin.
 - One-off/manual migration or backfill tools live in `backend/scripts/`, not `app/services/` — they're invoked directly (`python scripts/<name>.py`), not from a route or Celery task.
+
+- `frontend/admin/src/components/courses/` and `src/app/universities/[id]/courses/` — intake-based course catalog UI (see docs/adr-intake-based-courses.md).
