@@ -62,3 +62,30 @@ loop it first ran on and each Celery task uses a new loop.
 Same 5 university ids in every run before and after. The remaining ~11 s of a cold search
 is Pinecone queries (three tiers one after another, then 5 + 10 chunk queries) and the
 ranking LLM call.
+
+## Phase 1, slice 4: start the approved and university queries together (branch perf/search-tier-parallel, stacked on slice 3)
+
+Measured first (warm process, cold search): the alumni, approved and university Pinecone
+queries ran one after another, 1.3-2.1 s each.
+
+A first attempt started all three before the alumni result was known. It made 5 existing
+tests fail, because those tests (rightly) require the approved and university tiers to be
+untouched when alumni already fill the slots. It was dropped, and no test was changed.
+
+Final change: once zero alumni candidates are confirmed (the approved tier is always tried
+next), `_start_tier_prefetch` starts the approved and university queries together. A started
+query is reused only when the real call asks with the exact same inputs; otherwise it is
+dropped and the call is made as before. So results are identical by construction. The
+helper never raises. Cost: when approved finds candidates, the early university query is
+wasted (one extra Pinecone query), and the two hard-filter SQL calls run twice (about 10-50 ms).
+
+| Cold search, warm process, same fake student | 5 runs | Median | Best |
+|---|---|---|---|
+| Before slice 4 | 20.2, 18.8, 11.8, 13.5, 11.0 s | 13.5 s | 11.0 s |
+| After slice 4 | 20.2, 11.3, 8.0, 8.9, 8.4 s | 8.9 s | 8.0 s |
+
+Run-to-run noise is large (network), the first run in a process is always the slowest. The
+queries really overlap: both start at the same time offset (1.3 s and 1.3 s). Same 5
+university ids in every run. Not helped by this slice: a student who has alumni matches
+(the queries are in sequence there by design), the first search after a start (22.6 s,
+unchanged), and the cached search (3.6 s, which is the ranking LLM call).

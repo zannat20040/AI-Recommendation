@@ -236,6 +236,86 @@ def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "M
 # ── orchestration ──
 
 
+class _TierPrefetch:
+    """Pinecone tier queries started together up front. A result is only handed
+    back to a caller that asks with the exact same inputs it was started with,
+    so results are identical to running the queries one after another; an
+    unused one is simply dropped."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[tuple[str, tuple[str, ...]], asyncio.Future] = {}
+
+    def start(self, kind: str, query_fn, settings: Settings, vector: list[float], ids: list[str]):
+        task = asyncio.ensure_future(asyncio.to_thread(query_fn, settings, vector, ids))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        self._tasks[(kind, tuple(ids))] = task
+
+    async def run(
+        self,
+        kind: str,
+        query_fn,
+        settings: Settings,
+        vector: list[float],
+        ids: list[str],
+    ):
+        task = self._tasks.pop((kind, tuple(ids)), None)
+        if task is not None:
+            return await task
+        return await asyncio.to_thread(query_fn, settings, vector, ids)
+
+
+async def _start_tier_prefetch(
+    engine: AsyncEngine,
+    settings: Settings,
+    student: StudentProfilePayload,
+    query_embedding: list[float],
+) -> _TierPrefetch:
+    """Called only once zero alumni candidates are confirmed, when the approved
+    tier is always tried next. Starts the approved-recommendation and university
+    queries together, each with the inputs the no-exclusions path would use, so
+    the university query no longer waits for the approved one. Any step that
+    fails here is just skipped; the real call site then runs it as before."""
+    prefetch = _TierPrefetch()
+    try:
+        approved_map, universities = await asyncio.gather(
+            _hard_filter_approved_recommendations(engine, student),
+            _hard_filter_universities(engine, student),
+            return_exceptions=True,
+        )
+        if isinstance(approved_map, dict) and approved_map:
+            prefetch.start(
+                "approved",
+                _query_approved_recommendations_sync,
+                settings,
+                query_embedding,
+                list(approved_map.keys()),
+            )
+        if isinstance(universities, dict) and universities:
+            prefetch.start(
+                "universities",
+                _query_universities_raw_sync,
+                settings,
+                query_embedding,
+                list(universities.keys()),
+            )
+    except Exception as exc:
+        logger.warning("tier prefetch skipped (%s: %s)", type(exc).__name__, exc)
+    return prefetch
+
+
+async def _run_tier_query(
+    prefetch: _TierPrefetch | None,
+    kind: str,
+    query_fn,
+    settings: Settings,
+    vector: list[float],
+    ids: list[str],
+):
+    if prefetch is None:
+        return await asyncio.to_thread(query_fn, settings, vector, ids)
+    return await prefetch.run(kind, query_fn, settings, vector, ids)
+
+
 async def _fetch_chunks_concurrently(
     engine: AsyncEngine,
     settings: Settings,
@@ -268,6 +348,7 @@ async def _search_universities(
     *,
     exclude_university_ids: set[str],
     cap: int,
+    prefetch: _TierPrefetch | None = None,
 ) -> tuple[list[tuple[str, float, bool]], dict[str, tuple[str, str | None, bool | None]]]:
     """Hard-filter -> vector search -> dedupe-by-best-score-per-university ->
     ALWAYS fill to `cap` (2026-07-31 Part A). Shared by the pure
@@ -316,8 +397,13 @@ async def _search_universities(
     top_universities: list[tuple[str, float, bool]] = []
     best_by_university: dict[str, float] = {}
     if candidate_pool:
-        raw_matches = await asyncio.to_thread(
-            _query_universities_raw_sync, settings, query_embedding, list(candidate_pool.keys())
+        raw_matches = await _run_tier_query(
+            prefetch,
+            "universities",
+            _query_universities_raw_sync,
+            settings,
+            query_embedding,
+            list(candidate_pool.keys()),
         )
         for match in raw_matches:
             uid = match.metadata.get("master_university_id") if match.metadata else None
@@ -369,6 +455,7 @@ async def _search_approved_recommendations(
     exclude_university_ids: set[str],
     cap: int,
     start_index: int = 0,
+    prefetch: _TierPrefetch | None = None,
 ) -> tuple[list[CandidateInput], set[str]]:
     """3rd matching tier (docs/roadmap.md §9.15) -- hard-filter -> vector
     search -> dedupe-by-best-score-per-university -> cap, same real shape as
@@ -424,8 +511,13 @@ async def _search_approved_recommendations(
         )
         return [], qualifying_university_ids
 
-    matches = await asyncio.to_thread(
-        _query_approved_recommendations_sync, settings, query_embedding, list(candidate_pool.keys())
+    matches = await _run_tier_query(
+        prefetch,
+        "approved",
+        _query_approved_recommendations_sync,
+        settings,
+        query_embedding,
+        list(candidate_pool.keys()),
     )
     qualifying = [m for m in matches if m.score >= settings.alumni_match_threshold]
     logger.info(
@@ -633,6 +725,7 @@ async def _compute_path_and_candidates(
     # error, embedding failure) must fall through to the exact same
     # pre-existing pure-fallback behavior below, never raise or degrade it.
     approved_candidates: list[CandidateInput] = []
+    prefetch = await _start_tier_prefetch(engine, settings, student, query_embedding)
     try:
         approved_candidates, approved_university_ids = await _search_approved_recommendations(
             engine,
@@ -641,6 +734,7 @@ async def _compute_path_and_candidates(
             query_embedding,
             exclude_university_ids=set(),
             cap=APPROVED_RECOMMENDATION_TOP_K,
+            prefetch=prefetch,
         )
         qualifying_university_ids |= approved_university_ids
     except Exception as exc:
@@ -693,6 +787,7 @@ async def _compute_path_and_candidates(
         query_embedding,
         exclude_university_ids=set(),
         cap=UNIVERSITY_MAX_CANDIDATES,
+        prefetch=prefetch,
     )
     qualifying_university_ids |= set(candidate_pool.keys())
     if not top_universities:
