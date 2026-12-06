@@ -18,8 +18,10 @@ def test_warm_matching_builds_each_index_handle_and_topic_embeddings(monkeypatch
     async def fake_warm_topics(settings: Settings) -> None:
         warmed.append(True)
 
+    llm_built: list[bool] = []
     monkeypatch.setattr(retrieval, "_get_index", fake_get_index)
     monkeypatch.setattr(retrieval, "warm_topic_embeddings", fake_warm_topics)
+    monkeypatch.setattr(retrieval, "get_shared_structured_llm", lambda s: llm_built.append(True))
     settings = _settings()
 
     asyncio.run(retrieval.warm_matching(settings))
@@ -32,6 +34,7 @@ def test_warm_matching_builds_each_index_handle_and_topic_embeddings(monkeypatch
         ]
     )
     assert warmed == [True]
+    assert llm_built == [True]
 
 
 def test_warm_matching_never_raises_when_a_step_fails(monkeypatch) -> None:
@@ -41,8 +44,12 @@ def test_warm_matching_never_raises_when_a_step_fails(monkeypatch) -> None:
     async def fake_warm_topics(settings: Settings) -> None:
         return None
 
+    def failing_llm(settings: Settings):
+        raise RuntimeError("llm not configured")
+
     monkeypatch.setattr(retrieval, "_get_index", failing_get_index)
     monkeypatch.setattr(retrieval, "warm_topic_embeddings", fake_warm_topics)
+    monkeypatch.setattr(retrieval, "get_shared_structured_llm", failing_llm)
 
     asyncio.run(retrieval.warm_matching(_settings()))
 
@@ -53,5 +60,6 @@ def test_warm_matching_does_nothing_without_a_pinecone_key(monkeypatch) -> None:
 
     monkeypatch.setattr(retrieval, "_get_index", unexpected)
     monkeypatch.setattr(retrieval, "warm_topic_embeddings", unexpected)
+    monkeypatch.setattr(retrieval, "get_shared_structured_llm", unexpected)
 
     asyncio.run(retrieval.warm_matching(_settings(api_key="")))

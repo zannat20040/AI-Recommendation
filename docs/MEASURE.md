@@ -89,3 +89,21 @@ queries really overlap: both start at the same time offset (1.3 s and 1.3 s). Sa
 university ids in every run. Not helped by this slice: a student who has alumni matches
 (the queries are in sequence there by design), the first search after a start (22.6 s,
 unchanged), and the cached search (3.6 s, which is the ranking LLM call).
+
+## Phase 1, slice 5: build the ranking LLM client at start-up (branch perf/search-warm-llm, stacked on slice 4)
+
+Measured first: in a fresh process the first search spent 11.9 s building the shared LLM
+client (`get_shared_structured_llm`, one `genai.Client` per key). That build is synchronous,
+so it also froze the server's event loop for those 12 s (other requests stalled).
+
+Change: `warm_matching` now builds it in a worker thread at start-up, together with the
+Pinecone handles and topic embeddings. Warm-up takes about 26 s in the background.
+
+| Same fake student, fresh server | Before slice 5 | After slice 5 |
+|---|---|---|
+| First search after start (warm-up done) | 22.6 s | 14.3 s |
+| Cold repeat | about 9-13 s | 10.2 s, 12.0 s |
+
+Same 5 university ids; the ranking call works on the client built in the other thread
+(opening message present). A request that arrives during the first 26 s still pays whatever
+part of the warm-up has not finished yet.

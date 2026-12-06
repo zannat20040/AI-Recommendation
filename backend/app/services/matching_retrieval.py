@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services.gemini_embed import EMBED_TASK_QUERY, get_shared_embedder
+from app.services.llm import get_shared_structured_llm
 from app.services.matching_constants import (
     ALUMNI_TOP_K,
     APPROVED_RECOMMENDATION_TOP_K,
@@ -249,8 +250,9 @@ async def warm_topic_embeddings(settings: Settings) -> None:
 
 
 async def warm_matching(settings: Settings) -> None:
-    """Server-start warm-up: build the three Pinecone index handles and the topic
-    embeddings the first search would otherwise build while a student waits.
+    """Server-start warm-up: build the three Pinecone index handles, the ranking LLM
+    client (about 12 s) and the topic embeddings the first search would otherwise
+    build while a student waits.
     Never raises; a failed step is simply built on first use as before."""
     if not settings.pinecone_api_key:
         return
@@ -261,6 +263,7 @@ async def warm_matching(settings: Settings) -> None:
     )
     results = await asyncio.gather(
         *(asyncio.to_thread(_get_index, settings.pinecone_api_key, n) for n in names),
+        asyncio.to_thread(get_shared_structured_llm, settings),
         warm_topic_embeddings(settings),
         return_exceptions=True,
     )
