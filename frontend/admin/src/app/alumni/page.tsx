@@ -1,7 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { api, type StagedBatch, type StoredAlumni, type UniversitySummary } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  api,
+  type StagedBatch,
+  type StoredAlumni,
+  type StoredBatchPage,
+  type StoredTab,
+  type UniversitySummary,
+} from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
 import {
   listPendingAttempts,
@@ -20,7 +27,9 @@ import { ReviewModal } from "@/components/alumni/ReviewModal";
 
 export default function AlumniPage() {
   const [pending, setPending] = useState<StagedBatch[] | null>(null);
-  const [recentlyStored, setRecentlyStored] = useState<StagedBatch[] | null>(null);
+  // One server-side page of stored batches (tab/search/uploader filter applied
+  // by the backend) -- replaces the old fixed 20-row window filtered in the browser.
+  const [storedPage, setStoredPage] = useState<StoredBatchPage | null>(null);
   const [message, setMessage] = useState<{ title: string; detail?: string; hasFailures: boolean } | null>(null);
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
   const [uploadingZips, setUploadingZips] = useState(false);
@@ -41,6 +50,7 @@ export default function AlumniPage() {
   // Tab + search + pagination state for the unified UI
   const [tab, setTab] = useState<"all" | "pending" | "stored" | "deleted" | "needs_retry">("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [myUploadsOnly, setMyUploadsOnly] = useState(false);
   const { email: myEmail } = usePermissions();
   const [page, setPage] = useState(1);
@@ -78,19 +88,62 @@ export default function AlumniPage() {
     loadUniversities();
   }, [loadUniversities]);
 
-  const refresh = useCallback(async () => {
+  // The stored list the backend should return right now. "all"/"pending" show
+  // the plain stored list; a stale-response guard keeps a slow earlier request
+  // from overwriting a newer one.
+  const storedTab: StoredTab = tab === "deleted" || tab === "needs_retry" ? tab : "stored";
+  const storedQuery = {
+    page,
+    pageSize: PER_PAGE,
+    tab: storedTab,
+    search: debouncedSearch,
+    uploadedByEmail: myUploadsOnly ? (myEmail ?? undefined) : undefined,
+  };
+  const storedQueryRef = useRef(storedQuery);
+  storedQueryRef.current = storedQuery;
+  const storedRequestId = useRef(0);
+
+  const loadStored = useCallback(async () => {
+    const requestId = ++storedRequestId.current;
     try {
-      const [p, s] = await Promise.all([api.alumniPending(), api.alumniStored()]);
-      setPending(p);
-      setRecentlyStored(s);
+      const result = await api.alumniStoredPage(storedQueryRef.current);
+      if (requestId === storedRequestId.current) setStoredPage(result);
     } catch (exc) {
-      setError({ title: "Couldn't load batches", detail: exc instanceof Error ? exc.message : String(exc) });
+      if (requestId === storedRequestId.current) {
+        setError({ title: "Couldn't load batches", detail: exc instanceof Error ? exc.message : String(exc) });
+      }
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    try {
+      setPending(await api.alumniPending());
+    } catch (exc) {
+      setError({ title: "Couldn't load batches", detail: exc instanceof Error ? exc.message : String(exc) });
+    }
+    await loadStored();
+  }, [loadStored]);
+
+  // Pending list: once on load (and after every action, via refresh()).
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    api
+      .alumniPending()
+      .then(setPending)
+      .catch((exc) =>
+        setError({ title: "Couldn't load batches", detail: exc instanceof Error ? exc.message : String(exc) }),
+      );
+  }, []);
+
+  // Stored page: refetch whenever the tab, page, (debounced) search or uploader filter changes.
+  useEffect(() => {
+    void loadStored();
+  }, [loadStored, storedTab, page, debouncedSearch, myUploadsOnly, myEmail]);
+
+  // Debounce the search box so we don't hit the server on every keystroke.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   // Upload-resume polling
   useEffect(() => {
@@ -313,11 +366,6 @@ export default function AlumniPage() {
     [refresh],
   );
 
-  const allBatches: StagedBatch[] = [
-    ...(pending ?? []),
-    ...(recentlyStored ?? []),
-  ];
-
   // Pending batches: always shown in full (no pagination), filtered by search
   const pendingFiltered = (pending ?? []).filter((b) => {
     if (myUploadsOnly && b.uploaded_by_email !== myEmail) return false;
@@ -332,44 +380,24 @@ export default function AlumniPage() {
     );
   });
 
-  // Stored batches: paginated, filtered by search + tab
-  const storedFiltered = (recentlyStored ?? []).filter((b) => {
-    if (myUploadsOnly && b.uploaded_by_email !== myEmail) return false;
-    // Tab filter: "deleted" tab shows only profile-deleted batches (no alumni_id)
-    if (tab === "deleted") return !b.alumni_id;
-    // "needs_retry" shows only rows eligible for Retry Sync -- pinecone_status
-    // 'orphaned' EXCLUDING a profile currently mid-deletion (delete_initiated_at
-    // set), same guard as retry_sync.py's own eligibility check.
-    if (tab === "needs_retry") return b.pinecone_status === "orphaned" && !b.delete_initiated_at;
-    // Don't include pending batches in stored card
-    if (b.review_status !== "stored") return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    const uni = universities.find((u) => u.master_university_id === b.existing_outcome?.master_university_id);
-    return (
-      b.batch_id.toLowerCase().includes(q) ||
-      (uni?.university_name ?? "").toLowerCase().includes(q) ||
-      (b.existing_outcome?.enrolled_course ?? "").toLowerCase().includes(q) ||
-      b.documents.some((d) => d.original_filename.toLowerCase().includes(q))
-    );
-  });
-
-  const totalPages = Math.max(1, Math.ceil(storedFiltered.length / PER_PAGE));
+  const storedTotal = storedPage?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(storedTotal / PER_PAGE));
   const currentPage = Math.min(page, totalPages);
-  const paginated = storedFiltered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+  const paginated = storedPage?.items ?? [];
+
+  // Deleting/discarding the last row of the last page leaves us past the end.
+  useEffect(() => {
+    if (storedPage && page > totalPages) setPage(totalPages);
+  }, [storedPage, page, totalPages]);
 
   const myPending = (pending ?? []).filter((b) => !myUploadsOnly || b.uploaded_by_email === myEmail);
-  const myStored = (recentlyStored ?? []).filter(
-    (b) => !myUploadsOnly || b.uploaded_by_email === myEmail,
-  );
+  const storedCounts = storedPage?.counts ?? { stored: 0, deleted: 0, needs_retry: 0 };
   const counts = {
-    all: myPending.length + myStored.length,
+    all: myPending.length + storedCounts.stored,
     pending: myPending.length,
-    stored: myStored.length,
-    deleted: myStored.filter((b) => !b.alumni_id).length,
-    needsRetry: myStored.filter(
-      (b) => b.pinecone_status === "orphaned" && !b.delete_initiated_at,
-    ).length,
+    stored: storedCounts.stored,
+    deleted: storedCounts.deleted,
+    needsRetry: storedCounts.needs_retry,
   };
 
   const tabs = [
@@ -481,11 +509,11 @@ export default function AlumniPage() {
       )}
 
       {/* Stored batches card */}
-      {(tab === "all" || tab === "stored" || tab === "deleted") && (
+      {(tab === "all" || tab === "stored" || tab === "deleted" || tab === "needs_retry") && (
         <StoredBatchesCard
-          loading={pending === null || recentlyStored === null}
+          loading={pending === null || storedPage === null}
           batches={paginated}
-          totalCount={storedFiltered.length}
+          totalCount={storedTotal}
           renderRow={renderBatchRow}
           currentPage={currentPage}
           totalPages={totalPages}
@@ -495,7 +523,7 @@ export default function AlumniPage() {
       )}
 
       {/* Empty state: no batches at all */}
-      {pending !== null && recentlyStored !== null && pendingFiltered.length === 0 && storedFiltered.length === 0 && (
+      {pending !== null && storedPage !== null && pendingFiltered.length === 0 && storedTotal === 0 && (
         <div className="bg-white border border-line rounded-xl">
           <div className="py-12 px-5 text-center">
             <div className="font-display text-[15px] font-semibold text-ink-strong">No batches match this filter</div>

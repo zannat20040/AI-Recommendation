@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel
 
 from app.core.admin_auth import AdminUser, require_permission
@@ -30,6 +30,8 @@ from app.services.alumni import (
     PurgedBatch,
     StagedBatch,
     StoredAlumni,
+    StoredBatchPage,
+    StoredTab,
 )
 from app.services.alumni_intake import BulkUploadResult
 from app.services.retry_sync import (
@@ -189,6 +191,27 @@ async def bulk_upload_zip(
 async def list_pending(request: Request) -> list[StagedBatch]:
     """Batches awaiting review or outcome mapping (stored ones drop off)."""
     return await alumni_service.list_pending(request.app.state.clients.engine)
+
+
+@router.get("/stored/page", response_model=StoredBatchPage, dependencies=[_read])
+async def list_stored_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(4, ge=1, le=100),
+    tab: StoredTab = "stored",
+    search: str = Query("", max_length=200),
+    uploaded_by_email: str | None = Query(None, max_length=320),
+) -> StoredBatchPage:
+    """One page of stored batches, newest first -- tab, search and the
+    uploader filter all applied in SQL, with true (uncapped) tab counts."""
+    return await alumni_service.list_stored_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        tab=tab,
+        search=search,
+        uploaded_by_email=uploaded_by_email,
+    )
 
 
 @router.get("/stored", response_model=list[StagedBatch], dependencies=[_read])
