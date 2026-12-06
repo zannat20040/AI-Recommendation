@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api, type PurgeReport, type UniversitySummary } from "@/lib/api";
+import { ApiError, api, type PurgeReport, type UniversityListPage, type UniversitySort } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import {
   CUTOVER_MAX_POLL_ATTEMPTS,
@@ -29,9 +29,9 @@ function toTitleCase(value: string): string {
 }
 
 export default function UniversitiesPage() {
-  const [universities, setUniversities] = useState<UniversitySummary[] | null>(
-    null,
-  );
+  // One server page (rows + counts + country list); null until the first load.
+  const [pageData, setPageData] = useState<UniversityListPage | null>(null);
+  const [loading, setLoading] = useState(false);
   // "banner" not "toast" -- destructive-action confirmations go through the
   // shared confirmAction helper (which owns its own Sonner toast
   // internally); this is the unrelated, dismissible inline success/error
@@ -43,17 +43,10 @@ export default function UniversitiesPage() {
   // going flatly disabled. Clean up/Delete are synchronous and don't use this.
   const [busyAction, setBusyAction] = useState<"scrape" | "cutover" | null>(null);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
   const [onlyNeedsSyncRetry, setOnlyNeedsSyncRetry] = useState(false);
-  const [sort, setSort] = useState<
-    | "name"
-    | "country"
-    | "live"
-    | "flagged"
-    | "no_content"
-    | "needs_scrape"
-    | "missing_vectors"
-  >("name");
+  const [sort, setSort] = useState<UniversitySort>("name");
   const [addOpen, setAddOpen] = useState(false);
   const [page, setPage] = useState(1);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -81,9 +74,30 @@ export default function UniversitiesPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // The latest query, readable from long-running callbacks (scrape/publish
+  // polling calls refresh() minutes later) without going stale.
+  const queryRef = useRef({ page, search: debouncedSearch, countryFilter, onlyNeedsSyncRetry, sort });
+  queryRef.current = { page, search: debouncedSearch, countryFilter, onlyNeedsSyncRetry, sort };
+
+  const fetchPage = useCallback(async () => {
+    const q = queryRef.current;
+    return api.listUniversitiesPage({
+      page: q.page,
+      pageSize: PAGE_SIZE,
+      search: q.search,
+      country: q.countryFilter,
+      onlyNeedsSyncRetry: q.onlyNeedsSyncRetry,
+      sort: q.sort,
+    });
+  }, []);
+
+  // Re-read the current page after an action (scrape, publish, delete, add...).
   const refresh = useCallback(async () => {
     try {
-      setUniversities(await api.listUniversities());
+      const data = await fetchPage();
+      setPageData(data);
+      // the server clamps a page past the end (e.g. after deleting the last row there)
+      if (data.page !== queryRef.current.page) setPage(data.page);
       // only clear a STALE load error -- never stomp on a success banner an
       // action just set, since run() awaits this refresh() right after
       setBanner((prev) => (prev?.type === "error" ? null : prev));
@@ -93,112 +107,78 @@ export default function UniversitiesPage() {
         message: "We couldn't load the university list. Please try refreshing the page.",
       });
     }
-  }, []);
+  }, [fetchPage]);
 
+  // Wait for the typing to pause before asking the server to search.
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Search, country, the sync-retry pill, sort and paging all happen on the
+  // server: any change refetches just the current page. `cancelled` drops a
+  // slow earlier response that would otherwise overwrite a newer one.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    fetchPage()
+      .then((data) => {
+        if (cancelled) return;
+        setPageData(data);
+        if (data.page !== page) setPage(data.page);
+        setBanner((prev) => (prev?.type === "error" ? null : prev));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setBanner({
+          type: "error",
+          message: "We couldn't load the university list. Please try refreshing the page.",
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [fetchPage, page, debouncedSearch, countryFilter, onlyNeedsSyncRetry, sort]);
+
+  // A new filter/sort invalidates whatever page the user was on -- always land
+  // back on page 1 rather than risk an empty page 4 of a now-3-page result.
+  function changeCountry(value: string) {
+    setCountryFilter(value);
+    setPage(1);
+  }
+  function changeSort(value: UniversitySort) {
+    setSort(value);
+    setPage(1);
+  }
 
   // Country values are stored as free text (case as originally entered), so the
   // same real country can appear under more than one casing (e.g. a pre-existing
-  // "united kingdom" row alongside newly-created "United Kingdom" ones — country
-  // validation only normalizes going forward, existing rows are left as-is).
-  // Dedupe case-insensitively for the dropdown; keep the lowercase form as the
+  // "united kingdom" row alongside newly-created "United Kingdom" ones). The
+  // server sends one spelling per real country; the lowercase form is the
   // filter key so either casing in the data matches it.
-  const countryOptions = useMemo(() => {
-    const byKey = new Map<string, string>();
-    for (const u of universities ?? []) {
-      if (!u.country) continue;
-      const key = u.country.toLowerCase();
-      if (!byKey.has(key)) byKey.set(key, toTitleCase(u.country));
-    }
-    return [...byKey.entries()]
-      .map(([value, label]) => ({ value, label }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [universities]);
-
-  // Universities with at least one status='scraped'/pinecone_status='orphaned'
-  // chunk -- exactly ChunksCard's own Retry Sync eligibility scope.
-  const needsSyncRetryCount = useMemo(
-    () => (universities ?? []).filter((u) => u.chunks.retryable_orphaned > 0).length,
-    [universities],
+  const countryOptions = useMemo(
+    () =>
+      (pageData?.countries ?? [])
+        .map((c) => ({ value: c.toLowerCase(), label: toTitleCase(c) }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    [pageData],
   );
 
-  const filteredUniversities = useMemo(() => {
-    if (!universities) return null;
-    const query = search.trim().toLowerCase();
-    const filtered = universities.filter((u) => {
-      const matchesSearch =
-        query === "" ||
-        u.university_name.toLowerCase().includes(query) ||
-        u.master_university_id.toLowerCase().includes(query);
-      const matchesCountry =
-        countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
-      const matchesSyncRetry = !onlyNeedsSyncRetry || u.chunks.retryable_orphaned > 0;
-      // "no_content"/"needs_scrape" are real filters (hide everything that
-      // doesn't match), not just a reorder -- the other 4 values below are
-      // pure sorts and never hide anything. Both live in the same dropdown
-      // (SearchFilterBar) since that's where the data team actually looks
-      // for "what needs my attention" first.
-      //
-      // "no content" means genuinely nothing -- zero live chunks AND zero
-      // staging chunks. chunks.scraped===0 alone was wrong (real bug,
-      // 2026-10): a university mid-way through a scrape (chunks staged,
-      // awaiting Publish) has real work in progress, not "no content".
-      const matchesNoContent =
-        sort !== "no_content" || (u.chunks.scraped === 0 && u.chunks.staging === 0);
-      const matchesNeedsScrape = sort !== "needs_scrape" || u.courses_pending_scrape > 0;
-      // chunks.orphaned: any chunk (any status) whose Pinecone vector
-      // doesn't currently match Postgres -- real request, 2026-10, so an
-      // admin can directly see "does this university have a vector gap"
-      // instead of opening each one. Broader than matchesSyncRetry above
-      // (that pill is scoped to the narrower, Retry-Sync-actionable
-      // status='scraped' subset); this is plain visibility.
-      const matchesMissingVectors = sort !== "missing_vectors" || u.chunks.orphaned > 0;
-      return (
-        matchesSearch &&
-        matchesCountry &&
-        matchesSyncRetry &&
-        matchesNoContent &&
-        matchesNeedsScrape &&
-        matchesMissingVectors
-      );
-    });
-    const sorted = [...filtered];
-    if (sort === "country") {
-      sorted.sort((a, b) => (a.country ?? "").localeCompare(b.country ?? ""));
-    } else if (sort === "live") {
-      sorted.sort((a, b) => b.chunks.scraped - a.chunks.scraped);
-    } else if (sort === "flagged") {
-      sorted.sort((a, b) => b.chunks.flagged - a.chunks.flagged);
-    } else if (sort === "needs_scrape") {
-      sorted.sort((a, b) => b.courses_pending_scrape - a.courses_pending_scrape);
-    } else if (sort === "missing_vectors") {
-      sorted.sort((a, b) => b.chunks.orphaned - a.chunks.orphaned);
-    } else {
-      sorted.sort((a, b) => a.university_name.localeCompare(b.university_name));
-    }
-    return sorted;
-  }, [universities, search, countryFilter, sort, onlyNeedsSyncRetry]);
+  // Universities with at least one status='scraped'/pinecone_status='orphaned'
+  // chunk -- exactly ChunksCard's own Retry Sync eligibility scope. Counted by
+  // the server across ALL universities, ignoring search and filters.
+  const needsSyncRetryCount = pageData?.needs_sync_retry_count ?? 0;
 
-  // A new search/filter/sort result set invalidates whatever page the user
-  // was on -- always land back on page 1 rather than risk showing an empty
-  // page 4 of a now-3-page result.
-  useEffect(() => {
-    setPage(1);
-  }, [search, countryFilter, sort, onlyNeedsSyncRetry]);
-
-  const totalPages = Math.max(1, Math.ceil((filteredUniversities?.length ?? 0) / PAGE_SIZE));
-  // Clamps without a render loop: only fires when the list shrinks out from
-  // under the current page (e.g. deleting the last row on the last page),
-  // never when it's already in range.
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
-  const pageStart = (page - 1) * PAGE_SIZE;
-  const paginatedUniversities = (filteredUniversities ?? []).slice(pageStart, pageStart + PAGE_SIZE);
-  const pageFrom = (filteredUniversities?.length ?? 0) === 0 ? 0 : pageStart + 1;
-  const pageTo = Math.min(pageStart + PAGE_SIZE, filteredUniversities?.length ?? 0);
+  const paginatedUniversities = pageData?.items ?? [];
+  const totalMatching = pageData?.total ?? 0;
+  const totalPages = pageData?.total_pages ?? 1;
+  const pageStart = ((pageData?.page ?? page) - 1) * PAGE_SIZE;
+  const pageFrom = totalMatching === 0 ? 0 : pageStart + 1;
+  const pageTo = Math.min(pageStart + PAGE_SIZE, totalMatching);
   const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
     (n) => n === 1 || n === totalPages || Math.abs(n - page) <= 2,
   );
@@ -375,7 +355,10 @@ export default function UniversitiesPage() {
       {needsSyncRetryCount > 0 && (
         <button
           type="button"
-          onClick={() => setOnlyNeedsSyncRetry((v) => !v)}
+          onClick={() => {
+            setOnlyNeedsSyncRetry((v) => !v);
+            setPage(1);
+          }}
           aria-pressed={onlyNeedsSyncRetry}
           className={`self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-semibold cursor-pointer whitespace-nowrap ${
             onlyNeedsSyncRetry
@@ -407,26 +390,26 @@ export default function UniversitiesPage() {
         onSearchChange={setSearch}
         searchInputRef={searchInputRef}
         countryFilter={countryFilter}
-        onCountryFilterChange={setCountryFilter}
+        onCountryFilterChange={changeCountry}
         countryOptions={countryOptions}
         sort={sort}
-        onSortChange={setSort}
+        onSortChange={changeSort}
       />
 
-      {universities === null ? (
+      {pageData === null ? (
         <ul className="flex flex-col gap-3.5 mb-5">
           {Array.from({ length: 6 }).map((_, i) => (
             <SkeletonUniversityRow key={i} />
           ))}
         </ul>
-      ) : universities.length === 0 ? (
+      ) : pageData.total_universities === 0 ? (
         <EmptyState
           icon={<IconPlus className="h-7 w-7" />}
           message="No universities yet. Add your first one to start matching students against it."
           actionLabel="Add a university"
           onAction={() => setAddOpen(true)}
         />
-      ) : filteredUniversities && filteredUniversities.length === 0 ? (
+      ) : totalMatching === 0 ? (
         // Exact reference values for this specific empty state (dashed
         // border, no icon, no button -- unlike the zero-data EmptyState
         // above, which the reference has no equivalent scenario for).
@@ -439,7 +422,7 @@ export default function UniversitiesPage() {
           </div>
         </div>
       ) : (
-        <ul className="flex flex-col gap-3.5 mb-5">
+        <ul className={`flex flex-col gap-3.5 mb-5 transition-opacity ${loading ? "opacity-60" : ""}`}>
           {paginatedUniversities.map((u, index) => (
             <UniversityRow
               key={u.master_university_id}
@@ -505,11 +488,11 @@ export default function UniversitiesPage() {
       {/* Bottom pagination bar — sticky at viewport bottom with margin-top:auto
           to fill short-content cases, matching the reference's full-width
           treatment exactly. */}
-      {universities !== null && filteredUniversities && filteredUniversities.length > 0 && (
+      {pageData !== null && totalMatching > 0 && (
         <PaginationBar
           pageFrom={pageFrom}
           pageTo={pageTo}
-          total={filteredUniversities.length}
+          total={totalMatching}
           page={page}
           totalPages={totalPages}
           pageNumbers={pageNumbers}

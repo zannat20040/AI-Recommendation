@@ -12,7 +12,7 @@ to one university instead of grouped by university.
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -191,3 +191,119 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             )
         )
     return summaries
+
+
+UniversitySort = Literal[
+    "name", "country", "live", "flagged", "no_content", "needs_scrape", "missing_vectors"
+]
+
+
+class UniversityListPage(BaseModel):
+    """One server-side page of the universities list, plus the numbers the
+    page used to derive in the browser from the full list."""
+
+    items: list[UniversitySummary]
+    page: int
+    page_size: int
+    total: int  # rows matching the active search/filters (what is being paged)
+    total_pages: int
+    total_universities: int  # every university, ignoring search/filters
+    needs_sync_retry_count: int  # universities with a retryable orphaned chunk (all)
+    countries: list[str]  # one real country per case-insensitive spelling, for the dropdown
+
+
+def page_universities(
+    summaries: list[UniversitySummary],
+    *,
+    page: int,
+    page_size: int,
+    search: str | None,
+    country: str | None,
+    only_needs_sync_retry: bool,
+    sort: UniversitySort,
+) -> UniversityListPage:
+    """Filter, sort and slice an already-built list -- the exact rules the
+    admin page used to apply in the browser. "no_content", "needs_scrape" and
+    "missing_vectors" are real filters (they hide everything that doesn't
+    match); the other sort values only reorder. Pure and DB-free so every rule
+    is unit-testable. A page past the end is clamped to the last real page."""
+    query = (search or "").strip().lower()
+    wanted_country = (country or "").lower()
+
+    def keep(u: UniversitySummary) -> bool:
+        if (
+            query
+            and query not in u.university_name.lower()
+            and query not in (u.master_university_id.lower())
+        ):
+            return False
+        if wanted_country and (u.country or "").lower() != wanted_country:
+            return False
+        if only_needs_sync_retry and u.chunks.retryable_orphaned <= 0:
+            return False
+        if sort == "no_content" and not (u.chunks.scraped == 0 and u.chunks.staging == 0):
+            return False
+        if sort == "needs_scrape" and u.courses_pending_scrape <= 0:
+            return False
+        if sort == "missing_vectors" and u.chunks.orphaned <= 0:
+            return False
+        return True
+
+    # name order first (id as a unique tiebreak) so every other sort inherits a
+    # stable, repeatable order for equal keys -- pages never repeat or skip rows
+    ordered = sorted(
+        summaries, key=lambda u: (u.university_name.casefold(), u.master_university_id)
+    )
+    matching = [u for u in ordered if keep(u)]
+    if sort == "country":
+        matching.sort(key=lambda u: (u.country or "").casefold())
+    elif sort == "live":
+        matching.sort(key=lambda u: -u.chunks.scraped)
+    elif sort == "flagged":
+        matching.sort(key=lambda u: -u.chunks.flagged)
+    elif sort == "needs_scrape":
+        matching.sort(key=lambda u: -u.courses_pending_scrape)
+    elif sort == "missing_vectors":
+        matching.sort(key=lambda u: -u.chunks.orphaned)
+
+    total = len(matching)
+    total_pages = max(1, -(-total // page_size))
+    page = min(page, total_pages)
+    start = (page - 1) * page_size
+
+    countries: dict[str, str] = {}
+    for u in ordered:
+        if u.country:
+            countries.setdefault(u.country.lower(), u.country)
+
+    return UniversityListPage(
+        items=matching[start : start + page_size],
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        total_universities=len(summaries),
+        needs_sync_retry_count=sum(1 for u in summaries if u.chunks.retryable_orphaned > 0),
+        countries=list(countries.values()),
+    )
+
+
+async def list_universities_page(
+    engine: AsyncEngine,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None,
+    country: str | None,
+    only_needs_sync_retry: bool,
+    sort: UniversitySort,
+) -> UniversityListPage:
+    return page_universities(
+        await list_universities(engine),
+        page=page,
+        page_size=page_size,
+        search=search,
+        country=country,
+        only_needs_sync_retry=only_needs_sync_retry,
+        sort=sort,
+    )
