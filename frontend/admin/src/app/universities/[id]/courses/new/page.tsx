@@ -5,7 +5,16 @@ import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, CourseFormSchema, type CourseForm } from "@/lib/api";
+import { PARAGRAPHS } from "@/components/courses/IntakeEditor";
 import { Btn, Card, Field, inputCls } from "@/components/courses/ui";
+
+// One box per kind of information. Each box holds that information for ALL intakes together.
+const BOXES: { key: string; label: string; hint?: string }[] = [
+  { key: "intakes", label: "Intakes", hint: "Every intake of this course, e.g. September 2026, January 2027." },
+  ...PARAGRAPHS.map((p) => ({ key: p.key, label: p.label, hint: p.hint })),
+  { key: "required_documents", label: "Required documents" },
+  { key: "scholarships", label: "Scholarships" },
+];
 
 export default function NewCoursePage() {
   const params = useParams<{ id: string }>();
@@ -18,7 +27,7 @@ export default function NewCoursePage() {
     study_mode: "",
     duration: "",
   });
-  const [text, setText] = useState("");
+  const [boxes, setBoxes] = useState<Record<string, string>>({});
   const [sourceUrl, setSourceUrl] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
@@ -28,7 +37,10 @@ export default function NewCoursePage() {
   async function create() {
     const parsed = CourseFormSchema.safeParse(form);
     const problems = parsed.success ? [] : parsed.error.issues.map((i) => i.message);
-    if (text.trim().length < 100) problems.push("Paste at least 100 characters of intake information.");
+    const text = BOXES.filter((b) => (boxes[b.key] ?? "").trim())
+      .map((b) => `${b.label}:\n${boxes[b.key].trim()}`)
+      .join("\n\n");
+    if (text.length < 30) problems.push("Fill in the intakes and at least one other box.");
     if (!parsed.success || problems.length > 0) {
       setErrors(problems);
       return;
@@ -81,13 +93,24 @@ export default function NewCoursePage() {
         </div>
       </Card>
 
-      <Card title="All intakes, pasted together">
+      <Card title="Intake information">
         <p className="text-xs text-ink-muted">
-          Paste everything about every intake in one go: requirements, English, fees, key dates,
-          scholarships, accommodation. The AI separates it intake by intake, the same way it reads a
-          website page. If the course already exists it is updated, not duplicated.
+          Write each kind of information once, covering all intakes together. The AI separates it intake
+          by intake, the same way it reads a website page. If the course already exists it is updated,
+          not duplicated.
         </p>
-        <textarea rows={16} className={`${inputCls} mt-3`} value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="mt-3 space-y-4">
+          {BOXES.map((b) => (
+            <Field key={b.key} label={b.label} hint={b.hint}>
+              <textarea
+                rows={b.key === "intakes" ? 2 : 4}
+                className={inputCls}
+                value={boxes[b.key] ?? ""}
+                onChange={(e) => setBoxes((v) => ({ ...v, [b.key]: e.target.value }))}
+              />
+            </Field>
+          ))}
+        </div>
         <input
           className={`${inputCls} mt-2`}
           placeholder="Page address (optional)"

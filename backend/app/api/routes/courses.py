@@ -105,7 +105,7 @@ class FromTextRequest(BaseModel):
     campus: str = Field(default="", max_length=255)
     study_mode: str = Field(default="", max_length=100)
     duration: str = Field(default="", max_length=100)
-    text: str = Field(min_length=100, max_length=120_000)
+    text: str = Field(min_length=30, max_length=120_000)
     source_url: str | None = Field(default=None, max_length=500)
 
 
