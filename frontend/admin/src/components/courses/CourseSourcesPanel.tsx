@@ -19,6 +19,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
   const [pasteText, setPasteText] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
+  const [oneLink, setOneLink] = useState("");
 
   const loadFound = useCallback(async () => {
     const page = await api.listDiscovered(uid, "new", "course_detail", 100, 0);
@@ -154,6 +155,29 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
           </div>
         )}
 
+        <div className="border-t border-line pt-4">
+          <p className="mb-1 text-xs font-semibold text-ink-nav">Scrape one link manually</p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              className={`${inputCls} min-w-0 flex-1`}
+              placeholder="https://… one course page. Only this link goes through the flow."
+              value={oneLink}
+              onChange={(e) => setOneLink(e.target.value)}
+            />
+            <Btn
+              tone="primary"
+              disabled={busy || active || !/^https?:\/\/\S+$/.test(oneLink.trim())}
+              onClick={() =>
+                void guard(async () => {
+                  setRun(await api.createRun(uid, { mode: "ingest", page_url: oneLink.trim() }));
+                  setOneLink("");
+                })
+              }
+            >
+              Scrape this link
+            </Btn>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
           <Btn
             disabled={busy || active}

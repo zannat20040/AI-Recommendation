@@ -306,6 +306,7 @@ async def create_run(
     intake_ids: list[int] | None = None,
     month: int | None = None,
     year: int | None = None,
+    page_url: str | None = None,
     created_by: str | None = None,
 ) -> Run:
     """refresh: pages of the existing courses' sources (optionally only those
@@ -326,9 +327,13 @@ async def create_run(
                 ).all()
             ]
         scoped = sorted(set(scoped))
-        if mode == "ingest":
+        if mode == "ingest" and page_url:
+            # one link typed in by the admin: only this page goes through the flow
+            rows = [(page_url, normalize_candidate(page_url))]
+            scope: dict[str, Any] = {"page_url": page_url}
+        elif mode == "ingest":
             rows = (await conn.execute(_ACCEPTED_URLS, {"uid": university_id})).all()
-            scope: dict[str, Any] = {}
+            scope = {}
         else:
             filtered = bool(intake_ids) or (month is not None and year is not None)
             rows = (

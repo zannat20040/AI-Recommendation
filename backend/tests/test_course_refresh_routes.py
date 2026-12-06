@@ -245,3 +245,21 @@ def test_official_website_is_saved_apart_from_the_whitelist(
     assert ok.status_code == 200 and ok.json() == {"url": "https://bil.ac.uk"}
     assert bad.status_code == 422
     assert saved == ["https://bil.ac.uk"]
+
+
+def test_create_run_passes_a_single_page_url_and_rejects_junk(
+    monkeypatch: pytest.MonkeyPatch, university_exists: None
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_create(engine: object, uid: str, **kw: Any) -> Run:
+        seen.update(kw)
+        return _run()
+
+    monkeypatch.setattr(refresh_engine, "create_run", fake_create)
+    monkeypatch.setattr("app.worker.run_course_refresh.delay", lambda rid: None)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        ok = client.post(f"{BASE}/runs", json={"mode": "ingest", "page_url": "https://x.ac.uk/c/a"})
+        bad = client.post(f"{BASE}/runs", json={"mode": "ingest", "page_url": "not a link"})
+    assert ok.status_code == 202 and seen["page_url"] == "https://x.ac.uk/c/a"
+    assert bad.status_code == 422

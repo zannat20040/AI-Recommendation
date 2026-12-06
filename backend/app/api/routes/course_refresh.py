@@ -169,6 +169,7 @@ class RunCreate(BaseModel):
     intake_ids: list[int] | None = Field(default=None, max_length=2000)
     month: int | None = Field(default=None, ge=1, le=12)
     year: int | None = Field(default=None, ge=2000, le=2100)
+    page_url: str | None = Field(default=None, max_length=2000, pattern=r"^https?://\S+$")
 
 
 def _enqueue(run_id: int) -> None:
@@ -195,6 +196,7 @@ async def create_run(
             intake_ids=payload.intake_ids,
             month=payload.month,
             year=payload.year,
+            page_url=payload.page_url,
             created_by=user.user_id,
         )
     except RunAlreadyActiveError as exc:

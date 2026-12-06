@@ -1109,3 +1109,8 @@ dropped for the new feature only.
 
 - "Add course manually" opens `/universities/[id]/courses/new`: the original course info form (name, degree level, campus, study mode, duration) plus one large text area holding all intakes together. `POST /courses/from-text` prepends the form values as a header to the pasted text, then runs the same page pipeline (AI splits it intake by intake; existing course is updated, never duplicated).
 - Re-check visibility: the courses page shows "What the last check found" (pages unchanged and kept, intakes updated with number of fields replaced, new intakes/courses), computed from the run items. Rule unchanged: a newer differing value replaces the old one unless hand-edited (locked); empty never overwrites; identical page hash = no AI call.
+
+### 11.ai One-link manual scrape + UTF-8-first page decoding (2026-12-06)
+
+- Courses page: "Scrape one link manually" field. `POST /course-sources/runs` accepts `page_url` (ingest mode); the run then holds only that URL (scope `{"page_url": ...}`), so the same fetch -> hash check -> AI extract -> apply -> fact fill flow runs for that one page and nothing else.
+- `page_fetch.decode_body` decodes UTF-8 strictly first and only then falls back to the header charset: servers that declare ISO-8859-1 for a UTF-8 page were turning an em dash into mojibake.

@@ -322,7 +322,7 @@ export const coursesApi = {
     ),
   createRun: (
     uid: string,
-    body: { mode: "refresh" | "ingest"; intake_ids?: number[]; month?: number; year?: number },
+    body: { mode: "refresh" | "ingest"; intake_ids?: number[]; month?: number; year?: number; page_url?: string },
   ) => request(RunSchema, `${base(uid)}/course-sources/runs`, json(body)),
   latestRun: (uid: string) =>
     request(RunSchema.nullable(), `${base(uid)}/course-sources/runs/latest`),
