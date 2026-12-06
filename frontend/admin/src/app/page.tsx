@@ -51,7 +51,8 @@ export default function UniversitiesPage() {
     | "live"
     | "flagged"
     | "no_content"
-    | "needs_scrape"
+    | "staged"
+    | "needs_paste"
     | "missing_vectors"
   >("name");
   const [addOpen, setAddOpen] = useState(false);
@@ -135,7 +136,7 @@ export default function UniversitiesPage() {
       const matchesCountry =
         countryFilter === "" || (u.country?.toLowerCase() ?? "") === countryFilter;
       const matchesSyncRetry = !onlyNeedsSyncRetry || u.chunks.retryable_orphaned > 0;
-      // "no_content"/"needs_scrape" are real filters (hide everything that
+      // "no_content"/"staged"/"needs_paste" are real filters (hide everything that
       // doesn't match), not just a reorder -- the other 4 values below are
       // pure sorts and never hide anything. Both live in the same dropdown
       // (SearchFilterBar) since that's where the data team actually looks
@@ -147,7 +148,8 @@ export default function UniversitiesPage() {
       // awaiting Publish) has real work in progress, not "no content".
       const matchesNoContent =
         sort !== "no_content" || (u.chunks.scraped === 0 && u.chunks.staging === 0);
-      const matchesNeedsScrape = sort !== "needs_scrape" || u.courses_pending_scrape > 0;
+      const matchesStaged = sort !== "staged" || u.chunks.staging > 0;
+      const matchesNeedsPaste = sort !== "needs_paste" || u.pages_needing_paste > 0;
       // chunks.orphaned: any chunk (any status) whose Pinecone vector
       // doesn't currently match Postgres -- real request, 2026-10, so an
       // admin can directly see "does this university have a vector gap"
@@ -160,7 +162,8 @@ export default function UniversitiesPage() {
         matchesCountry &&
         matchesSyncRetry &&
         matchesNoContent &&
-        matchesNeedsScrape &&
+        matchesStaged &&
+        matchesNeedsPaste &&
         matchesMissingVectors
       );
     });
@@ -171,8 +174,10 @@ export default function UniversitiesPage() {
       sorted.sort((a, b) => b.chunks.scraped - a.chunks.scraped);
     } else if (sort === "flagged") {
       sorted.sort((a, b) => b.chunks.flagged - a.chunks.flagged);
-    } else if (sort === "needs_scrape") {
-      sorted.sort((a, b) => b.courses_pending_scrape - a.courses_pending_scrape);
+    } else if (sort === "staged") {
+      sorted.sort((a, b) => b.chunks.staging - a.chunks.staging);
+    } else if (sort === "needs_paste") {
+      sorted.sort((a, b) => b.pages_needing_paste - a.pages_needing_paste);
     } else if (sort === "missing_vectors") {
       sorted.sort((a, b) => b.chunks.orphaned - a.chunks.orphaned);
     } else {

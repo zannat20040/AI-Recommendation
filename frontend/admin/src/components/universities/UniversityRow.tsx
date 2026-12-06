@@ -85,6 +85,11 @@ export function UniversityRow({
                 {u.course_count} course{u.course_count === 1 ? "" : "s"}
               </span>
             )}
+            {u.intake_count > 0 && (
+              <span className="inline-flex items-center rounded-full bg-brand/10 px-2.25 py-0.75 text-[11.5px] font-semibold text-brand">
+                {u.intake_count} intake{u.intake_count === 1 ? "" : "s"}
+              </span>
+            )}
             {u.pages_needing_paste > 0 && (
               <span className="inline-flex items-center rounded-full bg-status-amber-bg px-2.25 py-0.75 text-[11.5px] font-semibold text-status-amber">
                 {u.pages_needing_paste} to paste
@@ -101,12 +106,6 @@ export function UniversityRow({
           <span className="text-xs font-semibold text-health-amber">
             {u.pending_field_count} update{u.pending_field_count === 1 ? "" : "s"} ready for
             review
-          </span>
-        )}
-        {u.courses_pending_scrape > 0 && (
-          <span className="text-xs font-semibold text-status-amber">
-            {u.courses_pending_scrape} course{u.courses_pending_scrape === 1 ? "" : "s"} ready
-            for scrape
           </span>
         )}
       </div>

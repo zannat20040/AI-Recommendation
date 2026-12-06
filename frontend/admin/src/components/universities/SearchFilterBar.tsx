@@ -23,7 +23,8 @@ export function SearchFilterBar({
     | "live"
     | "flagged"
     | "no_content"
-    | "needs_scrape"
+    | "staged"
+    | "needs_paste"
     | "missing_vectors";
   onSortChange: (
     value:
@@ -32,7 +33,8 @@ export function SearchFilterBar({
       | "live"
       | "flagged"
       | "no_content"
-      | "needs_scrape"
+      | "staged"
+      | "needs_paste"
       | "missing_vectors",
   ) => void;
 }) {
@@ -100,7 +102,8 @@ export function SearchFilterBar({
                 not just reorder (see page.tsx's filteredUniversities). */}
             <optgroup label="Show only">
               <option value="no_content">No content yet</option>
-              <option value="needs_scrape">Needs scrape</option>
+              <option value="staged">Staged, waiting to publish</option>
+              <option value="needs_paste">Pages to paste</option>
               {/* chunks.orphaned: any chunk (staging/scraped/flagged) whose
                   Pinecone vector doesn't match Postgres right now -- broader
                   than the "needs sync retry" pill below (which only counts

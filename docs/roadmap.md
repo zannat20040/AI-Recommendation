@@ -1114,3 +1114,10 @@ dropped for the new feature only.
 
 - Courses page: "Scrape one link manually" field. `POST /course-sources/runs` accepts `page_url` (ingest mode); the run then holds only that URL (scope `{"page_url": ...}`), so the same fetch -> hash check -> AI extract -> apply -> fact fill flow runs for that one page and nothing else.
 - `page_fetch.decode_body` decodes UTF-8 strictly first and only then falls back to the header charset: servers that declare ISO-8859-1 for a UTF-8 page were turning an em dash into mojibake.
+
+### 11.aj Intakes page: refresh one intake period across every university (2026-12-06)
+
+- New sidebar page `/intakes` (backend `routes/course_intakes.py`, `services/intake_overview.py`). Lists every active (month, year) with its university / course / intake counts. "Refresh all" creates one ordinary refresh run per university limited to that month+year (scope now also stores `month`/`year`), so the same flow applies: hash check -> AI only for changed pages -> merge -> per-intake PDF -> staging. Nothing goes live until each university is published, same as before.
+- Per-university status shows run state, item counts, staged chunks (link to publish) and every stuck page with its error; a university that already has a run going is reported, not doubled.
+- University list: new "N intakes" badge; the old CRM "Needs scrape" filter became "Staged, waiting to publish" and "Pages to paste".
+- The old Course Entries pages and CRM import were removed (commit 2df0ad8).

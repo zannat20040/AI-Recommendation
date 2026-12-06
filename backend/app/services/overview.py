@@ -51,6 +51,7 @@ class UniversitySummary(BaseModel):
     chunks: ChunkCounts = ChunkCounts()
     pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
+    intake_count: int = 0  # active intakes across the university's courses
     course_count: int = 0  # courses (intake-based system) for this university
     pages_needing_paste: int = 0  # pages of the latest course run waiting for pasted text
     courses_pending_scrape: int = 0  # course entries edited since their last push
@@ -85,6 +86,13 @@ _PDF_COUNTS_BY_UNIVERSITY = text("""
 
 _COURSE_COUNTS_BY_UNIVERSITY = text("""
     SELECT master_university_id, COUNT(*) AS n FROM course GROUP BY master_university_id
+    """)
+
+_INTAKE_COUNTS_BY_UNIVERSITY = text("""
+    SELECT c.master_university_id, COUNT(*) AS n
+    FROM course_intake ci JOIN course c ON c.id = ci.course_id
+    WHERE ci.status = 'active'
+    GROUP BY c.master_university_id
     """)
 
 # only the newest run of each university: older runs' leftovers are history
@@ -183,6 +191,10 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             row.master_university_id: row.n
             for row in (await conn.execute(_COURSE_COUNTS_BY_UNIVERSITY)).all()
         }
+        intake_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_INTAKE_COUNTS_BY_UNIVERSITY)).all()
+        }
         paste_counts = {
             row.master_university_id: row.n
             for row in (await conn.execute(_NEEDS_PASTE_BY_UNIVERSITY)).all()
@@ -212,6 +224,7 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
                 chunks=_chunk_counts(chunks) if chunks else ChunkCounts(),
                 pending_field_count=pending_counts.get(university_id, 0),
                 delta_check_failed=latest is not None and latest.error is not None,
+                intake_count=intake_counts.get(university_id, 0),
                 course_count=course_counts.get(university_id, 0),
                 pages_needing_paste=paste_counts.get(university_id, 0),
                 courses_pending_scrape=pending_scrape_counts.get(university_id, 0),

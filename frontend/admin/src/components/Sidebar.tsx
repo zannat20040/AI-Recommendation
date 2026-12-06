@@ -14,6 +14,7 @@ import {
   IconGraduationCap,
   IconLock,
   IconLogout,
+  IconRefresh,
   IconSettings,
   IconTrendUp,
   IconUsers,
@@ -47,6 +48,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: "/", label: "Universities", icon: IconGraduationCap },
       { href: "/alumni", label: "Alumni", icon: IconUsers },
+      { href: "/intakes", label: "Intakes", icon: IconRefresh },
     ],
   },
   {

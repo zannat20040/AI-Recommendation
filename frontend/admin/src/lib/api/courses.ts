@@ -245,7 +245,47 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export const IntakePeriodSchema = z.object({
+  month: z.number(),
+  year: z.number(),
+  universities: z.number(),
+  courses: z.number(),
+  intakes: z.number(),
+});
+export type IntakePeriod = z.infer<typeof IntakePeriodSchema>;
+
+export const IntakeProblemSchema = z.object({
+  url: z.string(),
+  state: z.string(),
+  error_class: z.string().nullable(),
+  error_detail: z.string().nullable(),
+});
+export const UniversityRunStatusSchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+  intakes: z.number(),
+  run_id: z.number().nullable(),
+  run_status: z.string().nullable(),
+  counts: z.record(z.number()),
+  problems: z.array(IntakeProblemSchema),
+  staged_chunks: z.number(),
+});
+export type UniversityRunStatus = z.infer<typeof UniversityRunStatusSchema>;
+
+export const UniversityStartSchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+  outcome: z.string(),
+  run_id: z.number().nullable(),
+  detail: z.string().nullable(),
+});
+
 export const coursesApi = {
+  listIntakePeriods: () => request(z.array(IntakePeriodSchema), "/course-intakes"),
+  intakePeriodStatus: (month: number, year: number) =>
+    request(z.array(UniversityRunStatusSchema), `/course-intakes/status?month=${month}&year=${year}`),
+  refreshIntakePeriod: (month: number, year: number) =>
+    request(z.array(UniversityStartSchema), "/course-intakes/refresh", json({ month, year })),
   listCourses: (uid: string, q: string, limit: number, offset: number) =>
     request(
       CoursePageSchema,

@@ -12,6 +12,7 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   { prefix: "/settings", permission: "admin:manage_users" },
   { prefix: "/activity", permission: "activity:read" },
   { prefix: "/alumni", permission: "alumni:read" },
+  { prefix: "/intakes", permission: "course_entries:read" },
   { prefix: "/records", permission: "records:read" },
   { prefix: "/leads", permission: "leads:read" },
   // Its own permission key, deliberately separate from universities:read --

@@ -343,6 +343,8 @@ async def create_run(
                 )
             ).all()
             scope = {"intake_ids": scoped} if filtered else {}
+            if month is not None and year is not None:
+                scope.update({"month": month, "year": year})
     if not rows:
         raise NothingToRefreshError(
             "no pages to process: run discovery and accept course pages first"
