@@ -41,3 +41,24 @@ What the remaining 34 s is made of (per step, after warm-up):
 
 Next candidates: run the three independent Pinecone tier queries together, and find out why
 one Gemini embedding call takes about 10 s.
+
+## Phase 1, slice 3: build the Gemini embedder once (branch perf/search-embed-latency, stacked on slice 2)
+
+Cause measured first: a raw Gemini embed call takes 0.4-0.7 s, but `get_embedder()` took
+14-17 s per call because the project has 12 API keys and it builds one `genai.Client` per
+key every time. An embed with an already-built embedder takes 0.5 s. No 429/retry sleeps were
+involved.
+
+Change: `get_shared_embedder` (gemini_embed.py) builds it once per process; only the matching
+search path uses it. Celery tasks keep `get_embedder`, because the client is tied to the event
+loop it first ran on and each Celery task uses a new loop.
+
+| Same fake student, fresh server | Before slice 3 | After slice 3 |
+|---|---|---|
+| First search after start (warm-up done) | 34.4-37.8 s | 22.6 s |
+| Warm (cached) | 4.3 s | 3.5 s |
+| Cold, new embedding | about 24 s (slice 1) | 11.1 s |
+
+Same 5 university ids in every run before and after. The remaining ~11 s of a cold search
+is Pinecone queries (three tiers one after another, then 5 + 10 chunk queries) and the
+ranking LLM call.

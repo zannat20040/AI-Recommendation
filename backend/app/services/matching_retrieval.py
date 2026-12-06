@@ -26,7 +26,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services.gemini_embed import EMBED_TASK_QUERY, get_embedder
+from app.services.gemini_embed import EMBED_TASK_QUERY, get_shared_embedder
 from app.services.matching_constants import (
     ALUMNI_TOP_K,
     APPROVED_RECOMMENDATION_TOP_K,
@@ -86,7 +86,7 @@ async def _embed_query(settings: Settings, text_: str) -> list[float]:
     if cached is not None:
         _embed_query_cache.move_to_end(cache_key)
         return list(cached)
-    embedder = get_embedder(settings)
+    embedder = get_shared_embedder(settings)
     embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_QUERY)
     embedding = embeddings[0]
     _embed_query_cache[cache_key] = list(embedding)  # only a successful embed is stored

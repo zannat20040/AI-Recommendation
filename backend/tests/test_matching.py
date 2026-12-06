@@ -2424,7 +2424,7 @@ def test_embed_query_is_memoized_per_text_and_never_caches_failures(
                 raise RuntimeError("embed down")
             return [[float(len(texts[0])), 1.0]]
 
-    monkeypatch.setattr(matching_retrieval, "get_embedder", lambda settings: _FakeEmbedder())
+    monkeypatch.setattr(matching_retrieval, "get_shared_embedder", lambda settings: _FakeEmbedder())
     matching_retrieval._embed_query_cache.clear()
     settings = SimpleNamespace(gemini_embed_model="m1")
 

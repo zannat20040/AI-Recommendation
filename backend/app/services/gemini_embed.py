@@ -162,3 +162,20 @@ def get_embedder(settings: Settings) -> Embedder:
         for key in keys
     ]
     return RetryingEmbedder(RotatingEmbedder(adapters))
+
+
+_shared_embedder_cache: dict[tuple[str, tuple[str, ...]], Embedder] = {}
+
+
+def get_shared_embedder(settings: Settings) -> Embedder:
+    """Same as get_embedder, but built once per process. With many API keys,
+    building it takes 14-17 s (one genai.Client per key), which every search paid
+    before. Only for code that always runs on the API's single event loop: the
+    client is tied to the loop it first ran on, so Celery tasks (a new loop per
+    task) must keep using get_embedder."""
+    key = (settings.gemini_embed_model, tuple(settings.gemini_api_key_list))
+    embedder = _shared_embedder_cache.get(key)
+    if embedder is None:
+        embedder = get_embedder(settings)
+        _shared_embedder_cache[key] = embedder
+    return embedder
