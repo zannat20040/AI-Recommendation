@@ -118,6 +118,41 @@ export const LeadListItemSchema = z.object({
 });
 export type LeadListItem = z.infer<typeof LeadListItemSchema>;
 
+// One server-side page of the Leads list (GET /admin/leads/page): the rows plus
+// the counts the page used to derive in the browser from the full list.
+export const LeadListPageSchema = z.object({
+  items: z.array(LeadListItemSchema),
+  page: z.number(),
+  page_size: z.number(),
+  total: z.number(),
+  total_pages: z.number(),
+  tab_counts: z.object({
+    all: z.number(),
+    unreviewed: z.number(),
+    approved: z.number(),
+    flagged: z.number(),
+  }),
+  stats: z.object({
+    total: z.number(),
+    unreviewed: z.number(),
+    high_priority: z.number(),
+    flagged: z.number(),
+    approved: z.number(),
+  }),
+});
+export type LeadListPage = z.infer<typeof LeadListPageSchema>;
+
+export type LeadListQuery = {
+  page: number;
+  pageSize: number;
+  tab: "all" | "unreviewed" | "approved" | "flagged";
+  priority: "all" | "high" | "low";
+  sort: "created_at" | "priority";
+  dateFrom: string;
+  dateTo: string;
+  search: string;
+};
+
 // Delete Lead — immediate hard delete of the student_submissions row +
 // everything that cascades from it (recommendations, AI responses,
 // candidate reviews, contact, documents, approved-corpus rows -- Pinecone
@@ -173,6 +208,20 @@ export const recordsApi = {
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
   listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+  // Server-side paged/filtered/counted Leads list -- what the Leads page uses.
+  listLeadsPage: (q: LeadListQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      tab: q.tab,
+      priority: q.priority,
+      sort: q.sort,
+    });
+    if (q.dateFrom) params.set("date_from", q.dateFrom);
+    if (q.dateTo) params.set("date_to", q.dateTo);
+    if (q.search) params.set("search", q.search);
+    return requestLocal(LeadListPageSchema, `/api/leads/page?${params.toString()}`);
+  },
   // Delete Lead -- immediate hard delete, Pinecone-first for any
   // approved-corpus rows; same proxy-route reasoning as listLeads above.
   deleteLead: (submissionId: string) =>

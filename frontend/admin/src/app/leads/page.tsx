@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type LeadListItem } from "@/lib/api";
+import { ApiError, api, type LeadListItem, type LeadListPage } from "@/lib/api";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/components/skeletons/Skeleton";
@@ -11,7 +11,8 @@ import { usePermissions } from "@/lib/permissions-context";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
-const PER_PAGE = 10;
+// Rows per page -- also the page_size sent to the server (it returns only this many).
+const PER_PAGE = 20;
 
 // Literal class strings (not built from a template expression) for the
 // same static-scanning reason as similar per-item lookup tables elsewhere
@@ -44,13 +45,17 @@ function priorityInfo(priority: string | null) {
 export default function LeadsPage() {
   const { permissionKeys } = usePermissions();
   const canDelete = permissionKeys?.includes("leads:delete") ?? false;
-  const [leads, setLeads] = useState<LeadListItem[] | null>(null);
+  // One server page (rows + tab counts + headline stats); null until the first load.
+  const [pageData, setPageData] = useState<LeadListPage | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [expandedDocumentsFor, setExpandedDocumentsFor] = useState<string | null>(null);
   const [profileLead, setProfileLead] = useState<LeadListItem | null>(null);
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sort, setSort] = useState<"created_at" | "priority">("created_at");
   const [priorityFilter, setPriorityFilter] = useState<"all" | "high" | "low">("all");
   const [dateFrom, setDateFrom] = useState("");
@@ -71,15 +76,40 @@ export default function LeadsPage() {
     return () => window.removeEventListener("resize", sync);
   }, []);
 
-  const load = useCallback(() => {
-    setError(null);
-    api
-      .listLeads()
-      .then(setLeads)
-      .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)));
-  }, []);
+  // Wait for the typing to pause before asking the server to search.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
-  useEffect(() => { load(); }, [load]);
+  // Filtering, search, counts and paging all happen on the server: every
+  // change below refetches just the current 20 rows. `cancelled` drops a slow
+  // earlier response that would otherwise overwrite a newer one.
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setLoading(true);
+    api
+      .listLeadsPage({ page, pageSize: PER_PAGE, tab, priority: priorityFilter, sort, dateFrom, dateTo, search: debouncedSearch })
+      .then((data) => {
+        if (cancelled) return;
+        setPageData(data);
+        // the server clamps a page past the end (e.g. after a delete) to the last real page
+        if (data.page !== page) setPage(data.page);
+      })
+      .catch((exc) => {
+        if (!cancelled) setError(exc instanceof ApiError ? exc.message : String(exc));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [page, tab, priorityFilter, sort, dateFrom, dateTo, debouncedSearch, reloadKey]);
+
+  const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
   function handleDelete(lead: LeadListItem) {
     confirmAction({
@@ -96,12 +126,15 @@ export default function LeadsPage() {
     });
   }
 
+  const leads = pageData?.items ?? [];
+  const total = pageData?.total ?? 0;
+  const hasAnyLeads = (pageData?.stats.total ?? 0) > 0;
   const stats = {
-    total: leads?.length ?? 0,
-    unreviewed: leads?.filter((l) => l.review_status === null).length ?? 0,
-    highPriority: leads?.filter((l) => l.priority === "high").length ?? 0,
-    flagged: leads?.filter((l) => l.review_status === "flagged").length ?? 0,
-    approved: leads?.filter((l) => l.review_status === "approved").length ?? 0,
+    total: pageData?.stats.total ?? 0,
+    unreviewed: pageData?.stats.unreviewed ?? 0,
+    highPriority: pageData?.stats.high_priority ?? 0,
+    flagged: pageData?.stats.flagged ?? 0,
+    approved: pageData?.stats.approved ?? 0,
   };
 
   const statCards = [
@@ -122,59 +155,17 @@ export default function LeadsPage() {
     { key: "flagged", label: "Flagged" },
   ];
 
-  function matchesTab(l: LeadListItem, tabKey: TabKey): boolean {
-    if (tabKey === "all") return true;
-    if (tabKey === "unreviewed") return l.review_status === null;
-    return l.review_status === tabKey;
-  }
+  // Per-tab counts come from the server, already narrowed by the non-tab
+  // filters (priority/date/search), so a count answers "how many rows would
+  // this tab show right now".
+  const tabs = TAB_DEFS.map((t) => ({ ...t, count: pageData?.tab_counts[t.key] ?? 0 }));
 
-  // Every non-tab filter dimension, AND-combined -- shared by both the
-  // displayed list and the per-tab counts below, so a count always answers
-  // "how many rows would this tab show right now" rather than drifting from
-  // what's actually on screen.
-  function matchesNonTabFilters(l: LeadListItem): boolean {
-    if (priorityFilter === "high" && l.priority !== "high") return false;
-    // "low" filter = low OR null, the same single display tier as
-    // priorityInfo()/the existing sort -- never a third "unknown" bucket.
-    if (priorityFilter === "low" && l.priority === "high") return false;
-    if (dateFrom && new Date(l.created_at) < new Date(`${dateFrom}T00:00:00`)) return false;
-    if (dateTo && new Date(l.created_at) > new Date(`${dateTo}T23:59:59.999`)) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      if (!(l.name + " " + l.email + " " + l.phone).toLowerCase().includes(q)) return false;
-    }
-    return true;
-  }
-
-  const tabs = TAB_DEFS.map((t) => ({
-    ...t,
-    count: (leads ?? []).filter((l) => matchesTab(l, t.key) && matchesNonTabFilters(l)).length,
-  }));
-
-  const filtered = (leads ?? []).filter((l) => matchesTab(l, tab) && matchesNonTabFilters(l));
-
-  // "low" and null (not yet reviewed) rank together as the same second tier,
-  // per the priority migration's own intent -- never ranked against each
-  // other, only against "high". created_at DESC as a stable secondary sort
-  // within a tier (also the backend's own default order, so "created_at"
-  // above is a no-op re-sort, not a behavior change).
-  const sorted = [...filtered];
-  sorted.sort((a, b) => {
-    if (sort === "priority") {
-      const rank = (p: string | null) => (p === "high" ? 0 : 1);
-      const rankDiff = rank(a.priority) - rank(b.priority);
-      if (rankDiff !== 0) return rankDiff;
-    }
-    return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-  });
-
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PER_PAGE));
-  const currentPage = Math.min(page, totalPages);
-  const paginated = sorted.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+  const totalPages = pageData?.total_pages ?? 1;
+  const currentPage = pageData?.page ?? page;
 
   // Full detail + filenames/URLs are now assembled server-side (same
-  // tab/priority/date/search filters as matchesTab()/matchesNonTabFilters()
-  // above, just computed in SQL instead of in the browser) -- this page no
+  // tab/priority/date/search filters the list request above sends, computed
+  // in SQL instead of in the browser) -- this page no
   // longer builds or holds the CSV itself, it only triggers the download.
   function handleExport() {
     const params = new URLSearchParams({ tab, priority: priorityFilter });
@@ -197,9 +188,9 @@ export default function LeadsPage() {
         <button
           type="button"
           onClick={handleExport}
-          disabled={sorted.length === 0}
+          disabled={total === 0}
           className={`flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border font-sans text-[12.5px] font-semibold whitespace-nowrap ${
-            sorted.length === 0
+            total === 0
               ? "border-line bg-white text-[#C7CDD9] cursor-not-allowed"
               : "border-[#D6E0F3] bg-[#EEF3FC] text-primary cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
           }`}
@@ -210,7 +201,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Stats row */}
-      {leads && leads.length > 0 && (
+      {hasAnyLeads && (
         <div className="flex flex-wrap gap-3">
           {statCards.map((s) => (
             <div key={s.label} className="flex-[1_1_170px] bg-white border border-line rounded-xl py-3.25 px-3.75">
@@ -228,7 +219,7 @@ export default function LeadsPage() {
         <div className="py-3.5 px-4 rounded-xl border border-status-red/30 bg-status-red/10 text-status-red-tint text-[13px]">{error}</div>
       )}
 
-      {!leads && !error && (
+      {!pageData && !error && (
         <>
           <SkeletonStatCards count={5} />
           <SkeletonToolbar />
@@ -249,14 +240,14 @@ export default function LeadsPage() {
         </>
       )}
 
-      {leads && leads.length === 0 && (
+      {pageData && !hasAnyLeads && (
         <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
           <div className="font-display text-[15px] font-semibold text-ink-strong">No leads yet</div>
         </div>
       )}
 
       {/* Tabs */}
-      {leads && leads.length > 0 && (
+      {hasAnyLeads && (
         <div className="flex flex-wrap gap-4.5 border-b border-line">
           {tabs.map((t) => (
             <button key={t.key} type="button"
@@ -273,7 +264,7 @@ export default function LeadsPage() {
 
       {/* Filter toolbar: priority, date range, sort, search -- all boxed in
           the same style as universities/SearchFilterBar.tsx. */}
-      {leads && leads.length > 0 && (
+      {hasAnyLeads && (
         <div className="flex flex-wrap items-center gap-3">
           <span className="relative inline-block min-w-35 flex-[0_1_170px]">
             <select
@@ -334,8 +325,8 @@ export default function LeadsPage() {
       )}
 
       {/* Leads table */}
-      {leads && leads.length > 0 && (
-        <div className="bg-white border border-line rounded-xl overflow-hidden">
+      {hasAnyLeads && (
+        <div className={`bg-white border border-line rounded-xl overflow-hidden transition-opacity ${loading ? "opacity-60" : ""}`}>
           <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
             <span className="flex-[1_1_260px] min-w-30 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
             <span className="flex-[0_1_230px] min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Latest suggestion</span>
@@ -344,14 +335,14 @@ export default function LeadsPage() {
             <span className="flex-none ml-auto" />
           </div>
 
-          {sorted.length === 0 ? (
+          {total === 0 ? (
             <div className="py-12 px-5 text-center">
               <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
               <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab, or adjust the priority/date filters and search.</div>
             </div>
           ) : (
             <ul>
-            {paginated.map((lead, i) => {
+            {leads.map((lead, i) => {
               const isOpen = expandedDocumentsFor === lead.submission_id;
               const st = statusInfo(lead);
               const prio = priorityInfo(lead.priority);
@@ -426,12 +417,12 @@ export default function LeadsPage() {
           )}
 
           {/* Pagination */}
-          {sorted.length > 0 && (
+          {total > 0 && (
             <div
               className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
             >
               <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, sorted.length)}–{Math.min(currentPage * PER_PAGE, sorted.length)} of {sorted.length} leads
+                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, total)}–{Math.min(currentPage * PER_PAGE, total)} of {total} leads
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                 <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}

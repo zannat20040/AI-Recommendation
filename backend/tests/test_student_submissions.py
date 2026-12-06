@@ -14,6 +14,9 @@ from app.services.student_submission_admin import (
     CandidateReviewResponse,
     DocumentNotFoundError,
     LeadListItem,
+    LeadListPage,
+    LeadStats,
+    LeadTabCounts,
     RecordListItem,
     SubmissionDetail,
     SubmissionDocumentLocation,
@@ -635,6 +638,101 @@ def test_admin_review_candidate_route_returns_401_without_login() -> None:
             "/admin/ai-responses/1/candidates/uni-x/review", json={"review_status": "approved"}
         )
     assert response.status_code == 401
+
+
+# ── admin leads, server-side paged list (GET /admin/leads/page) ──
+
+
+@pytest.mark.enforce_admin_auth
+def test_admin_list_leads_page_route_returns_401_without_login() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/leads/page")
+    assert response.status_code == 401
+
+
+def test_admin_list_leads_page_passes_filters_and_returns_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_list_leads_page(engine: object, **kwargs: Any) -> LeadListPage:
+        captured.update(kwargs)
+        return LeadListPage(
+            items=[
+                LeadListItem(
+                    submission_id="sub-x",
+                    name="Jane Doe",
+                    email="jane@example.com",
+                    phone="+1 234 567 8900",
+                    review_status=None,
+                    review_status_label="Unreviewed",
+                    priority="high",
+                    priority_label="High",
+                    created_at="2026-08-01T12:00:00",  # type: ignore[arg-type]
+                    suggested_universities=["Greenwich"],
+                    document_count=1,
+                )
+            ],
+            page=2,
+            page_size=20,
+            total=21,
+            total_pages=2,
+            tab_counts=LeadTabCounts(all=21, unreviewed=15, approved=4, flagged=2),
+            stats=LeadStats(total=40, unreviewed=30, high_priority=9, flagged=4, approved=6),
+        )
+
+    monkeypatch.setattr(
+        "app.services.student_submission_admin.list_leads_page", fake_list_leads_page
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/admin/leads/page",
+            params={
+                "page": 2,
+                "tab": "unreviewed",
+                "priority": "high",
+                "sort": "priority",
+                "date_from": "2026-08-01",
+                "date_to": "2026-08-31",
+                "search": "  jane  ",
+            },
+        )
+    assert response.status_code == 200
+    assert captured == {
+        "page": 2,
+        "page_size": 20,  # default: 20 per page
+        "tab": "unreviewed",
+        "priority": "high",
+        "sort": "priority",
+        "date_from": "2026-08-01",
+        "date_to": "2026-08-31",
+        "search": "jane",  # trimmed
+    }
+    body = response.json()
+    assert body["total"] == 21 and body["total_pages"] == 2 and body["page"] == 2
+    assert body["tab_counts"] == {"all": 21, "unreviewed": 15, "approved": 4, "flagged": 2}
+    assert body["stats"]["high_priority"] == 9
+    assert body["items"][0]["suggested_universities"] == ["Greenwich"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"page": 0},
+        {"page_size": 0},
+        {"page_size": 101},
+        {"tab": "not-a-real-tab"},
+        {"priority": "medium"},
+        {"sort": "name"},
+        {"date_from": "08/01/2026"},
+        {"date_to": "not-a-date"},
+        {"search": "x" * 101},
+    ],
+)
+def test_admin_list_leads_page_rejects_bad_params(params: dict[str, Any]) -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/leads/page", params=params)
+    assert response.status_code == 422
 
 
 # ── admin leads CSV export (full detail, server-side) ──

@@ -271,6 +271,39 @@ class LeadListItem(BaseModel):
     document_count: int
 
 
+class LeadTabCounts(BaseModel):
+    """Per-tab counts under the page's NON-tab filters (priority/date/search),
+    so a tab's number answers "how many rows would this tab show right now"."""
+
+    all: int
+    unreviewed: int
+    approved: int
+    flagged: int
+
+
+class LeadStats(BaseModel):
+    """Whole-table headline numbers -- never affected by any filter."""
+
+    total: int
+    unreviewed: int
+    high_priority: int
+    flagged: int
+    approved: int
+
+
+class LeadListPage(BaseModel):
+    """One server-side page of the Leads list (newest first by default), plus
+    the counts the page used to compute in the browser from the full list."""
+
+    items: list[LeadListItem]
+    page: int
+    page_size: int
+    total: int  # rows matching the active tab + filters (what is being paged)
+    total_pages: int
+    tab_counts: LeadTabCounts
+    stats: LeadStats
+
+
 class ReviewCandidateRequest(BaseModel):
     review_status: Literal["approved", "flagged"]
 
@@ -831,6 +864,138 @@ async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
     return [_lead_from_row(r) for r in rows]
+
+
+# ── Leads list, server-side paged/filtered/counted (the Leads page) ──
+# Same joins as _SELECT_LEADS_LIST above (left untouched), with the WHERE,
+# ORDER BY and LIMIT/OFFSET assembled from fixed, code-defined fragments --
+# every user VALUE is a bound parameter, and sort comes from an allowlist.
+
+_LEADS_LATEST_JOIN = f"""
+    FROM student_submissions s
+    JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+    LEFT JOIN LATERAL (
+        SELECT ai.response_json, {_DERIVED_CANDIDATE_STATUS_CASE} AS derived_status
+        FROM student_submission_ai_responses ai
+        LEFT JOIN LATERAL
+            jsonb_array_elements(ai.response_json->'ranked_candidates') AS elem
+            ON true
+        LEFT JOIN ai_response_candidate_reviews rc
+          ON rc.ai_response_id = ai.id
+          AND rc.master_university_id = elem->>'master_university_id'
+        WHERE ai.submission_id = s.submission_id
+        GROUP BY ai.id
+        ORDER BY ai.created_at DESC
+        LIMIT 1
+    ) latest ON true
+"""
+
+_LEADS_PAGE_ORDER = {
+    # submission_id is a unique tiebreaker so rows never repeat or skip
+    # across pages when created_at ties.
+    "created_at": "s.created_at DESC, s.submission_id DESC",
+    # "high" first, "low"/null together second -- same two tiers as the page's
+    # priorityInfo(), then newest first inside a tier.
+    "priority": (
+        "(CASE WHEN s.priority = 'high' THEN 0 ELSE 1 END), "
+        "s.created_at DESC, s.submission_id DESC"
+    ),
+}
+
+
+def _select_leads_page(where_clause: str, order_by: str) -> Any:
+    return text(f"""
+        SELECT s.submission_id, c.name, c.email, c.phone, s.priority, s.created_at,
+               latest.derived_status AS review_status, latest.response_json,
+               COALESCE(doc_count.document_count, 0) AS document_count
+        {_LEADS_LATEST_JOIN}
+        LEFT JOIN LATERAL (
+            SELECT count(*) AS document_count
+            FROM student_submission_documents
+            WHERE submission_id = s.submission_id
+        ) doc_count ON true
+        WHERE {where_clause}
+        ORDER BY {order_by}
+        LIMIT :limit OFFSET :offset
+        """)
+
+
+def _select_leads_counts(non_tab_where: str) -> Any:
+    # One pass over the table: the stat_* columns ignore every filter; the
+    # tab_* columns apply only the non-tab filters (priority/date/search).
+    return text(f"""
+        SELECT count(*) AS stat_total,
+               count(*) FILTER (WHERE latest.derived_status IS NULL) AS stat_unreviewed,
+               count(*) FILTER (WHERE s.priority = 'high') AS stat_high_priority,
+               count(*) FILTER (WHERE latest.derived_status = 'flagged') AS stat_flagged,
+               count(*) FILTER (WHERE latest.derived_status = 'approved') AS stat_approved,
+               count(*) FILTER (WHERE {non_tab_where}) AS tab_all,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status IS NULL
+               ) AS tab_unreviewed,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status = 'approved'
+               ) AS tab_approved,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status = 'flagged'
+               ) AS tab_flagged
+        {_LEADS_LATEST_JOIN}
+        """)
+
+
+async def list_leads_page(
+    engine: AsyncEngine,
+    *,
+    page: int,
+    page_size: int,
+    tab: str,
+    priority: str,
+    sort: str,
+    date_from: str | None,
+    date_to: str | None,
+    search: str | None,
+) -> LeadListPage:
+    """tab/priority/sort are validated against fixed allowlists by the route
+    layer (Literal types) before this is called. A page past the end is
+    clamped to the last real page rather than returning an empty list."""
+    where_clause, params = _leads_export_filter(tab, priority, date_from, date_to, search)
+    non_tab_where, non_tab_params = _leads_export_filter(
+        "all", priority, date_from, date_to, search
+    )
+
+    async with engine.connect() as conn:
+        counts = (await conn.execute(_select_leads_counts(non_tab_where), non_tab_params)).one()
+        tab_counts = LeadTabCounts(
+            all=counts.tab_all,
+            unreviewed=counts.tab_unreviewed,
+            approved=counts.tab_approved,
+            flagged=counts.tab_flagged,
+        )
+        total = getattr(tab_counts, tab)
+        total_pages = max(1, -(-total // page_size))
+        page = min(page, total_pages)
+        rows = (
+            await conn.execute(
+                _select_leads_page(where_clause, _LEADS_PAGE_ORDER[sort]),
+                {**params, "limit": page_size, "offset": (page - 1) * page_size},
+            )
+        ).all()
+
+    return LeadListPage(
+        items=[_lead_from_row(r) for r in rows],
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        tab_counts=tab_counts,
+        stats=LeadStats(
+            total=counts.stat_total,
+            unreviewed=counts.stat_unreviewed,
+            high_priority=counts.stat_high_priority,
+            flagged=counts.stat_flagged,
+            approved=counts.stat_approved,
+        ),
+    )
 
 
 # ── admin leads CSV export -- full detail, server-side, filtered the same
