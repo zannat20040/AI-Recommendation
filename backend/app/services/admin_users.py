@@ -125,6 +125,95 @@ async def list_users(engine: AsyncEngine) -> list[AdminUserRecord]:
     ]
 
 
+@dataclass
+class AdminUserPage:
+    items: list[AdminUserRecord]
+    total: int  # accounts matching role tab + search (the pager's total)
+    page: int
+    page_size: int
+    counts_by_role: dict[str, int]  # tab badges: search-independent
+    active: int  # whole-table figures for the footer, filter-independent
+    suspended: int
+
+
+_COUNT_USERS_BY_ROLE = text("""
+    SELECT role_id, COUNT(*) AS n FROM admin_users GROUP BY role_id
+""")
+
+_COUNT_USERS_BY_ACTIVE = text("""
+    SELECT COUNT(*) FILTER (WHERE is_active) AS active,
+           COUNT(*) FILTER (WHERE NOT is_active) AS suspended
+    FROM admin_users
+""")
+
+# Same match as the old in-browser filter: email or user_id, case-insensitive
+# substring. `%`/`_` in the user's text are escaped so they match literally.
+_USERS_PAGE_WHERE = """
+    WHERE (CAST(:role AS TEXT) IS NULL OR role_id = CAST(:role AS TEXT))
+      AND (CAST(:pattern AS TEXT) IS NULL
+           OR email ILIKE CAST(:pattern AS TEXT) ESCAPE '\\'
+           OR user_id ILIKE CAST(:pattern AS TEXT) ESCAPE '\\')
+"""
+
+_SELECT_USERS_PAGE = text(
+    "SELECT user_id, email, role_id, is_active FROM admin_users"
+    + _USERS_PAGE_WHERE
+    + " ORDER BY created_at, user_id LIMIT :limit OFFSET :offset"
+)
+
+_COUNT_USERS_PAGE = text("SELECT COUNT(*) FROM admin_users" + _USERS_PAGE_WHERE)
+
+
+async def list_users_page(
+    engine: AsyncEngine,
+    *,
+    page: int,
+    page_size: int,
+    role: str | None = None,
+    search: str = "",
+) -> AdminUserPage:
+    term = search.strip()
+    pattern = (
+        "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        if term
+        else None
+    )
+    params = {"role": role, "pattern": pattern}
+    async with engine.connect() as conn:
+        total = (await conn.execute(_COUNT_USERS_PAGE, params)).scalar_one()
+        rows = (
+            (
+                await conn.execute(
+                    _SELECT_USERS_PAGE,
+                    {**params, "limit": page_size, "offset": (page - 1) * page_size},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        by_role = {
+            r["role_id"]: r["n"] for r in (await conn.execute(_COUNT_USERS_BY_ROLE)).mappings()
+        }
+        flags = (await conn.execute(_COUNT_USERS_BY_ACTIVE)).one()
+    return AdminUserPage(
+        items=[
+            AdminUserRecord(
+                user_id=r["user_id"],
+                email=r["email"],
+                role_id=r["role_id"],
+                is_active=r["is_active"],
+            )
+            for r in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+        counts_by_role=by_role,
+        active=flags.active,
+        suspended=flags.suspended,
+    )
+
+
 async def create_user(
     engine: AsyncEngine, email: str, password: str, role_id: str
 ) -> AdminUserRecord:

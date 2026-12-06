@@ -7,7 +7,7 @@ separate router sharing this same prefix and permission gate (app.main
 includes both).
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, EmailStr
 
 from app.core.admin_auth import AdminUser, require_permission
@@ -29,6 +29,16 @@ class AdminUserResponse(BaseModel):
     is_active: bool
 
 
+class AdminUserPageResponse(BaseModel):
+    items: list[AdminUserResponse]
+    total: int
+    page: int
+    page_size: int
+    counts_by_role: dict[str, int]
+    active: int
+    suspended: int
+
+
 class CreateUserRequest(BaseModel):
     email: EmailStr
     password: str
@@ -48,6 +58,35 @@ class ResetPasswordTriggerResponse(BaseModel):
 async def list_users(request: Request) -> list[AdminUserResponse]:
     users = await service.list_users(request.app.state.clients.engine)
     return [AdminUserResponse(**u.__dict__) for u in users]
+
+
+# must stay declared before any "/users/{user_id}" route
+@router.get("/users/page", response_model=AdminUserPageResponse)
+async def list_users_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    role: str | None = Query(None, max_length=100),
+    search: str = Query("", max_length=200),
+) -> AdminUserPageResponse:
+    """One page of staff accounts, oldest first -- role tab and search applied
+    in SQL, with true per-role tab counts."""
+    result = await service.list_users_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        role=role,
+        search=search,
+    )
+    return AdminUserPageResponse(
+        items=[AdminUserResponse(**u.__dict__) for u in result.items],
+        total=result.total,
+        page=result.page,
+        page_size=result.page_size,
+        counts_by_role=result.counts_by_role,
+        active=result.active,
+        suspended=result.suspended,
+    )
 
 
 @router.post("/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
