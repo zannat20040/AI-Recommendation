@@ -305,8 +305,6 @@ export const coursesApi = {
       method: "PUT",
       body: JSON.stringify({ url }),
     }),
-  requirementsRollup: (uid: string) =>
-    request(z.object({ task_id: z.string() }), `${base(uid)}/course-sources/requirements-rollup`, json({})),
   discoveryStatus: (uid: string) =>
     request(DiscoveryStatusSchema, `${base(uid)}/course-sources/discovery`),
   listDiscovered: (uid: string, state: string, category: string, limit: number, offset: number) =>

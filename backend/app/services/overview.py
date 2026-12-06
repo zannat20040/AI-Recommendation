@@ -51,6 +51,8 @@ class UniversitySummary(BaseModel):
     chunks: ChunkCounts = ChunkCounts()
     pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
+    course_count: int = 0  # courses (intake-based system) for this university
+    pages_needing_paste: int = 0  # pages of the latest course run waiting for pasted text
     courses_pending_scrape: int = 0  # course entries edited since their last push
     # to scrape (course_entries.list_entries_needing_scrape_push's own WHERE
     # clause) -- new/updated-via-CRM-sync courses land here automatically
@@ -79,6 +81,21 @@ _PDF_COUNTS_BY_UNIVERSITY = text("""
            COUNT(*) FILTER (WHERE status = 'active') AS active_pdfs
     FROM university_pdf_sources
     GROUP BY master_university_id
+    """)
+
+_COURSE_COUNTS_BY_UNIVERSITY = text("""
+    SELECT master_university_id, COUNT(*) AS n FROM course GROUP BY master_university_id
+    """)
+
+# only the newest run of each university: older runs' leftovers are history
+_NEEDS_PASTE_BY_UNIVERSITY = text("""
+    SELECT r.master_university_id, COUNT(*) AS n
+    FROM refresh_run_item i
+    JOIN refresh_run r ON r.id = i.run_id
+    WHERE i.state = 'needs_paste'
+      AND r.id = (SELECT MAX(id) FROM refresh_run x
+                  WHERE x.master_university_id = r.master_university_id)
+    GROUP BY r.master_university_id
     """)
 
 _CHUNK_COUNTS_SELECT = """
@@ -162,6 +179,14 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             row.master_university_id: row.pending_count
             for row in (await conn.execute(_PENDING_SCRAPE_COUNTS_BY_UNIVERSITY)).all()
         }
+        course_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_COURSE_COUNTS_BY_UNIVERSITY)).all()
+        }
+        paste_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_NEEDS_PASTE_BY_UNIVERSITY)).all()
+        }
         latest_rows = {
             row.master_university_id: row
             for row in (await conn.execute(_LATEST_STAGING_ROW_BY_UNIVERSITY)).all()
@@ -187,6 +212,8 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
                 chunks=_chunk_counts(chunks) if chunks else ChunkCounts(),
                 pending_field_count=pending_counts.get(university_id, 0),
                 delta_check_failed=latest is not None and latest.error is not None,
+                course_count=course_counts.get(university_id, 0),
+                pages_needing_paste=paste_counts.get(university_id, 0),
                 courses_pending_scrape=pending_scrape_counts.get(university_id, 0),
             )
         )

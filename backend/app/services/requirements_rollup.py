@@ -44,11 +44,6 @@ _NUMERIC_FIELDS = (
     "average_living_cost_annual_gbp",
 )
 
-_SELECT_INTAKES = text("""
-    SELECT ci.data FROM course_intake ci
-    JOIN course c ON c.id = ci.course_id
-    WHERE c.master_university_id = :uid AND ci.status = 'active'
-""")
 _SELECT_CURRENT = text(
     "SELECT to_jsonb(m) FROM university_metadata m WHERE master_university_id = :uid"
 )
@@ -124,11 +119,3 @@ async def apply_for_intakes(
     return RollupReport(
         intakes_considered=len(intakes), intakes_extracted=len(unique), fields_applied=applied
     )
-
-
-async def rollup(engine: AsyncEngine, llm: StructuredLLM, university_id: str) -> RollupReport:
-    """The same over every active intake (the "Fill from courses" button)."""
-    async with engine.connect() as conn:
-        rows = (await conn.execute(_SELECT_INTAKES, {"uid": university_id})).all()
-    datas = [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in rows]
-    return await apply_for_intakes(engine, llm, university_id, datas)

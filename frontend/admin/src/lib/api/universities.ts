@@ -26,6 +26,8 @@ export const UniversitySummarySchema = z.object({
   chunks: ChunkCountsSchema,
   pending_field_count: z.number(),
   delta_check_failed: z.boolean(),
+  course_count: z.number(),
+  pages_needing_paste: z.number(),
   courses_pending_scrape: z.number(),
 });
 export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;

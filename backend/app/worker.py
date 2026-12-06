@@ -385,28 +385,6 @@ async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> di
         await engine.dispose()
 
 
-async def _run_rollup_with_fresh_engine(university_id: str) -> dict[str, Any]:
-    from app.services import requirements_rollup
-    from app.services.llm import get_structured_llm
-
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-    try:
-        report = await requirements_rollup.rollup(
-            engine, get_structured_llm(settings), university_id
-        )
-        return report.model_dump()
-    finally:
-        await engine.dispose()
-
-
-@celery_app.task(name="rollup_university_requirements")
-def rollup_university_requirements(university_id: str) -> dict[str, Any]:
-    """Propose university-level requirement fields from the course intakes
-    (lowest number, any-True boolean) and writes them straight to the university."""
-    return asyncio.run(_run_rollup_with_fresh_engine(university_id))
-
-
 @celery_app.task(name="run_course_refresh", bind=True)
 def run_course_refresh(self: Any, run_id: int) -> dict[str, Any]:
     """Drives one durable refresh/ingest run; safe to enqueue again after any

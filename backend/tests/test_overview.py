@@ -207,3 +207,30 @@ def test_detail_excel_chunk_count_defaults_to_zero() -> None:
     detail = asyncio.run(university_detail.get_university_detail(engine, "uni-x"))  # type: ignore[arg-type]
 
     assert detail.excel_chunks_live == 0
+
+
+def test_list_summary_carries_course_and_paste_counts() -> None:
+    engine = _DetailEngine(
+        {
+            overview._SELECT_ALL_UNIVERSITIES: _Result(
+                [
+                    SimpleNamespace(
+                        master_university_id="uni-x",
+                        university_name="University of X",
+                        country=None,
+                        last_updated=datetime(2026, 7, 23),
+                    )
+                ]
+            ),
+            overview._COURSE_COUNTS_BY_UNIVERSITY: _Result(
+                [SimpleNamespace(master_university_id="uni-x", n=12)]
+            ),
+            overview._NEEDS_PASTE_BY_UNIVERSITY: _Result(
+                [SimpleNamespace(master_university_id="uni-x", n=3)]
+            ),
+        }
+    )
+
+    summary = asyncio.run(overview.list_universities(engine))[0]  # type: ignore[arg-type]
+
+    assert (summary.course_count, summary.pages_needing_paste) == (12, 3)

@@ -514,7 +514,7 @@ async def _extract_apply_push(
         pushed.append(result.pdf_id)
     # facts found on THIS page go straight into the university's requirement fields
     # (lowest number / any-True). Best effort: a failure here must not undo the page;
-    # the "Fill from courses" button re-reads everything.
+    # the next run reads the page again.
     facts_filled: list[str] = []
     facts_error: str | None = None
     try:
