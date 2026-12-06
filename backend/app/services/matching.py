@@ -69,6 +69,7 @@ from app.services.matching_retrieval import (
     _query_approved_recommendations_sync,
     _query_text,
     _query_universities_raw_sync,
+    warm_topic_embeddings,
 )
 from app.services.widget import StudentProfilePayload
 
@@ -233,6 +234,27 @@ def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "M
 
 
 # ── orchestration ──
+
+
+async def _fetch_chunks_concurrently(
+    engine: AsyncEngine,
+    settings: Settings,
+    query_embedding: list[float],
+    university_ids: list[str],
+    student: StudentProfilePayload,
+) -> list[list[str]]:
+    """Grounding chunks for several universities at once, in input order.
+    Warms the shared topic-embedding cache first so the concurrent fetches
+    don't each re-embed the same topic queries on a process's first search."""
+    await warm_topic_embeddings(settings)
+    return list(
+        await asyncio.gather(
+            *(
+                _fetch_grounding_chunks(engine, settings, query_embedding, uid, student)
+                for uid in university_ids
+            )
+        )
+    )
 
 
 async def _search_universities(
@@ -413,15 +435,27 @@ async def _search_approved_recommendations(
         settings.alumni_match_threshold,
     )
 
-    candidates: list[CandidateInput] = []
-    used_university_ids: set[str] = set()
+    # Pick first (pure dedup + cap, no I/O), then fetch every picked
+    # university's chunks concurrently -- same picks as the old fetch-in-loop.
     # qualifying is already Pinecone-score-descending (a plain top_k query,
     # never re-sorted) -- same "first match for a university is its real
     # best-scoring one" dedup discipline as _build_alumni_candidates.
+    picked_ids: list[str] = []
+    used_university_ids: set[str] = set()
     for match in qualifying:
-        if len(candidates) >= cap:
+        if len(picked_ids) >= cap:
             break
-        corpus_id = match.id
+        master_university_id = candidate_pool[match.id][0]
+        if master_university_id in used_university_ids:
+            continue
+        picked_ids.append(match.id)
+        used_university_ids.add(master_university_id)
+    all_chunks = await _fetch_chunks_concurrently(
+        engine, settings, query_embedding, [candidate_pool[c][0] for c in picked_ids], student
+    )
+
+    candidates: list[CandidateInput] = []
+    for corpus_id, chunks in zip(picked_ids, all_chunks, strict=True):
         (
             master_university_id,
             university_name,
@@ -432,11 +466,6 @@ async def _search_approved_recommendations(
             english_test_type,
             english_test_score,
         ) = candidate_pool[corpus_id]
-        if master_university_id in used_university_ids:
-            continue
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=start_index + len(candidates),
@@ -454,7 +483,6 @@ async def _search_approved_recommendations(
                 source="approved_corpus",
             )
         )
-        used_university_ids.add(master_university_id)
     return candidates, qualifying_university_ids
 
 
@@ -781,10 +809,31 @@ async def _build_alumni_candidates(
     mechanism unchanged (_compute_path_and_candidates's
     remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)), since
     top-up already excludes any university already used here."""
-    candidates: list[CandidateInput] = []
+    # Three passes so the slow fetches can run concurrently without changing
+    # which candidates are picked: (1) fetch every story at once, (2) pick
+    # sequentially with the exact same dedup/skip rules as before, (3) fetch
+    # the picked universities' chunks at once.
+    stories = await asyncio.gather(*(get_alumni_story(engine, m.id) for m in qualifying_alumni))
+    picked: list[tuple[str, str]] = []  # (alumni_id, story), in pick order
     used_university_ids: set[str] = set()
-    for match in qualifying_alumni:
-        alumni_id = match.id
+    for match, story in zip(qualifying_alumni, stories, strict=True):
+        master_university_id = candidate_map[match.id][0]
+        if master_university_id in used_university_ids:
+            continue
+        if story is None:
+            # this alumni_id no longer exists (e.g. deleted between the hard
+            # filter and this fetch) -- drop just this one candidate, never
+            # fail the whole request over it (same per-record isolation as
+            # the defensive CGPA/English-score exclusion above).
+            continue
+        picked.append((match.id, story))
+        used_university_ids.add(master_university_id)
+    all_chunks = await _fetch_chunks_concurrently(
+        engine, settings, query_embedding, [candidate_map[a][0] for a, _story in picked], student
+    )
+
+    candidates: list[CandidateInput] = []
+    for (alumni_id, story), chunks in zip(picked, all_chunks, strict=True):
         (
             master_university_id,
             university_name,
@@ -795,18 +844,6 @@ async def _build_alumni_candidates(
             alumni_english_test_type,
             alumni_english_test_score,
         ) = candidate_map[alumni_id]
-        if master_university_id in used_university_ids:
-            continue
-        story = await get_alumni_story(engine, alumni_id)
-        if story is None:
-            # this alumni_id no longer exists (e.g. deleted between the hard
-            # filter and this fetch) -- drop just this one candidate, never
-            # fail the whole request over it (same per-record isolation as
-            # the defensive CGPA/English-score exclusion above).
-            continue
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=len(candidates),
@@ -828,7 +865,6 @@ async def _build_alumni_candidates(
                 source="alumni",
             )
         )
-        used_university_ids.add(master_university_id)
     return candidates
 
 
@@ -853,14 +889,22 @@ async def _build_fallback_candidates(
     _search_universities' Part A fill) threads straight onto each
     CandidateInput -- the reasoning call needs it to calibrate its tone
     per candidate (see REASONING_SYSTEM_PROMPT)."""
+    # Every university's chunk fetch is independent of the others, so they run
+    # concurrently (gather keeps input order) instead of one after another.
+    all_chunks = await _fetch_chunks_concurrently(
+        engine,
+        settings,
+        query_embedding,
+        [uid for uid, _score, _meets in top_universities],
+        student,
+    )
     candidates: list[CandidateInput] = []
-    for master_university_id, _score, meets_threshold in top_universities:
+    for (master_university_id, _score, meets_threshold), chunks in zip(
+        top_universities, all_chunks, strict=True
+    ):
         university_name, apply_url, scholarship_available = qualifying_universities[
             master_university_id
         ]
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=start_index + len(candidates),

@@ -212,6 +212,18 @@ async def _topic_embedding(settings: Settings, topic: str) -> list[float]:
     return cached
 
 
+async def warm_topic_embeddings(settings: Settings) -> None:
+    """Fill _topic_embedding_cache before many per-university fetches start at
+    once. The cache is empty on a process's first search, so N concurrent
+    _topic_matches calls would each embed the same topic queries at the same
+    time (measured: 113s vs ~40s when run one after another). Never raises --
+    _topic_matches already degrades to main-chunks-only on its own."""
+    try:
+        await asyncio.gather(*(_topic_embedding(settings, t) for t in TOPIC_QUERIES))
+    except Exception as exc:
+        logger.warning("topic embedding warm-up failed (%s: %s)", type(exc).__name__, exc)
+
+
 def _query_topic_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):

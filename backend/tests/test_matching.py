@@ -2380,3 +2380,32 @@ def test_search_route_without_submission_id_still_returns_shallow_depth(
     assert parsed["opening_message"] == _SHALLOW_OPENING
     assert parsed["closing_advice"] == _SHALLOW_CLOSING
     assert len(parsed["ranked_candidates"]) == 2
+
+
+def test_build_fallback_candidates_fetches_chunks_concurrently_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    async def slow_chunks(engine, settings, embedding, uid, student):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(0.3)
+        return [f"chunk-{uid}"]
+
+    monkeypatch.setattr(matching, "_fetch_grounding_chunks", slow_chunks)
+    top = [("u1", 0.9, True), ("u2", 0.8, False), ("u3", 0.7, False), ("u4", 0.6, False)]
+    pool = {uid: (f"Name {uid}", None, None) for uid, _s, _m in top}
+
+    started = time.perf_counter()
+    result = asyncio.run(
+        matching._build_fallback_candidates(
+            None, None, [0.0], top, pool, _student(), start_index=2  # type: ignore[arg-type]
+        )
+    )
+    elapsed = time.perf_counter() - started
+
+    # 4 fetches x 0.3s one-after-another would be 1.2s; concurrent is ~0.3s
+    assert elapsed < 0.9
+    assert [c.master_university_id for c in result] == ["u1", "u2", "u3", "u4"]
+    assert [c.index for c in result] == [2, 3, 4, 5]
+    assert [c.chunks for c in result] == [["chunk-u1"], ["chunk-u2"], ["chunk-u3"], ["chunk-u4"]]
+    assert [c.meets_threshold for c in result] == [True, False, False, False]
