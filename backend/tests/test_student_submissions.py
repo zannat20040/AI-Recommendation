@@ -18,6 +18,8 @@ from app.services.student_submission_admin import (
     LeadStats,
     LeadTabCounts,
     RecordListItem,
+    RecordListPage,
+    RecordTabCounts,
     SubmissionDetail,
     SubmissionDocumentLocation,
     _parse_ranked_candidates,
@@ -638,6 +640,59 @@ def test_admin_review_candidate_route_returns_401_without_login() -> None:
             "/admin/ai-responses/1/candidates/uni-x/review", json={"review_status": "approved"}
         )
     assert response.status_code == 401
+
+
+# ── admin records, server-side paged list (GET /admin/records/page) ──
+
+
+@pytest.mark.enforce_admin_auth
+def test_admin_list_records_page_route_returns_401_without_login() -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/records/page")
+    assert response.status_code == 401
+
+
+def test_admin_list_records_page_passes_filters_and_returns_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_list_records_page(engine: object, **kwargs: Any) -> RecordListPage:
+        captured.update(kwargs)
+        return RecordListPage(
+            items=[],
+            page=1,
+            page_size=10,
+            total=0,
+            total_pages=1,
+            tab_counts=RecordTabCounts(all=59, unreviewed=168, approved=18, flagged=3),
+        )
+
+    monkeypatch.setattr(
+        "app.services.student_submission_admin.list_records_page", fake_list_records_page
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/admin/records/page", params={"tab": "flagged", "search": "  jane  ", "page": 3}
+        )
+    assert response.status_code == 200
+    assert captured == {"page": 3, "page_size": 10, "tab": "flagged", "search": "jane"}
+    assert response.json()["tab_counts"] == {
+        "all": 59,
+        "unreviewed": 168,
+        "approved": 18,
+        "flagged": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"page": 0}, {"page_size": 0}, {"page_size": 101}, {"tab": "nope"}, {"search": "x" * 101}],
+)
+def test_admin_list_records_page_rejects_bad_params(params: dict[str, Any]) -> None:
+    with TestClient(app) as client:
+        response = client.get("/admin/records/page", params=params)
+    assert response.status_code == 422
 
 
 # ── admin leads, server-side paged list (GET /admin/leads/page) ──

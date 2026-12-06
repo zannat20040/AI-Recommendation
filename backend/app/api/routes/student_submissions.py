@@ -66,6 +66,7 @@ from app.services.student_submission_admin import (
     LeadListItem,
     LeadListPage,
     RecordListItem,
+    RecordListPage,
     ReviewCandidateRequest,
     SubmissionDetail,
     SubmissionSummary,
@@ -241,6 +242,29 @@ async def admin_list_records(request: Request) -> list[RecordListItem]:
     one row per stored AI recommendation (not per record) -- see
     RecordListItem's own docstring for why."""
     return await service.list_records(request.app.state.clients.engine)
+
+
+@admin_submissions_router.get(
+    "/records/page", response_model=RecordListPage, dependencies=[_records_read]
+)
+async def admin_list_records_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    tab: Literal["all", "unreviewed", "approved", "flagged"] = "all",
+    search: str | None = Query(None, max_length=100),
+) -> RecordListPage:
+    """One server-side page of the Records list (newest first): the tab filter,
+    name/status search and the per-tab counts are computed in SQL, so the
+    browser never holds every record. GET /admin/records (the full unpaged
+    list) is unchanged."""
+    return await service.list_records_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        tab=tab,
+        search=search.strip() if search and search.strip() else None,
+    )
 
 
 @admin_submissions_router.get(

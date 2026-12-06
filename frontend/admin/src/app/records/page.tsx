@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, api, type RecordListItem } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api, type RecordListItem, type RecordListPage } from "@/lib/api";
 import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { RecordRow } from "@/components/records/RecordRow";
 import { PaginationBar } from "@/components/records/PaginationBar";
@@ -9,6 +9,8 @@ import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
+// Rows per page -- also the page_size sent to the server (it returns only this many).
+// Matches PaginationBar's own PER_PAGE, which computes the "Showing x-y" text.
 const PER_PAGE = 10;
 
 // Same priority rule the backend applies (per-candidate approve/flag,
@@ -30,12 +32,16 @@ function statusLabel(status: string | null): string {
 }
 
 export default function RecordsPage() {
-  const [records, setRecords] = useState<RecordListItem[] | null>(null);
+  // One server page (rows + tab counts); null until the first load.
+  const [pageData, setPageData] = useState<RecordListPage | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [profileRecord, setProfileRecord] = useState<RecordListItem | null>(null);
   const [tab, setTab] = useState<TabKey>("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10
   // fix, same as alumni/leads pages): below 640 the sidebar is a toggled
@@ -53,15 +59,40 @@ export default function RecordsPage() {
     return () => window.removeEventListener("resize", sync);
   }, []);
 
-  const load = useCallback(() => {
-    setError(null);
-    api
-      .listRecords()
-      .then(setRecords)
-      .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)));
-  }, []);
+  // Wait for the typing to pause before asking the server to search.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
-  useEffect(() => { load(); }, [load]);
+  // The tab filter, search, counts and paging all happen on the server: every
+  // change below refetches just the current page. `cancelled` drops a slow
+  // earlier response that would otherwise overwrite a newer one.
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setLoading(true);
+    api
+      .listRecordsPage({ page, pageSize: PER_PAGE, tab, search: debouncedSearch })
+      .then((data) => {
+        if (cancelled) return;
+        setPageData(data);
+        // the server clamps a page past the end to the last real page
+        if (data.page !== page) setPage(data.page);
+      })
+      .catch((exc) => {
+        if (!cancelled) setError(exc instanceof ApiError ? exc.message : String(exc));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [page, tab, debouncedSearch, reloadKey]);
+
+  const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
   const handleReviewed = useCallback(
     (
@@ -70,9 +101,9 @@ export default function RecordsPage() {
       reviewStatus: string,
       reviewStatusLabel: string,
     ) => {
-      setRecords((prev) =>
+      setPageData((prev) =>
         prev
-          ? prev.map((r) => {
+          ? { ...prev, items: prev.items.map((r) => {
               if (r.ai_response_id !== aiResponseId) return r;
               const ranked_candidates = r.ranked_candidates.map((c) =>
                 c.master_university_id === masterUniversityId
@@ -86,46 +117,30 @@ export default function RecordsPage() {
                 review_status: derived,
                 review_status_label: statusLabel(derived),
               };
-            })
+            }) }
           : prev,
       );
+      // The tab counts and which rows belong to this tab live on the server:
+      // refetch so they reflect the review that was just saved.
+      load();
     },
-    [],
+    [load],
   );
 
-  const stats = useMemo(() => {
-    const list = records ?? [];
-    // Tab COUNTS are per-recommendation (candidate), not per-row -- "All
-    // records" is the one exception, since it's counting rows, not options.
-    const allCandidates = list.flatMap((r) => r.ranked_candidates);
-    return {
-      total: list.length,
-      unreviewed: allCandidates.filter((c) => c.review_status === null).length,
-      approved: allCandidates.filter((c) => c.review_status === "approved").length,
-      flagged: allCandidates.filter((c) => c.review_status === "flagged").length,
-    };
-  }, [records]);
+  const records = pageData?.items;
+  const total = pageData?.total ?? 0;
+  const totalPages = pageData?.total_pages ?? 1;
+  const currentPage = pageData?.page ?? page;
 
+  // Tab COUNTS are per-recommendation (candidate), not per-row -- "All
+  // records" is the one exception, since it's counting rows, not options.
+  // All four come from the server.
   const tabs: { key: TabKey; label: string; count: number }[] = [
-    { key: "all", label: "All records", count: stats.total },
-    { key: "unreviewed", label: "Unreviewed", count: stats.unreviewed },
-    { key: "approved", label: "Approved", count: stats.approved },
-    { key: "flagged", label: "Flagged", count: stats.flagged },
+    { key: "all", label: "All records", count: pageData?.tab_counts.all ?? 0 },
+    { key: "unreviewed", label: "Unreviewed", count: pageData?.tab_counts.unreviewed ?? 0 },
+    { key: "approved", label: "Approved", count: pageData?.tab_counts.approved ?? 0 },
+    { key: "flagged", label: "Flagged", count: pageData?.tab_counts.flagged ?? 0 },
   ];
-
-  const filtered = (records ?? []).filter((r) => {
-    if (tab !== "all") {
-      if (tab === "unreviewed" && r.review_status !== null) return false;
-      if (tab !== "unreviewed" && r.review_status !== tab) return false;
-    }
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (r.name.toLowerCase().includes(q) || r.review_status_label.toLowerCase().includes(q));
-  });
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
-  const currentPage = Math.min(page, totalPages);
-  const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
 
   return (
     <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
@@ -168,7 +183,7 @@ export default function RecordsPage() {
         <div className="py-3.5 px-4 rounded-xl border border-status-red/30 bg-status-red/10 text-status-red-tint text-[13px]">{error}</div>
       )}
 
-      {!records && !error && (
+      {!pageData && !error && (
         <div className="bg-white border border-line rounded-xl">
           <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
             <span className="flex-1 min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
@@ -186,7 +201,7 @@ export default function RecordsPage() {
       )}
 
       {records && (
-        <div className="bg-white border border-line rounded-xl">
+        <div className={`bg-white border border-line rounded-xl transition-opacity ${loading ? "opacity-60" : ""}`}>
           {/* Table header */}
           <div className="flex items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
             <span className="flex-1 min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
@@ -196,14 +211,14 @@ export default function RecordsPage() {
             <span className="w-33 flex-none" />
           </div>
 
-          {filtered.length === 0 ? (
+          {total === 0 ? (
             <div className="py-12 px-5 text-center">
               <div className="font-display text-[15px] font-semibold text-ink-strong">No records match this filter</div>
               <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
             </div>
           ) : (
             <ul>
-              {paginated.map((record) => (
+              {records.map((record) => (
                 <RecordRow
                   key={record.ai_response_id}
                   record={record}
@@ -219,11 +234,11 @@ export default function RecordsPage() {
           )}
 
           {/* Pagination */}
-          {filtered.length > 0 && (
+          {total > 0 && (
             <PaginationBar
               currentPage={currentPage}
               totalPages={totalPages}
-              filteredLength={filtered.length}
+              filteredLength={total}
               sidebarOffsetClass={sidebarOffsetClass}
               onPageChange={setPage}
             />

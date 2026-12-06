@@ -97,6 +97,30 @@ export const RecordListItemSchema = z.object({
 });
 export type RecordListItem = z.infer<typeof RecordListItemSchema>;
 
+// One server-side page of the Records list (GET /admin/records/page). "all"
+// counts records; the other tab counts count recommendations (candidates).
+export const RecordListPageSchema = z.object({
+  items: z.array(RecordListItemSchema),
+  page: z.number(),
+  page_size: z.number(),
+  total: z.number(),
+  total_pages: z.number(),
+  tab_counts: z.object({
+    all: z.number(),
+    unreviewed: z.number(),
+    approved: z.number(),
+    flagged: z.number(),
+  }),
+});
+export type RecordListPage = z.infer<typeof RecordListPageSchema>;
+
+export type RecordListQuery = {
+  page: number;
+  pageSize: number;
+  tab: "all" | "unreviewed" | "approved" | "flagged";
+  search: string;
+};
+
 // Feature 2 (2026-08-01): one row PER STUDENT (submission_id), unlike
 // RecordListItem's one-row-per-AI-response shape -- see the backend's
 // LeadListItem docstring. suggested_universities is names only (no
@@ -189,6 +213,16 @@ export const recordsApi = {
   // Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01) --
   // same proxy-route reasoning as above.
   listRecords: () => requestLocal(z.array(RecordListItemSchema), "/api/records"),
+  // Server-side paged/filtered/counted Records list -- what the Records page uses.
+  listRecordsPage: (q: RecordListQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      tab: q.tab,
+    });
+    if (q.search) params.set("search", q.search);
+    return requestLocal(RecordListPageSchema, `/api/records/page?${params.toString()}`);
+  },
   // Per-university approve/flag (2026-08-16) -- replaces the old whole-
   // response reviewAiResponse.
   reviewCandidate: (
