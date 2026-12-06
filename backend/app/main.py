@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -23,6 +24,7 @@ from app.api.routes import (
 )
 from app.core.clients import lifespan_clients
 from app.core.config import get_settings, validate_production_config
+from app.services.matching_retrieval import warm_matching
 
 
 @asynccontextmanager
@@ -33,7 +35,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with lifespan_clients(settings) as clients:
         app.state.settings = settings
         app.state.clients = clients
-        yield
+        warmup = (
+            asyncio.create_task(warm_matching(settings))
+            if settings.matching_warmup_enabled
+            else None
+        )
+        try:
+            yield
+        finally:
+            if warmup is not None:
+                warmup.cancel()
 
 
 app = FastAPI(title="ShabujGlobal AI University Recommendation API", lifespan=lifespan)

@@ -13,6 +13,7 @@ import os
 # this module does -- in particular, above the app/route imports below,
 # which transitively trigger get_settings() at import time.
 os.environ.setdefault("CRM_SHARED_SECRET", "test-shared-secret-not-real")
+os.environ.setdefault("MATCHING_WARMUP_ENABLED", "false")
 
 import pytest  # noqa: E402
 

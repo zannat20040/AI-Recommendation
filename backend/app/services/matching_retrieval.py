@@ -248,6 +248,27 @@ async def warm_topic_embeddings(settings: Settings) -> None:
         logger.warning("topic embedding warm-up failed (%s: %s)", type(exc).__name__, exc)
 
 
+async def warm_matching(settings: Settings) -> None:
+    """Server-start warm-up: build the three Pinecone index handles and the topic
+    embeddings the first search would otherwise build while a student waits.
+    Never raises; a failed step is simply built on first use as before."""
+    if not settings.pinecone_api_key:
+        return
+    names = (
+        settings.pinecone_alumni_index,
+        settings.pinecone_approved_corpus_index,
+        settings.pinecone_university_index,
+    )
+    results = await asyncio.gather(
+        *(asyncio.to_thread(_get_index, settings.pinecone_api_key, n) for n in names),
+        warm_topic_embeddings(settings),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, Exception):
+            logger.warning("matching warm-up step failed (%s: %s)", type(result).__name__, result)
+
+
 def _query_topic_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):

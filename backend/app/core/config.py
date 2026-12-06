@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # password being given at all.
     alumni_default_document_password: str = ""
     pinecone_api_key: str = ""
+    # Build the search's Pinecone handles and topic embeddings at server start so no
+    # student pays for them. Tests turn this off (tests/conftest.py).
+    matching_warmup_enabled: bool = True
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"
     # 3rd matching tier (docs/roadmap.md §9.15, picked up once real approved
