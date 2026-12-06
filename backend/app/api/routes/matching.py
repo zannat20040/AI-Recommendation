@@ -1,4 +1,7 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+import asyncio
+import logging
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 
 from app.services.matching import MatchResult, search, select_depth
 from app.services.rate_limit import (
@@ -8,6 +11,8 @@ from app.services.rate_limit import (
 )
 from app.services.student_submission_admin import persist_ai_response
 from app.services.widget import StudentProfilePayload
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/matching", tags=["matching"])
 
@@ -54,7 +59,18 @@ async def search_matches(
     recomputation needed. The CRM's own live-invoke route
     (POST /crm/matches) gets full depth directly instead."""
     clients = request.app.state.clients
-    result = await search(clients.engine, request.app.state.settings, clients.redis, payload)
+    settings = request.app.state.settings
+    try:
+        async with asyncio.timeout(settings.matching_search_timeout_seconds):
+            result = await search(clients.engine, settings, clients.redis, payload)
+    except TimeoutError:
+        logger.warning(
+            "matching search timed out after %.0fs", settings.matching_search_timeout_seconds
+        )
+        raise HTTPException(
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "The search took too long. Please try again.",
+        ) from None
     if payload.submission_id is not None:
         background_tasks.add_task(
             persist_ai_response,

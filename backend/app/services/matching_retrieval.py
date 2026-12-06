@@ -87,7 +87,7 @@ async def _embed_query(settings: Settings, text_: str) -> list[float]:
     if cached is not None:
         _embed_query_cache.move_to_end(cache_key)
         return list(cached)
-    embedder = get_shared_embedder(settings)
+    embedder = await asyncio.to_thread(get_shared_embedder, settings)
     embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_QUERY)
     embedding = embeddings[0]
     _embed_query_cache[cache_key] = list(embedding)  # only a successful embed is stored
@@ -251,8 +251,8 @@ async def warm_topic_embeddings(settings: Settings) -> None:
 
 async def warm_matching(settings: Settings) -> None:
     """Server-start warm-up: build the three Pinecone index handles, the ranking LLM
-    client (about 12 s) and the topic embeddings the first search would otherwise
-    build while a student waits.
+    client (about 12 s), the Gemini embedder and the topic embeddings the first
+    search would otherwise build while a student waits.
     Never raises; a failed step is simply built on first use as before."""
     if not settings.pinecone_api_key:
         return
@@ -261,13 +261,16 @@ async def warm_matching(settings: Settings) -> None:
         settings.pinecone_approved_corpus_index,
         settings.pinecone_university_index,
     )
+    # The Gemini embedder (one client per key, 14-17 s) and the LLM client are built in
+    # worker threads: built on the event loop they would freeze every request.
     results = await asyncio.gather(
         *(asyncio.to_thread(_get_index, settings.pinecone_api_key, n) for n in names),
         asyncio.to_thread(get_shared_structured_llm, settings),
-        warm_topic_embeddings(settings),
+        asyncio.to_thread(get_shared_embedder, settings),
         return_exceptions=True,
     )
-    for result in results:
+    topic_results = await asyncio.gather(warm_topic_embeddings(settings), return_exceptions=True)
+    for result in [*results, *topic_results]:
         if isinstance(result, Exception):
             logger.warning("matching warm-up step failed (%s: %s)", type(result).__name__, result)
 

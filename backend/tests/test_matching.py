@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.main import app
 from app.services import matching, matching_near_miss, matching_retrieval
 from app.services.matching import MatchResult, search, select_depth
@@ -2233,6 +2234,52 @@ def test_search_route_returns_result(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["path"] == "no_match"
+
+
+def test_search_route_returns_504_when_the_search_exceeds_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        await asyncio.sleep(5)
+        return MatchResult(path="no_match", message="never reached")
+
+    persisted: list[object] = []
+
+    async def fake_persist(*args: object) -> None:
+        persisted.append(args)
+
+    monkeypatch.setattr("app.api.routes.matching.search", slow_search)
+    monkeypatch.setattr("app.api.routes.matching.persist_ai_response", fake_persist)
+    monkeypatch.setattr(get_settings(), "matching_search_timeout_seconds", 0.05)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-timeouttest1"}
+        )
+
+    assert response.status_code == 504
+    assert "too long" in response.json()["detail"]
+    assert persisted == []  # nothing is saved for a search that never finished
+
+
+def test_search_route_does_not_time_out_a_search_inside_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def quick_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        await asyncio.sleep(0.01)
+        return MatchResult(path="no_match", message="none found")
+
+    monkeypatch.setattr("app.api.routes.matching.search", quick_search)
+    monkeypatch.setattr(get_settings(), "matching_search_timeout_seconds", 5.0)
+
+    with TestClient(app) as client:
+        response = client.post("/matching/search", json=_CORE_FIELDS)
+
+    assert response.status_code == 200
 
 
 def test_search_route_rejects_invalid_payload() -> None:

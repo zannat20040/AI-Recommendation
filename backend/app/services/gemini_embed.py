@@ -21,6 +21,7 @@ student's search text, EMBED_TASK_DOCUMENT for anything being indexed
 
 import asyncio
 import re
+import threading
 from typing import Protocol
 
 import httpx
@@ -165,6 +166,7 @@ def get_embedder(settings: Settings) -> Embedder:
 
 
 _shared_embedder_cache: dict[tuple[str, tuple[str, ...]], Embedder] = {}
+_shared_embedder_lock = threading.Lock()
 
 
 def get_shared_embedder(settings: Settings) -> Embedder:
@@ -172,10 +174,14 @@ def get_shared_embedder(settings: Settings) -> Embedder:
     building it takes 14-17 s (one genai.Client per key), which every search paid
     before. Only for code that always runs on the API's single event loop: the
     client is tied to the loop it first ran on, so Celery tasks (a new loop per
-    task) must keep using get_embedder."""
+    task) must keep using get_embedder. The first call blocks for seconds, so async
+    code calls this through asyncio.to_thread, never directly on the event loop."""
     key = (settings.gemini_embed_model, tuple(settings.gemini_api_key_list))
     embedder = _shared_embedder_cache.get(key)
     if embedder is None:
-        embedder = get_embedder(settings)
-        _shared_embedder_cache[key] = embedder
+        with _shared_embedder_lock:  # two callers at once wait for one build, not two
+            embedder = _shared_embedder_cache.get(key)
+            if embedder is None:
+                embedder = get_embedder(settings)
+                _shared_embedder_cache[key] = embedder
     return embedder

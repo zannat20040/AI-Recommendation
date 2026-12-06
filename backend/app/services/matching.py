@@ -855,7 +855,7 @@ async def _finalize_no_match(
     )
     if not near_misses:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_shared_structured_llm(settings)
+    llm = await asyncio.to_thread(get_shared_structured_llm, settings)
     advisor_result = await generate_improvement_advice(llm, student, near_misses)
     if advisor_result is None:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
@@ -1069,7 +1069,7 @@ async def _finalize(
         # per-candidate fetch that can fail before this point) -- the
         # honest zero-match case, not a partial/degraded result.
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_shared_structured_llm(settings)
+    llm = await asyncio.to_thread(get_shared_structured_llm, settings)
     try:
         ranking_result = await rank_candidates(llm, student, candidates)
     except MatchReasoningError as exc:

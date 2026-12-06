@@ -107,3 +107,34 @@ Pinecone handles and topic embeddings. Warm-up takes about 26 s in the backgroun
 Same 5 university ids; the ranking call works on the client built in the other thread
 (opening message present). A request that arrives during the first 26 s still pays whatever
 part of the warm-up has not finished yet.
+
+## Phase 1, step 3: deadline on POST /matching/search (branch perf/search-deadline, stacked on slice 5)
+
+Decided with the owner: 60 seconds, then HTTP 504 with `{"detail": "The search took too long.
+Please try again."}`. The widget already retries once and shows a "Try again" button for any
+failed search, so it needs no change. Setting: `matching_search_timeout_seconds` (60.0). A
+timed-out search saves nothing for the submission. Not applied to the CRM route
+`/crm/matches` (server-to-server, not asked for).
+
+Live check against real services with the deadline set to 3 s, request sent right after
+start-up: 504 after 3.2 s; with 60 s the same search returned 200 with 5 candidates.
+
+Two problems found by that check, both fixed in the same change:
+
+1. A deadline cannot fire while the event loop is blocked. A request that arrived during the
+   start-up warm-up built a second Gemini embedder directly on the event loop (14-17 s
+   freeze), and the 3 s deadline fired after 17.0 s. Before the fix, a hostname lookup during
+   warm-up took 14.5 s versus 0.01 s without it, which could also have caused Redis
+   connection timeouts for the first requests after a deploy.
+2. Fix: the shared embedder and shared LLM client are now built only in worker threads
+   (`asyncio.to_thread`, in the warm-up and on the search path), under a lock so concurrent
+   callers wait for one build instead of making two.
+
+| After the fix | |
+|---|---|
+| 3 s deadline, request during warm-up | 504 after 3.2 s |
+| Worst event-loop stall during warm-up and a search | 126 ms (was about 14 s) |
+| Warm-up duration | 12 s |
+
+Still true: a search that arrives in the first ~30 s after a start waits for the rest of the
+warm-up (one measured at 37.5 s, still under the 60 s deadline).

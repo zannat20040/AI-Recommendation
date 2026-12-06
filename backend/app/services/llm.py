@@ -19,6 +19,7 @@ also keep resolving here, not in llm_rate_limiter.py).
 
 import asyncio
 import re
+import threading
 from typing import Protocol, TypeVar
 
 import httpx
@@ -295,6 +296,7 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
 
 
 _shared_llm_cache: dict[tuple[str, str, tuple[str, ...]], StructuredLLM] = {}
+_shared_llm_lock = threading.Lock()
 
 
 def get_shared_structured_llm(settings: Settings) -> StructuredLLM:
@@ -302,10 +304,14 @@ def get_shared_structured_llm(settings: Settings) -> StructuredLLM:
     reuses it. Constructing genai.Client measured ~9s on every call in a real
     matching run (2026-12-06), paid on every request when built per call. The
     cache key is the provider, model and key list, so a changed config builds
-    a fresh client. Nothing is cached when get_structured_llm raises."""
+    a fresh client. Nothing is cached when get_structured_llm raises. The first call
+    blocks for seconds, so async code calls this through asyncio.to_thread."""
     key = (settings.llm_provider, settings.gemini_model, tuple(settings.gemini_api_key_list))
     llm = _shared_llm_cache.get(key)
     if llm is None:
-        llm = get_structured_llm(settings)
-        _shared_llm_cache[key] = llm
+        with _shared_llm_lock:  # two callers at once wait for one build, not two
+            llm = _shared_llm_cache.get(key)
+            if llm is None:
+                llm = get_structured_llm(settings)
+                _shared_llm_cache[key] = llm
     return llm
