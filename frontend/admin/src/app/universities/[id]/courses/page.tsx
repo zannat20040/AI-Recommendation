@@ -6,7 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, type CourseSummary } from "@/lib/api";
 import { CourseSourcesPanel } from "@/components/courses/CourseSourcesPanel";
-import { Btn, Card, Pill } from "@/components/courses/ui";
+import { Btn, Card, Page, PageHeader, Pill } from "@/components/courses/ui";
+import { SkeletonBlock } from "@/components/skeletons/Skeleton";
 
 const PAGE_SIZE = 50;
 
@@ -38,18 +39,19 @@ export default function UniversityCoursesPage() {
   }, [load]);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <Link href={`/universities/${encodeURIComponent(uid)}`} className="text-xs text-ink-subtle hover:underline">
-            ← Back to university
+    <Page>
+      <PageHeader
+        title="Courses and intakes"
+        back={{ href: `/universities/${encodeURIComponent(uid)}`, label: "Back to university" }}
+        right={
+          <Link
+            href={`/universities/${encodeURIComponent(uid)}/courses/new`}
+            className="rounded-badge bg-primary px-3.5 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
+          >
+            Add course manually
           </Link>
-          <h1 className="text-xl font-semibold text-ink-strong">Courses and intakes</h1>
-        </div>
-        <Link href={`/universities/${encodeURIComponent(uid)}/courses/new`} className="rounded-badge bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover">
-          Add course manually
-        </Link>
-      </div>
+        }
+      />
 
       <CourseSourcesPanel uid={uid} onCatalogChanged={() => void load()} />
 
@@ -65,7 +67,11 @@ export default function UniversityCoursesPage() {
         }
       >
         {loading ? (
-          <p className="text-sm text-ink-muted">Loading…</p>
+          <div className="flex flex-col gap-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <SkeletonBlock key={i} className="h-12 w-full" />
+            ))}
+          </div>
         ) : items.length === 0 ? (
           <p className="text-sm text-ink-muted">No courses yet. Find course pages above, or add one manually.</p>
         ) : (
@@ -99,6 +105,6 @@ export default function UniversityCoursesPage() {
           </div>
         )}
       </Card>
-    </div>
+    </Page>
   );
 }

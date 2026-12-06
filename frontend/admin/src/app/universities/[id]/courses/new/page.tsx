@@ -6,7 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, CourseFormSchema, type CourseForm } from "@/lib/api";
 import { PARAGRAPHS } from "@/components/courses/IntakeEditor";
-import { Btn, Card, Field, inputCls } from "@/components/courses/ui";
+import { Btn, Card, Field, Page, PageHeader, inputCls } from "@/components/courses/ui";
 
 // One box per kind of information. Each box holds that information for ALL intakes together.
 const BOXES: { key: string; label: string; hint?: string }[] = [
@@ -68,13 +68,12 @@ export default function NewCoursePage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 p-6">
-      <div>
-        <Link href={`/universities/${encodeURIComponent(uid)}/courses`} className="text-xs text-ink-subtle hover:underline">
-          ← Back to courses
-        </Link>
-        <h1 className="text-xl font-semibold text-ink-strong">Add course manually</h1>
-      </div>
+    <Page>
+      <PageHeader
+        title="Add course manually"
+        subtitle="Fill in the course, then write each kind of information once for all its intakes. The AI splits it intake by intake."
+        back={{ href: `/universities/${encodeURIComponent(uid)}/courses`, label: "Back to courses" }}
+      />
 
       <Card title="Course information">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -127,6 +126,6 @@ export default function NewCoursePage() {
           </Btn>
         </div>
       </Card>
-    </div>
+    </Page>
   );
 }

@@ -111,7 +111,7 @@ const COUNT_SOURCES: Record<
   },
   "/intakes": {
     permission: "course_entries:read",
-    fetch: () => api.listIntakePeriods().then((l) => l.reduce((sum, p) => sum + p.intakes, 0)),
+    fetch: () => api.listIntakePeriods().then((l) => l.length),
   },
   "/records": {
     permission: "records:read",

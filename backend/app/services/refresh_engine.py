@@ -171,6 +171,7 @@ _SOURCES_FOR_SCOPE = text("""
     SELECT DISTINCT ON (cs.normalized_url) cs.url, cs.normalized_url
     FROM course_source cs JOIN course c ON c.id = cs.course_id
     WHERE c.master_university_id = :uid AND cs.state != 'gone'
+      AND cs.url LIKE 'http%'  -- hand-pasted text (manual://) has no page to re-read
       AND (CAST(:no_scope AS BOOLEAN) OR EXISTS (
             SELECT 1 FROM course_intake ci
             WHERE ci.course_id = c.id AND ci.id = ANY(:intake_ids) AND ci.status = 'active'))
@@ -349,7 +350,7 @@ async def create_run(
         raise NothingToRefreshError(
             "no pages to process: run discovery and accept course pages first"
             if mode == "ingest"
-            else "no source pages recorded for these courses yet; ingest them first"
+            else "no web page to re-read for these courses (courses added by hand have none)"
         )
     rows = rows[:MAX_ITEMS_PER_RUN]
     async with engine.begin() as conn:

@@ -1,12 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, CourseFormSchema, type Course, type Intake } from "@/lib/api";
 import { IntakeEditor } from "@/components/courses/IntakeEditor";
-import { Btn, Card, Field, Pill, inputCls } from "@/components/courses/ui";
+import { Btn, Card, Field, Page, PageHeader, Pill, inputCls } from "@/components/courses/ui";
+import { CoursesPageSkeleton } from "@/components/skeletons/Skeleton";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -62,19 +62,15 @@ export default function CourseDetailPage() {
     }
   }
 
-  if (!course) return <p className="p-6 text-sm text-ink-muted">Loading…</p>;
+  if (!course) return <CoursesPageSkeleton />;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 p-6">
-      <div>
-        <Link href={`/universities/${encodeURIComponent(uid)}/courses`} className="text-xs text-ink-subtle hover:underline">
-          ← Back to courses
-        </Link>
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold text-ink-strong">{course.course_name}</h1>
-          {course.needs_review && <Pill tone="amber">created by AI, please review</Pill>}
-        </div>
-      </div>
+    <Page>
+      <PageHeader
+        title={course.course_name}
+        back={{ href: `/universities/${encodeURIComponent(uid)}/courses`, label: "Back to courses" }}
+        right={course.needs_review ? <Pill tone="amber">created by AI, please review</Pill> : undefined}
+      />
 
       <Card title="Course details (same for every intake)">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -105,6 +101,6 @@ export default function CourseDetailPage() {
           <Btn tone="primary" onClick={() => void addIntake()}>Add intake</Btn>
         </div>
       </Card>
-    </div>
+    </Page>
   );
 }

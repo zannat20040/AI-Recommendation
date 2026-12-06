@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, type IntakePeriod, type UniversityRunStatus } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
-import { Btn, Card, Pill } from "@/components/courses/ui";
+import { Btn, Card, Page, PageHeader, Pill } from "@/components/courses/ui";
+import { SkeletonBlock } from "@/components/skeletons/Skeleton";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const ACTIVE = ["queued", "running"];
@@ -77,17 +78,19 @@ export default function IntakesPage() {
     });
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 p-6">
-      <div>
-        <h1 className="text-xl font-semibold text-ink-strong">Intakes</h1>
-        <p className="text-xs text-ink-muted">
-          Pick an intake period to re-check all its courses in every university. Unchanged pages are skipped; changed ones are re-read, turned into PDFs and staged for publishing.
-        </p>
-      </div>
+    <Page>
+      <PageHeader
+        title="Intakes"
+        subtitle="Pick an intake period to re-check all its courses in every university. Unchanged pages are skipped; changed ones are re-read, turned into PDFs and staged for publishing."
+      />
 
       <Card title="Intake periods">
         {loading ? (
-          <p className="text-sm text-ink-muted">Loading…</p>
+          <div className="flex flex-col gap-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonBlock key={i} className="h-12 w-full" />
+            ))}
+          </div>
         ) : periods.length === 0 ? (
           <p className="text-sm text-ink-muted">No active intakes yet. Create courses first.</p>
         ) : (
@@ -155,6 +158,6 @@ export default function IntakesPage() {
           </ul>
         </Card>
       )}
-    </div>
+    </Page>
   );
 }

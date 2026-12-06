@@ -88,3 +88,54 @@ def test_describe_page_says_plainly_what_happened() -> None:
     assert "2 intake(s) updated, 5 field(s)" in changed
     assert "nothing new" in d("done", {"intakes_unchanged": 1}, None)
     assert "paste" in d("needs_paste", {}, "too_short")
+
+
+@pytest.mark.smoke
+def test_hand_pasted_sources_are_never_picked_for_a_refresh() -> None:
+    from uuid import uuid4
+
+    from sqlalchemy import text
+
+    from app.services import courses
+
+    async def scenario() -> None:
+        engine = create_async_engine(get_settings().database_url)
+        uid = f"uni-manual-src-{uuid4().hex[:8]}"
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "INSERT INTO university_metadata (master_university_id, university_name) "
+                        "VALUES (:id, 'Manual Src')"
+                    ),
+                    {"id": uid},
+                )
+            course = await courses.create_course(
+                engine, uid, courses.CourseCreate(course_name="MSc X", degree_level="Postgraduate")
+            )
+            async with engine.begin() as conn:
+                for url in ("https://x.ac.uk/c/msc-x", "manual://text/abc123"):
+                    await conn.execute(
+                        text(
+                            "INSERT INTO course_source "
+                            "(course_id, url, normalized_url, role, state) "
+                            "VALUES (:c, :u, :u, 'course_detail', 'ok')"
+                        ),
+                        {"c": course.id, "u": url},
+                    )
+                rows = (
+                    await conn.execute(
+                        refresh_engine._SOURCES_FOR_SCOPE,
+                        {"uid": uid, "no_scope": True, "intake_ids": []},
+                    )
+                ).all()
+            assert [r[0] for r in rows] == ["https://x.ac.uk/c/msc-x"]
+        finally:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                    {"id": uid},
+                )
+            await engine.dispose()
+
+    asyncio.run(scenario())
