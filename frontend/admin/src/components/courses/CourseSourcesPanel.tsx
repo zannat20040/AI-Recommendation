@@ -18,6 +18,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
   const [problems, setProblems] = useState<RunItem[]>([]);
   const [pasteText, setPasteText] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
+  const [summary, setSummary] = useState<string | null>(null);
 
   const loadFound = useCallback(async () => {
     const page = await api.listDiscovered(uid, "new", "course_detail", 100, 0);
@@ -28,6 +29,21 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
   const loadRun = useCallback(async () => {
     const latest = await api.latestRun(uid);
     setRun(latest);
+    if (latest) {
+      const done = await api.runItems(uid, latest.id, "done");
+      const n = (key: string) => done.reduce((t, i) => t + (typeof i.result[key] === "number" ? (i.result[key] as number) : 0), 0);
+      const same = done.filter((i) => i.result.unchanged === true).length;
+      const parts = [
+        same ? `${same} page(s) unchanged, kept as they were` : "",
+        n("intakes_updated") ? `${n("intakes_updated")} intake(s) updated (${n("fields_changed")} field(s) replaced by newer text)` : "",
+        n("intakes_unchanged") ? `${n("intakes_unchanged")} intake(s) read again, nothing new, kept` : "",
+        n("intakes_created") ? `${n("intakes_created")} new intake(s)` : "",
+        n("courses_created") ? `${n("courses_created")} new course(s)` : "",
+      ].filter(Boolean);
+      setSummary(parts.length ? parts.join(" · ") : null);
+    } else {
+      setSummary(null);
+    }
     if (latest && (latest.counts.needs_paste || latest.counts.skipped)) {
       const [paste, skipped] = await Promise.all([
         api.runItems(uid, latest.id, "needs_paste"),
@@ -154,6 +170,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
               {Object.entries(run.counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ")}
             </span>
           )}
+          {summary && !active && <span className="basis-full text-xs text-ink-muted">What the last check found: {summary}.</span>}
           {run?.status === "paused" && (
             <>
               <span className="text-xs text-status-amber">{run.pause_reason}</span>

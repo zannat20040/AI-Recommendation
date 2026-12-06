@@ -264,8 +264,8 @@ export const coursesApi = {
       `${base(uid)}/courses/${courseId}/intakes`,
       json({ intake_month: month, intake_year: year }),
     ),
-  createFromText: (uid: string, text: string, sourceUrl: string | null) =>
-    request(TextImportResultSchema, `${base(uid)}/courses/from-text`, json({ text, source_url: sourceUrl })),
+  createFromText: (uid: string, body: CourseForm & { text: string; source_url: string | null }) =>
+    request(TextImportResultSchema, `${base(uid)}/courses/from-text`, json(body)),
   rewriteIntake: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>
     request(RewriteResultSchema, `${base(uid)}/courses/${courseId}/intakes/${intakeId}/rewrite`, json(data)),
   saveIntakeData: (uid: string, courseId: number, intakeId: number, data: IntakeData) =>

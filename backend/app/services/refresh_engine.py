@@ -695,6 +695,7 @@ async def add_from_text(
     text_: str,
     *,
     source_url: str | None = None,
+    course_info: dict[str, str] | None = None,
     actor: str | None = None,
 ) -> TextImportResult:
     """ "Add course manually": the admin pastes everything about a course (all its
@@ -703,6 +704,20 @@ async def add_from_text(
     updated, never duplicated. LLMRateLimitError propagates."""
     async with engine.connect() as conn:
         name = (await conn.execute(_UNIVERSITY_NAME, {"uid": university_id})).scalar()
+    # the admin's own course fields lead the text, so the guards see the real name/degree/mode
+    header = "".join(
+        f"{label}: {value.strip()}\n"
+        for label, key in (
+            ("Course", "course_name"),
+            ("Degree level", "degree_level"),
+            ("Campus", "campus"),
+            ("Study mode", "study_mode"),
+            ("Duration", "duration"),
+        )
+        if (value := (course_info or {}).get(key)) and value.strip()
+    )
+    if header:
+        text_ = f"{header}\n{text_}"
     digest = content_hash(text_)
     url = (source_url or "").strip() or f"manual://text/{digest[:16]}"
     outcome = await _extract_apply_push(

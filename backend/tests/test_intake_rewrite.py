@@ -109,10 +109,17 @@ def test_add_course_from_text_goes_through_the_page_pipeline(
     monkeypatch.setattr(universities, "university_exists", exists)
     monkeypatch.setattr(refresh_engine, "add_from_text", fake_add)
     monkeypatch.setattr("app.api.routes.courses.get_structured_llm", lambda s: object())
-    body = {"text": "BSc Accounting. Intakes Feb, Jun, Oct 2027. " * 10}
+    body = {
+        "course_name": "BSc Accounting",
+        "degree_level": "BSc",
+        "text": "Intakes Feb, Jun, Oct 2027. " * 10,
+    }
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
         ok = client.post("/universities/uni-x/courses/from-text", json=body)
-        short = client.post("/universities/uni-x/courses/from-text", json={"text": "too short"})
+        short = client.post(
+            "/universities/uni-x/courses/from-text", json={"course_name": "X", "text": "too short"}
+        )
     assert ok.status_code == 200 and ok.json()["intakes_created"] == 3
     assert seen["uid"] == "uni-x" and seen["source_url"] is None
+    assert seen["course_info"]["course_name"] == "BSc Accounting"
     assert short.status_code == 422

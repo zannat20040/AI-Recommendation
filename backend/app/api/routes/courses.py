@@ -98,7 +98,14 @@ async def create_course(
 
 
 class FromTextRequest(BaseModel):
-    text: str = Field(min_length=200, max_length=120_000)
+    """The course fields as before, plus ONE text with all the intakes together."""
+
+    course_name: str = Field(min_length=1, max_length=255)
+    degree_level: str = Field(default="", max_length=100)
+    campus: str = Field(default="", max_length=255)
+    study_mode: str = Field(default="", max_length=100)
+    duration: str = Field(default="", max_length=100)
+    text: str = Field(min_length=100, max_length=120_000)
     source_url: str | None = Field(default=None, max_length=500)
 
 
@@ -121,6 +128,13 @@ async def create_from_text(
             university_id,
             payload.text,
             source_url=payload.source_url,
+            course_info={
+                "course_name": payload.course_name,
+                "degree_level": payload.degree_level,
+                "campus": payload.campus,
+                "study_mode": payload.study_mode,
+                "duration": payload.duration,
+            },
             actor=user.user_id,
         )
     except LLMRateLimitError as exc:

@@ -1104,3 +1104,8 @@ dropped for the new feature only.
   fact-check step; every write is kept in `university_metadata_staging` history. This replaces the end-of-run
   rollup and the proposals (11.z); the "Fill from courses" button now writes directly too.
 - UI: "Run #N: status" pill removed; "Pages needing attention" URLs are clickable.
+
+### 11.ah Add course manually is its own page (2026-12-06)
+
+- "Add course manually" opens `/universities/[id]/courses/new`: the original course info form (name, degree level, campus, study mode, duration) plus one large text area holding all intakes together. `POST /courses/from-text` prepends the form values as a header to the pasted text, then runs the same page pipeline (AI splits it intake by intake; existing course is updated, never duplicated).
+- Re-check visibility: the courses page shows "What the last check found" (pages unchanged and kept, intakes updated with number of fields replaced, new intakes/courses), computed from the run items. Rule unchanged: a newer differing value replaces the old one unless hand-edited (locked); empty never overwrites; identical page hash = no AI call.

@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, type CourseSummary } from "@/lib/api";
+import { api, type CourseSummary } from "@/lib/api";
 import { CourseSourcesPanel } from "@/components/courses/CourseSourcesPanel";
-import { Btn, Card, Field, Pill, inputCls } from "@/components/courses/ui";
+import { Btn, Card, Pill } from "@/components/courses/ui";
 
 const PAGE_SIZE = 50;
 
@@ -18,11 +18,6 @@ export default function UniversityCoursesPage() {
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [text, setText] = useState("");
-  const [sourceUrl, setSourceUrl] = useState("");
-  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -42,33 +37,6 @@ export default function UniversityCoursesPage() {
     return () => clearTimeout(timer);
   }, [load]);
 
-  async function create() {
-    if (text.trim().length < 200) {
-      setErrors(["Paste at least 200 characters of course information."]);
-      return;
-    }
-    setErrors([]);
-    setCreating(true);
-    try {
-      const r = await api.createFromText(uid, text, sourceUrl.trim() || null);
-      if (r.message) {
-        setErrors([r.message]);
-        return;
-      }
-      toast.success(
-        `${r.courses_created} course(s) created, ${r.intakes_created} intake(s) created, ${r.intakes_updated} updated. Review them, then cut over to make them live.`,
-      );
-      setText("");
-      setSourceUrl("");
-      setShowForm(false);
-      await load();
-    } catch (err) {
-      setErrors([err instanceof ApiError ? err.message : "Could not create the course"]);
-    } finally {
-      setCreating(false);
-    }
-  }
-
   return (
     <div className="mx-auto max-w-5xl space-y-5 p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -78,41 +46,12 @@ export default function UniversityCoursesPage() {
           </Link>
           <h1 className="text-xl font-semibold text-ink-strong">Courses and intakes</h1>
         </div>
-        <Btn tone="primary" onClick={() => setShowForm((v) => !v)}>
-          {showForm ? "Close" : "Add course manually"}
-        </Btn>
+        <Link href={`/universities/${encodeURIComponent(uid)}/courses/new`} className="rounded-badge bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover">
+          Add course manually
+        </Link>
       </div>
 
       <CourseSourcesPanel uid={uid} onCatalogChanged={() => void load()} />
-
-      {showForm && (
-        <Card title="Add course manually">
-          <p className="text-xs text-ink-muted">
-            Paste everything about the course in one go, all its intakes together. The AI reads it,
-            separates the intakes and fills in the course, exactly like it does for a website page.
-            If the course already exists it is updated, not duplicated.
-          </p>
-          <textarea
-            rows={12}
-            className={`${inputCls} mt-3`}
-            placeholder="Course name, degree level, campus, study mode, duration, every intake (month and year), entry requirements, English requirement, fees, key dates, scholarships, accommodation…"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-          />
-          <input
-            className={`${inputCls} mt-2`}
-            placeholder="Page address (optional)"
-            value={sourceUrl}
-            onChange={(e) => setSourceUrl(e.target.value)}
-          />
-          {errors.map((e) => <p key={e} className="mt-2 text-xs text-status-red">{e}</p>)}
-          <div className="mt-3">
-            <Btn tone="primary" disabled={creating} onClick={() => void create()}>
-              {creating ? "Reading…" : "Create from text"}
-            </Btn>
-          </div>
-        </Card>
-      )}
 
       <Card
         title={`Courses (${total})`}
