@@ -19,6 +19,7 @@ handle)."""
 
 import asyncio
 import logging
+from collections import OrderedDict
 
 from pinecone import Pinecone
 from rapidfuzz import fuzz
@@ -61,10 +62,29 @@ def _query_text(student: StudentProfilePayload) -> str:
     return " ".join(parts)
 
 
+# Small in-process memo of query embeddings (~10s each when it misses). The same
+# student text is embedded again later in one search on the thin/no_match paths
+# (near-miss advice), and again on a repeat search; the cache hands the first
+# result back instead of calling Gemini a second time. Process-local only, never
+# written anywhere; bounded so it can't grow without limit. The query text is
+# built by _query_text above and carries no name, email or phone.
+_EMBED_QUERY_CACHE_MAX = 256
+_embed_query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+
+
 async def _embed_query(settings: Settings, text_: str) -> list[float]:
+    cache_key = (settings.gemini_embed_model, text_)
+    cached = _embed_query_cache.get(cache_key)
+    if cached is not None:
+        _embed_query_cache.move_to_end(cache_key)
+        return list(cached)
     embedder = get_embedder(settings)
     embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_QUERY)
-    return embeddings[0]
+    embedding = embeddings[0]
+    _embed_query_cache[cache_key] = list(embedding)  # only a successful embed is stored
+    if len(_embed_query_cache) > _EMBED_QUERY_CACHE_MAX:
+        _embed_query_cache.popitem(last=False)
+    return embedding
 
 
 def _query_alumni_candidates_sync(

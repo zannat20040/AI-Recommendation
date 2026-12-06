@@ -2409,3 +2409,40 @@ def test_build_fallback_candidates_fetches_chunks_concurrently_in_order(
     assert [c.index for c in result] == [2, 3, 4, 5]
     assert [c.chunks for c in result] == [["chunk-u1"], ["chunk-u2"], ["chunk-u3"], ["chunk-u4"]]
     assert [c.meets_threshold for c in result] == [True, False, False, False]
+
+
+def test_embed_query_is_memoized_per_text_and_never_caches_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    fail_next = [False]
+
+    class _FakeEmbedder:
+        async def embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
+            calls.append(texts[0])
+            if fail_next[0]:
+                raise RuntimeError("embed down")
+            return [[float(len(texts[0])), 1.0]]
+
+    monkeypatch.setattr(matching_retrieval, "get_embedder", lambda settings: _FakeEmbedder())
+    matching_retrieval._embed_query_cache.clear()
+    settings = SimpleNamespace(gemini_embed_model="m1")
+
+    async def run() -> None:
+        first = await matching_retrieval._embed_query(settings, "same text")  # type: ignore[arg-type]
+        second = await matching_retrieval._embed_query(settings, "same text")  # type: ignore[arg-type]
+        assert first == second
+        first.append(99.0)  # mutating a returned list must not corrupt the cache
+        assert await matching_retrieval._embed_query(settings, "same text") == second  # type: ignore[arg-type]
+        await matching_retrieval._embed_query(settings, "other text")  # type: ignore[arg-type]
+        await matching_retrieval._embed_query(  # type: ignore[arg-type]
+            SimpleNamespace(gemini_embed_model="m2"), "same text"
+        )
+        fail_next[0] = True
+        for _ in range(2):  # a failure is not cached: both attempts reach the embedder
+            with pytest.raises(RuntimeError):
+                await matching_retrieval._embed_query(settings, "broken")  # type: ignore[arg-type]
+
+    asyncio.run(run())
+    assert calls == ["same text", "other text", "same text", "broken", "broken"]
+    matching_retrieval._embed_query_cache.clear()
