@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api, type ScrapeRun, type StageEvent } from "@/lib/api";
-import { formatRelativeTime } from "@/lib/courseEntryDraft";
+import { formatRelativeTime } from "@/lib/formatRelativeTime";
 import { useBreadcrumb } from "@/components/TopBar";
 import { IconActivity, IconArrowLeft, IconRefresh } from "@/components/icons";
 

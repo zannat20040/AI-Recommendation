@@ -160,8 +160,9 @@ def test_user_action_log(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_heartbeat_requires_only_login_not_activity_read() -> None:
     """Reporting your OWN presence needs no special permission -- every
     logged-in admin may heartbeat, even one with zero other grants."""
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
     from uuid import uuid4
+
+    from tests.admin_role_helpers import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-grants-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, [])
@@ -179,8 +180,9 @@ def test_heartbeat_requires_only_login_not_activity_read() -> None:
 
 @pytest.mark.enforce_admin_auth
 def test_live_users_requires_activity_read() -> None:
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
     from uuid import uuid4
+
+    from tests.admin_role_helpers import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-activity-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, ["universities:read"])

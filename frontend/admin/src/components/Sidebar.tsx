@@ -11,7 +11,6 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconDatabase,
-  IconFileText,
   IconGraduationCap,
   IconLock,
   IconLogout,
@@ -48,7 +47,6 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: "/", label: "Universities", icon: IconGraduationCap },
       { href: "/alumni", label: "Alumni", icon: IconUsers },
-      { href: "/course-entries", label: "Course Entries", icon: IconFileText },
     ],
   },
   {
@@ -124,16 +122,6 @@ const COUNT_SOURCES: Record<
   "/settings/user-management": {
     permission: "admin:manage_users",
     fetch: () => api.listAdminUsers().then((l) => l.length),
-  },
-  // Total PDF count across every university (sum of each university's
-  // course_entry_count), not a count of universities -- a raw university
-  // count doesn't reflect how much course data actually exists.
-  "/course-entries": {
-    permission: "course_entries:read",
-    fetch: () =>
-      api
-        .listUniversitiesForCourseEntries()
-        .then((l) => l.reduce((sum, u) => sum + u.course_entry_count, 0)),
   },
 };
 
