@@ -245,7 +245,10 @@ async def _fetch_chunks_concurrently(
 ) -> list[list[str]]:
     """Grounding chunks for several universities at once, in input order.
     Warms the shared topic-embedding cache first so the concurrent fetches
-    don't each re-embed the same topic queries on a process's first search."""
+    don't each re-embed the same topic queries on a process's first search.
+    Does nothing for an empty list."""
+    if not university_ids:
+        return []
     await warm_topic_embeddings(settings)
     return list(
         await asyncio.gather(

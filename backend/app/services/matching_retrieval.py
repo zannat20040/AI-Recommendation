@@ -12,14 +12,14 @@ inference to Gemini directly (app/services/gemini_embed.py) -- see that
 module's docstring for why; _embed_query is now natively async (the
 Gemini client's own async method), no asyncio.to_thread needed for it.
 
-Pinecone query calls still use a fresh client per call, dispatched via
-asyncio.to_thread, matching every existing Pinecone call site's convention
-exactly (none of them reuse app.state.clients.pinecone or cache an Index
-handle)."""
+Pinecone query calls are dispatched via asyncio.to_thread and share one
+cached Index handle per index (_get_index): building a client and resolving
+an Index per call cost 2-45 s each, a reused handle answers in about 0.4 s."""
 
 import asyncio
 import logging
 from collections import OrderedDict
+from functools import lru_cache
 
 from pinecone import Pinecone
 from rapidfuzz import fuzz
@@ -62,6 +62,14 @@ def _query_text(student: StudentProfilePayload) -> str:
     return " ".join(parts)
 
 
+@lru_cache(maxsize=8)
+def _get_index(api_key: str, index_name: str):
+    """One Pinecone client + Index handle per (key, index), built on first use.
+    Index() looks up the index host over the network, so doing it per query was
+    the main cost of a search. Holds no student data."""
+    return Pinecone(api_key=api_key).Index(index_name)
+
+
 # Small in-process memo of query embeddings (~10s each when it misses). The same
 # student text is embedded again later in one search on the thin/no_match paths
 # (near-miss advice), and again on a repeat search; the cache hands the first
@@ -90,8 +98,7 @@ async def _embed_query(settings: Settings, text_: str) -> list[float]:
 def _query_alumni_candidates_sync(
     settings: Settings, query_embedding: list[float], candidate_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_alumni_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_alumni_index)
     result = index.query(
         vector=query_embedding,
         filter={"alumni_id": {"$in": candidate_ids}},
@@ -104,8 +111,7 @@ def _query_alumni_candidates_sync(
 def _query_approved_recommendations_sync(
     settings: Settings, query_embedding: list[float], candidate_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_approved_corpus_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_approved_corpus_index)
     result = index.query(
         vector=query_embedding,
         filter={"corpus_id": {"$in": candidate_ids}},
@@ -118,8 +124,7 @@ def _query_approved_recommendations_sync(
 def _query_universities_raw_sync(
     settings: Settings, query_embedding: list[float], university_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$in": university_ids}},
@@ -132,8 +137,7 @@ def _query_universities_raw_sync(
 def _query_one_universitys_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$eq": master_university_id}},
@@ -247,8 +251,7 @@ async def warm_topic_embeddings(settings: Settings) -> None:
 def _query_topic_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$eq": master_university_id}},
