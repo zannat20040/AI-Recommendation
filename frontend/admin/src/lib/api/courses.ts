@@ -37,6 +37,8 @@ export const TextImportResultSchema = z.object({
   scrape: z.string(),
   issues: z.array(z.string()),
   message: z.string().nullable(),
+  facts_filled: z.array(z.string()),
+  facts_error: z.string().nullable(),
 });
 
 export const RewriteResultSchema = z.object({

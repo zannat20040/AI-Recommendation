@@ -56,6 +56,9 @@ export default function NewCoursePage() {
       toast.success(
         `${r.courses_created} course(s) created, ${r.intakes_created} intake(s) created, ${r.intakes_updated} updated. Review them, then cut over to make them live.`,
       );
+      if (r.facts_error) toast.error(`Course saved, but the university requirement fields were NOT filled: ${r.facts_error}`);
+      else if (r.facts_filled.length > 0) toast.success(`University requirement fields filled: ${r.facts_filled.join(", ")}`);
+      else toast.info("No university requirement field changed (nothing new or lower than what is already set).");
       router.push(`/universities/${encodeURIComponent(uid)}/courses`);
     } catch (err) {
       setErrors([err instanceof ApiError ? err.message : "Could not create the course"]);
