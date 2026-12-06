@@ -1014,7 +1014,7 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
     monkeypatch.setattr(
         matching, "_hard_filter_universities", lambda engine, student: _async_return({})
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1082,7 +1082,7 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     monkeypatch.setattr(
         matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1272,7 +1272,7 @@ def test_search_threads_scholarship_available_from_hard_filter_into_candidates(
 def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reasoning-failure unranked path (_finalize) must not drop
     apply_url either -- same real-data-loss risk class as university_name."""
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1327,7 +1327,7 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
         ],
     )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     captured: dict[str, Any] = {}
 
     async def _fake_rank(
@@ -1504,7 +1504,7 @@ def _patch_topup_common(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
 
 
 def _capture_rank_candidates(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
@@ -1806,7 +1806,7 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
         "_query_universities_raw_sync",
         lambda settings, emb, ids: [_FakeMatch("101", 0.90, {"master_university_id": "uni-x"})],
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
@@ -1856,7 +1856,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
         )
 
     monkeypatch.setattr(matching, "_compute_path_and_candidates", fake_compute)
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1922,7 +1922,7 @@ def test_finalize_returns_no_match_for_empty_candidates() -> None:
 def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1962,7 +1962,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
     # roadmap.md §9.17: sourced from the SAME reasoning call as
     # ranked_candidates -- confirms MatchResult actually carries it, not
     # just RankingResult itself (already covered in test_matching_reasoning.py)
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1999,7 +1999,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
 
 
 def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -2037,7 +2037,7 @@ def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyP
 def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching,
@@ -2101,7 +2101,7 @@ def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
 def test_finalize_leaves_improvement_advice_none_for_a_multi_candidate_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
 
     def _fail_if_called(*args: object, **kwargs: object) -> Any:
         raise AssertionError("_find_near_miss_universities must not run for a non-thin result")

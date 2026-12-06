@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import search_cache
-from app.services.llm import get_structured_llm
+from app.services.llm import get_shared_structured_llm
 from app.services.matching_advisor import generate_improvement_advice
 from app.services.matching_closeness import (
     _alumni_meets_threshold,
@@ -729,7 +729,7 @@ async def _finalize_no_match(
     )
     if not near_misses:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_structured_llm(settings)
+    llm = get_shared_structured_llm(settings)
     advisor_result = await generate_improvement_advice(llm, student, near_misses)
     if advisor_result is None:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
@@ -927,7 +927,7 @@ async def _finalize(
         # per-candidate fetch that can fail before this point) -- the
         # honest zero-match case, not a partial/degraded result.
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_structured_llm(settings)
+    llm = get_shared_structured_llm(settings)
     try:
         ranking_result = await rank_candidates(llm, student, candidates)
     except MatchReasoningError as exc:

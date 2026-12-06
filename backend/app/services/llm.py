@@ -292,3 +292,20 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
         ]
         return RetryingStructuredLLM(RotatingStructuredLLM(adapters))
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")
+
+
+_shared_llm_cache: dict[tuple[str, str, tuple[str, ...]], StructuredLLM] = {}
+
+
+def get_shared_structured_llm(settings: Settings) -> StructuredLLM:
+    """Same as get_structured_llm, but builds the client once per process and
+    reuses it. Constructing genai.Client measured ~9s on every call in a real
+    matching run (2026-12-06), paid on every request when built per call. The
+    cache key is the provider, model and key list, so a changed config builds
+    a fresh client. Nothing is cached when get_structured_llm raises."""
+    key = (settings.llm_provider, settings.gemini_model, tuple(settings.gemini_api_key_list))
+    llm = _shared_llm_cache.get(key)
+    if llm is None:
+        llm = get_structured_llm(settings)
+        _shared_llm_cache[key] = llm
+    return llm
