@@ -29,6 +29,7 @@ class UniversityRunStatus(BaseModel):
     run_status: str | None = None
     counts: dict[str, int] = {}
     problems: list[dict[str, Any]] = []
+    pages: list[dict[str, Any]] = []
     staged_chunks: int = 0
 
 
@@ -69,10 +70,36 @@ _PROBLEMS = text("""
     ORDER BY position LIMIT 20
 """)
 
+_PAGES = text("""
+    SELECT url, state, error_class, error_detail, result FROM refresh_run_item
+    WHERE run_id = :id ORDER BY position LIMIT 200
+""")
+
 _STAGED = text("""
     SELECT COUNT(*) FROM university_chunks
     WHERE master_university_id = :uid AND status = 'staging' AND superseded_at IS NULL
 """)
+
+
+def describe_page(state: str, result: dict[str, Any], error: str | None) -> str:
+    """One plain sentence about what happened to a page in the run."""
+    if state == "pending":
+        return "waiting"
+    if state == "needs_paste":
+        return f"could not be read ({error or 'blocked'}): paste its text"
+    if state == "skipped":
+        return f"skipped ({error or 'error'})"
+    if result.get("unchanged"):
+        return "page unchanged since last time: not re-read, data kept"
+    if result.get("unverifiable"):
+        return "page could not be checked now: data kept"
+    updated = int(result.get("intakes_updated", 0))
+    if updated:
+        fields = int(result.get("fields_changed", 0))
+        return f"re-read: {updated} intake(s) updated, {fields} field(s) replaced"
+    if result.get("intakes_created"):
+        return f"re-read: {int(result['intakes_created'])} new intake(s)"
+    return "re-read: nothing new, data kept"
 
 
 async def list_periods(engine: AsyncEngine) -> list[IntakePeriod]:
@@ -113,6 +140,18 @@ async def period_status(engine: AsyncEngine, month: int, year: int) -> list[Univ
                     str(r.state): int(r.n)
                     for r in (await conn.execute(_COUNTS, {"id": run.id})).all()
                 }
+                item.pages = [
+                    {
+                        "url": r.url,
+                        "state": r.state,
+                        "outcome": describe_page(
+                            str(r.state),
+                            r.result if isinstance(r.result, dict) else {},
+                            r.error_detail or r.error_class,
+                        ),
+                    }
+                    for r in (await conn.execute(_PAGES, {"id": run.id})).all()
+                ]
                 item.problems = [
                     {
                         "url": r.url,

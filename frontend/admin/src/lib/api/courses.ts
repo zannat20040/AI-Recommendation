@@ -268,6 +268,7 @@ export const UniversityRunStatusSchema = z.object({
   run_status: z.string().nullable(),
   counts: z.record(z.number()),
   problems: z.array(IntakeProblemSchema),
+  pages: z.array(z.object({ url: z.string(), state: z.string(), outcome: z.string() })),
   staged_chunks: z.number(),
 });
 export type UniversityRunStatus = z.infer<typeof UniversityRunStatusSchema>;

@@ -137,16 +137,14 @@ export default function IntakesPage() {
                       )}
                     </div>
                   </div>
-                  {r.problems.length > 0 && (
+                  {r.pages.length > 0 && (
                     <ul className="mt-2 space-y-1 rounded-badge border border-line p-2">
-                      {r.problems.map((pr) => (
-                        <li key={pr.url} className="text-xs">
-                          <a href={pr.url} target="_blank" rel="noreferrer" className="break-all underline text-ink">{pr.url}</a>
-                          <span className="ml-2 text-status-red">
-                            {pr.state === "needs_paste" ? "Could not be read" : "Skipped"}
-                            {pr.error_detail ? `: ${pr.error_detail}` : pr.error_class ? `: ${pr.error_class}` : ""}
+                      {r.pages.map((pg) => (
+                        <li key={pg.url} className="text-xs">
+                          <a href={pg.url} target="_blank" rel="noreferrer" className="break-all text-ink underline">{pg.url}</a>
+                          <span className={`ml-2 ${pg.state === "done" ? (pg.outcome.startsWith("re-read: ") && !pg.outcome.includes("nothing new") ? "font-semibold text-status-green" : "text-ink-muted") : "text-status-red"}`}>
+                            {pg.outcome}
                           </span>
-                          {pr.state === "needs_paste" && <span className="ml-2 text-ink-muted">Paste its text on the courses page.</span>}
                         </li>
                       ))}
                     </ul>

@@ -79,3 +79,12 @@ def test_periods_and_status_queries_run_on_real_postgres() -> None:
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_describe_page_says_plainly_what_happened() -> None:
+    d = intake_overview.describe_page
+    assert "not re-read" in d("done", {"unchanged": True}, None)
+    changed = d("done", {"intakes_updated": 2, "fields_changed": 5}, None)
+    assert "2 intake(s) updated, 5 field(s)" in changed
+    assert "nothing new" in d("done", {"intakes_unchanged": 1}, None)
+    assert "paste" in d("needs_paste", {}, "too_short")
