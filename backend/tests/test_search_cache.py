@@ -229,7 +229,10 @@ def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
 
             return [_M("1", 0.99, university_id)] if university_id in ids else []
 
-        monkeypatch.setattr(matching, "_embed_query_sync", lambda settings, text_: [0.0])
+        async def _fake_embed(settings: object, text_: str) -> list[float]:
+            return [0.0]
+
+        monkeypatch.setattr(matching, "_embed_query", _fake_embed)
         monkeypatch.setattr(
             matching, "_query_universities_raw_sync", fake_query_universities_raw_sync
         )
@@ -268,7 +271,7 @@ def test_fee_update_invalidates_the_cache_and_the_next_query_reflects_it(
             matching_near_miss, "_query_universities_raw_sync", fake_query_universities_raw_sync
         )
         monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
-        monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+        monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
         monkeypatch.setattr(
             matching,
             "rank_candidates",
