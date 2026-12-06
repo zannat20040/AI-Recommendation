@@ -223,3 +223,12 @@ def test_body_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
 
     result = _fetch(handler)
     assert len(result.text) < 4000
+
+
+def test_decode_body_prefers_valid_utf8_over_wrong_declared_charset() -> None:
+    from app.services.page_fetch import decode_body
+
+    raw = "BA — 1-Year £".encode()
+    assert decode_body(raw, "iso-8859-1") == "BA — 1-Year £"
+    assert decode_body("café".encode("latin-1"), "iso-8859-1") == "café"
+    assert decode_body(b"abc", "no-such-charset") == "abc"

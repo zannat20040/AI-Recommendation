@@ -43,6 +43,21 @@ _GONE_STATUSES = {404, 410}
 FetchKind = Literal["ok", "thin", "blocked", "gone", "error"]
 
 
+def decode_body(body: bytes, declared: str | None) -> str:
+    """UTF-8 first. Some servers declare ISO-8859-1/cp1252 in the header while
+    the page really is UTF-8, which turns an em dash into "â€”".
+    Bytes that are valid UTF-8 are almost never anything else, so a clean strict
+    UTF-8 decode wins over the declared charset."""
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return body.decode(declared or "utf-8", errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
 class FetchResult(BaseModel):
     url: str
     final_url: str | None = None
@@ -356,8 +371,7 @@ class HttpxPageFetcher:
                 status_code=response.status_code,
                 reason="non_html",
             )
-        charset = response.charset_encoding or "utf-8"
-        text = html_to_text(body.decode(charset, errors="replace"))
+        text = html_to_text(decode_body(body, response.charset_encoding))
         reason = assess_content(text)
         return FetchResult(
             url=url,
