@@ -43,6 +43,34 @@ def _real_engine() -> AsyncEngine:
     return create_async_engine(get_settings().database_url, pool_pre_ping=True)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _two_universities():
+    """Some tests below pick existing universities; a new database has none."""
+    fake_ids = ["uni-import-test-1", "uni-import-test-2"]
+
+    async def _run(statement: str, only_if_missing: bool) -> bool:
+        engine = _real_engine()
+        async with engine.begin() as conn:
+            count = (await conn.execute(text("SELECT count(*) FROM university_metadata"))).scalar()
+            needed = not only_if_missing or count < 2
+            if needed:
+                for university_id in fake_ids:
+                    await conn.execute(text(statement), {"id": university_id})
+        await engine.dispose()
+        return needed
+
+    added = asyncio.run(
+        _run(
+            "INSERT INTO university_metadata (master_university_id, university_name) "
+            "VALUES (:id, :id) ON CONFLICT DO NOTHING",
+            True,
+        )
+    )
+    yield
+    if added:
+        asyncio.run(_run("DELETE FROM university_metadata WHERE master_university_id = :id", False))
+
+
 async def _cleanup_mapping(engine: AsyncEngine, *source_keys: str) -> None:
     async with engine.begin() as conn:
         for key in source_keys:
