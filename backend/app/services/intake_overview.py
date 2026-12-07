@@ -1,9 +1,8 @@
 """Cross-university view of intakes (the "Intakes" admin page).
 
-An intake period is a (month, year) pair. Refreshing a period re-reads every
-active intake of that period, across all universities, through the normal
-refresh run of each university (hash check, AI extract, apply, per-intake PDF
-push). Nothing here writes course data itself.
+An intake period is a (month, year) pair. Updating a period starts one auto run
+for every university with an active intake in it (services/auto_update.py).
+Nothing here writes course data itself.
 """
 
 from typing import Any
@@ -55,7 +54,7 @@ _UNIVERSITIES_FOR_PERIOD = text("""
 
 _LATEST_RUN = text("""
     SELECT id, status FROM refresh_run
-    WHERE master_university_id = :uid AND mode = 'refresh'
+    WHERE master_university_id = :uid
       AND (scope->>'month')::int = :month AND (scope->>'year')::int = :year
     ORDER BY id DESC LIMIT 1
 """)
@@ -89,6 +88,10 @@ def describe_page(state: str, result: dict[str, Any], error: str | None) -> str:
         return f"could not be read ({error or 'blocked'}): paste its text"
     if state == "skipped":
         return f"skipped ({error or 'error'})"
+    if result.get("general") and not result.get("unchanged"):
+        extra = int(result.get("unattached", 0))
+        note = f", {extra} not matched to a course" if extra else ""
+        return f"general page: {int(result.get('facts', 0))} fact(s) read{note}"
     if result.get("unchanged"):
         return "page unchanged since last time: not re-read, data kept"
     if result.get("unverifiable"):

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.main import app
-from app.services import intake_overview, refresh_engine
+from app.services import intake_overview, intake_review, refresh_engine
 from app.services.refresh_engine import NothingToRefreshError, RunAlreadyActiveError
 from tests.conftest import ADMIN_AUTH_HEADERS
 
@@ -139,3 +139,47 @@ def test_hand_pasted_sources_are_never_picked_for_a_refresh() -> None:
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_review_endpoint_returns_what_to_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_review(engine: object, month: int, year: int) -> list[Any]:
+        return [
+            intake_review.UniversityReview(
+                master_university_id="u-a", university_name="Alpha", ready=2
+            )
+        ]
+
+    monkeypatch.setattr(intake_review, "review", fake_review)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/course-intakes/review?month=5&year=2027")
+    assert response.status_code == 200
+    assert response.json()[0]["ready"] == 2
+
+
+def test_review_notes_are_plain_sentences() -> None:
+    notes = intake_review.intake_notes(
+        {"fees": "x", "no_scholarship": True},
+        {"fees": {"source": "combined"}},
+        new_course=True,
+        page_gone=True,
+        issues=[{"field": "key_dates", "code": "number_not_on_page"}],
+    )
+    assert notes[0].startswith("The course page is no longer")
+    assert any(n.startswith("Empty: Academic requirement") for n in notes)
+    assert "Scholarships" not in next(n for n in notes if n.startswith("Empty:"))
+    assert "Added from general pages, please check: Fees" in notes
+    assert "Key dates left out: a number was not on the page" in notes
+
+
+@pytest.mark.smoke
+def test_review_queries_run_on_real_postgres() -> None:
+    async def run() -> None:
+        engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+        try:
+            periods = await intake_overview.list_periods(engine)
+            for p in periods[:1]:
+                await intake_review.review(engine, p.month, p.year)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())

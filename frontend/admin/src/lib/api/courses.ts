@@ -254,6 +254,25 @@ export const IntakePeriodSchema = z.object({
 });
 export type IntakePeriod = z.infer<typeof IntakePeriodSchema>;
 
+export const UniversityReviewSchema = z.object({
+  master_university_id: z.string(),
+  university_name: z.string(),
+  ready: z.number(),
+  intakes: z.array(
+    z.object({
+      course_id: z.number(),
+      intake_id: z.number(),
+      course_name: z.string(),
+      degree_level: z.string(),
+      notes: z.array(z.string()),
+    }),
+  ),
+  unattached: z.array(z.object({ field: z.string(), text: z.string(), url: z.string() })),
+  notes: z.array(z.string()),
+  pending_requirements: z.number(),
+});
+export type UniversityReview = z.infer<typeof UniversityReviewSchema>;
+
 export const IntakeProblemSchema = z.object({
   url: z.string(),
   state: z.string(),
@@ -285,6 +304,8 @@ export const coursesApi = {
   listIntakePeriods: () => request(z.array(IntakePeriodSchema), "/course-intakes"),
   intakePeriodStatus: (month: number, year: number) =>
     request(z.array(UniversityRunStatusSchema), `/course-intakes/status?month=${month}&year=${year}`),
+  intakePeriodReview: (month: number, year: number) =>
+    request(z.array(UniversityReviewSchema), `/course-intakes/review?month=${month}&year=${year}`),
   refreshIntakePeriod: (month: number, year: number) =>
     request(z.array(UniversityStartSchema), "/course-intakes/refresh", json({ month, year })),
   listCourses: (uid: string, q: string, limit: number, offset: number) =>

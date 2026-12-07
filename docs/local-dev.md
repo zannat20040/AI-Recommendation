@@ -62,6 +62,13 @@ cd backend
 # macOS/Linux: .venv/bin/celery -A app.worker.celery_app worker --loglevel=info
 ```
 
+Stopped course updates resume 150 seconds after the worker starts. To also get the
+5-minute timer locally, run beat in a second terminal (Windows cannot use `--beat`):
+
+```bash
+.venv/Scripts/python.exe -m celery -A app.worker.celery_app beat --loglevel=info
+```
+
 **`--pool=solo` is required on Windows** — Celery's default prefork pool
 doesn't work there. Not needed on macOS/Linux, but harmless either way for
 this project's task volume. Confirm a clean start: the log should show

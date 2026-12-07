@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, type IntakePeriod, type UniversityRunStatus } from "@/lib/api";
+import { ApiError, api, type IntakePeriod, type UniversityReview, type UniversityRunStatus } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { Btn, Card, Page, PageHeader, Pill } from "@/components/courses/ui";
+import { ReviewList } from "@/components/courses/ReviewList";
 import { SkeletonBlock } from "@/components/skeletons/Skeleton";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -29,6 +30,7 @@ export default function IntakesPage() {
   const [periods, setPeriods] = useState<IntakePeriod[]>([]);
   const [selected, setSelected] = useState<IntakePeriod | null>(null);
   const [rows, setRows] = useState<UniversityRunStatus[]>([]);
+  const [reviews, setReviews] = useState<UniversityReview[]>([]);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -37,7 +39,12 @@ export default function IntakesPage() {
   }, []);
 
   const loadStatus = useCallback(async (p: IntakePeriod) => {
-    setRows(await api.intakePeriodStatus(p.month, p.year));
+    const [status, review] = await Promise.all([
+      api.intakePeriodStatus(p.month, p.year),
+      api.intakePeriodReview(p.month, p.year),
+    ]);
+    setRows(status);
+    setReviews(review);
   }, []);
 
   useEffect(() => {
@@ -54,9 +61,9 @@ export default function IntakesPage() {
 
   const start = (p: IntakePeriod) =>
     confirmAction({
-      title: `Refresh ${label(p)}?`,
-      description: `Re-reads the ${p.intakes} ${label(p)} intake(s) of ${p.courses} course(s) in ${p.universities} universit${p.universities === 1 ? "y" : "ies"} from their official pages. Only changed pages are read by the AI; changed data is turned into PDFs and staged. Nothing goes live until you publish each university.`,
-      confirmLabel: "Refresh",
+      title: `Update ${label(p)}?`,
+      description: `Updates ${p.universities} universit${p.universities === 1 ? "y" : "ies"} with a ${label(p)} intake: looks for new pages, reads course, fees, scholarship, accommodation and admission pages, and stages the result. If it stops, it carries on by itself. Nothing goes live until you review and publish.`,
+      confirmLabel: "Update",
       destructive: false,
       onConfirm: () =>
         void (async () => {
@@ -81,7 +88,7 @@ export default function IntakesPage() {
     <Page>
       <PageHeader
         title="Intakes"
-        subtitle="Pick an intake period to re-check all its courses in every university. Unchanged pages are skipped; changed ones are re-read, turned into PDFs and staged for publishing."
+        subtitle="One click updates every university of an intake period and stages the result. Review it below, then publish."
       />
 
       <Card title="Intake periods">
@@ -106,7 +113,7 @@ export default function IntakesPage() {
                 <div className="flex items-center gap-2">
                   {selected?.month === p.month && selected.year === p.year && <Pill tone="green">selected</Pill>}
                   <Btn onClick={() => setSelected(p)}>View</Btn>
-                  <Btn tone="primary" disabled={busy} onClick={() => start(p)}>Refresh all</Btn>
+                  <Btn tone="primary" disabled={busy} onClick={() => start(p)}>Update all</Btn>
                 </div>
               </li>
             ))}
@@ -158,6 +165,8 @@ export default function IntakesPage() {
           </ul>
         </Card>
       )}
+
+      {selected && reviews.length > 0 && <ReviewList rows={reviews} />}
     </Page>
   );
 }

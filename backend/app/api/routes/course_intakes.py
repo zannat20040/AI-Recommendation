@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.core.admin_auth import AdminUser, require_permission
-from app.services import intake_overview, refresh_engine
+from app.services import intake_overview, intake_review, refresh_engine
 from app.services.refresh_engine import NothingToRefreshError, RunAlreadyActiveError
 
 router = APIRouter(prefix="/course-intakes", tags=["course-intakes"])
@@ -45,6 +45,14 @@ async def period_status(
     request: Request, month: int, year: int
 ) -> list[intake_overview.UniversityRunStatus]:
     return await intake_overview.period_status(request.app.state.clients.engine, month, year)
+
+
+@router.get("/review", response_model=list[intake_review.UniversityReview], dependencies=[_read])
+async def period_review(
+    request: Request, month: int, year: int
+) -> list[intake_review.UniversityReview]:
+    """What to check by hand before publishing this period. Read only."""
+    return await intake_review.review(request.app.state.clients.engine, month, year)
 
 
 @router.post("/refresh", response_model=list[UniversityStart])
