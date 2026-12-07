@@ -44,7 +44,7 @@ def test_refresh_period_starts_one_run_per_university_and_reports_each(
     assert r.status_code == 200
     assert [x["outcome"] for x in r.json()] == ["started", "already_running", "nothing_to_refresh"]
     assert sent == [11]
-    assert seen[0]["month"] == 1 and seen[0]["year"] == 2027 and seen[0]["mode"] == "refresh"
+    assert seen[0]["month"] == 1 and seen[0]["year"] == 2027 and seen[0]["auto"] is True
     assert bad.status_code == 422
 
 

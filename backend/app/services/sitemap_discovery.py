@@ -198,6 +198,14 @@ def _same_site(url_host: str, base_host: str) -> bool:
     return url_bare == base_bare or url_bare.endswith("." + base_bare)
 
 
+_GENERAL_HINT = re.compile(
+    r"fees?|tuition|scholarship|bursar|accommodation|housing|admission|entry|requirement|"
+    r"international|key-?dates|term-?dates|how-to-apply|deadline|english-language",
+    re.IGNORECASE,
+)
+GENERAL_RESERVED = 300
+
+
 def prefilter_urls(
     entries: list[SitemapUrl], base_url: str, *, cap: int = MAX_CANDIDATES
 ) -> list[SitemapUrl]:
@@ -216,7 +224,14 @@ def prefilter_urls(
         if normalized not in best or score > best[normalized][0]:
             best[normalized] = (score, SitemapUrl(loc=normalized, lastmod=entry.lastmod))
     ranked = sorted(best.values(), key=lambda item: (-item[0], len(item[1].loc), item[1].loc))
-    return [entry for _, entry in ranked[:cap]]
+    ordered = [entry for _, entry in ranked]
+    general = [e for e in ordered if _GENERAL_HINT.search(urlsplit(e.loc).path)]
+    # shortest first: /fees and /accommodation are the pages that matter
+    reserved = sorted(general, key=lambda e: (len(e.loc), e.loc))[: min(GENERAL_RESERVED, cap // 3)]
+    kept = {e.loc for e in reserved}
+    rest = [e for e in ordered if e.loc not in kept][: cap - len(reserved)]
+    chosen = kept | {e.loc for e in rest}
+    return [e for e in ordered if e.loc in chosen]
 
 
 # ── AI classification (URL list only, index-based) ────────────────────

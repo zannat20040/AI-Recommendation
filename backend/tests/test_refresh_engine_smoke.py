@@ -175,7 +175,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
                 engine, settings, redis, llm, uid, run.id, items[URL_OK].id, PAGE
             )
 
-        # facts found on the pages went straight into the university's fields
+        # facts found on the pages wait for review; no live field is touched
         async with engine.connect() as conn:
             meta = (
                 await conn.execute(
@@ -186,7 +186,19 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
                     {"id": uid},
                 )
             ).one()
-        assert meta.min_ielts_required == 6.0 and meta.moi_allowed is True
+            waiting = {
+                r[0]
+                for r in await conn.execute(
+                    text(
+                        "SELECT field_name FROM university_metadata_staging WHERE "
+                        "master_university_id = :id AND applied_at IS NULL "
+                        "AND superseded_at IS NULL"
+                    ),
+                    {"id": uid},
+                )
+            }
+        assert meta.min_ielts_required is None and meta.moi_allowed is None
+        assert {"min_ielts_required", "moi_allowed"} <= waiting
 
         # checking the same pages again: unchanged -> no AI call; the pasted page's live text
         # is too thin to compare -> not asked for again; only the removed page is skipped

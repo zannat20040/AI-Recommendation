@@ -1,5 +1,5 @@
 """Admin API for the cross-university "Intakes" page: pick an intake period and
-refresh every active intake of that period, in every university."""
+update every university that has an active intake in it, with one click."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -51,8 +51,9 @@ async def period_status(
 async def refresh_period(
     request: Request, payload: PeriodRequest, user: AdminUser = _write_user
 ) -> list[UniversityStart]:
-    """One refresh run per university, limited to that month+year. A university
-    that already has a run going is reported, never doubled up."""
+    """One click: an auto run for every university with an active intake in that
+    month+year. It looks for new pages, re-reads known ones and stages the result;
+    nothing goes live. A university already running is reported, never doubled up."""
     engine = request.app.state.clients.engine
     results: list[UniversityStart] = []
     for uid, name, _count in await intake_overview.universities_for_period(
@@ -63,7 +64,8 @@ async def refresh_period(
             run = await refresh_engine.create_run(
                 engine,
                 uid,
-                mode="refresh",
+                mode="ingest",
+                auto=True,
                 month=payload.month,
                 year=payload.year,
                 created_by=user.user_id,

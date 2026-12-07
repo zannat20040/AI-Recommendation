@@ -13,8 +13,8 @@ from typing import Any
 
 from celery import Celery
 from celery.result import AsyncResult
+from celery.signals import worker_ready
 from redis.asyncio import Redis
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
@@ -392,39 +392,36 @@ def run_course_refresh(self: Any, run_id: int) -> dict[str, Any]:
     return asyncio.run(_run_course_refresh_with_fresh_engine(run_id, self.request.id))
 
 
-async def _resume_paused_runs_with_fresh_engine() -> list[int]:
-    from app.services import refresh_engine
+async def _resume_runs_with_fresh_engine() -> list[int]:
+    from app.services import auto_update, refresh_engine
 
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
     try:
-        resumed: list[int] = []
-        for run_id in await refresh_engine.paused_run_ids(engine):
-            async with engine.begin() as conn:
-                row = (
-                    await conn.execute(
-                        text("SELECT master_university_id FROM refresh_run WHERE id = :id"),
-                        {"id": run_id},
-                    )
-                ).scalar()
-            await refresh_engine.prepare_resume(engine, str(row), run_id)
+        resumed = await refresh_engine.resume_interrupted(engine, redis)
+        for run_id in resumed:
             run_course_refresh.delay(run_id)
-            resumed.append(run_id)
+        await auto_update.rescrape_lost(engine, redis)
         return resumed
     finally:
+        await redis.aclose()
         await engine.dispose()
 
 
-@celery_app.task(name="resume_paused_course_runs")
-def resume_paused_course_runs() -> list[int]:
-    """Beat probe (every 30 min): a run paused on AI quota is retried; if the
-    quota is still out the run simply pauses again after its first item."""
-    return asyncio.run(_resume_paused_runs_with_fresh_engine())
+@celery_app.task(name="resume_course_runs")
+def resume_course_runs() -> list[int]:
+    """Picks up runs stopped by a crash, a restart or an empty AI quota (a run
+    still out of quota simply pauses again), and scrapes that got lost."""
+    return asyncio.run(_resume_runs_with_fresh_engine())
 
 
 celery_app.conf.beat_schedule = {
-    "resume-paused-course-runs": {
-        "task": "resume_paused_course_runs",
-        "schedule": 30 * 60.0,
-    }
+    "resume-course-runs": {"task": "resume_course_runs", "schedule": 5 * 60.0}
 }
+
+
+@worker_ready.connect
+def _resume_after_restart(**_: Any) -> None:
+    # after the 120s locks of a killed worker have expired
+    resume_course_runs.apply_async(countdown=150)

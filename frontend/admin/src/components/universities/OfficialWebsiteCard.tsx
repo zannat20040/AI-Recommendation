@@ -79,16 +79,11 @@ export function OfficialWebsiteCard({
     return false;
   }
 
-  // Accept every course page that was found, then create the courses from them.
+  // The run takes in every course and general page that was found, then creates the courses.
   async function createCourses(): Promise<void> {
-    patch({ accept: "working" });
-    const found = await api.listDiscovered(id, "new", "course_detail", 500, 0);
-    if (found.items.length > 0) {
-      await api.setDiscoveredState(id, found.items.map((i) => i.id), "accepted");
-    }
     patch({ accept: "done", create: "working" });
     try {
-      await api.createRun(id, { mode: "ingest" });
+      await api.createRun(id, { mode: "ingest", auto: true });
     } catch (exc) {
       if (exc instanceof ApiError) {
         patch({ create: "done" });
