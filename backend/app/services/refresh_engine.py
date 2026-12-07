@@ -515,16 +515,16 @@ async def _extract_apply_push(
             engine, settings, redis, university_id, course_id, intake_id, enqueue=False
         )
         pushed.append(result.pdf_id)
-    # facts found on THIS page go straight into the university's requirement fields
-    # (lowest number / any-True). Best effort: a failure here must not undo the page;
-    # the next run reads the page again.
-    facts_filled: list[str] = []
+    # facts on THIS page are proposed for the university's requirement fields
+    # (lowest number / any-True) and wait for review. Best effort: a failure here
+    # must not undo the page; the next run reads the page again.
+    facts_staged: list[str] = []
     facts_error: str | None = None
     try:
-        rolled = await requirements_rollup.apply_for_intakes(
+        rolled = await requirements_rollup.stage_for_intakes(
             engine, llm, university_id, page_intakes
         )
-        facts_filled = list(rolled.fields_applied)
+        facts_staged = list(rolled.fields_staged)
     except Exception as exc:  # noqa: BLE001
         logger.exception("requirements rollup failed for %s", url)
         facts_error = f"{type(exc).__name__}: {exc}"[:300]
@@ -533,7 +533,7 @@ async def _extract_apply_push(
         result={
             **report.model_dump(exclude={"intake_ids"}),
             "issues": _issues_summary(verified.issues),
-            "facts_filled": facts_filled,
+            "facts_staged": facts_staged,
             "facts_error": facts_error,
         },
         pushed_pdf_ids=pushed,
@@ -700,7 +700,7 @@ class TextImportResult(BaseModel):
     scrape: str
     issues: list[str] = Field(default_factory=list)
     message: str | None = None
-    facts_filled: list[str] = Field(default_factory=list)
+    facts_staged: list[str] = Field(default_factory=list)
     facts_error: str | None = None
 
 
@@ -776,7 +776,7 @@ async def add_from_text(
         pdfs_pushed=len(outcome.pushed_pdf_ids),
         scrape=scrape,
         issues=list(result.get("issues", [])),
-        facts_filled=list(result.get("facts_filled", [])),
+        facts_staged=list(result.get("facts_staged", [])),
         facts_error=result.get("facts_error"),
     )
 

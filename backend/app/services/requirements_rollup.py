@@ -8,11 +8,10 @@ EACH active intake, then combines the answers deterministically in code:
   numbers   -> the LOWEST stated value; 0 / not stated is ignored ("0" means unset)
   booleans  -> True if ANY intake says True (a False is never proposed)
 
-The result is written straight to the university's requirement fields (no review
-step -- the admin chose automatic): a number only when the field is empty or the new
-value is LOWER, a boolean only when it becomes True. Every write is kept in the
-university_metadata_staging history. It runs after each page of a run, so the
-fields fill in one page at a time.
+Nothing here writes the live fields. The result is saved as a pending proposal in
+university_metadata_staging, where the admin accepts, edits or rejects it: a number
+only when the field is empty or the new value is LOWER, a boolean only when it
+becomes True.
 """
 
 import hashlib
@@ -47,12 +46,17 @@ _NUMERIC_FIELDS = (
 _SELECT_CURRENT = text(
     "SELECT to_jsonb(m) FROM university_metadata m WHERE master_university_id = :uid"
 )
+_SELECT_PENDING = text(
+    "SELECT field_name, proposed_changes FROM university_metadata_staging "
+    "WHERE master_university_id = :uid AND field_name IS NOT NULL "
+    "AND applied_at IS NULL AND superseded_at IS NULL"
+)
 
 
 class RollupReport(BaseModel):
     intakes_considered: int
     intakes_extracted: int
-    fields_applied: list[str]
+    fields_staged: list[str]
 
 
 def intake_text(data: dict[str, Any]) -> str:
@@ -83,7 +87,7 @@ def combine(per_intake: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def merge_with_current(current: dict[str, Any], found: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """What changes live: a number only when the field is empty/0 or the new one is
+    """What would change: a number only when the field is empty/0 or the new one is
     LOWER; a boolean only when it becomes True."""
     delta: dict[str, dict[str, Any]] = {}
     for field, value in found.items():
@@ -96,15 +100,17 @@ def merge_with_current(current: dict[str, Any], found: dict[str, Any]) -> dict[s
     return delta
 
 
-async def apply_for_intakes(
+async def stage_for_intakes(
     engine: AsyncEngine, llm: StructuredLLM, university_id: str, intakes: list[dict[str, Any]]
 ) -> RollupReport:
-    """Reads the facts out of these intakes and writes them straight to the
-    university's requirement fields by the rule above. Called after every page
-    of a run, so the fields fill in one page at a time."""
+    """Reads the facts out of these intakes and saves them as pending proposals.
+    A value already waiting for review counts as known, so a later page with a
+    higher number never replaces a lower one that is still waiting."""
     async with engine.connect() as conn:
         current_row = (await conn.execute(_SELECT_CURRENT, {"uid": university_id})).scalar()
+        pending_rows = (await conn.execute(_SELECT_PENDING, {"uid": university_id})).all()
     current: dict[str, Any] = dict(current_row or {})
+    pending = {r[0]: r[1]["proposed"] for r in pending_rows if "proposed" in (r[1] or {})}
     unique: dict[str, str] = {}
     for data in intakes:
         body = intake_text(data)
@@ -114,8 +120,11 @@ async def apply_for_intakes(
     for body in unique.values():
         result = await metadata_delta.extract_metadata(llm, current, body)
         extracted.append(result.model_dump(exclude_none=True))
-    delta = merge_with_current(current, combine(extracted))
-    applied = await metadata_delta.apply_fields_directly(engine, university_id, delta, llm.model)
+    delta = merge_with_current({**current, **pending}, combine(extracted))
+    for field, change in delta.items():
+        change["current"] = current.get(field)
+    if delta:
+        await metadata_delta.store_staged_delta(engine, university_id, delta, llm.model)
     return RollupReport(
-        intakes_considered=len(intakes), intakes_extracted=len(unique), fields_applied=applied
+        intakes_considered=len(intakes), intakes_extracted=len(unique), fields_staged=sorted(delta)
     )
