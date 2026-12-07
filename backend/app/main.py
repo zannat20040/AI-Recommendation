@@ -17,6 +17,7 @@ from app.api.routes import (
     health,
     matching,
     pdfs,
+    sidebar,
     student_submissions,
     tasks,
     universities,
@@ -72,3 +73,4 @@ app.include_router(student_submissions.submissions_router)
 app.include_router(student_submissions.admin_submissions_router)
 app.include_router(files.router)
 app.include_router(activity.router)
+app.include_router(sidebar.router)

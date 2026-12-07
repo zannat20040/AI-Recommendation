@@ -37,7 +37,7 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   inference 2026-10 -- see roadmap §9.51), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
 │   │                         #   matching, student_submissions, pdfs, tasks, health, admin_auth,
-│   │                         #   admin_management)
+│   │                         #   admin_management, sidebar)
 │   ├── migrations/           # Alembic (async env, wired to app settings)
 │   ├── scripts/              # one-off/manual-rerun CLI tools (e.g. backfill_chunk_program_tags.py,
 │   │                         #   create_admin_user.py) -- not wired into any route/task

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { api, type SidebarCounts } from "@/lib/api";
 import { usePermissions } from "@/lib/permissions-context";
 import { getRequiredPermission } from "@/lib/route-permissions";
 import {
@@ -87,54 +87,18 @@ const NARROW_BREAKPOINT_PX = 940;
 // content immediately.
 const MOBILE_BREAKPOINT_PX = 640;
 
-// One real API call per badge, each gated on the same permission its own
-// page already requires -- a role without it would just 403, so this skips
-// the wasted call and quietly shows no badge rather than an error state for
-// a sidebar decoration. listRecords/listLeads/listAdminRoles are already
-// the same unbounded, uncapped calls their own pages use for their own tab
-// counters, so these badges can't disagree with what the page itself shows.
-// alumniCount is the one exception: alumniStored() alone only returns a
-// 20-row "recently stored" browsing window (see its own comment in
-// api.ts), which would undercount past 20 -- /alumni/count is a real,
-// dedicated backend total instead.
-const COUNT_SOURCES: Record<
-  string,
-  { permission: string; fetch: () => Promise<number> }
-> = {
-  "/": {
-    permission: "universities:read",
-    fetch: () => api.listUniversities().then((l) => l.length),
-  },
-  "/alumni": {
-    permission: "alumni:read",
-    fetch: () => api.alumniCount().then((r) => r.total),
-  },
-  "/records": {
-    permission: "records:read",
-    fetch: () => api.listRecords().then((l) => l.length),
-  },
-  "/leads": {
-    permission: "leads:read",
-    fetch: () => api.listLeads().then((l) => l.length),
-  },
-  "/settings/access-control": {
-    permission: "admin:manage_users",
-    fetch: () => api.listAdminRoles().then((l) => l.length),
-  },
-  "/settings/user-management": {
-    permission: "admin:manage_users",
-    fetch: () => api.listAdminUsers().then((l) => l.length),
-  },
-  // Total PDF count across every university (sum of each university's
-  // course_entry_count), not a count of universities -- a raw university
-  // count doesn't reflect how much course data actually exists.
-  "/course-entries": {
-    permission: "course_entries:read",
-    fetch: () =>
-      api
-        .listUniversitiesForCourseEntries()
-        .then((l) => l.reduce((sum, u) => sum + u.course_entry_count, 0)),
-  },
+// Menu item -> which number from GET /admin/sidebar-counts it shows. One small
+// request instead of downloading each page's full list just to count it. The
+// backend leaves a number null when the role may not see that page.
+// course_entries is the total number of course entries, not of universities.
+const BADGE_FIELDS: Record<string, keyof SidebarCounts> = {
+  "/": "universities",
+  "/alumni": "alumni",
+  "/records": "records",
+  "/leads": "leads",
+  "/settings/access-control": "roles",
+  "/settings/user-management": "users",
+  "/course-entries": "course_entries",
 };
 
 // Replaces the old horizontal SiteHeader with a persistent left sidebar,
@@ -213,15 +177,18 @@ export function Sidebar() {
     )
       return;
     let cancelled = false;
-    for (const [href, source] of Object.entries(COUNT_SOURCES)) {
-      if (!permissionKeys.includes(source.permission)) continue;
-      source
-        .fetch()
-        .then((n) => {
-          if (!cancelled) setCounts((prev) => ({ ...prev, [href]: n }));
-        })
-        .catch(() => undefined);
-    }
+    api
+      .sidebarCounts()
+      .then((totals) => {
+        if (cancelled) return;
+        const next: Record<string, number> = {};
+        for (const [href, field] of Object.entries(BADGE_FIELDS)) {
+          const value = totals[field];
+          if (value !== null) next[href] = value;
+        }
+        setCounts(next);
+      })
+      .catch(() => undefined); // a badge is decoration: never show an error for it
     return () => {
       cancelled = true;
     };

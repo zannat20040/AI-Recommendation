@@ -185,3 +185,25 @@ about 73 KB per profile. The LLM call alone varies widely (3.7-8.2 s), so one ca
 still be slow.
 
 Merge order is the one listed above with `perf/search-cache-key` added last.
+
+## Phase 2, slice 1: sidebar badges (branch admin/phase2-leads)
+
+Checked first: the Leads page already pages (20 rows), searches, filters, counts tabs and
+sorts on the server, so it was not changed. The "Submissions" page in the plan no longer
+exists in the admin (removed 2026-08-01; Leads covers its documents).
+
+Found: on every page change the sidebar downloaded seven full lists only to count them.
+Replaced by `GET /admin/sidebar-counts` (one SQL query, same per-page read permissions).
+
+| What the sidebar loads on each page change (real dev data, in-process) | Before | After |
+|---|---|---|
+| Requests | 7 | 1 |
+| Data | 402.2 KB | 0.1 KB |
+| Time (median of 5) | 1518 ms | 44 ms |
+
+A test checks each number against the length of the list it replaced. Not checked in a real
+browser (needs an admin login).
+
+Now unused by the admin, kept for the Phase 3 removal list: `listRecords` and `listLeads` in
+`lib/api/records.ts`, and the proxy routes `app/api/records/route.ts` and
+`app/api/leads/route.ts`. The backend endpoints behind them were not checked for other users.
