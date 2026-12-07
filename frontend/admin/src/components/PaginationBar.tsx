@@ -1,22 +1,23 @@
 import { IconChevronLeft, IconChevronRight } from "@/components/icons";
 
 export function PaginationBar({
-  pageFrom,
-  pageTo,
-  total,
   page,
+  pageSize,
+  total,
   totalPages,
-  pageNumbers,
   onPageChange,
 }: {
-  pageFrom: number;
-  pageTo: number;
-  total: number;
   page: number;
+  pageSize: number;
+  total: number;
   totalPages: number;
-  pageNumbers: number[];
   onPageChange: (page: number | ((p: number) => number)) => void;
 }) {
+  const pageFrom = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const pageTo = Math.min(page * pageSize, total);
+  const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
+    (n) => n === 1 || n === totalPages || Math.abs(n - page) <= 2,
+  );
   return (
     <div className="sticky bottom-0 z-7 bg-white/90 backdrop-blur-[10px] border-t border-line px-[clamp(16px,3vw,32px)] min-h-14 flex flex-wrap items-center justify-between gap-3 mt-auto">
       <div className="text-[12.5px] text-ink-faint whitespace-nowrap py-2">

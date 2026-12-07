@@ -25,6 +25,8 @@ import { PendingBatchesCard } from "@/components/alumni/PendingBatchesCard";
 import { StoredBatchesCard } from "@/components/alumni/StoredBatchesCard";
 import { ReviewModal } from "@/components/alumni/ReviewModal";
 import { ALUMNI_PAGE_SIZE } from "@/lib/pagination";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { PaginationBar } from "@/components/PaginationBar";
 
 export default function AlumniPage() {
   const [pending, setPending] = useState<StagedBatch[] | null>(null);
@@ -56,22 +58,6 @@ export default function AlumniPage() {
   const { email: myEmail } = usePermissions();
   const [page, setPage] = useState(1);
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set());
-  // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10 fix):
-  // below 640 the sidebar is a toggled overlay that takes ZERO permanent
-  // layout width (not the old narrow-vs-full-only assumption this used to
-  // make) -- reserving left-17.5 for it there squeezed this fixed footer by
-  // a phantom 70px of space nothing actually occupies anymore.
-  const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
-
-  useEffect(() => {
-    function sync() {
-      const width = window.innerWidth;
-      setSidebarOffsetClass(width < 640 ? "left-0" : width < 940 ? "left-17.5" : "left-62.5");
-    }
-    sync();
-    window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
-  }, []);
 
   const loadUniversities = useCallback(() => {
     setUniversitiesError(false);
@@ -440,110 +426,117 @@ export default function AlumniPage() {
   }
 
   return (
-    <div className="w-full max-w-[1120px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-22.5 flex flex-col gap-5.5">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-65">
-          <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Alumni pipeline</h1>
-          <p className="mt-1.5 mb-0 text-[13.5px] text-ink-muted max-w-[58ch] text-pretty">
-            One batch per student. Files are PII-stripped before extraction; raw documents are never stored.
-          </p>
-        </div>
-      </div>
-
-      {/* Drop zone -- ZIP upload is the only path: one ZIP per student's
-          full document folder, each ZIP becomes its own batch. No password
-          field here (2026-10) -- CRM-exported documents use one fixed,
-          CRM-wide password convention, applied automatically server-side
-          (ALUMNI_DEFAULT_DOCUMENT_PASSWORD, app/services/alumni_intake.py's
-          _resolve_password), never typed in by an admin. */}
-      <UploadDropzone uploading={uploadingZips} onFilesSelected={(fileList) => void uploadZips(fileList)} />
-
-      {/* Banners */}
-      {resumeNotice && (
-        <Banner type={resumeNotice.type} title={resumeNotice.title} detail={resumeNotice.detail} onDismiss={() => setResumeNotice(null)} />
-      )}
-      {message && (
-        <Banner type={message.hasFailures ? "error" : "success"} title={message.title} detail={message.detail} onDismiss={() => setMessage(null)} />
-      )}
-      {error && (
-        <Banner type="error" title={error.title} detail={error.detail} onDismiss={() => setError(null)} />
-      )}
-      {universitiesError && (
-        <Banner
-          type="error"
-          title="Couldn't load the university list"
-          detail={'Stored batches will show "Not set" for their university until this loads. Refresh the page to retry.'}
-          onDismiss={() => setUniversitiesError(false)}
-        />
-      )}
-
-      {stored && (
-        <div className="rounded-badge border border-brand/30 bg-brand/10 p-4">
-          <div className="flex flex-wrap items-center gap-2.5 mb-2">
-            <span className="rounded-full py-0.75 px-2.25 text-[11px] font-semibold text-brand bg-brand/15 whitespace-nowrap">stored</span>
-            <span className="font-mono text-[12px] text-ink-muted">{stored.alumni_id}</span>
-            {!stored.embedding_synced && (
-              <span className="rounded-full py-0.75 px-2.25 text-[11px] font-semibold text-status-red bg-status-red/12 whitespace-nowrap">embedding failed — orphaned, retry later</span>
-            )}
+    <>
+      <div className={PAGE_CONTAINER}>
+        {/* Header */}
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-65">
+            <h1 className={PAGE_TITLE}>Alumni pipeline</h1>
+            <p className="mt-1.5 mb-0 text-[13.5px] text-ink-muted max-w-[58ch] text-pretty">
+              One batch per student. Files are PII-stripped before extraction; raw documents are never stored.
+            </p>
           </div>
-          <p className="text-[13px] font-semibold text-brand-tint m-0">{stored.enrolled_course}, {stored.intake}</p>
-          <p className="mt-2 text-[13px] italic text-ink-muted">{stored.success_story}</p>
         </div>
-      )}
 
-      {/* Tabs + search */}
-      <BatchTabsAndSearch
-        tabs={tabs}
-        activeTab={tab}
-        onTabChange={(key) => { setTab(key); setPage(1); }}
-        search={search}
-        onSearchChange={(value) => { setSearch(value); setPage(1); }}
-        myUploadsOnly={myUploadsOnly}
-        onMyUploadsOnlyChange={(value) => { setMyUploadsOnly(value); setPage(1); }}
-      />
+        {/* Drop zone -- ZIP upload is the only path: one ZIP per student's
+            full document folder, each ZIP becomes its own batch. No password
+            field here (2026-10) -- CRM-exported documents use one fixed,
+            CRM-wide password convention, applied automatically server-side
+            (ALUMNI_DEFAULT_DOCUMENT_PASSWORD, app/services/alumni_intake.py's
+            _resolve_password), never typed in by an admin. */}
+        <UploadDropzone uploading={uploadingZips} onFilesSelected={(fileList) => void uploadZips(fileList)} />
 
-      {/* Pending batches card */}
-      {(tab === "all" || tab === "pending") && (
-        <PendingBatchesCard loading={pending === null} batches={pendingFiltered} renderRow={renderBatchRow} />
-      )}
+        {/* Banners */}
+        {resumeNotice && (
+          <Banner type={resumeNotice.type} title={resumeNotice.title} detail={resumeNotice.detail} onDismiss={() => setResumeNotice(null)} />
+        )}
+        {message && (
+          <Banner type={message.hasFailures ? "error" : "success"} title={message.title} detail={message.detail} onDismiss={() => setMessage(null)} />
+        )}
+        {error && (
+          <Banner type="error" title={error.title} detail={error.detail} onDismiss={() => setError(null)} />
+        )}
+        {universitiesError && (
+          <Banner
+            type="error"
+            title="Couldn't load the university list"
+            detail={'Stored batches will show "Not set" for their university until this loads. Refresh the page to retry.'}
+            onDismiss={() => setUniversitiesError(false)}
+          />
+        )}
 
-      {/* Stored batches card */}
-      {(tab === "all" || tab === "stored" || tab === "deleted" || tab === "needs_retry") && (
-        <StoredBatchesCard
-          loading={pending === null || storedPage === null}
-          batches={paginated}
-          totalCount={storedTotal}
-          renderRow={renderBatchRow}
-          currentPage={currentPage}
+        {stored && (
+          <div className="rounded-badge border border-brand/30 bg-brand/10 p-4">
+            <div className="flex flex-wrap items-center gap-2.5 mb-2">
+              <span className="rounded-full py-0.75 px-2.25 text-[11px] font-semibold text-brand bg-brand/15 whitespace-nowrap">stored</span>
+              <span className="font-mono text-[12px] text-ink-muted">{stored.alumni_id}</span>
+              {!stored.embedding_synced && (
+                <span className="rounded-full py-0.75 px-2.25 text-[11px] font-semibold text-status-red bg-status-red/12 whitespace-nowrap">embedding failed — orphaned, retry later</span>
+              )}
+            </div>
+            <p className="text-[13px] font-semibold text-brand-tint m-0">{stored.enrolled_course}, {stored.intake}</p>
+            <p className="mt-2 text-[13px] italic text-ink-muted">{stored.success_story}</p>
+          </div>
+        )}
+
+        {/* Tabs + search */}
+        <BatchTabsAndSearch
+          tabs={tabs}
+          activeTab={tab}
+          onTabChange={(key) => { setTab(key); setPage(1); }}
+          search={search}
+          onSearchChange={(value) => { setSearch(value); setPage(1); }}
+          myUploadsOnly={myUploadsOnly}
+          onMyUploadsOnlyChange={(value) => { setMyUploadsOnly(value); setPage(1); }}
+        />
+
+        {/* Pending batches card */}
+        {(tab === "all" || tab === "pending") && (
+          <PendingBatchesCard loading={pending === null} batches={pendingFiltered} renderRow={renderBatchRow} />
+        )}
+
+        {/* Stored batches card */}
+        {(tab === "all" || tab === "stored" || tab === "deleted" || tab === "needs_retry") && (
+          <StoredBatchesCard
+            loading={pending === null || storedPage === null}
+            batches={paginated}
+            totalCount={storedTotal}
+            renderRow={renderBatchRow}
+          />
+        )}
+
+        {/* Empty state: no batches at all */}
+        {pending !== null && storedPage !== null && pendingFiltered.length === 0 && storedTotal === 0 && (
+          <div className="bg-white border border-line rounded-xl">
+            <div className="py-12 px-5 text-center">
+              <div className="font-display text-[15px] font-semibold text-ink-strong">No batches match this filter</div>
+              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
+            </div>
+          </div>
+        )}
+
+        {reviewing && (
+          <ReviewModal
+            batch={reviewing}
+            onClose={() => setReviewing(null)}
+            onStored={(record) => {
+              setStored(record);
+              setReviewing(null);
+              void refresh();
+            }}
+            onReviewed={() => void refresh()}
+          />
+        )}
+      </div>
+      {(tab === "all" || tab === "stored" || tab === "deleted" || tab === "needs_retry") && pending !== null && storedPage !== null && storedTotal > 0 && (
+        <PaginationBar
+          page={currentPage}
+          pageSize={ALUMNI_PAGE_SIZE}
+          total={storedTotal}
           totalPages={totalPages}
           onPageChange={setPage}
-          sidebarOffsetClass={sidebarOffsetClass}
         />
       )}
-
-      {/* Empty state: no batches at all */}
-      {pending !== null && storedPage !== null && pendingFiltered.length === 0 && storedTotal === 0 && (
-        <div className="bg-white border border-line rounded-xl">
-          <div className="py-12 px-5 text-center">
-            <div className="font-display text-[15px] font-semibold text-ink-strong">No batches match this filter</div>
-            <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab or clear the search.</div>
-          </div>
-        </div>
-      )}
-
-      {reviewing && (
-        <ReviewModal
-          batch={reviewing}
-          onClose={() => setReviewing(null)}
-          onStored={(record) => {
-            setStored(record);
-            setReviewing(null);
-            void refresh();
-          }}
-          onReviewed={() => void refresh()}
-        />
-      )}
-    </div>
+    </>
   );
 }

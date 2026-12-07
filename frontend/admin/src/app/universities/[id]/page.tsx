@@ -38,6 +38,7 @@ import { LinksCard } from "@/components/universities/LinksCard";
 import { PdfsCard } from "@/components/universities/PdfsCard";
 import { SmallButton } from "@/components/universities/SmallButton";
 import { UniversityDetailSkeleton } from "@/components/skeletons/Skeleton";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
 
 // text/bg are literal Tailwind classes (not built from a template
 // expression) precomputed here -- the SAME hexToRgba(hex, 0.1) math this
@@ -396,7 +397,7 @@ export default function UniversityDetailPage() {
 
   if (gone) {
     return (
-      <div className="w-full max-w-[1080px] mx-auto px-[clamp(16px,3vw,32px)] pt-[clamp(18px,2.5vw,30px)] pb-[72px]">
+      <div className={PAGE_CONTAINER}>
         <div className="flex flex-col items-center gap-4 rounded-xl bg-white border border-[#E4E7EF] px-6 py-16 text-center">
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#0D9488]/15 text-[#0D9488]">
             <IconCheck className="h-6 w-6" />
@@ -419,7 +420,7 @@ export default function UniversityDetailPage() {
   const hasFlagged = flaggedCount > 0;
 
   return (
-    <div className="w-full max-w-[1080px] mx-auto pt-[clamp(18px,2.5vw,30px)] px-[clamp(16px,3vw,32px)] pb-18 flex flex-col gap-4.5">
+    <div className={PAGE_CONTAINER}>
       {/* Back button */}
       <Link
         href="/"
@@ -475,7 +476,7 @@ export default function UniversityDetailPage() {
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5">
-                  <h1 className="m-0 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+                  <h1 className={PAGE_TITLE}>
                     {detail.metadata.university_name}
                   </h1>
                   <button

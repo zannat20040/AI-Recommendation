@@ -4,8 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AdminRole, type AdminUser, type AdminUserPage } from "@/lib/api";
 import { confirmAction } from "@/lib/confirmAction";
 import { SkeletonListRow } from "@/components/skeletons/Skeleton";
-import { PaginationBar } from "@/components/universities/PaginationBar";
+import { PaginationBar } from "@/components/PaginationBar";
 import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
 
 
 const AV_PAIRS = [
@@ -14,7 +15,7 @@ const AV_PAIRS = [
   { bg: "bg-[#DCEFE6]", fg: "text-status-green" },
   { bg: "bg-[#F6E4DC]", fg: "text-[#A2542C]" },
 ];
-const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red/30 bg-status-red/10 text-status-red-tint" };
+const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red-line bg-status-red-bg text-status-red-tint" };
 function genPassword(){const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";let o="";for(let i=0;i<14;i++)o+=c[Math.floor(Math.random()*c.length)];return o}
 
 export default function SettingsUsersPage(){
@@ -45,16 +46,14 @@ export default function SettingsUsersPage(){
   const total=userPage?.total??0;const totalPages=Math.max(1,Math.ceil(total/ADMIN_PAGE_SIZE));
   // Removing the last account on the last page leaves us past the end.
   useEffect(()=>{if(userPage&&page>totalPages)setPage(totalPages)},[userPage,page,totalPages]);
-  const pageFrom=total===0?0:(page-1)*ADMIN_PAGE_SIZE+1;const pageTo=Math.min(page*ADMIN_PAGE_SIZE,total);
-  const pageNumbers=Array.from({length:totalPages},(_,k)=>k+1).filter(n=>n===1||n===totalPages||Math.abs(n-page)<=2);
   const activeCount=userPage?.active??0;const suspendedCount=userPage?.suspended??0;
 
   return (<>
-  <div className="w-full max-w-[1180px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+  <div className={PAGE_CONTAINER}>
     {/* Header */}
     <div className="flex flex-wrap items-start gap-4">
       <div className="flex-[1_1_340px] min-w-65">
-        <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Staff accounts</h1>
+        <h1 className={PAGE_TITLE}>Staff accounts</h1>
         <p className="mt-1.5 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">Create accounts for your team and assign each one a role. To change what a role can do, edit it in Access control.</p>
       </div>
       <button type="button" onClick={()=>{setInviteOpen(!inviteOpen);if(!inviteOpen){setEmail("");setPassword(genPassword());setNewRoleId(roleOpts[0]?.role_id??"admin")}}}
@@ -96,6 +95,6 @@ export default function SettingsUsersPage(){
       <div className="py-3 px-5 text-[12.5px] text-ink-faint">{total} {total===1?"account":"accounts"} · {activeCount} active · {suspendedCount} suspended</div>
     </div>
   </div>
-  {userPage!==null&&total>0&&(<PaginationBar pageFrom={pageFrom} pageTo={pageTo} total={total} page={page} totalPages={totalPages} pageNumbers={pageNumbers} onPageChange={setPage}/>)}
+  {userPage!==null&&total>0&&(<PaginationBar pageSize={ADMIN_PAGE_SIZE} total={total} page={page} totalPages={totalPages} onPageChange={setPage}/>)}
   </>)
 }

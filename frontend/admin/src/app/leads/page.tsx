@@ -9,6 +9,9 @@ import { IconChevronDown, IconTrash } from "@/components/icons";
 import { confirmAction } from "@/lib/confirmAction";
 import { usePermissions } from "@/lib/permissions-context";
 import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { ErrorBox } from "@/components/ErrorBox";
+import { PaginationBar } from "@/components/PaginationBar";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
@@ -60,20 +63,6 @@ export default function LeadsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
-  // Matches Sidebar.tsx's own real breakpoints/widths exactly (2026-10
-  // fix, same as alumni/page.tsx): below 640 the sidebar is a toggled
-  // overlay with ZERO permanent layout width, not just narrow-vs-full.
-  const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
-
-  useEffect(() => {
-    function sync() {
-      const width = window.innerWidth;
-      setSidebarOffsetClass(width < 640 ? "left-0" : width < 940 ? "left-17.5" : "left-62.5");
-    }
-    sync();
-    window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
-  }, []);
 
   // Wait for the typing to pause before asking the server to search.
   useEffect(() => {
@@ -175,54 +164,158 @@ export default function LeadsPage() {
   }
 
   return (
-    <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
-      {/* Header + Export */}
-      <div className="flex flex-wrap items-start gap-4">
-        <div className="flex-[1_1_340px] min-w-65">
-          <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Leads</h1>
-          <p className="mt-1.5 mb-0 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">
-            Every student who has reached out, one row each, with their latest recommendation, the documents they uploaded, and how urgently they need a counsellor.
-          </p>
+    <>
+      <div className={PAGE_CONTAINER}>
+        {/* Header + Export */}
+        <div className="flex flex-wrap items-start gap-4">
+          <div className="flex-[1_1_340px] min-w-65">
+            <h1 className={PAGE_TITLE}>Leads</h1>
+            <p className="mt-1.5 mb-0 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">
+              Every student who has reached out, one row each, with their latest recommendation, the documents they uploaded, and how urgently they need a counsellor.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={total === 0}
+            className={`flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border font-sans text-[12.5px] font-semibold whitespace-nowrap ${
+              total === 0
+                ? "border-line bg-white text-[#C7CDD9] cursor-not-allowed"
+                : "border-[#D6E0F3] bg-[#EEF3FC] text-primary cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+            }`}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+            Export CSV
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={handleExport}
-          disabled={total === 0}
-          className={`flex-none inline-flex items-center gap-2 h-9 px-3.5 rounded-[7px] border font-sans text-[12.5px] font-semibold whitespace-nowrap ${
-            total === 0
-              ? "border-line bg-white text-[#C7CDD9] cursor-not-allowed"
-              : "border-[#D6E0F3] bg-[#EEF3FC] text-primary cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
-          }`}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
-          Export CSV
-        </button>
-      </div>
 
-      {/* Stats row */}
-      {hasAnyLeads && (
-        <div className="flex flex-wrap gap-3">
-          {statCards.map((s) => (
-            <div key={s.label} className="flex-[1_1_170px] bg-white border border-line rounded-xl py-3.25 px-3.75">
-              <div className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">{s.label}</div>
-              <div className="mt-1.25 flex items-baseline gap-2">
-                <span className={`font-display text-[22px] font-bold tracking-[-0.03em] ${s.fgClassName}`}>{s.value}</span>
-                <span className="text-[11.5px] text-[#8A93A3]">{s.note}</span>
+        {/* Stats row */}
+        {hasAnyLeads && (
+          <div className="flex flex-wrap gap-3">
+            {statCards.map((s) => (
+              <div key={s.label} className="flex-[1_1_170px] bg-white border border-line rounded-xl py-3.25 px-3.75">
+                <div className="text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">{s.label}</div>
+                <div className="mt-1.25 flex items-baseline gap-2">
+                  <span className={`font-display text-[22px] font-bold tracking-[-0.03em] ${s.fgClassName}`}>{s.value}</span>
+                  <span className="text-[11.5px] text-[#8A93A3]">{s.note}</span>
+                </div>
               </div>
+            ))}
+          </div>
+        )}
+
+        {error && (
+          <ErrorBox>{error}</ErrorBox>
+        )}
+
+        {!pageData && !error && (
+          <>
+            <SkeletonStatCards count={5} />
+            <SkeletonToolbar />
+            <div className="bg-white border border-line rounded-xl overflow-hidden">
+              <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
+                <span className="flex-[1_1_260px] min-w-30 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
+                <span className="flex-[0_1_230px] min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Latest suggestion</span>
+                <span className="flex-[0_1_auto] min-w-20 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
+                <span className="flex-[0_1_auto] min-w-15 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Priority</span>
+                <span className="flex-none ml-auto" />
+              </div>
+              <ul>
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <SkeletonListRow key={i} actionCount={2} />
+                ))}
+              </ul>
             </div>
-          ))}
-        </div>
-      )}
+          </>
+        )}
 
-      {error && (
-        <div className="py-3.5 px-4 rounded-xl border border-status-red/30 bg-status-red/10 text-status-red-tint text-[13px]">{error}</div>
-      )}
+        {pageData && !hasAnyLeads && (
+          <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
+            <div className="font-display text-[15px] font-semibold text-ink-strong">No leads yet</div>
+          </div>
+        )}
 
-      {!pageData && !error && (
-        <>
-          <SkeletonStatCards count={5} />
-          <SkeletonToolbar />
-          <div className="bg-white border border-line rounded-xl overflow-hidden">
+        {/* Tabs */}
+        {hasAnyLeads && (
+          <div className="flex flex-wrap gap-4.5 border-b border-line">
+            {tabs.map((t) => (
+              <button key={t.key} type="button"
+                onClick={() => { setTab(t.key); setPage(1); }}
+                className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
+                  tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
+                }`}
+              >
+                {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Filter toolbar: priority, date range, sort, search -- all boxed in
+            the same style as universities/SearchFilterBar.tsx. */}
+        {hasAnyLeads && (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="relative inline-block min-w-35 flex-[0_1_170px]">
+              <select
+                value={priorityFilter}
+                onChange={(e) => { setPriorityFilter(e.target.value as typeof priorityFilter); setPage(1); }}
+                aria-label="Filter by priority"
+                className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+              >
+                <option value="all">All priorities</option>
+                <option value="high">High only</option>
+                <option value="low">Low only</option>
+              </select>
+              <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+            </span>
+            <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+              From
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+                aria-label="Created from date"
+                className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
+              To
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+                aria-label="Created to date"
+                className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+              />
+            </label>
+            <span className="relative inline-block min-w-35 flex-[0_1_190px]">
+              <select
+                value={sort}
+                onChange={(e) => { setSort(e.target.value as typeof sort); setPage(1); }}
+                aria-label="Sort leads"
+                className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+              >
+                <option value="created_at">Sort: newest first</option>
+                <option value="priority">Sort: priority</option>
+              </select>
+              <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
+            </span>
+            <div className="relative min-w-35 flex-[1_1_200px] ml-auto">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-3.5 top-1/2 -translate-y-1/2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+              <input
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                placeholder="Search name, email or phone"
+                aria-label="Search leads"
+                className="h-10.5 w-full rounded-md border border-line bg-surface pl-9.5 pr-3.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Leads table */}
+        {hasAnyLeads && (
+          <div className={`bg-white border border-line rounded-xl overflow-hidden transition-opacity ${loading ? "opacity-60" : ""}`}>
             <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
               <span className="flex-[1_1_260px] min-w-30 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
               <span className="flex-[0_1_230px] min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Latest suggestion</span>
@@ -230,228 +323,103 @@ export default function LeadsPage() {
               <span className="flex-[0_1_auto] min-w-15 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Priority</span>
               <span className="flex-none ml-auto" />
             </div>
-            <ul>
-              {Array.from({ length: 6 }).map((_, i) => (
-                <SkeletonListRow key={i} actionCount={2} />
-              ))}
-            </ul>
-          </div>
-        </>
-      )}
 
-      {pageData && !hasAnyLeads && (
-        <div className="bg-white border border-line rounded-xl py-12 px-5 text-center">
-          <div className="font-display text-[15px] font-semibold text-ink-strong">No leads yet</div>
-        </div>
-      )}
+            {total === 0 ? (
+              <div className="py-12 px-5 text-center">
+                <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
+                <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab, or adjust the priority/date filters and search.</div>
+              </div>
+            ) : (
+              <ul>
+              {leads.map((lead, i) => {
+                const isOpen = expandedDocumentsFor === lead.submission_id;
+                const st = statusInfo(lead);
+                const prio = priorityInfo(lead.priority);
+                const pair = AVATAR_PAIRS[(i + (currentPage - 1) * ADMIN_PAGE_SIZE) % AVATAR_PAIRS.length];
+                const initials = lead.name.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+                const suggestionText = lead.suggested_universities.length > 0 ? lead.suggested_universities.join(", ") : "No suggestion yet";
 
-      {/* Tabs */}
-      {hasAnyLeads && (
-        <div className="flex flex-wrap gap-4.5 border-b border-line">
-          {tabs.map((t) => (
-            <button key={t.key} type="button"
-              onClick={() => { setTab(t.key); setPage(1); }}
-              className={`border-0 bg-transparent pb-2.75 font-sans text-[13px] cursor-pointer hover:text-[#101B33] ${
-                tab === t.key ? "font-semibold text-ink-strong shadow-[inset_0_-2px_0_#17356E]" : "font-medium text-ink-faint shadow-none"
-              }`}
-            >
-              {t.label} <span className="text-[#A7AEBC] font-medium">{t.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Filter toolbar: priority, date range, sort, search -- all boxed in
-          the same style as universities/SearchFilterBar.tsx. */}
-      {hasAnyLeads && (
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="relative inline-block min-w-35 flex-[0_1_170px]">
-            <select
-              value={priorityFilter}
-              onChange={(e) => { setPriorityFilter(e.target.value as typeof priorityFilter); setPage(1); }}
-              aria-label="Filter by priority"
-              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
-            >
-              <option value="all">All priorities</option>
-              <option value="high">High only</option>
-              <option value="low">Low only</option>
-            </select>
-            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
-          </span>
-          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
-            From
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
-              aria-label="Created from date"
-              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-[13px] text-ink-faint">
-            To
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
-              aria-label="Created to date"
-              className="h-10.5 rounded-md border border-line bg-surface px-3 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
-            />
-          </label>
-          <span className="relative inline-block min-w-35 flex-[0_1_190px]">
-            <select
-              value={sort}
-              onChange={(e) => { setSort(e.target.value as typeof sort); setPage(1); }}
-              aria-label="Sort leads"
-              className="w-full appearance-none rounded-md border border-line bg-surface py-2.5 pl-3.5 pr-9.5 text-[14px] text-ink-black outline-none focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
-            >
-              <option value="created_at">Sort: newest first</option>
-              <option value="priority">Sort: priority</option>
-            </select>
-            <IconChevronDown className="pointer-events-none absolute right-3.25 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-placeholder" />
-          </span>
-          <div className="relative min-w-35 flex-[1_1_200px] ml-auto">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9AA3B2" strokeWidth="2" strokeLinecap="round" className="absolute left-3.5 top-1/2 -translate-y-1/2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-            <input
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search name, email or phone"
-              aria-label="Search leads"
-              className="h-10.5 w-full rounded-md border border-line bg-surface pl-9.5 pr-3.5 text-[14px] text-ink-black outline-none placeholder:text-ink-placeholder focus-visible:border-primary focus-visible:shadow-(--shadow-focus-ring)"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Leads table */}
-      {hasAnyLeads && (
-        <div className={`bg-white border border-line rounded-xl overflow-hidden transition-opacity ${loading ? "opacity-60" : ""}`}>
-          <div className="flex flex-wrap items-center gap-4 py-2.5 px-5 border-b border-[#EEF0F5] bg-surface-subtle rounded-t-xl">
-            <span className="flex-[1_1_260px] min-w-30 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Student</span>
-            <span className="flex-[0_1_230px] min-w-0 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Latest suggestion</span>
-            <span className="flex-[0_1_auto] min-w-20 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Status</span>
-            <span className="flex-[0_1_auto] min-w-15 text-[10.5px] font-semibold tracking-[0.09em] uppercase text-ink-subtle">Priority</span>
-            <span className="flex-none ml-auto" />
-          </div>
-
-          {total === 0 ? (
-            <div className="py-12 px-5 text-center">
-              <div className="font-display text-[15px] font-semibold text-ink-strong">No leads match this filter</div>
-              <div className="mt-1.25 text-[12.5px] text-ink-faint">Try another tab, or adjust the priority/date filters and search.</div>
-            </div>
-          ) : (
-            <ul>
-            {leads.map((lead, i) => {
-              const isOpen = expandedDocumentsFor === lead.submission_id;
-              const st = statusInfo(lead);
-              const prio = priorityInfo(lead.priority);
-              const pair = AVATAR_PAIRS[(i + (currentPage - 1) * ADMIN_PAGE_SIZE) % AVATAR_PAIRS.length];
-              const initials = lead.name.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
-              const suggestionText = lead.suggested_universities.length > 0 ? lead.suggested_universities.join(", ") : "No suggestion yet";
-
-              return (
-                <li key={lead.submission_id} className="border-b border-[#F2F4F8]">
-                  <div className="flex flex-wrap items-center gap-3 py-3.5 px-5 hover:bg-surface-subtle">
-                    <div className="flex-[1_1_260px] min-w-30 flex items-center gap-2.75">
-                      <div className={`h-8 w-8 flex-none rounded-full grid place-items-center text-[11.5px] font-bold ${pair.bg} ${pair.fg}`}>{initials}</div>
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-ink-strong whitespace-nowrap overflow-hidden text-ellipsis">{lead.name}</div>
-                        <div className="mt-0.5 text-[12px] text-ink-faint whitespace-nowrap overflow-hidden text-ellipsis">{lead.email} · {lead.phone}</div>
+                return (
+                  <li key={lead.submission_id} className="border-b border-[#F2F4F8]">
+                    <div className="flex flex-wrap items-center gap-3 py-3.5 px-5 hover:bg-surface-subtle">
+                      <div className="flex-[1_1_260px] min-w-30 flex items-center gap-2.75">
+                        <div className={`h-8 w-8 flex-none rounded-full grid place-items-center text-[11.5px] font-bold ${pair.bg} ${pair.fg}`}>{initials}</div>
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-semibold text-ink-strong whitespace-nowrap overflow-hidden text-ellipsis">{lead.name}</div>
+                          <div className="mt-0.5 text-[12px] text-ink-faint whitespace-nowrap overflow-hidden text-ellipsis">{lead.email} · {lead.phone}</div>
+                        </div>
+                      </div>
+                      <div className={`flex-[0_1_230px] min-w-30 text-[12.5px] leading-[1.45] overflow-hidden text-ellipsis whitespace-nowrap ${
+                        lead.suggested_universities.length > 0 ? "text-ink-nav not-italic" : "text-[#A7AEBC] italic"
+                      }`}>
+                        {suggestionText}
+                      </div>
+                      <div className="flex-none">
+                        <span className={`inline-flex items-center gap-1.75 text-[12.5px] font-semibold ${st.colorClassName}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full flex-none ${st.dotClassName}`} />
+                          {st.label}
+                        </span>
+                      </div>
+                      <div className="flex-none">
+                        <span className={`inline-flex items-center h-5.5 px-2.25 rounded-full text-[11.5px] font-semibold ${prio.fgClassName} ${prio.bgClassName}`}>{prio.label}</span>
+                      </div>
+                      <div className="flex-none flex justify-end gap-1.5 ml-auto">
+                        <button type="button"
+                          onClick={() => setProfileLead(lead)}
+                          className="inline-flex items-center gap-1.5 h-7.5 px-2.75 rounded-md border border-[#D6E0F3] bg-[#EEF3FC] text-primary font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                          Profile
+                        </button>
+                        <button type="button"
+                          title={isOpen ? "Hide documents" : "See documents"}
+                          aria-label={isOpen ? "Hide documents" : `See ${lead.document_count} documents`}
+                          onClick={() => setExpandedDocumentsFor(isOpen ? null : lead.submission_id)}
+                          className="inline-flex items-center gap-1.25 h-7.5 px-2.5 rounded-md border border-line bg-white text-ink-nav font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#F1F3F8] hover:text-[#101B33]"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>
+                          {lead.document_count}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`[transition:transform_.12s_ease] ${isOpen ? "transform-[rotate(180deg)]" : "transform-none"}`}><path d="m6 9 6 6 6-6"></path></svg>
+                        </button>
+                        {canDelete && (
+                          <button type="button"
+                            title="Delete lead"
+                            aria-label={`Delete ${lead.name}'s lead`}
+                            disabled={deletingId === lead.submission_id}
+                            onClick={() => handleDelete(lead)}
+                            className="inline-flex items-center justify-center h-7.5 w-7.5 rounded-md border border-status-red-line bg-white text-status-red cursor-pointer hover:bg-[rgba(225,29,72,.06)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <IconTrash className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className={`flex-[0_1_230px] min-w-30 text-[12.5px] leading-[1.45] overflow-hidden text-ellipsis whitespace-nowrap ${
-                      lead.suggested_universities.length > 0 ? "text-ink-nav not-italic" : "text-[#A7AEBC] italic"
-                    }`}>
-                      {suggestionText}
-                    </div>
-                    <div className="flex-none">
-                      <span className={`inline-flex items-center gap-1.75 text-[12.5px] font-semibold ${st.colorClassName}`}>
-                        <span className={`h-1.5 w-1.5 rounded-full flex-none ${st.dotClassName}`} />
-                        {st.label}
-                      </span>
-                    </div>
-                    <div className="flex-none">
-                      <span className={`inline-flex items-center h-5.5 px-2.25 rounded-full text-[11.5px] font-semibold ${prio.fgClassName} ${prio.bgClassName}`}>{prio.label}</span>
-                    </div>
-                    <div className="flex-none flex justify-end gap-1.5 ml-auto">
-                      <button type="button"
-                        onClick={() => setProfileLead(lead)}
-                        className="inline-flex items-center gap-1.5 h-7.5 px-2.75 rounded-md border border-[#D6E0F3] bg-[#EEF3FC] text-primary font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#E2EAFA] hover:border-[#BFD0EC]"
-                      >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-                        Profile
-                      </button>
-                      <button type="button"
-                        title={isOpen ? "Hide documents" : "See documents"}
-                        aria-label={isOpen ? "Hide documents" : `See ${lead.document_count} documents`}
-                        onClick={() => setExpandedDocumentsFor(isOpen ? null : lead.submission_id)}
-                        className="inline-flex items-center gap-1.25 h-7.5 px-2.5 rounded-md border border-line bg-white text-ink-nav font-sans text-[12px] font-semibold cursor-pointer hover:bg-[#F1F3F8] hover:text-[#101B33]"
-                      >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v5h5"></path></svg>
-                        {lead.document_count}
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#A7AEBC" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`[transition:transform_.12s_ease] ${isOpen ? "transform-[rotate(180deg)]" : "transform-none"}`}><path d="m6 9 6 6 6-6"></path></svg>
-                      </button>
-                      {canDelete && (
-                        <button type="button"
-                          title="Delete lead"
-                          aria-label={`Delete ${lead.name}'s lead`}
-                          disabled={deletingId === lead.submission_id}
-                          onClick={() => handleDelete(lead)}
-                          className="inline-flex items-center justify-center h-7.5 w-7.5 rounded-md border border-status-red-line bg-white text-status-red cursor-pointer hover:bg-[rgba(225,29,72,.06)] disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <IconTrash className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {isOpen && (
-                    <div className="pt-0 pr-5 pb-4.5 pl-15.75 animate-[fin_0.16s_ease-out]">
-                      <DocumentsPanel submissionId={lead.submission_id} />
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-            </ul>
-          )}
+                    {isOpen && (
+                      <div className="pt-0 pr-5 pb-4.5 pl-15.75 animate-[fin_0.16s_ease-out]">
+                        <DocumentsPanel submissionId={lead.submission_id} />
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+              </ul>
+            )}
+          </div>
+        )}
 
-          {/* Pagination */}
-          {total > 0 && (
-            <div
-              className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
-            >
-              <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * ADMIN_PAGE_SIZE + 1, total)}–{Math.min(currentPage * ADMIN_PAGE_SIZE, total)} of {total} leads
-              </span>
-              <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-                <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage > 1 ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
-                </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                  <button key={n} type="button" onClick={() => setPage(n)}
-                    className={`min-w-7.5 h-7.5 px-2.25 rounded-md border font-sans text-[12.5px] font-semibold cursor-pointer hover:brightness-[.97] ${
-                      n === currentPage ? "border-navy-deep bg-navy-deep text-white" : "border-line bg-white text-ink-nav"
-                    }`}
-                  >{n}</button>
-                ))}
-                <button type="button" title="Next" aria-label="Next page" disabled={currentPage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className={`grid place-items-center h-7.5 w-7.5 rounded-md border border-line bg-white hover:bg-[#F1F3F8] ${currentPage < totalPages ? "text-ink-nav cursor-pointer" : "text-[#C7CDD9] cursor-not-allowed"}`}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"></path></svg>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        {profileLead && (
+          <StudentProfileModal record={profileLead} onClose={() => setProfileLead(null)} />
+        )}
+      </div>
+      {pageData && total > 0 && (
+        <PaginationBar
+          page={currentPage}
+          pageSize={ADMIN_PAGE_SIZE}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+        />
       )}
-
-      {profileLead && (
-        <StudentProfileModal record={profileLead} onClose={() => setProfileLead(null)} />
-      )}
-    </div>
+    </>
   );
 }

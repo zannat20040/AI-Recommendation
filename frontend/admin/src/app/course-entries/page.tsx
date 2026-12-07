@@ -6,6 +6,10 @@ import { api, type UniversityOption } from "@/lib/api";
 import { IconChevronDown, IconFileText, IconSearch } from "@/components/icons";
 import { EmptyState } from "@/components/EmptyState";
 import { TabsBar } from "@/components/TabsBar";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { ErrorBox } from "@/components/ErrorBox";
+import { EmptyBlock } from "@/components/EmptyBlock";
+import { SkeletonList, SkeletonCard } from "@/components/skeletons/Skeleton";
 
 // Deliberately its own top-level page, not nested under /universities/[id]
 // -- see route-permissions.ts's own comment: nesting there would inherit
@@ -82,10 +86,10 @@ export default function CourseEntriesPickerPage() {
   }, [universities]);
 
   return (
-    <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+    <div className={PAGE_CONTAINER}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+          <h1 className={PAGE_TITLE}>
             Course Entries
           </h1>
           <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
@@ -144,11 +148,11 @@ export default function CourseEntriesPickerPage() {
       />
 
       {error ? (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3.5 text-[13px] font-semibold text-status-red-tint">
-          {error}
-        </div>
+        <ErrorBox>{error}</ErrorBox>
       ) : universities === null ? (
-        <p className="text-[13px] text-ink-muted">Loading…</p>
+        <SkeletonCard title={false}>
+          <SkeletonList />
+        </SkeletonCard>
       ) : universities.length === 0 ? (
         <EmptyState
           icon={<IconFileText className="h-7 w-7" />}
@@ -159,10 +163,8 @@ export default function CourseEntriesPickerPage() {
           }}
         />
       ) : filtered.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-primary-border bg-surface px-6 py-11 text-center">
-          <div className="font-display text-base font-semibold text-ink-strong">
-            No universities match the current search/filter
-          </div>
+        <div className="bg-white border border-line rounded-xl">
+          <EmptyBlock title="No universities match the current search/filter" />
         </div>
       ) : (
         <section className="bg-white border border-line rounded-xl overflow-hidden">

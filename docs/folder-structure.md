@@ -49,8 +49,9 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
     │       │                 #   login (RBAC), settings/user-management (staff accounts),
     │       │                 #   settings/access-control (role/permission management)
     │       ├── components/   # SiteHeader, DocumentsPanel, StudentProfileModal, icons,
-    │       │                 #   RouteGuard (per-permission page gate), AccessDenied
-    │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers,
+    │       │                 #   RouteGuard (per-permission page gate), AccessDenied,
+    │       │                 #   PaginationBar, ErrorBox, EmptyBlock (shared by admin pages)
+    │       └── lib/          # api client (Zod-validated), countries, upload/task-report helpers, ui.ts (page width, title),
     │                         #   admin-session.ts, permissions-context.tsx, route-permissions.ts (RBAC)
     └── widget/                # Preact + Vite student widget (embeds into third-party host pages;
         │                      #   full-viewport takeover layout, not a small corner bubble)

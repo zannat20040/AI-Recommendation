@@ -16,9 +16,10 @@ import { UniversityRow } from "@/components/universities/UniversityRow";
 import { CreateUniversityCard } from "@/components/universities/CreateUniversityCard";
 import { StatusBanner } from "@/components/universities/StatusBanner";
 import { SearchFilterBar } from "@/components/universities/SearchFilterBar";
-import { PaginationBar } from "@/components/universities/PaginationBar";
+import { PaginationBar } from "@/components/PaginationBar";
 import { SkeletonUniversityRow } from "@/components/skeletons/Skeleton";
 import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
 
 
 function toTitleCase(value: string): string {
@@ -177,11 +178,6 @@ export default function UniversitiesPage() {
   const totalMatching = pageData?.total ?? 0;
   const totalPages = pageData?.total_pages ?? 1;
   const pageStart = ((pageData?.page ?? page) - 1) * ADMIN_PAGE_SIZE;
-  const pageFrom = totalMatching === 0 ? 0 : pageStart + 1;
-  const pageTo = Math.min(pageStart + ADMIN_PAGE_SIZE, totalMatching);
-  const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
-    (n) => n === 1 || n === totalPages || Math.abs(n - page) <= 2,
-  );
 
   // onSuccess computes the banner from the action's REAL response -- not a
   // static string -- so a synchronous action (Purge) that technically
@@ -308,7 +304,7 @@ export default function UniversitiesPage() {
 
   return (
     <>
-      <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+      <div className={PAGE_CONTAINER}>
       <div className="flex flex-wrap items-end justify-between gap-5">
         <div>
           <div className="mb-[7px] flex items-center gap-2">
@@ -317,7 +313,7 @@ export default function UniversitiesPage() {
               Recommendation engine
             </span>
           </div>
-          <h1 className="font-display text-[clamp(24px,3vw,30px)] font-bold leading-[1.1] tracking-[-0.035em] text-ink-strong">
+          <h1 className={PAGE_TITLE}>
             Universities
           </h1>
           <p className="mt-[7px] max-w-[50ch] text-pretty text-[13.5px] text-ink-muted">
@@ -490,12 +486,10 @@ export default function UniversitiesPage() {
           treatment exactly. */}
       {pageData !== null && totalMatching > 0 && (
         <PaginationBar
-          pageFrom={pageFrom}
-          pageTo={pageTo}
+          pageSize={ADMIN_PAGE_SIZE}
           total={totalMatching}
           page={page}
           totalPages={totalPages}
-          pageNumbers={pageNumbers}
           onPageChange={setPage}
         />
       )}

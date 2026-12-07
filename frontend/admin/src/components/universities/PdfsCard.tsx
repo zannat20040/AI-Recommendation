@@ -6,6 +6,7 @@ import { StatusPill } from "./StatusPill";
 import { SmallButton } from "./SmallButton";
 import { UploadPdfControl } from "./UploadPdfControl";
 import type { RunFn } from "./types";
+import { EmptyBlock } from "@/components/EmptyBlock";
 
 const PER_PAGE = 10;
 
@@ -57,7 +58,7 @@ export function PdfsCard({
       </div>
 
       {pdfs.length === 0 ? (
-        <p className="p-5 text-[13px] text-ink-muted">No PDFs uploaded.</p>
+        <EmptyBlock title="No PDFs uploaded" />
       ) : (
         <>
           {/* Search */}
@@ -78,7 +79,7 @@ export function PdfsCard({
           </div>
 
           {filtered.length === 0 ? (
-            <p className="p-5 text-[13px] text-ink-muted">No PDFs match &quot;{search}&quot;.</p>
+            <EmptyBlock title={`No PDFs match "${search}"`} />
           ) : (
             <div className="flex flex-col">
               {paginated.map((pdf, pi) => (

@@ -7,8 +7,9 @@ import { RoleList } from "@/components/access-control/RoleList";
 import { PermissionsPanel } from "@/components/access-control/PermissionsPanel";
 import { NewRoleModal } from "@/components/access-control/NewRoleModal";
 import { SkeletonBlock } from "@/components/skeletons/Skeleton";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
 
-const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red/30 bg-status-red/10 text-status-red-tint" };
+const BANNER_CLASSES = { success: "border-brand/30 bg-brand/10 text-brand-tint", error: "border-status-red-line bg-status-red-bg text-status-red-tint" };
 
 export default function AccessControlPage() {
   const [roles, setRoles] = useState<AdminRole[] | null>(null);
@@ -146,11 +147,11 @@ export default function AccessControlPage() {
   }
 
   return (
-    <div className="w-full max-w-[1180px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       {/* Header */}
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex-[1_1_340px] min-w-65">
-          <h1 className="m-0 font-display text-[clamp(23px,3vw,28px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.15]">Access control</h1>
+          <h1 className={PAGE_TITLE}>Access control</h1>
           <p className="mt-1.5 text-[13.5px] text-ink-muted max-w-[62ch] text-pretty">
             Roles decide what each teammate can see and change. Pick a role on the left, then grant only the permissions that role genuinely needs.
           </p>

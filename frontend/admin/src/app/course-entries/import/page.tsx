@@ -16,6 +16,8 @@ import {
 } from "@/lib/api";
 import { IconAlert, IconArrowLeft, IconCheck, IconRefresh, IconSearch } from "@/components/icons";
 import { confirmAction } from "@/lib/confirmAction";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { ErrorBox } from "@/components/ErrorBox";
 
 type Step = "sync" | "mapping" | "review" | "committing" | "done";
 
@@ -274,7 +276,7 @@ export default function CourseEntryImportPage() {
   }, [step, session]);
 
   return (
-    <div className="w-full max-w-5xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+    <div className={PAGE_CONTAINER}>
       <div>
         <Link
           href="/course-entries"
@@ -283,7 +285,7 @@ export default function CourseEntryImportPage() {
           <IconArrowLeft className="h-3.5 w-3.5" />
           Back to Course Entries
         </Link>
-        <h1 className="mt-2 font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+        <h1 className={`mt-2 ${PAGE_TITLE}`}>
           Bulk Import Course Entries
         </h1>
         <p className="mt-1.5 max-w-[65ch] text-[13.5px] text-ink-muted">
@@ -550,9 +552,9 @@ function SyncStep({
       )}
 
       {error && (
-        <div className="w-full rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox className="w-full">
           {error}
-        </div>
+        </ErrorBox>
       )}
     </section>
   );
@@ -650,14 +652,14 @@ function MappingStep({
       </label>
 
       {universitiesError && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox>
           {universitiesError}
-        </div>
+        </ErrorBox>
       )}
       {mappingError && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox>
           {mappingError}
-        </div>
+        </ErrorBox>
       )}
 
       <div className="max-h-[52vh] overflow-y-auto rounded-xl border border-line bg-white divide-y divide-[#F2F4F8]">
@@ -679,9 +681,9 @@ function MappingStep({
       </div>
 
       {validateError && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox>
           {validateError}
-        </div>
+        </ErrorBox>
       )}
 
       <div className="flex justify-end">
@@ -922,9 +924,9 @@ function ReviewStep({
         </button>
       </div>
       {downloadError && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox>
           {downloadError}
-        </div>
+        </ErrorBox>
       )}
 
       <div className="rounded-xl border border-line bg-white divide-y divide-[#F2F4F8]">
@@ -1025,7 +1027,7 @@ function CommittingStep({
         {status ? `${status.processed} / ${status.total} rows checked` : "Starting…"}
       </div>
       {error && (
-        <div className="w-full max-w-md rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3 text-[13px] font-semibold text-status-red-tint">
+        <ErrorBox className="w-full max-w-md">
           {error}
           <button
             type="button"
@@ -1034,7 +1036,7 @@ function CommittingStep({
           >
             Retry
           </button>
-        </div>
+        </ErrorBox>
       )}
     </section>
   );

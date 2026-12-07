@@ -18,6 +18,9 @@ import {
 } from "@/components/icons";
 import { SmallButton } from "@/components/universities/SmallButton";
 import { CourseEntryForm } from "@/components/universities/CourseEntryForm";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { EmptyBlock } from "@/components/EmptyBlock";
+import { SkeletonList } from "@/components/skeletons/Skeleton";
 
 const PER_PAGE = 10;
 
@@ -316,7 +319,7 @@ function CourseEntriesForUniversity() {
   }
 
   return (
-    <div className="w-full max-w-5xl mx-auto pt-[clamp(18px,2.5vw,30px)] px-[clamp(16px,3vw,32px)] pb-18 flex flex-col gap-4.5">
+    <div className={PAGE_CONTAINER}>
       <Link
         href="/course-entries"
         className="self-start inline-flex items-center gap-1.75 bg-transparent border-0 p-0 font-sans text-[12.5px] font-semibold text-primary no-underline hover:text-[#0E2450]"
@@ -327,7 +330,7 @@ function CourseEntriesForUniversity() {
 
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+          <h1 className={PAGE_TITLE}>
             {universityName ?? universityId}
           </h1>
           <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
@@ -366,9 +369,9 @@ function CourseEntriesForUniversity() {
 
       <section className="bg-white border border-line rounded-xl overflow-hidden">
         {loading ? (
-          <p className="p-5 text-[13px] text-ink-muted">Loading…</p>
+          <SkeletonList />
         ) : entries.length === 0 ? (
-          <p className="p-5 text-[13px] text-ink-muted">No courses added yet.</p>
+          <EmptyBlock title="No courses added yet" />
         ) : (
           <>
             <div className="py-3 px-5 border-b border-[#EEF0F5] flex flex-col gap-2.5">
@@ -429,7 +432,7 @@ function CourseEntriesForUniversity() {
             </div>
 
             {filtered.length === 0 ? (
-              <p className="p-5 text-[13px] text-ink-muted">No courses match &quot;{search}&quot;.</p>
+              <EmptyBlock title={`No courses match "${search}"`} />
             ) : (
               <div className="flex flex-col">
                 {paginated.map((entry, pi) => (
