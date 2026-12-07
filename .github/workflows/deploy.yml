@@ -8,7 +8,9 @@ name: Deploy to production
 # own "first deploy" instructions do, just triggered automatically instead
 # of by hand.
 #
-# One-time setup required before this can run (GitHub repo -> Settings ->
+# Until the secrets exist the job only warns: tests still run, nothing is deployed.
+#
+# One-time setup required before this can deploy (GitHub repo -> Settings ->
 # Secrets and variables -> Actions -> "New repository secret"; paste-only,
 # no server access needed to add them):
 #   DEPLOY_SSH_HOST     the VPS's hostname or IP
@@ -38,8 +40,17 @@ jobs:
   deploy:
     needs: checks
     runs-on: ubuntu-latest
+    env:
+      HAS_SERVER: ${{ secrets.DEPLOY_SSH_HOST != '' }}
     steps:
+      - name: Warn that nothing was deployed
+        if: env.HAS_SERVER != 'true'
+        run: >-
+          echo "::warning title=NOT DEPLOYED::The DEPLOY_SSH_* secrets are not set, so this
+          push did not reach the server. See the top of deploy.yml."
+
       - name: SSH in and redeploy
+        if: env.HAS_SERVER == 'true'
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.DEPLOY_SSH_HOST }}
