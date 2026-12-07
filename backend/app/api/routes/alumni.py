@@ -215,7 +215,7 @@ async def list_stored_page(
 
 
 @router.get("/stored", response_model=list[StagedBatch], dependencies=[_read])
-async def list_stored(request: Request, limit: int = 20) -> list[StagedBatch]:
+async def list_stored(request: Request, limit: int = Query(20, ge=1, le=100)) -> list[StagedBatch]:
     """Recently-stored batches — lets staff find one to amend via /documents
     after a document is discovered missing post-storage."""
     return await alumni_service.list_stored(request.app.state.clients.engine, limit)

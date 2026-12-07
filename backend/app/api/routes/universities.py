@@ -606,7 +606,7 @@ async def enqueue_scrape(
     dependencies=[_scrape_activity_read],
 )
 async def list_scrape_runs(
-    request: Request, university_id: str, limit: int = 20
+    request: Request, university_id: str, limit: int = Query(20, ge=1, le=100)
 ) -> list[scrape_progress.ScrapeRun]:
     """Recent scrape runs for this university, newest first -- a currently
     running one (if any) is always first, with its live current_stages

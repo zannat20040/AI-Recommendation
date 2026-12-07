@@ -1210,3 +1210,34 @@ def test_review_route_accepts_a_payload_with_no_cgpa_but_a_grade_descriptor(
     review = captured["review"]
     assert review.cgpa is None
     assert review.grade_descriptor == "First Class Honours"
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ([("files", (f"{n}.pdf", b"%PDF-", "application/pdf")) for n in range(21)], "at most 20"),
+        ([("files", ("big.pdf", b"0" * (26 * 1024 * 1024), "application/pdf"))], "in total"),
+    ],
+)
+def test_submit_documents_refuses_too_much_before_processing(
+    monkeypatch: pytest.MonkeyPatch, files: list[Any], expected: str
+) -> None:
+    async def never(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the pipeline must not start")
+
+    monkeypatch.setattr("app.api.routes.widget.submit_documents_service", never)
+    with TestClient(app) as client:
+        response = client.post(
+            "/widget/submit-documents",
+            files=files,
+            data={"metadata": _metadata().model_dump_json()},
+        )
+    assert response.status_code == 413
+    assert expected in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/alumni/stored", "/universities/u-1/scrape-runs"])
+def test_list_endpoints_refuse_an_unbounded_limit(path: str) -> None:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get(f"{path}?limit=100000")
+    assert response.status_code == 422
