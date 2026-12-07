@@ -14,6 +14,7 @@ import os
 # which transitively trigger get_settings() at import time.
 os.environ.setdefault("CRM_SHARED_SECRET", "test-shared-secret-not-real")
 os.environ.setdefault("MATCHING_WARMUP_ENABLED", "false")
+os.environ.setdefault("GEMINI_SHARED_RATE_LIMIT", "false")
 
 import pytest  # noqa: E402
 

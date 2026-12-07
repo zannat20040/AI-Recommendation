@@ -35,6 +35,7 @@ from app.services.llm_rate_limiter import (
 from app.services.llm_rate_limiter import (
     AsyncSlidingWindowRateLimiter,
     _gemini_rate_limiter,
+    shared_gemini_limiter,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -282,12 +283,16 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
         if len(keys) == 1:
             # Single-key deployment -- unchanged from before rotation
             # existed: one adapter, the shared module-level rate limiter.
-            return RetryingStructuredLLM(GeminiStructuredLLM(keys[0], settings.gemini_model))
+            limiter = shared_gemini_limiter(settings, "llm", keys[0])
+            return RetryingStructuredLLM(
+                GeminiStructuredLLM(keys[0], settings.gemini_model, rate_limiter=limiter)
+            )
         adapters = [
             GeminiStructuredLLM(
                 key,
                 settings.gemini_model,
-                rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
+                rate_limiter=shared_gemini_limiter(settings, "llm", key)
+                or AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
             )
             for key in keys
         ]

@@ -383,3 +383,20 @@ and "Get latest data" needs the whole list.
 Now unused by the admin, for the Phase 3 removal list: `listCourseEntries` in
 `lib/api/courseEntries.ts` (the backend list endpoint behind it was not checked for other users).
 Not checked in a real browser (needs an admin login).
+
+## Phase 4, slice 1: checks before deploy (branch chore/phase4-ci)
+
+`.github/workflows/ci.yml` runs black, ruff, migrations on an empty database, the tests and
+both frontend builds on every branch; `deploy.yml` now waits for it. The 38 lint errors are
+fixed. The first runs on GitHub showed 11 tests that only passed with a developer's own `.env`
+and database; the tests were fixed, not the app.
+
+## Phase 5, slice 1: one Gemini limit shared through Redis (branch perf/phase5-shared-gemini-limit)
+
+The 14 calls a minute per key were counted separately in each process. With
+`gemini_shared_rate_limit` (default on) the API and Celery count them together in Redis. If
+Redis is down, each process paces itself as before. The key itself is never stored, only a hash.
+
+Effect to know before merging: a running scrape and a student's search now use the same budget.
+With 12 keys that is 168 calls a minute; with only one key a search could wait behind a scrape.
+The number of keys on the server has not been checked.

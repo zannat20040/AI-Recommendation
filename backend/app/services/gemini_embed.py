@@ -31,7 +31,11 @@ from google.genai import types as genai_types
 
 from app.core.config import Settings
 from app.services.llm import LLMNotConfiguredError, LLMOutputError, LLMRateLimitError
-from app.services.llm_rate_limiter import GEMINI_CALLS_PER_MINUTE, AsyncSlidingWindowRateLimiter
+from app.services.llm_rate_limiter import (
+    GEMINI_CALLS_PER_MINUTE,
+    AsyncSlidingWindowRateLimiter,
+    shared_gemini_limiter,
+)
 
 EMBED_DIMENSION = 1024
 EMBED_TASK_QUERY = "RETRIEVAL_QUERY"
@@ -158,7 +162,8 @@ def get_embedder(settings: Settings) -> Embedder:
         GeminiEmbedder(
             key,
             settings.gemini_embed_model,
-            rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
+            rate_limiter=shared_gemini_limiter(settings, "embed", key)
+            or AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
         )
         for key in keys
     ]
