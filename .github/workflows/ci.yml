@@ -26,6 +26,10 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    # fake values: a new, empty database needs a first admin account
+    env:
+      BOOTSTRAP_ADMIN_EMAIL: test@example.com
+      BOOTSTRAP_ADMIN_PASSWORD: ci-only-fake-password
     defaults:
       run:
         working-directory: backend
