@@ -39,10 +39,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/pyproject.toml
+          cache-dependency-path: backend/constraints.txt
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
       # black and ruff are pinned so a new release cannot fail an unchanged branch
-      - run: pip install -e ".[dev]" black==26.5.1 ruff==0.15.21
+      - run: pip install -c constraints.txt -e ".[dev]" black==26.5.1 ruff==0.15.21
       - run: black --check .
       - run: ruff check .
       - run: alembic upgrade head

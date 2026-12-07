@@ -20,9 +20,9 @@ WORKDIR /app
 
 # Dependency layer cached separately from application code -- pyproject.toml
 # rarely changes compared to app/, so this layer is reused across most
-# rebuilds. No lock file exists in this project (pip install . resolves
-# against pyproject.toml's version floors, same as local dev's .venv).
-COPY pyproject.toml ./
+# rebuilds. constraints.txt holds the tested versions, so a rebuild never
+# pulls in a newer release by itself.
+COPY pyproject.toml constraints.txt ./
 # pycountry/locales/ is ~18.6MB (92.5%) of pycountry's real installed size --
 # 163 languages' translated country names, confirmed unused: app/services/
 # countries.py's validate_country_name() only ever reads the canonical
@@ -42,7 +42,7 @@ COPY pyproject.toml ./
 # is purged at the end so the final image is the same size as before.
 RUN ok=0; \
     for attempt in 1 2 3; do \
-        pip install --timeout 100 --retries 5 . && { ok=1; break; }; \
+        pip install --timeout 100 --retries 5 -c constraints.txt . && { ok=1; break; }; \
         echo "pip install attempt $attempt failed, retrying in 15s..." >&2; \
         sleep 15; \
     done; \
