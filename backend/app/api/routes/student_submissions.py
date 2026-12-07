@@ -250,7 +250,7 @@ async def admin_list_records(request: Request) -> list[RecordListItem]:
 async def admin_list_records_page(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=100),
+    page_size: int = Query(20, ge=1, le=100),
     tab: Literal["all", "unreviewed", "approved", "flagged"] = "all",
     search: str | None = Query(None, max_length=100),
 ) -> RecordListPage:

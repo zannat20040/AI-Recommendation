@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { StagedBatch } from "@/lib/api";
 import { SkeletonListRow } from "@/components/skeletons/Skeleton";
+import { ALUMNI_PAGE_SIZE } from "@/lib/pagination";
 
 export function StoredBatchesCard({
   loading,
@@ -24,7 +25,6 @@ export function StoredBatchesCard({
   // own sync effect, kept in lockstep with Sidebar.tsx's real breakpoints.
   sidebarOffsetClass: string;
 }) {
-  const PER_PAGE = 4;
   return (
     <div className="min-w-0 bg-white border border-line rounded-xl">
       <div className="pt-3.75 px-5 pb-3.25 border-b border-[#EEF0F5]">
@@ -70,7 +70,7 @@ export function StoredBatchesCard({
               className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
             >
               <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, totalCount)}–{Math.min(currentPage * PER_PAGE, totalCount)} of {totalCount} batches
+                Showing {Math.min((currentPage - 1) * ALUMNI_PAGE_SIZE + 1, totalCount)}–{Math.min(currentPage * ALUMNI_PAGE_SIZE, totalCount)} of {totalCount} batches
               </span>
               <div className="ml-auto flex items-center gap-1.5">
                 <button

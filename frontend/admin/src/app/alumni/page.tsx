@@ -24,6 +24,7 @@ import { BatchRow } from "@/components/alumni/BatchRow";
 import { PendingBatchesCard } from "@/components/alumni/PendingBatchesCard";
 import { StoredBatchesCard } from "@/components/alumni/StoredBatchesCard";
 import { ReviewModal } from "@/components/alumni/ReviewModal";
+import { ALUMNI_PAGE_SIZE } from "@/lib/pagination";
 
 export default function AlumniPage() {
   const [pending, setPending] = useState<StagedBatch[] | null>(null);
@@ -61,7 +62,6 @@ export default function AlumniPage() {
   // make) -- reserving left-17.5 for it there squeezed this fixed footer by
   // a phantom 70px of space nothing actually occupies anymore.
   const [sidebarOffsetClass, setSidebarOffsetClass] = useState("left-62.5");
-  const PER_PAGE = 4;
 
   useEffect(() => {
     function sync() {
@@ -94,7 +94,7 @@ export default function AlumniPage() {
   const storedTab: StoredTab = tab === "deleted" || tab === "needs_retry" ? tab : "stored";
   const storedQuery = {
     page,
-    pageSize: PER_PAGE,
+    pageSize: ALUMNI_PAGE_SIZE,
     tab: storedTab,
     search: debouncedSearch,
     uploadedByEmail: myUploadsOnly ? (myEmail ?? undefined) : undefined,
@@ -381,7 +381,7 @@ export default function AlumniPage() {
   });
 
   const storedTotal = storedPage?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(storedTotal / PER_PAGE));
+  const totalPages = Math.max(1, Math.ceil(storedTotal / ALUMNI_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const paginated = storedPage?.items ?? [];
 

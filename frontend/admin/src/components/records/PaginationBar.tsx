@@ -1,4 +1,4 @@
-const PER_PAGE = 10;
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 
 export function PaginationBar({
   currentPage,
@@ -21,7 +21,7 @@ export function PaginationBar({
       className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
     >
       <span className="text-[12.5px] text-ink-faint">
-        Showing {Math.min((currentPage - 1) * PER_PAGE + 1, filteredLength)}–{Math.min(currentPage * PER_PAGE, filteredLength)} of {filteredLength} records
+        Showing {Math.min((currentPage - 1) * ADMIN_PAGE_SIZE + 1, filteredLength)}–{Math.min(currentPage * ADMIN_PAGE_SIZE, filteredLength)} of {filteredLength} records
       </span>
       <div className="ml-auto flex items-center gap-1.5">
         <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}

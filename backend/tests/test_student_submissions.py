@@ -676,7 +676,7 @@ def test_admin_list_records_page_passes_filters_and_returns_the_page(
             "/admin/records/page", params={"tab": "flagged", "search": "  jane  ", "page": 3}
         )
     assert response.status_code == 200
-    assert captured == {"page": 3, "page_size": 10, "tab": "flagged", "search": "jane"}
+    assert captured == {"page": 3, "page_size": 20, "tab": "flagged", "search": "jane"}
     assert response.json()["tab_counts"] == {
         "all": 59,
         "unreviewed": 168,

@@ -173,7 +173,7 @@ async def list_universities(request: Request) -> list[UniversitySummary]:
 async def list_universities_page(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=100),
+    page_size: int = Query(20, ge=1, le=100),
     search: str | None = Query(None, max_length=100),
     country: str | None = Query(None, max_length=100),
     only_needs_sync_retry: bool = False,

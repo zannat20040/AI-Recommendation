@@ -65,7 +65,7 @@ async def list_users(request: Request) -> list[AdminUserResponse]:
 async def list_users_page(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=100),
+    page_size: int = Query(20, ge=1, le=100),
     role: str | None = Query(None, max_length=100),
     search: str = Query("", max_length=200),
 ) -> AdminUserPageResponse:

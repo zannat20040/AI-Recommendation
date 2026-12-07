@@ -6,12 +6,10 @@ import { StudentProfileModal } from "@/components/StudentProfileModal";
 import { RecordRow } from "@/components/records/RecordRow";
 import { PaginationBar } from "@/components/records/PaginationBar";
 import { SkeletonListRow } from "@/components/skeletons/Skeleton";
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
-// Rows per page -- also the page_size sent to the server (it returns only this many).
-// Matches PaginationBar's own PER_PAGE, which computes the "Showing x-y" text.
-const PER_PAGE = 10;
 
 // Same priority rule the backend applies (per-candidate approve/flag,
 // 2026-08-16): ANY flagged candidate -> the whole row reads "Flagged";
@@ -76,7 +74,7 @@ export default function RecordsPage() {
     setError(null);
     setLoading(true);
     api
-      .listRecordsPage({ page, pageSize: PER_PAGE, tab, search: debouncedSearch })
+      .listRecordsPage({ page, pageSize: ADMIN_PAGE_SIZE, tab, search: debouncedSearch })
       .then((data) => {
         if (cancelled) return;
         setPageData(data);

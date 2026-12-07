@@ -18,8 +18,8 @@ import { StatusBanner } from "@/components/universities/StatusBanner";
 import { SearchFilterBar } from "@/components/universities/SearchFilterBar";
 import { PaginationBar } from "@/components/universities/PaginationBar";
 import { SkeletonUniversityRow } from "@/components/skeletons/Skeleton";
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 
-const PAGE_SIZE = 10;
 
 function toTitleCase(value: string): string {
   return value
@@ -83,7 +83,7 @@ export default function UniversitiesPage() {
     const q = queryRef.current;
     return api.listUniversitiesPage({
       page: q.page,
-      pageSize: PAGE_SIZE,
+      pageSize: ADMIN_PAGE_SIZE,
       search: q.search,
       country: q.countryFilter,
       onlyNeedsSyncRetry: q.onlyNeedsSyncRetry,
@@ -176,9 +176,9 @@ export default function UniversitiesPage() {
   const paginatedUniversities = pageData?.items ?? [];
   const totalMatching = pageData?.total ?? 0;
   const totalPages = pageData?.total_pages ?? 1;
-  const pageStart = ((pageData?.page ?? page) - 1) * PAGE_SIZE;
+  const pageStart = ((pageData?.page ?? page) - 1) * ADMIN_PAGE_SIZE;
   const pageFrom = totalMatching === 0 ? 0 : pageStart + 1;
-  const pageTo = Math.min(pageStart + PAGE_SIZE, totalMatching);
+  const pageTo = Math.min(pageStart + ADMIN_PAGE_SIZE, totalMatching);
   const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
     (n) => n === 1 || n === totalPages || Math.abs(n - page) <= 2,
   );

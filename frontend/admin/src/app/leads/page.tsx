@@ -8,11 +8,10 @@ import { SkeletonListRow, SkeletonStatCards, SkeletonToolbar } from "@/component
 import { IconChevronDown, IconTrash } from "@/components/icons";
 import { confirmAction } from "@/lib/confirmAction";
 import { usePermissions } from "@/lib/permissions-context";
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 
 type TabKey = "all" | "unreviewed" | "approved" | "flagged";
 
-// Rows per page -- also the page_size sent to the server (it returns only this many).
-const PER_PAGE = 20;
 
 // Literal class strings (not built from a template expression) for the
 // same static-scanning reason as similar per-item lookup tables elsewhere
@@ -93,7 +92,7 @@ export default function LeadsPage() {
     setError(null);
     setLoading(true);
     api
-      .listLeadsPage({ page, pageSize: PER_PAGE, tab, priority: priorityFilter, sort, dateFrom, dateTo, search: debouncedSearch })
+      .listLeadsPage({ page, pageSize: ADMIN_PAGE_SIZE, tab, priority: priorityFilter, sort, dateFrom, dateTo, search: debouncedSearch })
       .then((data) => {
         if (cancelled) return;
         setPageData(data);
@@ -346,7 +345,7 @@ export default function LeadsPage() {
               const isOpen = expandedDocumentsFor === lead.submission_id;
               const st = statusInfo(lead);
               const prio = priorityInfo(lead.priority);
-              const pair = AVATAR_PAIRS[(i + (currentPage - 1) * PER_PAGE) % AVATAR_PAIRS.length];
+              const pair = AVATAR_PAIRS[(i + (currentPage - 1) * ADMIN_PAGE_SIZE) % AVATAR_PAIRS.length];
               const initials = lead.name.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
               const suggestionText = lead.suggested_universities.length > 0 ? lead.suggested_universities.join(", ") : "No suggestion yet";
 
@@ -422,7 +421,7 @@ export default function LeadsPage() {
               className={`fixed right-0 bottom-0 z-15 flex flex-wrap items-center gap-3 py-3 px-[clamp(16px,3vw,32px)] bg-white/92 backdrop-blur-[10px] border-t border-line ${sidebarOffsetClass}`}
             >
               <span className="text-[12.5px] text-ink-faint">
-                Showing {Math.min((currentPage - 1) * PER_PAGE + 1, total)}–{Math.min(currentPage * PER_PAGE, total)} of {total} leads
+                Showing {Math.min((currentPage - 1) * ADMIN_PAGE_SIZE + 1, total)}–{Math.min(currentPage * ADMIN_PAGE_SIZE, total)} of {total} leads
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                 <button type="button" title="Previous" aria-label="Previous page" disabled={currentPage <= 1}

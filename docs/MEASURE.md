@@ -207,3 +207,15 @@ browser (needs an admin login).
 Now unused by the admin, kept for the Phase 3 removal list: `listRecords` and `listLeads` in
 `lib/api/records.ts`, and the proxy routes `app/api/records/route.ts` and
 `app/api/leads/route.ts`. The backend endpoints behind them were not checked for other users.
+
+## Phase 2, slice 2: 20 rows per page (branch admin/phase2-page-size)
+
+Owner's decision. Records, Universities and Users went from 10 to 20; Leads already used 20.
+Alumni stored batches stay at 4: its cards are large (4 batches were 54 KB in Phase 0), so 20
+would have meant roughly 270 KB per page. Both numbers now live in one place,
+`frontend/admin/src/lib/pagination.ts` (Records and Alumni had defined theirs twice), and the
+backend defaults of the `/page` endpoints match. Two tests that asserted the old default of 10
+were updated.
+
+Not changed: the course-entry list and the PDF list inside a university (10 per page). They
+page and filter in the browser, so they are a separate server-side pagination task.

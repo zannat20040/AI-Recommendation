@@ -160,7 +160,7 @@ def test_route_passes_params_through_and_returns_the_page(monkeypatch: pytest.Mo
     assert response.status_code == 200
     assert captured == {
         "page": 2,
-        "page_size": 10,
+        "page_size": 20,
         "search": "uni",
         "country": "denmark",
         "only_needs_sync_retry": True,

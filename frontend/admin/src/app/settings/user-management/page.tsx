@@ -5,8 +5,8 @@ import { api, type AdminRole, type AdminUser, type AdminUserPage } from "@/lib/a
 import { confirmAction } from "@/lib/confirmAction";
 import { SkeletonListRow } from "@/components/skeletons/Skeleton";
 import { PaginationBar } from "@/components/universities/PaginationBar";
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 
-const PAGE_SIZE = 10;
 
 const AV_PAIRS = [
   { bg: "bg-[#DDE5F4]", fg: "text-primary" },
@@ -26,7 +26,7 @@ export default function SettingsUsersPage(){
   // One server-side page: the role tab, (debounced) search and page number are all applied by the backend.
   const queryRef=useRef({page,role:tab==="all"?undefined:tab,search:debouncedSearch});queryRef.current={page,role:tab==="all"?undefined:tab,search:debouncedSearch};
   const reqId=useRef(0);
-  const loadUsers=useCallback(async()=>{const id=++reqId.current;try{const q=queryRef.current;const r=await api.listAdminUsersPage({page:q.page,pageSize:PAGE_SIZE,role:q.role,search:q.search});if(id===reqId.current)setUserPage(r)}catch{if(id===reqId.current)setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."})}},[]);
+  const loadUsers=useCallback(async()=>{const id=++reqId.current;try{const q=queryRef.current;const r=await api.listAdminUsersPage({page:q.page,pageSize:ADMIN_PAGE_SIZE,role:q.role,search:q.search});if(id===reqId.current)setUserPage(r)}catch{if(id===reqId.current)setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."})}},[]);
   const refresh=useCallback(async()=>{try{setRoles(await api.listAdminRoles())}catch{setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."})}await loadUsers()},[loadUsers]);
   useEffect(()=>{api.listAdminRoles().then(setRoles).catch(()=>setBanner({type:"error",message:"We couldn't load users and roles. Please refresh."}))},[]);
   useEffect(()=>{void loadUsers()},[loadUsers,page,tab,debouncedSearch]);
@@ -42,10 +42,10 @@ export default function SettingsUsersPage(){
   const tabs=useMemo(()=>[{id:"all",label:"All accounts"},...roleOpts.map(x=>({id:x.role_id,label:x.display_name}))],[roleOpts]);
   const tabCounts=useMemo(()=>{const by=userPage?.counts_by_role??{};const c:Record<string,number>={all:Object.values(by).reduce((a,b)=>a+b,0)};roleOpts.forEach(r=>{c[r.role_id]=by[r.role_id]??0});return c},[userPage,roleOpts]);
   const filtered=userPage?.items??[];
-  const total=userPage?.total??0;const totalPages=Math.max(1,Math.ceil(total/PAGE_SIZE));
+  const total=userPage?.total??0;const totalPages=Math.max(1,Math.ceil(total/ADMIN_PAGE_SIZE));
   // Removing the last account on the last page leaves us past the end.
   useEffect(()=>{if(userPage&&page>totalPages)setPage(totalPages)},[userPage,page,totalPages]);
-  const pageFrom=total===0?0:(page-1)*PAGE_SIZE+1;const pageTo=Math.min(page*PAGE_SIZE,total);
+  const pageFrom=total===0?0:(page-1)*ADMIN_PAGE_SIZE+1;const pageTo=Math.min(page*ADMIN_PAGE_SIZE,total);
   const pageNumbers=Array.from({length:totalPages},(_,k)=>k+1).filter(n=>n===1||n===totalPages||Math.abs(n-page)<=2);
   const activeCount=userPage?.active??0;const suspendedCount=userPage?.suspended??0;
 
