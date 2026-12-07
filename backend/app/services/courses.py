@@ -712,6 +712,7 @@ async def update_intake_data(
     source: str = "manual",
     actor: str | None = None,
     field_sources: dict[str, str] | None = None,
+    provenance_extra: dict[str, dict[str, Any]] | None = None,
 ) -> Intake:
     """Replaces the intake's data. `field_sources` overrides `source` for
     specific fields (e.g. scrape_inherited). Every CHANGED field is stamped in
@@ -734,6 +735,7 @@ async def update_intake_data(
                 "source": field_source,
                 "at": now,
                 "locked": field_source == "manual",
+                **(provenance_extra or {}).get(field, {}),
             }
         updated = (
             await conn.execute(

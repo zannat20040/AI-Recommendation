@@ -51,7 +51,12 @@ def merge_scraped_data(
         old_value = getattr(current, field)
         if new_value == old_value:
             continue
-        if provenance.get(field, {}).get("locked"):
+        entry = provenance.get(field, {})
+        if entry.get("source") == "combined" and entry.get("base") == proposed.model_dump(
+            mode="json"
+        ).get(field):
+            continue  # same as the course page said before; general facts stay joined
+        if entry.get("locked"):
             locked.append(field)
             continue
         setattr(merged, field, new_value)

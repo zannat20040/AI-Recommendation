@@ -951,3 +951,25 @@ CREATE INDEX ix_refresh_run_item_run ON refresh_run_item (run_id, state, positio
 -- Not a whitelist row on purpose: whitelist links are scraped, a root domain must never be.
 -- (migration d4b7f2a91c58)
 ALTER TABLE university_metadata ADD COLUMN official_website TEXT;
+
+
+-- Facts read from a university's general pages (fees, scholarships, accommodation, admissions),
+-- joined into course intakes by services/general_info.py. Derived data: a page's rows are
+-- replaced each time the page is read again. attached = FALSE means the page named a course
+-- we could not match, so it is shown for review and never used. (migration e5c8a1f3b9d2)
+CREATE TABLE general_fact (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    url                   TEXT NOT NULL,
+    normalized_url        TEXT NOT NULL,
+    field                 VARCHAR(40) NOT NULL,          -- an IntakeData field name
+    content               JSONB NOT NULL,                -- {text} or {name, amount, eligibility, deadline}
+    quote                 TEXT NOT NULL,                 -- words on the page that support it
+    degree                VARCHAR(20) NOT NULL DEFAULT 'any',  -- any | undergraduate | postgraduate
+    intake_month          SMALLINT,                      -- NULL = every intake
+    intake_year           SMALLINT,
+    course_ids            JSONB NOT NULL DEFAULT '[]'::jsonb,  -- empty = not limited to named courses
+    attached              BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_general_fact_page ON general_fact (master_university_id, normalized_url);
