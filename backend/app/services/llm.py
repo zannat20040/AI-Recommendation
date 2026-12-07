@@ -34,6 +34,7 @@ from app.services.llm_rate_limiter import (
 )
 from app.services.llm_rate_limiter import (
     AsyncSlidingWindowRateLimiter,
+    KeyTurns,
     _gemini_rate_limiter,
     shared_gemini_limiter,
 )
@@ -230,7 +231,7 @@ class RetryingStructuredLLM:
 
 class RotatingStructuredLLM:
     """Wraps N GeminiStructuredLLM adapters, one per real API key, and
-    advances to the next key whenever the current one is rate-limited.
+    spreads calls over them and moves on when one is rate-limited.
     Real motivation (2026-09-27): switching keys is far faster than
     waiting out a free-tier quota window, AND multiple keys give a real
     combined-throughput increase -- each key gets its OWN independent
@@ -238,12 +239,8 @@ class RotatingStructuredLLM:
     _gemini_rate_limiter), so N keys really do mean ~N x the effective
     calls-per-minute budget, not just failover.
 
-    Sticky rotation: the "current" index persists ACROSS calls (an
-    instance lives for the process, same as get_structured_llm's old
-    single-adapter return value did), so a key that just got rate-limited
-    isn't immediately retried by the very next unrelated call either --
-    only single-adapter cases (get_structured_llm with exactly one
-    configured key) skip this wrapper entirely, so a one-key deployment's
+    Order of keys: see llm_rate_limiter.KeyTurns. Only single-adapter cases
+    (get_structured_llm with one key) skip this wrapper, so a one-key deployment's
     behavior is byte-for-byte unchanged from before this existed.
 
     Wrapped by RetryingStructuredLLM exactly like a single adapter was --
@@ -256,7 +253,7 @@ class RotatingStructuredLLM:
         if not adapters:
             raise ValueError("RotatingStructuredLLM needs at least one adapter")
         self._adapters = adapters
-        self._current = 0
+        self._turns = KeyTurns(len(adapters))
 
     @property
     def model(self) -> str:
@@ -264,13 +261,14 @@ class RotatingStructuredLLM:
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
         last_exc: LLMRateLimitError | None = None
-        for _ in range(len(self._adapters)):
-            adapter = self._adapters[self._current]
+        for index in self._turns.order():
             try:
-                return await adapter.generate_structured(system=system, user=user, schema=schema)
+                return await self._adapters[index].generate_structured(
+                    system=system, user=user, schema=schema
+                )
             except LLMRateLimitError as exc:
                 last_exc = exc
-                self._current = (self._current + 1) % len(self._adapters)
+                self._turns.rest(index)
         assert last_exc is not None
         raise last_exc
 

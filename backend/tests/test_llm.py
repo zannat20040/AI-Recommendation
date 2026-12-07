@@ -585,3 +585,15 @@ def test_shared_factory_does_not_cache_failures() -> None:
         get_shared_structured_llm(_settings())
     with pytest.raises(LLMNotConfiguredError):
         get_shared_structured_llm(_settings())
+
+
+def test_rotating_llm_spreads_calls_over_all_keys() -> None:
+    """A full per-key window makes that key wait, never fail -- so the calls have to
+    be shared out, or only the first key's budget is ever used."""
+    adapters = [_NamedFlakyLLM(f"key-{i}", rate_limited=False) for i in range(4)]
+    llm = RotatingStructuredLLM(adapters)
+
+    for _ in range(8):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert [a.calls for a in adapters] == [2, 2, 2, 2]

@@ -80,6 +80,29 @@ GEMINI_CALLS_PER_MINUTE = 14
 _gemini_rate_limiter = AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0)
 
 
+class KeyTurns:
+    """Which API key to try, in what order. Keys take turns, so every key's budget
+    is used (a full window makes a key wait, not fail, so trying one key until it
+    fails never reaches the others). A key Google just refused goes to the back of
+    the line for a while."""
+
+    def __init__(self, count: int, rest_seconds: float = 60.0) -> None:
+        self._count = count
+        self._rest_seconds = rest_seconds
+        self._next = 0
+        self._resting_until = [0.0] * count
+
+    def order(self) -> list[int]:
+        start = self._next
+        self._next = (start + 1) % self._count
+        now = time.monotonic()
+        turn = [(start + step) % self._count for step in range(self._count)]
+        return sorted(turn, key=lambda i: self._resting_until[i] > now)
+
+    def rest(self, index: int) -> None:
+        self._resting_until[index] = time.monotonic() + self._rest_seconds
+
+
 # Atomic in Redis: take a slot (returns 0) or say how many ms until one frees up.
 # Redis' own clock is used, so processes never disagree about the time.
 _TAKE_SLOT = """

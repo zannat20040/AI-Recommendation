@@ -34,6 +34,7 @@ from app.services.llm import LLMNotConfiguredError, LLMOutputError, LLMRateLimit
 from app.services.llm_rate_limiter import (
     GEMINI_CALLS_PER_MINUTE,
     AsyncSlidingWindowRateLimiter,
+    KeyTurns,
     shared_gemini_limiter,
 )
 
@@ -128,7 +129,7 @@ class RetryingEmbedder:
 
 
 class RotatingEmbedder:
-    """Same sticky-rotation-on-rate-limit shape as RotatingStructuredLLM
+    """Same take-turns-and-skip-refused-keys shape as RotatingStructuredLLM
     (app/services/llm.py) -- N real keys, each with its OWN independent
     AsyncSlidingWindowRateLimiter, so N keys give ~N x combined throughput,
     not just failover."""
@@ -137,17 +138,16 @@ class RotatingEmbedder:
         if not adapters:
             raise ValueError("RotatingEmbedder needs at least one adapter")
         self._adapters = adapters
-        self._current = 0
+        self._turns = KeyTurns(len(adapters))
 
     async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
         last_exc: LLMRateLimitError | None = None
-        for _ in range(len(self._adapters)):
-            adapter = self._adapters[self._current]
+        for index in self._turns.order():
             try:
-                return await adapter.embed_batch(texts, task_type=task_type)
+                return await self._adapters[index].embed_batch(texts, task_type=task_type)
             except LLMRateLimitError as exc:
                 last_exc = exc
-                self._current = (self._current + 1) % len(self._adapters)
+                self._turns.rest(index)
         assert last_exc is not None
         raise last_exc
 
