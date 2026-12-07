@@ -1,0 +1,64 @@
+name: Checks
+
+# Runs on every branch and pull request, and before every deploy
+# (deploy.yml calls it).
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ai_recom
+          POSTGRES_PASSWORD: ai_recom
+          POSTGRES_DB: ai_recom
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ai_recom" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
+      # black and ruff are pinned so a new release cannot fail an unchanged branch
+      - run: pip install -e ".[dev]" black==26.5.1 ruff==0.15.21
+      - run: black --check .
+      - run: ruff check .
+      - run: alembic upgrade head
+      - run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [admin, widget]
+    defaults:
+      run:
+        working-directory: frontend/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/${{ matrix.app }}/package-lock.json
+      - run: npm ci
+      - run: npm run build

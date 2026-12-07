@@ -888,7 +888,8 @@ async def _list_records_and_review_scenario() -> None:
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "INSERT INTO university_metadata (master_university_id, university_name, country) "
+                    "INSERT INTO university_metadata "
+                    "(master_university_id, university_name, country) "
                     "VALUES (:id, 'Uni X', 'United Kingdom')"
                 ),
                 {"id": university_id},

@@ -114,7 +114,8 @@ async def _gap_cap_scenario() -> None:
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE admin_daily_activity SET last_seen_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' "
+                    "UPDATE admin_daily_activity "
+                    "SET last_seen_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' "
                     "WHERE user_id = :u AND activity_date = CURRENT_DATE"
                 ),
                 {"u": user_id},

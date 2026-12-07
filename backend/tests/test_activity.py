@@ -144,9 +144,7 @@ def test_user_action_log(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.activity.get_action_log", fake_log)
 
     with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
-        response = client.get(
-            "/admin/activity/daily/usr-1/log", params={"date": "2026-08-20"}
-        )
+        response = client.get("/admin/activity/daily/usr-1/log", params={"date": "2026-08-20"})
 
     assert response.status_code == 200
     assert captured["user_id"] == "usr-1"
@@ -160,8 +158,9 @@ def test_user_action_log(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_heartbeat_requires_only_login_not_activity_read() -> None:
     """Reporting your OWN presence needs no special permission -- every
     logged-in admin may heartbeat, even one with zero other grants."""
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
     from uuid import uuid4
+
+    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-grants-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, [])
@@ -179,16 +178,15 @@ def test_heartbeat_requires_only_login_not_activity_read() -> None:
 
 @pytest.mark.enforce_admin_auth
 def test_live_users_requires_activity_read() -> None:
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
     from uuid import uuid4
+
+    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-activity-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, ["universities:read"])
     try:
         with TestClient(app) as client:
-            response = client.get(
-                "/admin/activity/live", headers={"X-Admin-Session": token}
-            )
+            response = client.get("/admin/activity/live", headers={"X-Admin-Session": token})
         assert response.status_code == 403
     finally:
         _cleanup_restricted_role(role_id, email)

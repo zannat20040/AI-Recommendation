@@ -23,12 +23,13 @@ dropped here -- kept in place, deprecated and unused by new code, as
 a rollback path. A later, separate migration removes it once the new
 table has been live and trusted.
 """
+
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = 'fb55dee2bac5'
-down_revision: str | None = '2a3b3518eb8f'
+revision: str = "fb55dee2bac5"
+down_revision: str | None = "2a3b3518eb8f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

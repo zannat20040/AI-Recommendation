@@ -80,9 +80,12 @@ async def _seed_university(engine: AsyncEngine, university_id: str) -> None:
 async def _cleanup(engine: AsyncEngine, university_id: str, batch_id: str | None) -> None:
     async with engine.begin() as conn:
         if batch_id:
-            await conn.execute(text("DELETE FROM alumni_batches WHERE batch_id = :id"), {"id": batch_id})
+            await conn.execute(
+                text("DELETE FROM alumni_batches WHERE batch_id = :id"), {"id": batch_id}
+            )
         await conn.execute(
-            text("DELETE FROM university_metadata WHERE master_university_id = :id"), {"id": university_id}
+            text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+            {"id": university_id},
         )
     await engine.dispose()
 
@@ -140,7 +143,10 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         async with engine.connect() as conn:
             row = (
                 await conn.execute(
-                    text("SELECT alumni_id, review_status, stored_at FROM alumni_batches WHERE batch_id=:id"),
+                    text(
+                        "SELECT alumni_id, review_status, stored_at "
+                        "FROM alumni_batches WHERE batch_id=:id"
+                    ),
                     {"id": batch_id},
                 )
             ).one()
@@ -177,7 +183,9 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
 
         async with engine.connect() as conn:
             remaining_batch = (
-                await conn.execute(text("SELECT 1 FROM alumni_batches WHERE batch_id=:id"), {"id": batch_id})
+                await conn.execute(
+                    text("SELECT 1 FROM alumni_batches WHERE batch_id=:id"), {"id": batch_id}
+                )
             ).first()
             remaining_staging = (
                 await conn.execute(

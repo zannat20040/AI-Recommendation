@@ -13,12 +13,13 @@ Deliberately grants ONLY 'admin' -- staff activity/presence data is
 sensitive, so no other role gets it by default. Extending it to another
 role is a real access-control decision left to the Access Control UI.
 """
+
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = 'fe1a42d9531f'
-down_revision: str | None = '4f718707f014'
+revision: str = "fe1a42d9531f"
+down_revision: str | None = "4f718707f014"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -18,12 +18,13 @@ signal between the two.
 Nullable, no default -- every existing row is unambiguously "not mid-
 delete".
 """
+
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = '2a3b3518eb8f'
-down_revision: str | None = '1f38b54c1a34'
+revision: str = "2a3b3518eb8f"
+down_revision: str | None = "1f38b54c1a34"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
