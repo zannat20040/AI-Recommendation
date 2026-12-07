@@ -1889,7 +1889,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
     async def _scenario() -> None:
         redis = Redis.from_url(RealSettings().redis_url)
         key = matching.search_cache.cache_key(
-            student.model_dump_json(exclude={"name", "email", "phone"})
+            student.model_dump_json(exclude=matching.search_cache.FIELDS_NOT_IN_KEY)
         )
         # Pre-clean, not just post-clean: this fixture's core fields
         # (Computer Science/BSc/masters/low) are common, realistic demo

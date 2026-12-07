@@ -823,7 +823,7 @@ async def search(
     only (search_cache.py) -- the reasoning call below always runs fresh,
     on every request, regardless of cache status. Never caches LLM
     reasoning text."""
-    student_json = student.model_dump_json(exclude={"name", "email", "phone"})
+    student_json = student.model_dump_json(exclude=search_cache.FIELDS_NOT_IN_KEY)
     key = search_cache.cache_key(student_json)
     cached = await search_cache.get(redis, key)
     if cached is not None:

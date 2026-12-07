@@ -71,6 +71,12 @@ SEARCH_CACHE_TTL_SECONDS = 24 * 60 * 60
 SEARCH_CACHE_VERSION = 3
 
 
+# StudentProfilePayload fields that never change which candidates are found: contact
+# details, and the per-submission id and triage priority. Leaving them out lets students
+# with the same profile share one entry. Add a field here only if matching never reads it.
+FIELDS_NOT_IN_KEY = frozenset({"name", "email", "phone", "submission_id", "priority"})
+
+
 def cache_key(student_json: str) -> str:
     """student_json must already exclude fields irrelevant to matching (see
     matching.py's call site) -- this function only hashes what it's given."""

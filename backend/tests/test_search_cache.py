@@ -8,6 +8,8 @@ logic, which needs no infra at all.
 """
 
 import asyncio
+import re
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -16,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings
-from app.services import search_cache, universities
+from app.services import matching, search_cache, universities
 from app.services.matching_ranking import CandidateInput, RankingResult
 from app.services.universities import UniversityRequirementsPatch
 from app.services.widget import StudentProfilePayload
@@ -37,7 +39,7 @@ def _student(**overrides: object) -> StudentProfilePayload:
 
 
 def _student_json(student: StudentProfilePayload) -> str:
-    return student.model_dump_json(exclude={"name", "email", "phone"})
+    return student.model_dump_json(exclude=search_cache.FIELDS_NOT_IN_KEY)
 
 
 def _real_redis() -> Redis:
@@ -68,6 +70,58 @@ def test_cache_key_is_stable_and_prefixed() -> None:
     key2 = search_cache.cache_key(_student_json(student))
     assert key1 == key2
     assert key1.startswith("search:")
+
+
+def test_cache_key_ignores_submission_id_and_priority() -> None:
+    a = _student(submission_id="sub-aaaaaaaaaaaa", priority="high")
+    b = _student(submission_id="sub-bbbbbbbbbbbb", priority="low")
+    assert search_cache.cache_key(_student_json(a)) == search_cache.cache_key(_student_json(b))
+
+
+def test_matching_never_reads_a_field_that_is_left_out_of_the_cache_key() -> None:
+    # If matching starts using one of these, two students would wrongly share results.
+    services = Path(matching.__file__).parent
+    fields = "|".join(sorted(search_cache.FIELDS_NOT_IN_KEY))
+    reads = re.compile(rf"\bstudent\.({fields})\b")
+    offenders = [
+        p.name for p in services.glob("matching*.py") if reads.search(p.read_text("utf-8"))
+    ]
+    assert offenders == []
+
+
+def test_second_student_with_the_same_profile_reuses_candidates_but_ranks_fresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    computed: list[str | None] = []
+    ranked_for: list[str | None] = []
+
+    async def fake_compute(engine: object, settings: object, student: StudentProfilePayload):
+        computed.append(student.submission_id)
+        return "university_fallback", [], set()
+
+    async def fake_finalize(engine, settings, student, path, candidates):
+        ranked_for.append(student.submission_id)
+        return path
+
+    monkeypatch.setattr(matching, "_compute_path_and_candidates", fake_compute)
+    monkeypatch.setattr(matching, "_finalize", fake_finalize)
+    major = f"Cache Share Test {uuid4().hex}"  # unique, so no earlier entry can exist
+    first = _student(previous_major=major, submission_id="sub-first0000001", name="Alice")
+    second = _student(previous_major=major, submission_id="sub-second000002", name="Bob")
+
+    async def _scenario() -> None:
+        redis = _real_redis()
+        try:
+            await matching.search(object(), object(), redis, first)  # type: ignore[arg-type]
+            await matching.search(object(), object(), redis, second)  # type: ignore[arg-type]
+        finally:
+            await redis.delete(search_cache.cache_key(_student_json(first)))
+            await redis.aclose()
+
+    asyncio.run(_scenario())
+
+    assert computed == ["sub-first0000001"]
+    assert ranked_for == ["sub-first0000001", "sub-second000002"]
 
 
 # ── get/set/invalidate_university round trip -- real Redis ──

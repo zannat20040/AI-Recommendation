@@ -138,3 +138,50 @@ Two problems found by that check, both fixed in the same change:
 
 Still true: a search that arrives in the first ~30 s after a start waits for the rest of the
 warm-up (one measured at 37.5 s, still under the 60 s deadline).
+
+## Phase 1, step 5: cache review (no code changed)
+
+| Cache | Where | Limit / expiry | Student data |
+|---|---|---|---|
+| Search candidates (`search_cache.py`) | Redis | 24 h, cleared on university, alumni and approval changes | Value: universities and grounding text only. Key: a hash of the profile without name, email, phone |
+| Query embeddings (`_embed_query_cache`) | process memory | 256 entries | Academic profile text, no name, email or phone; never written to disk |
+| Topic embeddings, Pinecone handles, Gemini clients | process memory | fixed small set | none |
+
+Finding: the search cache almost never helps a different student. The key includes
+`submission_id` (new for every widget submission) and `priority`; matching reads neither.
+Checked with the real key function: same profile with two submission ids gives two keys, and
+priority high/low gives two keys. So a hit happens only when the same submission is searched
+again (the widget's retry). Each of those one-off entries is also added to the index set of
+every qualifying university (from the code; Redis memory use not measured).
+
+Not changed, waiting for the owner: excluding the two fields would let students with an
+identical profile share a candidate list for up to 24 h. The ranking text is still generated
+fresh each time. The known gap in `search_cache.py` would then matter more: a university that
+newly becomes eligible does not clear older entries, so they can miss it until they expire.
+
+## Phase 1 summary (same fake student, same laptop)
+
+| Case | Baseline | Now |
+|---|---|---|
+| First search after a server start (warm-up done) | 66.7 s | 14.3 s |
+| Cold search, warm server | 24.5 s | about 9-12 s |
+| Cached search | 3.9 s | about 3.6 s |
+| Thin match | 24.0 s | 19.6 s (last measured after slice 1) |
+
+Branches are stacked and must be merged in this order: `perf/search-dedupe-pinecone`,
+`perf/search-startup-warmup`, `perf/search-embed-latency`, `perf/search-tier-parallel`,
+`perf/search-warm-llm`, `perf/search-deadline`. Nothing is on `main`, so nothing is deployed.
+
+## Phase 1, step 5: cache fix applied (branch perf/search-cache-key, stacked on perf/search-deadline)
+
+The owner chose to share entries. `search_cache.FIELDS_NOT_IN_KEY` now leaves out name,
+email, phone, `submission_id` and `priority`. A guard test fails if matching code starts
+reading one of them.
+
+Live check, four fake students with the same profile and different submission ids:
+student 1 took 13.7 s (search 5.5 s, ranking LLM 8.2 s); students 2-4 took 4.5, 3.7 and
+4.1 s (ranking LLM only). The cached value holds no contact details or submission id and is
+about 73 KB per profile. The LLM call alone varies widely (3.7-8.2 s), so one cache hit can
+still be slow.
+
+Merge order is the one listed above with `perf/search-cache-key` added last.
