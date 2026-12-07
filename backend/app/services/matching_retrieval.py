@@ -12,14 +12,17 @@ inference to Gemini directly (app/services/gemini_embed.py) -- see that
 module's docstring for why; _embed_query is now natively async (the
 Gemini client's own async method), no asyncio.to_thread needed for it.
 
-Pinecone query calls are dispatched via asyncio.to_thread and share one
+Pinecone query calls run in their own thread pool (in_query_thread) and share one
 cached Index handle per index (_get_index): building a client and resolving
 an Index per call cost 2-45 s each, a reused handle answers in about 0.4 s."""
 
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from typing import Any
 
 from pinecone import Pinecone
 from rapidfuzz import fuzz
@@ -61,6 +64,19 @@ def _query_text(student: StudentProfilePayload) -> str:
     if student.current_residence_country:
         parts.append(f"Currently resides in {student.current_residence_country}.")
     return " ".join(parts)
+
+
+# A search makes about 18 Pinecone queries that only wait on the network. In the
+# default pool (CPU count + 4 threads, shared with OCR and the rest) searches
+# queued behind each other and timed out under load (docs/MEASURE.md).
+PINECONE_QUERY_THREADS = 64
+_query_threads = ThreadPoolExecutor(
+    max_workers=PINECONE_QUERY_THREADS, thread_name_prefix="pinecone"
+)
+
+
+async def in_query_thread(query_fn: Callable[..., Any], *args: Any) -> Any:
+    return await asyncio.get_running_loop().run_in_executor(_query_threads, query_fn, *args)
 
 
 @lru_cache(maxsize=8)
@@ -297,7 +313,7 @@ async def _topic_matches(settings: Settings, master_university_id: str) -> list[
         return list(
             await asyncio.gather(
                 *(
-                    asyncio.to_thread(
+                    in_query_thread(
                         _query_topic_chunks_sync, settings, embedding, master_university_id
                     )
                     for embedding in embeddings
@@ -379,7 +395,7 @@ async def _fetch_grounding_chunks(
     ones, so a university's intake dates and career/post-study-work content
     reach the reasoning call too (at most TOPIC_CHUNKS_PER_TOPIC per topic)."""
     main_matches, topic_matches = await asyncio.gather(
-        asyncio.to_thread(
+        in_query_thread(
             _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
         ),
         _topic_matches(settings, master_university_id),

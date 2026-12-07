@@ -400,3 +400,29 @@ Redis is down, each process paces itself as before. The key itself is never stor
 Effect to know before merging: a running scrape and a student's search now use the same budget.
 With 12 keys that is 168 calls a minute; with only one key a search could wait behind a scrape.
 The number of keys on the server has not been checked.
+
+## Load test of POST /matching/search (2026-12-08)
+
+Fake students, real Postgres and Redis, Gemini and Pinecone replaced by fakes with fixed delays
+(Pinecone 0.4s a query, embedding 1s, reasoning 6s). One laptop, 8 CPUs, Windows. Tool:
+`backend/scripts/load_test_search.py` (how to run it is in its first lines).
+
+Searches sent at the same moment; one web process:
+
+| Students | Before | After |
+|---|---|---|
+| 20 | median 19.1s | median 11.7s |
+| 100 | all 100 timed out (504) | all answered, median 15.3s |
+| 300 | all timed out | all answered, median 28.2s |
+| 1000 | all timed out | 379 answered, 516 timed out, 105 could not connect |
+
+Cause: a search makes 18 Pinecone queries, and they waited in the default thread pool
+(12 threads here, fewer on a smaller server). They now have their own 64 threads.
+
+More web processes, 300 students at once: 1 worker 42.8s, 2 workers 26.4s, 4 workers 19.9s.
+With 1000 at once and 2 or 4 workers the test itself failed on this laptop, so there is no number.
+To try on the server, set `WEB_CONCURRENCY=2` in its `.env` (uvicorn reads it), measure, then 3.
+Each worker can open 15 database connections and Postgres allows 100 in total.
+
+Not covered by this test: Gemini's limit. With 12 keys of separate projects it is about 168
+reasoning calls a minute, which is lower than what the web server can now do.

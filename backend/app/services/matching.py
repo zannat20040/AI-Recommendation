@@ -69,6 +69,7 @@ from app.services.matching_retrieval import (
     _query_approved_recommendations_sync,
     _query_text,
     _query_universities_raw_sync,
+    in_query_thread,
     warm_topic_embeddings,
 )
 from app.services.widget import StudentProfilePayload
@@ -246,7 +247,7 @@ class _TierPrefetch:
         self._tasks: dict[tuple[str, tuple[str, ...]], asyncio.Future] = {}
 
     def start(self, kind: str, query_fn, settings: Settings, vector: list[float], ids: list[str]):
-        task = asyncio.ensure_future(asyncio.to_thread(query_fn, settings, vector, ids))
+        task = asyncio.ensure_future(in_query_thread(query_fn, settings, vector, ids))
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
         self._tasks[(kind, tuple(ids))] = task
 
@@ -261,7 +262,7 @@ class _TierPrefetch:
         task = self._tasks.pop((kind, tuple(ids)), None)
         if task is not None:
             return await task
-        return await asyncio.to_thread(query_fn, settings, vector, ids)
+        return await in_query_thread(query_fn, settings, vector, ids)
 
 
 async def _start_tier_prefetch(
@@ -312,7 +313,7 @@ async def _run_tier_query(
     ids: list[str],
 ):
     if prefetch is None:
-        return await asyncio.to_thread(query_fn, settings, vector, ids)
+        return await in_query_thread(query_fn, settings, vector, ids)
     return await prefetch.run(kind, query_fn, settings, vector, ids)
 
 
@@ -632,7 +633,7 @@ async def _compute_path_and_candidates(
     qualifying_university_ids = {uid for uid, *_rest in candidate_map.values()}
     alumni_matches = []
     if candidate_map:
-        alumni_matches = await asyncio.to_thread(
+        alumni_matches = await in_query_thread(
             _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
         )
     qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
