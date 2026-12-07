@@ -187,11 +187,32 @@ export const UniversityOptionSchema = z.object({
 });
 export type UniversityOption = z.infer<typeof UniversityOptionSchema>;
 
+const CourseEntryPageSchema = z.object({
+  items: z.array(CourseEntrySchema),
+  total: z.number().int(),
+  total_all: z.number().int(),
+  page: z.number().int(),
+  total_pages: z.number().int(),
+  matching_ids: z.array(z.number().int()),
+});
+export type CourseEntryPage = z.infer<typeof CourseEntryPageSchema>;
+
 export const courseEntriesApi = {
   listUniversitiesForCourseEntries: () =>
     request(z.array(UniversityOptionSchema), `/course-entries`),
   listCourseEntries: (id: string) =>
     request(z.array(CourseEntrySchema), `/universities/${id}/course-entries`),
+  // One page of courses, searched by the server -- what the course list page uses.
+  listCourseEntriesPage: (id: string, q: { page: number; pageSize: number; search: string }) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      search: q.search,
+    });
+    return request(CourseEntryPageSchema, `/universities/${id}/course-entries/page?${params.toString()}`);
+  },
+  getCourseEntry: (id: string, entryId: number) =>
+    request(CourseEntrySchema, `/universities/${id}/course-entries/${entryId}`),
   createCourseEntry: (id: string, fields: CourseEntryFields) =>
     request(CourseEntrySchema, `/universities/${id}/course-entries`, {
       method: "POST",

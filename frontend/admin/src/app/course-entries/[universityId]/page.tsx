@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, type CourseEntry, type CourseEntryFields } from "@/lib/api";
+import { ApiError, api, type CourseEntry, type CourseEntryFields, type CourseEntryPage } from "@/lib/api";
+import { ADMIN_PAGE_SIZE } from "@/lib/pagination";
 import { confirmAction } from "@/lib/confirmAction";
 import { PURGE_MAX_POLL_ATTEMPTS, pollTaskUntilTerminal } from "@/lib/pollTask";
 import { formatPurgeResult } from "@/lib/taskReports";
@@ -21,8 +22,6 @@ import { CourseEntryForm } from "@/components/universities/CourseEntryForm";
 import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
 import { EmptyBlock } from "@/components/EmptyBlock";
 import { SkeletonList } from "@/components/skeletons/Skeleton";
-
-const PER_PAGE = 10;
 
 function errorMessage(exc: unknown): string {
   return exc instanceof ApiError ? exc.message : exc instanceof Error ? exc.message : String(exc);
@@ -54,9 +53,11 @@ function CourseEntriesForUniversity() {
   const { setCrumb } = useBreadcrumb();
 
   const [universityName, setUniversityName] = useState<string | null>(null);
-  const [entries, setEntries] = useState<CourseEntry[]>([]);
+  const [pageData, setPageData] = useState<CourseEntryPage | null>(null);
   const [loading, setLoading] = useState(true);
+  const [fetching, setFetching] = useState(false);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -70,36 +71,72 @@ function CourseEntriesForUniversity() {
     total: number;
   } | null>(null);
 
-  async function refresh() {
+  // A ref, so a refresh at the end of a long bulk action reloads the page the
+  // admin is on now. The counter drops a slow answer that arrives late.
+  const query = useRef({ page, search: debouncedSearch });
+  query.current = { page, search: debouncedSearch };
+  const latestRequest = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const requestNumber = ++latestRequest.current;
+    setFetching(true);
     try {
-      const list = await api.listCourseEntries(universityId);
-      setEntries(list);
+      const data = await api.listCourseEntriesPage(universityId, {
+        ...query.current,
+        pageSize: ADMIN_PAGE_SIZE,
+      });
+      if (requestNumber !== latestRequest.current) return;
+      setPageData(data);
+      // Deleting the last row of the last page leaves us past the end.
+      if (data.page !== query.current.page) setPage(data.page);
     } catch (exc) {
       toast.error(`Couldn't load courses: ${errorMessage(exc)}`);
     } finally {
-      setLoading(false);
+      if (requestNumber === latestRequest.current) {
+        setLoading(false);
+        setFetching(false);
+      }
     }
-  }
+  }, [universityId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh, page, debouncedSearch]);
+
+  // Wait for the typing to pause before asking the server to search.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   // Lets the "Edit" link (below) be a real <a> -- ctrl/cmd-click or
   // middle-click opens the edit form in a new tab natively, since the
   // entry id round-trips through the URL instead of only living in
   // in-memory state. A plain click still does an in-page, same-tab
   // transition (this is the same route, so Next.js doesn't lose scroll
-  // position or re-fetch `entries`) -- this effect is what actually opens
-  // the form once the id is present, whichever way the id arrived.
+  // position) -- this effect is what actually opens the form once the id is
+  // present, whichever way the id arrived. The entry is fetched by id because
+  // it may not be on the page being shown.
   useEffect(() => {
-    const editId = searchParams.get("edit");
-    if (!editId || entries.length === 0) return;
-    const match = entries.find((e) => String(e.id) === editId);
-    if (match && editingEntry?.id !== match.id) {
-      openEditForm(match);
-    }
+    const editId = Number(searchParams.get("edit"));
+    if (!editId || editingEntry?.id === editId) return;
+    let cancelled = false;
+    api
+      .getCourseEntry(universityId, editId)
+      .then((entry) => {
+        if (!cancelled) openEditForm(entry);
+      })
+      .catch((exc) => toast.error(`Couldn't open that course: ${errorMessage(exc)}`));
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- editingEntry is read, not a trigger; re-running on its own change would fight closeForm's own param clear
-  }, [searchParams, entries]);
+  }, [searchParams, universityId]);
 
   useEffect(() => {
-    void refresh();
     // The picker list is the only course_entries-gated source of a
     // university's name (UniversitySummary/getUniversity both require
     // universities:read) -- reused here rather than adding a second
@@ -117,17 +154,22 @@ function CourseEntriesForUniversity() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setCrumb is stable (context setter); only universityId should re-trigger this
   }, [universityId]);
 
-  const filtered = entries.filter((entry) => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (entry.course_name + " " + entry.degree_level).toLowerCase().includes(q);
-  });
+  const paginated = pageData?.items ?? [];
+  const matchingIds = pageData?.matching_ids ?? [];
+  const total = pageData?.total ?? 0;
+  const totalPages = pageData?.total_pages ?? 1;
+  const currentPage = pageData?.page ?? page;
+  const pageFrom = total === 0 ? 0 : (currentPage - 1) * ADMIN_PAGE_SIZE + 1;
+  const pageTo = Math.min(currentPage * ADMIN_PAGE_SIZE, total);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
-  const currentPage = Math.min(page, totalPages);
-  const paginated = filtered.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
-  const pageFrom = filtered.length === 0 ? 0 : (currentPage - 1) * PER_PAGE + 1;
-  const pageTo = Math.min(currentPage * PER_PAGE, filtered.length);
+  // Names for a failure message; the course may be on another page.
+  async function courseName(id: number): Promise<string> {
+    try {
+      return (await api.getCourseEntry(universityId, id)).course_name;
+    } catch {
+      return String(id);
+    }
+  }
 
   async function handleSubmit(fields: CourseEntryFields) {
     if (editingEntry) {
@@ -209,8 +251,8 @@ function CourseEntriesForUniversity() {
 
   function toggleSelectAllFiltered() {
     setSelectedIds((prev) => {
-      const allSelected = filtered.length > 0 && filtered.every((e) => prev.has(e.id));
-      return allSelected ? new Set() : new Set(filtered.map((e) => e.id));
+      const allSelected = matchingIds.length > 0 && matchingIds.every((id) => prev.has(id));
+      return allSelected ? new Set() : new Set(matchingIds);
     });
   }
 
@@ -233,8 +275,7 @@ function CourseEntriesForUniversity() {
         await api.pushCourseToScrape(universityId, id);
         succeeded++;
       } catch (exc) {
-        const entry = entries.find((e) => e.id === id);
-        failures.push(`${entry?.course_name ?? id}: ${errorMessage(exc)}`);
+        failures.push(`${await courseName(id)}: ${errorMessage(exc)}`);
       }
       setBulkPushProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
     }
@@ -273,8 +314,7 @@ function CourseEntriesForUniversity() {
         if (pdf_source_flagged) anyPdfSourceFlagged = true;
         succeeded++;
       } catch (exc) {
-        const entry = entries.find((e) => e.id === id);
-        failures.push(`${entry?.course_name ?? id}: ${errorMessage(exc)}`);
+        failures.push(`${await courseName(id)}: ${errorMessage(exc)}`);
       }
       setBulkDeleteProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
     }
@@ -370,7 +410,7 @@ function CourseEntriesForUniversity() {
       <section className="bg-white border border-line rounded-xl overflow-hidden">
         {loading ? (
           <SkeletonList />
-        ) : entries.length === 0 ? (
+        ) : (pageData?.total_all ?? 0) === 0 ? (
           <EmptyBlock title="No courses added yet" />
         ) : (
           <>
@@ -392,7 +432,7 @@ function CourseEntriesForUniversity() {
                 <label className="flex items-center gap-1.5 text-[12px] font-medium text-ink-muted cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={filtered.length > 0 && filtered.every((e) => selectedIds.has(e.id))}
+                    checked={matchingIds.length > 0 && matchingIds.every((id) => selectedIds.has(id))}
                     onChange={toggleSelectAllFiltered}
                     className="h-3.5 w-3.5 accent-primary cursor-pointer"
                   />
@@ -431,10 +471,10 @@ function CourseEntriesForUniversity() {
               </div>
             </div>
 
-            {filtered.length === 0 ? (
-              <EmptyBlock title={`No courses match "${search}"`} />
+            {total === 0 ? (
+              <EmptyBlock title={`No courses match "${debouncedSearch}"`} />
             ) : (
-              <div className="flex flex-col">
+              <div className={`flex flex-col transition-opacity ${fetching ? "opacity-60" : ""}`}>
                 {paginated.map((entry, pi) => (
                   <div
                     key={entry.id}
@@ -532,19 +572,19 @@ function CourseEntriesForUniversity() {
               </div>
             )}
 
-            {filtered.length > 0 && (
+            {total > 0 && (
               <div className="border-t border-line px-5 min-h-14 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-[12.5px] text-ink-faint whitespace-nowrap py-2">
                   Showing{" "}
                   <span className="font-mono font-semibold text-ink">
                     {pageFrom}–{pageTo}
                   </span>{" "}
-                  of <span className="font-mono font-semibold text-ink">{filtered.length}</span>
+                  of <span className="font-mono font-semibold text-ink">{total}</span>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 py-2">
                   <button
                     type="button"
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    onClick={() => setPage(Math.max(1, currentPage - 1))}
                     disabled={currentPage <= 1}
                     className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
                   >
@@ -556,7 +596,7 @@ function CourseEntriesForUniversity() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
                     disabled={currentPage >= totalPages}
                     className="flex h-8 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.75 text-xs font-semibold text-ink-nav outline-none hover:bg-hover-subtle disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface"
                   >

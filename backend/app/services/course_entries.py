@@ -349,6 +349,29 @@ _SELECT_COURSE_ENTRIES = text(f"""
     ORDER BY course_name, id
     """)
 
+# Same search rule the admin page used in the browser: the text appears
+# anywhere in "name degree-level", ignoring case, with no wildcards.
+_SELECT_MATCHING_COURSE_IDS = text("""
+    SELECT id
+    FROM university_pdf_course_entries
+    WHERE master_university_id = :master_university_id
+      AND strpos(lower(course_name || ' ' || degree_level), lower(:search)) > 0
+    ORDER BY course_name, id
+    """)
+
+_COUNT_COURSE_ENTRIES = text("""
+    SELECT count(*)
+    FROM university_pdf_course_entries
+    WHERE master_university_id = :master_university_id
+    """)
+
+_SELECT_COURSE_ENTRIES_BY_ID = text(f"""
+    SELECT {_COURSE_ENTRY_COLUMNS}
+    FROM university_pdf_course_entries
+    WHERE id = ANY(:ids)
+    ORDER BY course_name, id
+    """)
+
 _SELECT_ONE_COURSE_ENTRY = text(f"""
     SELECT {_COURSE_ENTRY_COLUMNS}
     FROM university_pdf_course_entries
@@ -535,6 +558,39 @@ async def list_course_entries(engine: AsyncEngine, master_university_id: str) ->
             )
         ).all()
     return [_row_to_entry(row) for row in rows]
+
+
+class CourseEntryPage(BaseModel):
+    items: list[CourseEntry]
+    total: int  # courses matching the search
+    total_all: int  # all courses of this university
+    page: int
+    total_pages: int
+    matching_ids: list[int]  # every match, so "Select all" covers all pages
+
+
+async def list_course_entries_page(
+    engine: AsyncEngine, master_university_id: str, *, page: int, page_size: int, search: str
+) -> CourseEntryPage:
+    params = {
+        "master_university_id": master_university_id,
+        "search": search if search.strip() else "",
+    }
+    async with engine.connect() as conn:
+        ids = list((await conn.execute(_SELECT_MATCHING_COURSE_IDS, params)).scalars())
+        total_all = (await conn.execute(_COUNT_COURSE_ENTRIES, params)).scalar_one()
+        total_pages = max(1, -(-len(ids) // page_size))
+        page = min(page, total_pages)
+        page_ids = ids[(page - 1) * page_size : page * page_size]
+        rows = (await conn.execute(_SELECT_COURSE_ENTRIES_BY_ID, {"ids": page_ids})).all()
+    return CourseEntryPage(
+        items=[_row_to_entry(row) for row in rows],
+        total=len(ids),
+        total_all=total_all,
+        page=page,
+        total_pages=total_pages,
+        matching_ids=ids,
+    )
 
 
 async def get_course_entry(

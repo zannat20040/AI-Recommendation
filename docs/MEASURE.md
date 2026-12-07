@@ -362,3 +362,24 @@ Owner approved all six fixes, with one page width everywhere.
 Not changed: login and password pages, and the notices with icons that appear after an action.
 This is a looks change only, so there are no timing numbers. Not checked in a real browser
 (needs an admin login).
+
+## Phase 2, slice 4: course list paged and searched by the server (branch admin/phase2-server-lists)
+
+Measured first on dev data: the biggest university has 2306 courses and the page downloaded all
+of them to show 10. New: `GET /universities/{id}/course-entries/page` (20 rows, server search)
+and `GET /universities/{id}/course-entries/{entry_id}` (for the Edit link).
+
+| Biggest university (service call, median of 5) | Before | After |
+|---|---|---|
+| Data sent | 4651 KB | 51 KB |
+| Time | 270 ms | 16 ms |
+
+Six searches on those rows gave the same ids in the same order as the old browser filter.
+"Select all" still covers every match, because the page response lists all matching ids.
+
+Not changed: the PDF list inside a university. The most PDFs on one university is 3 (0.6 KB),
+and "Get latest data" needs the whole list.
+
+Now unused by the admin, for the Phase 3 removal list: `listCourseEntries` in
+`lib/api/courseEntries.ts` (the backend list endpoint behind it was not checked for other users).
+Not checked in a real browser (needs an admin login).

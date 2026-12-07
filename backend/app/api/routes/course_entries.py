@@ -1,7 +1,7 @@
 import logging
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 
 from app.core.admin_auth import AdminUser, require_permission
@@ -9,7 +9,12 @@ from app.services import activity as activity_service
 from app.services import course_entries as course_entries_service
 from app.services import course_entry_scrape_push, course_pdf, scrape_lock
 from app.services import pdf_sources as pdf_sources_service
-from app.services.course_entries import CourseEntry, CourseEntryFields, CourseEntryNotFoundError
+from app.services.course_entries import (
+    CourseEntry,
+    CourseEntryFields,
+    CourseEntryNotFoundError,
+    CourseEntryPage,
+)
 from app.services.universities import UniversityNotFoundError
 from app.worker import scrape_university
 
@@ -58,6 +63,23 @@ async def list_universities_for_picker(request: Request) -> list[UniversityOptio
 async def list_course_entries(request: Request, university_id: str) -> list[CourseEntry]:
     return await course_entries_service.list_course_entries(
         request.app.state.clients.engine, university_id
+    )
+
+
+@router.get("/page", response_model=CourseEntryPage, dependencies=[_read])
+async def list_course_entries_page(
+    request: Request,
+    university_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: str = Query("", max_length=200),
+) -> CourseEntryPage:
+    return await course_entries_service.list_course_entries_page(
+        request.app.state.clients.engine,
+        university_id,
+        page=page,
+        page_size=page_size,
+        search=search,
     )
 
 
@@ -261,6 +283,17 @@ async def list_pending_removal(request: Request, university_id: str) -> list[Cou
 async def dismiss_removal(request: Request, university_id: str, entry_id: int) -> CourseEntry:
     try:
         return await course_entries_service.dismiss_pending_removal(
+            request.app.state.clients.engine, university_id, entry_id
+        )
+    except CourseEntryNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+# Declared last so it never captures the fixed paths above, like /pending-removal.
+@router.get("/{entry_id}", response_model=CourseEntry, dependencies=[_read])
+async def get_course_entry(request: Request, university_id: str, entry_id: int) -> CourseEntry:
+    try:
+        return await course_entries_service.get_course_entry(
             request.app.state.clients.engine, university_id, entry_id
         )
     except CourseEntryNotFoundError as exc:
