@@ -102,8 +102,10 @@ EXTRACTION_SYSTEM_PROMPT = (
     "course. If the page is a list/index of many courses, or not about a course, set "
     "is_course_page=false and return no courses.\n"
     "3. INTAKES: create one intake per (month, year) start date the page names, e.g. "
-    "'February and October 2027' = two intakes. If the year is not stated, leave "
-    "intake_year null.\n"
+    "'February and October 2027' = two intakes. A page often gives the entry year once "
+    "('entry year 2027/28') and the start month elsewhere ('Start month: September'): "
+    "combine them, August to December taking the first year and January to July the "
+    "second. If no year is stated anywhere, leave intake_year null.\n"
     "4. Put a fact in an intake only if it applies to that intake; put a fact that holds "
     "for every intake of the course (for example a single fee with no intake given, one "
     "English requirement) in `shared`.\n"
@@ -217,6 +219,56 @@ def fee_year_conflict(page_text: str, intake_year: int, intake_month: int) -> bo
     return wanted not in starts
 
 
+_MONTH_NAMES = (
+    "january february march april may june july august september october november december"
+).split()
+_MONTH = "(?:" + "|".join(_MONTH_NAMES) + ")"
+_ENTRY_YEAR_RE = re.compile(
+    r"entry\s+year\W{0,5}(20\d{2})\s*[/\-–]\s*(?:20)?\d{2}"
+    r"|\b(20\d{2})\s*[/\-–]\s*(?:20)?\d{2}\s+entry\b",
+    re.IGNORECASE,
+)
+_START_MONTHS_RE = re.compile(
+    r"\bstart\s+months?\b[\s:#*|]*(?:[A-Z]{3}\s+)?" rf"({_MONTH}(?:\s*(?:,|and|&|/)\s*{_MONTH})*)",
+    re.IGNORECASE,
+)
+
+
+def stated_entry_year(page_text: str) -> int | None:
+    """The first calendar year of the one entry year the page says it describes."""
+    years = {int(m.group(1) or m.group(2)) for m in _ENTRY_YEAR_RE.finditer(page_text)}
+    return years.pop() if len(years) == 1 else None
+
+
+def stated_start_months(page_text: str) -> list[int]:
+    found = {
+        _MONTH_NAMES.index(name.lower()) + 1
+        for match in _START_MONTHS_RE.finditer(page_text)
+        for name in re.findall(_MONTH, match.group(1), re.IGNORECASE)
+    }
+    return sorted(found)
+
+
+def _dated_intakes(
+    page_text: str, intakes: list[ExtractedIntake], only_course: bool
+) -> list[ExtractedIntake]:
+    """Fills a year the page states once for everything it describes. With no
+    intake from the model, a page about one course that labels its start month
+    still has one."""
+    entry = stated_entry_year(page_text)
+    if entry is None:
+        return intakes
+    if not intakes and only_course:
+        intakes = [ExtractedIntake(intake_month=m) for m in stated_start_months(page_text)]
+    dated: list[ExtractedIntake] = []
+    for intake in intakes:
+        if intake.intake_year is None and intake.intake_month is not None:
+            year = entry if intake.intake_month >= 8 else entry + 1
+            intake = intake.model_copy(update={"intake_year": year})
+        dated.append(intake)
+    return dated
+
+
 def _parse_iso(value: str | None) -> date | None:
     if not value:
         return None
@@ -319,7 +371,7 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
 
         intakes: list[VerifiedIntake] = []
         seen: set[tuple[int, int]] = set()
-        for raw in course.intakes:
+        for raw in _dated_intakes(page_text, course.intakes, len(extraction.courses) == 1):
             month, year = raw.intake_month, raw.intake_year
             if month is None or year is None or not (1 <= month <= 12 and 2000 <= year <= 2100):
                 issues.append(
