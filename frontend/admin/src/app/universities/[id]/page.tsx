@@ -15,6 +15,7 @@ import {
 } from "@/lib/pollTask";
 import {
   formatCutoverResult,
+  formatOldDataResult,
   formatPurgeResult,
   formatScrapeResult,
   type ResultTier,
@@ -31,6 +32,7 @@ import {
   IconX,
 } from "@/components/icons";
 import { useBreadcrumb } from "@/components/TopBar";
+import { OldDataDialog } from "@/components/universities/OldDataDialog";
 import { OfficialWebsiteCard } from "@/components/universities/OfficialWebsiteCard";
 import { RequirementsCard } from "@/components/universities/RequirementsCard";
 import { ChunksCard } from "@/components/universities/ChunksCard";
@@ -190,6 +192,8 @@ export default function UniversityDetailPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const [oldDataOpen, setOldDataOpen] = useState(false);
 
   function openRename() {
     setNameDraft(detail?.metadata.university_name ?? "");
@@ -644,6 +648,15 @@ export default function UniversityDetailPage() {
             <button
               type="button"
               disabled={busy || queueActive}
+              onClick={() => setOldDataOpen(true)}
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-status-red-line bg-white text-status-red font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[rgba(225,29,72,.06)] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
+            >
+              <IconTrash className="h-3.5 w-3.5" />
+              Delete old data
+            </button>
+            <button
+              type="button"
+              disabled={busy || queueActive}
               onClick={() =>
                 confirmAction({
                   description: `Permanently delete ${detail.metadata.university_name} and everything stored for it? This can't be undone.`,
@@ -658,6 +671,24 @@ export default function UniversityDetailPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {oldDataOpen && detail && (
+        <OldDataDialog
+          universityId={id}
+          universityName={detail.metadata.university_name}
+          onClose={() => setOldDataOpen(false)}
+          onConfirm={(confirmName, includeRequirements) => {
+            setOldDataOpen(false);
+            void runTask(
+              "Delete old data",
+              "purge",
+              () => api.deleteOldData(id, confirmName, includeRequirements),
+              PURGE_MAX_POLL_ATTEMPTS,
+              formatOldDataResult,
+            );
+          }}
+        />
       )}
 
       {scrapeQueue && (

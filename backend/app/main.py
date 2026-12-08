@@ -17,6 +17,7 @@ from app.api.routes import (
     files,
     health,
     matching,
+    old_data,
     pdfs,
     sidebar,
     student_submissions,
@@ -62,6 +63,7 @@ app.include_router(admin_management.router)
 app.include_router(admin_roles.router)
 app.include_router(tasks.router)
 app.include_router(universities.router)
+app.include_router(old_data.router)
 app.include_router(pdfs.router)
 app.include_router(courses.router)
 app.include_router(course_refresh.router)

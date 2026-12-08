@@ -1,4 +1,4 @@
-import { CutoverReportSchema, PurgeReportSchema, ScrapeReportSchema } from "./api";
+import { CutoverReportSchema, PurgeReportSchema, OldDataReportSchema, ScrapeReportSchema } from "./api";
 
 // success = real work happened, no problems. pending = nothing broke, but
 // nothing (or only some) of the intended effect happened either -- attention
@@ -114,6 +114,22 @@ export function formatCutoverResult(raw: unknown): FormattedResult {
 // "success" rather than "pending" -- unlike cutover's nothing_staged, there's
 // no follow-up action implied here, it's simply confirmation there was
 // nothing to clean up.
+export function formatOldDataResult(raw: unknown): FormattedResult {
+  const parsed = OldDataReportSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { tier: "error", message: "Delete finished, but the result couldn't be read." };
+  }
+  const r = parsed.data;
+  if (!r.success) {
+    return { tier: "error", message: r.error ?? "Deleting old data failed." };
+  }
+  const cleared = r.requirements_cleared ? " Requirement values cleared." : "";
+  return {
+    tier: "success",
+    message: `Deleted ${r.chunks_deleted} chunks, ${r.pdfs_deleted} PDFs, ${r.urls_deleted} links and ${r.course_entries_deleted} old course entries.${cleared}`,
+  };
+}
+
 export function formatPurgeResult(raw: unknown): FormattedResult {
   const parsed = PurgeReportSchema.safeParse(raw);
   if (!parsed.success) {

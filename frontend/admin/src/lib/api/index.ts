@@ -7,6 +7,7 @@ export * from "./auth";
 export * from "./courses";
 export * from "./activity";
 export * from "./sidebar";
+export * from "./oldData";
 
 import { universitiesApi } from "./universities";
 import { alumniApi } from "./alumni";
@@ -16,6 +17,7 @@ import { authApi } from "./auth";
 import { coursesApi } from "./courses";
 import { activityApi } from "./activity";
 import { sidebarApi } from "./sidebar";
+import { oldDataApi } from "./oldData";
 
 export const api = {
   ...universitiesApi,
@@ -26,4 +28,5 @@ export const api = {
   ...coursesApi,
   ...activityApi,
   ...sidebarApi,
+  ...oldDataApi,
 };

@@ -159,3 +159,14 @@ staging scrape that never produced chunks is started again (3 tries).
 Limits: pages that need JavaScript or block robots must still be pasted by hand;
 a missing course is only reported, never removed; PDF documents on a university
 website are not read.
+
+## Addendum: deleting the data from before the intake system (2026-12-08)
+
+The university page has "Delete old data" (`services/old_data.py`). It hard-deletes, Pinecone
+first, every chunk, uploaded PDF, whitelist link and Course Entry of one university that does
+not belong to a course intake. The university, its courses and intakes, alumni and student
+records stay. Requirement values are cleared only when ticked. The admin has to type the
+university's name, and is warned when nothing from the intakes is published yet. If no official
+website is saved, the first whitelist link's site is saved before the links go, so course-page
+discovery still works. This is the second action besides Purge that hard-deletes, added at the
+owner's request.

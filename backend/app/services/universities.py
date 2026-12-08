@@ -220,6 +220,19 @@ async def create_university(engine: AsyncEngine, payload: UniversityCreate) -> U
     return UniversityRead(**params | {"last_updated": row.last_updated})
 
 
+async def get_university_name(engine: AsyncEngine, master_university_id: str) -> str | None:
+    async with engine.connect() as conn:
+        return (
+            await conn.execute(
+                text(
+                    "SELECT university_name FROM university_metadata "
+                    "WHERE master_university_id = :master_university_id"
+                ),
+                {"master_university_id": master_university_id},
+            )
+        ).scalar_one_or_none()
+
+
 async def university_exists(engine: AsyncEngine, master_university_id: str) -> bool:
     async with engine.connect() as conn:
         row = (

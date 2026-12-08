@@ -22,6 +22,7 @@ from app.services import (
     admin_actions,
     alumni_intake,
     cutover,
+    old_data,
     report_delivery,
     scrape_lock,
     scrape_progress,
@@ -207,6 +208,45 @@ async def _run_purge_with_fresh_engine(master_university_id: str, task_id: str) 
         finally:
             await redis.aclose()
             await engine.dispose()
+
+
+async def _run_delete_old_data_with_fresh_engine(
+    master_university_id: str, include_requirements: bool, task_id: str
+) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    renew_task = asyncio.create_task(
+        scrape_lock.renew_locks_periodically(
+            redis, master_university_id, task_id, ("cutover", "scrape")
+        )
+    )
+    try:
+        report = await old_data.delete_old_data(
+            engine, settings, redis, master_university_id, include_requirements
+        )
+        return report.model_dump()
+    finally:
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
+        try:
+            await scrape_lock.release(redis, master_university_id, task_id, kind="cutover")
+            await scrape_lock.release(redis, master_university_id, task_id, kind="scrape")
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+
+
+@celery_app.task(name="delete_old_data", bind=True)
+def delete_old_data(
+    self: Any, master_university_id: str, include_requirements: bool
+) -> dict[str, Any]:
+    return asyncio.run(
+        _run_delete_old_data_with_fresh_engine(
+            master_university_id, include_requirements, self.request.id
+        )
+    )
 
 
 @celery_app.task(name="purge_university", bind=True)
