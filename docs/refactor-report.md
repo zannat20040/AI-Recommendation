@@ -26,30 +26,18 @@ measured, because that needs a real admin login.
 
 ## Where the work is
 
-Merged into `main`: search speed (Phase 1) and most of server-side lists and design
-consistency (Phase 2).
+All of it was merged into `main` on 2026-12-08. The intake-based course feature
+(`feature/intake-one-click`) is separate and not merged.
 
-Pushed, **not merged**, each built on the one before it. Merging the last one brings all:
+## Confirmed by the owner (2026-12-08)
 
-| Branch | What |
-|---|---|
-| `chore/phase4-ci` | tests and lint on every branch and before deploy |
-| `perf/phase5-shared-gemini-limit` | one Gemini limit for the web and background processes |
-| `chore/phase4-deploy-workflow` | the deploy job warns, instead of failing, while server secrets are missing |
-| `chore/phase4-lock-versions` | backend packages locked to the tested versions |
-| `perf/phase5-size-limits` | at most 20 files per student upload; two list limits |
-| `perf/phase5-use-all-gemini-keys` | calls take turns over all keys |
-| `perf/phase5-load-test` | Pinecone queries get their own threads; load test tool |
-| `docs/refactor-report` | this file |
+- The 12 Gemini keys are from two accounts and each key is in its own project, so each has its
+  own limit.
+- Production is deployed by a Dokploy webhook on a push to `main`. The GitHub deploy workflow
+  is not the deploy path and only warns that its secrets are missing.
 
-## Check before merging
+## Needs permission later
 
-- **Gemini keys.** The last two speed changes assume the 12 keys belong to separate Google
-  projects. Keys of one project share one limit; then taking turns would cause rate-limit
-  errors instead of waiting. Also check how many keys the server has.
-- **Deploy.** The GitHub workflow cannot deploy: its server secrets are not set, and its own
-  comment says the Dokploy webhook is broken. It is not confirmed that `main` reaches the
-  server at all.
 - **Upgrades.** A build without the lock file would have taken ten new major versions
   (google-genai 3, Pinecone 10, redis 8, pypdf 7, Pillow 13, reportlab 5 and others). None was
   adopted. Next.js 16, TypeScript 7, Zod 4, Vite 8 and Preact 11 are also available. Each
@@ -58,15 +46,16 @@ Pushed, **not merged**, each built on the one before it. Merging the last one br
 ## Removed
 
 - A duplicate Pinecone lookup and chunk fetch in the search path.
-- No file, dependency or feature has been deleted.
+- Approved by the owner on 2026-12-08, none of it was called from anywhere:
+  `listRecords`, `listLeads`, `listCourseEntries` in the admin API client; the two admin
+  proxy routes only they used (`app/api/records/route.ts`, `app/api/leads/route.ts`); a
+  second `return` that could never run in `crm_client.py`.
+- No dependency, feature or data was deleted.
 
-## Waiting for approval to remove
+## Kept
 
-- `listRecords`, `listLeads` (`frontend/admin/src/lib/api/records.ts`)
-- `frontend/admin/src/app/api/records/route.ts`, `app/api/leads/route.ts`
-- `listCourseEntries` (`frontend/admin/src/lib/api/courseEntries.ts`)
-- unreachable code after `return` in `backend/app/services/crm_client.py`
-- the unused `PilImage` import in `backend/app/services/ocr.py`
+- The `PilImage` import in `ocr.py` was listed as unused by mistake: a type annotation uses it.
+- The backend endpoints behind the removed calls: other systems may use them.
 
 ## Not done
 

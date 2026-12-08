@@ -200,8 +200,6 @@ export type CourseEntryPage = z.infer<typeof CourseEntryPageSchema>;
 export const courseEntriesApi = {
   listUniversitiesForCourseEntries: () =>
     request(z.array(UniversityOptionSchema), `/course-entries`),
-  listCourseEntries: (id: string) =>
-    request(z.array(CourseEntrySchema), `/universities/${id}/course-entries`),
   // One page of courses, searched by the server -- what the course list page uses.
   listCourseEntriesPage: (id: string, q: { page: number; pageSize: number; search: string }) => {
     const params = new URLSearchParams({

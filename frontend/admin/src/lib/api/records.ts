@@ -212,7 +212,6 @@ export const recordsApi = {
 
   // Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01) --
   // same proxy-route reasoning as above.
-  listRecords: () => requestLocal(z.array(RecordListItemSchema), "/api/records"),
   // Server-side paged/filtered/counted Records list -- what the Records page uses.
   listRecordsPage: (q: RecordListQuery) => {
     const params = new URLSearchParams({
@@ -241,7 +240,6 @@ export const recordsApi = {
 
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
-  listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
   // Server-side paged/filtered/counted Leads list -- what the Leads page uses.
   listLeadsPage: (q: LeadListQuery) => {
     const params = new URLSearchParams({
@@ -257,7 +255,7 @@ export const recordsApi = {
     return requestLocal(LeadListPageSchema, `/api/leads/page?${params.toString()}`);
   },
   // Delete Lead -- immediate hard delete, Pinecone-first for any
-  // approved-corpus rows; same proxy-route reasoning as listLeads above.
+  // approved-corpus rows; same proxy-route reasoning as listLeadsPage above.
   deleteLead: (submissionId: string) =>
     requestLocal(DeleteStudentSubmissionReportSchema, `/api/leads/${submissionId}`, {
       method: "DELETE",
