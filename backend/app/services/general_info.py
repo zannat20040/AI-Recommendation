@@ -13,6 +13,7 @@ review; it is never attached on a guess.
 """
 
 import json
+import re
 from datetime import date
 from typing import Any, Literal
 
@@ -170,6 +171,9 @@ def _iso(value: str | None) -> str | None:
         return None
 
 
+_PRE_SESSIONAL = re.compile("pre[ -]?sessional", re.IGNORECASE)
+
+
 def verify_general(
     page_url: str, page_text: str, extraction: GeneralExtraction, course_refs: list[CourseRef]
 ) -> list[Fact]:
@@ -185,6 +189,9 @@ def verify_general(
         if not raw.quote.strip() or normalize_text(raw.quote) not in page_flat:
             continue
         if not numbers_in(value) <= page_numbers:
+            continue
+        # a pre-sessional English course has lower scores than the degree itself
+        if raw.field == "english_requirement" and _PRE_SESSIONAL.search(f"{value} {raw.quote}"):
             continue
         content: dict[str, Any] = {"text": value}
         if raw.field == "required_documents":

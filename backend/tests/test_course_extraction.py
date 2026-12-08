@@ -359,3 +359,25 @@ def test_nothing_is_invented_without_a_stated_entry_year_or_for_several_courses(
         _ENTRY_PAGE, [ExtractedIntake(intake_month=1)], only_course=True
     )
     assert january[0].intake_year == 2028
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [("Home £11,200 and international £19,250 a year.", True), ("The fee is £12,000.", False)],
+)
+def test_a_reworded_fee_table_is_kept_only_when_every_amount_is_on_the_page(
+    value: str, kept: bool
+) -> None:
+    page = "| Home | £11,200 | International | £19,250 |"
+    issues: list[course_extraction.Issue] = []
+    fields = course_extraction._clean_fields(
+        ExtractedIntake(fees=value),
+        course_extraction._flat(page),
+        course_extraction.numbers_on_page(page),
+        course_extraction.money_in(page),
+        "shared",
+        "MA Test",
+        issues,
+    )
+    assert ("fees" in fields) is kept
+    assert [i.code for i in issues] == ["fee_quote_not_exact" if kept else "no_supporting_quote"]

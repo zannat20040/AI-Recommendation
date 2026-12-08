@@ -201,6 +201,13 @@ def numbers_on_page(page_text: str) -> set[str]:
     return numbers_in(page_text)
 
 
+_MONEY_RE = re.compile("[£$€] ?[0-9][0-9,]*(?:[.][0-9]+)?")
+
+
+def money_in(value: str) -> set[str]:
+    return {m.replace(",", "").replace(" ", "").rstrip(".") for m in _MONEY_RE.findall(value)}
+
+
 def _numbers_supported(value: str, page_numbers: set[str]) -> bool:
     return numbers_in(value) <= page_numbers
 
@@ -289,6 +296,7 @@ def _clean_fields(
     intake: ExtractedIntake,
     page_flat: str,
     page_nums: set[str],
+    page_money: set[str],
     label: str,
     course: str,
     issues: list[Issue],
@@ -306,8 +314,13 @@ def _clean_fields(
             continue
         quotes = evidence.get(field, [])
         if not any(q.strip() and _flat(q) in page_flat for q in quotes):
-            flag(field, "no_supporting_quote")
-            continue
+            # fee tables come back as the model's own sentence: keep it when every
+            # amount is on the page, and send it to review
+            amounts = money_in(value) if field == "fees" else set()
+            if not amounts or not amounts <= page_money:
+                flag(field, "no_supporting_quote")
+                continue
+            flag(field, "fee_quote_not_exact")
         if not _numbers_supported(value, page_nums):
             flag(field, "number_not_on_page")
             continue
@@ -343,6 +356,7 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
     blanked and reported, a bad course/intake is dropped and reported."""
     page_flat = _flat(page_text)
     page_nums = numbers_on_page(page_text)
+    page_money = money_in(page_text)
     issues: list[Issue] = []
     if not extraction.is_course_page or not extraction.courses:
         return VerifiedPage(is_course_page=False, issues=issues)
@@ -365,7 +379,7 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
 
         shared_issues: list[Issue] = []
         shared_kept = _clean_fields(
-            course.shared, page_flat, page_nums, "shared", name, shared_issues
+            course.shared, page_flat, page_nums, page_money, "shared", name, shared_issues
         )
         shared_audience = course.shared.fees_applies_to
 
@@ -382,7 +396,7 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
                 continue
             seen.add((month, year))
             label = f"{month:02d}/{year}"
-            own = _clean_fields(raw, page_flat, page_nums, label, name, issues)
+            own = _clean_fields(raw, page_flat, page_nums, page_money, label, name, issues)
             merged: dict[str, Any] = dict(own)
             inherited: list[str] = []
             for field, value in shared_kept.items():

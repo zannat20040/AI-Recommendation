@@ -32,6 +32,7 @@ _ISSUE_TEXT = {
     "home_fee_only": "left out: the page gave only the UK student fee",
     "fee_year_mismatch": "left out: the fee was for another year",
     "fee_audience_unclear": "check: the page does not say if it is the international fee",
+    "fee_quote_not_exact": "check: compare the fee amounts with the page",
 }
 
 

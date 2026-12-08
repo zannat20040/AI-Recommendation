@@ -126,3 +126,16 @@ def test_unchanged_course_page_does_not_strip_the_general_lines() -> None:
     assert same.changed == [] and same.data == stored
     new = course_ingest.merge_scraped_data(stored, provenance, IntakeData(fees="Tuition £16,000."))
     assert new.changed == ["fees"] and new.data.fees == "Tuition £16,000."
+
+
+def test_a_pre_sessional_score_is_never_the_degree_english_requirement() -> None:
+    page = "12 Week Pre-Sessional English for students at IELTS 4.5."
+    kept = general_info.verify_general(
+        URL,
+        page,
+        GeneralExtraction(
+            facts=[GeneralFact(field="english_requirement", text="IELTS 4.5.", quote=page)]
+        ),
+        COURSES,
+    )
+    assert kept == []
