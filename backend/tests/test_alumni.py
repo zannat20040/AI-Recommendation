@@ -29,6 +29,8 @@ from app.services.alumni import (
     PiiInInputError,
     StagedBatch,
     StoredAlumni,
+    StoredBatchPage,
+    StoredTabCounts,
     get_batch,
     list_pending,
     list_stored,
@@ -2718,6 +2720,45 @@ def test_stored_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 200
     assert response.json()[0]["alumni_id"] == "alm-xyz"
+
+
+def test_stored_page_route_passes_filters_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_page(engine: object, **kwargs: object) -> StoredBatchPage:
+        seen.update(kwargs)
+        return StoredBatchPage(
+            items=[_fake_staged_batch(review_status="stored", alumni_id="alm-xyz")],
+            total=9,
+            page=int(kwargs["page"]),  # type: ignore[call-overload]
+            page_size=int(kwargs["page_size"]),  # type: ignore[call-overload]
+            counts=StoredTabCounts(stored=9, deleted=2, needs_retry=1),
+        )
+
+    monkeypatch.setattr("app.services.alumni.list_stored_page", fake_page)
+
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get(
+            "/alumni/stored/page",
+            params={"page": 2, "tab": "deleted", "search": "uni", "uploaded_by_email": "a@b.co"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 9 and body["page"] == 2 and body["page_size"] == 4
+    assert body["counts"] == {"stored": 9, "deleted": 2, "needs_retry": 1}
+    assert body["items"][0]["alumni_id"] == "alm-xyz"
+    assert seen["tab"] == "deleted" and seen["search"] == "uni"
+    assert seen["uploaded_by_email"] == "a@b.co"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"page": 0}, {"page_size": 0}, {"page_size": 101}, {"tab": "bogus"}],
+)
+def test_stored_page_route_rejects_bad_params(params: dict[str, object]) -> None:
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        assert client.get("/alumni/stored/page", params=params).status_code == 422
 
 
 def test_count_route(monkeypatch: pytest.MonkeyPatch) -> None:

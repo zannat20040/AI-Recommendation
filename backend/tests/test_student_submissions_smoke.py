@@ -9,6 +9,7 @@ docker compose up -d postgres and migrations at head.
 
 import asyncio
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -34,7 +35,9 @@ from app.services.student_submission_admin import (
     get_submission,
     get_submission_document_location,
     list_leads,
+    list_leads_page,
     list_records,
+    list_records_page,
     list_submissions,
     persist_ai_response,
     set_candidate_review_status,
@@ -885,7 +888,8 @@ async def _list_records_and_review_scenario() -> None:
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "INSERT INTO university_metadata (master_university_id, university_name, country) "
+                    "INSERT INTO university_metadata "
+                    "(master_university_id, university_name, country) "
                     "VALUES (:id, 'Uni X', 'United Kingdom')"
                 ),
                 {"id": university_id},
@@ -1021,6 +1025,221 @@ async def _list_leads_scenario() -> None:
 
 def test_list_leads_real_postgres_round_trip() -> None:
     asyncio.run(_list_leads_scenario())
+
+
+async def _list_leads_page_scenario() -> None:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    token = f"pgtoken{uuid4().hex[:10]}"  # isolates this test's rows from any real leads
+    sub_ids = [f"sub-smoke-{uuid4().hex[:8]}" for _ in range(5)]
+    priorities = ["low", "high", "low", "high", "low"]  # inserted oldest -> newest
+    try:
+        for i, (sub_id, priority) in enumerate(zip(sub_ids, priorities, strict=True)):
+            await persist_chat_submission(
+                engine,
+                sub_id,
+                StudentProfilePayload(
+                    name=f"Page Lead {i} {token}",
+                    email=f"page-{i}@example.com",
+                    phone="+44 7911 000999",
+                    previous_major="Computer Science",
+                    previous_degree_level="BSc",
+                    desired_degree_level="MSc",
+                    grade_descriptor="Merit",
+                    priority=priority,  # type: ignore[arg-type]
+                ),
+            )
+
+        async def page(n: int, **kw: Any) -> Any:
+            args: dict[str, Any] = {
+                "page": n,
+                "page_size": 2,
+                "tab": "all",
+                "priority": "all",
+                "sort": "created_at",
+                "date_from": None,
+                "date_to": None,
+                "search": token,
+            }
+            args.update(kw)
+            return await list_leads_page(engine, **args)
+
+        p1, p2, p3 = await page(1), await page(2), await page(3)
+        # newest first, 2 per page, 5 rows -> 2 + 2 + 1, no repeats or gaps
+        assert [len(p.items) for p in (p1, p2, p3)] == [2, 2, 1]
+        assert p1.total == 5 and p1.total_pages == 3
+        got = [lead.submission_id for p in (p1, p2, p3) for lead in p.items]
+        assert got == list(reversed(sub_ids))
+
+        # counts + stats are computed server-side
+        assert p1.tab_counts.all == 5 and p1.tab_counts.unreviewed == 5
+        assert p1.tab_counts.approved == 0 and p1.tab_counts.flagged == 0
+        assert p1.stats.total >= 5 and p1.stats.high_priority >= 2  # whole table, unfiltered
+
+        # a page past the end is clamped to the last real page
+        beyond = await page(99)
+        assert beyond.page == 3 and [x.submission_id for x in beyond.items] == [sub_ids[0]]
+
+        # priority filter changes the total and the pages
+        high = await page(1, priority="high")
+        assert high.total == 2 and {x.submission_id for x in high.items} == {sub_ids[1], sub_ids[3]}
+        assert high.tab_counts.all == 2  # tab counts follow the non-tab filters
+        low = await page(1, priority="low", page_size=10)
+        assert low.total == 3
+
+        # priority sort: both "high" first, newest first inside each tier
+        by_priority = await page(1, sort="priority", page_size=10)
+        assert [x.submission_id for x in by_priority.items] == [
+            sub_ids[3],
+            sub_ids[1],
+            sub_ids[4],
+            sub_ids[2],
+            sub_ids[0],
+        ]
+
+        # tab filter + empty results
+        assert (await page(1, tab="approved")).total == 0
+        assert (await page(1, tab="approved")).items == []
+        assert (await page(1, search="no-such-person-" + token)).total == 0
+        # date filter: far-future start excludes everything
+        assert (await page(1, date_from="2999-01-01")).total == 0
+    finally:
+        async with engine.begin() as conn:
+            for sub_id in sub_ids:
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": sub_id},
+                )
+        await engine.dispose()
+
+
+def test_list_leads_page_real_postgres_round_trip() -> None:
+    asyncio.run(_list_leads_page_scenario())
+
+
+async def _list_records_page_scenario() -> None:
+    import json
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    token = f"recpg{uuid4().hex[:10]}"  # isolates this test's rows from real records
+    uni_a, uni_b = f"uni-smoke-recpg-{uuid4().hex[:8]}", f"uni-smoke-recpg-{uuid4().hex[:8]}"
+    sub_ids = [f"sub-smoke-{uuid4().hex[:8]}" for _ in range(4)]
+
+    def response_json() -> str:
+        candidates = [
+            {
+                "master_university_id": uid,
+                "university_name": name,
+                "alumni_id": None,
+                "meets_threshold": False,
+                "rank": rank,
+                "justification": "Real breakdown.",
+            }
+            for rank, (uid, name) in enumerate([(uni_a, "Uni A"), (uni_b, "Uni B")], start=1)
+        ]
+        return json.dumps(
+            {"path": "university_fallback", "opening_message": "Hi.", "closing_advice": "Bye.",
+             "ranked_candidates": candidates, "reasoning_error": None, "message": None,
+             "improvement_advice": None, "data_quality_note": None}
+        )  # fmt: skip
+
+    async def page(**kw: Any) -> Any:
+        args: dict[str, Any] = {"page": 1, "page_size": 10, "tab": "all", "search": token}
+        args.update(kw)
+        return await list_records_page(engine, **args)
+
+    try:
+        async with engine.begin() as conn:
+            for uid in (uni_a, uni_b):
+                await conn.execute(
+                    text(
+                        "INSERT INTO university_metadata (master_university_id, university_name, "
+                        "country) VALUES (:id, 'Smoke Uni', 'United Kingdom')"
+                    ),
+                    {"id": uid},
+                )
+        before = (await page(search=None)).tab_counts
+        for i, sub_id in enumerate(sub_ids):
+            await persist_chat_submission(
+                engine,
+                sub_id,
+                StudentProfilePayload(
+                    name=f"Rec {i} {token}",
+                    email=f"rec-{i}@example.com",
+                    phone="+44 7911 000555",
+                    previous_major="Computer Science",
+                    previous_degree_level="BSc",
+                    desired_degree_level="MSc",
+                    grade_descriptor="Merit",
+                    priority="low",
+                ),
+            )
+            await persist_ai_response(engine, sub_id, response_json())
+        ids = {r.name: r.ai_response_id for r in (await page()).items}
+        by_i = [ids[f"Rec {i} {token}"] for i in range(4)]
+        # r0: nothing reviewed | r1: HALF approved (A only) | r2: both approved | r3: A flagged
+        await set_candidate_review_status(engine, by_i[1], uni_a, "approved")
+        await set_candidate_review_status(engine, by_i[2], uni_a, "approved")
+        await set_candidate_review_status(engine, by_i[2], uni_b, "approved")
+        await set_candidate_review_status(engine, by_i[3], uni_a, "flagged")
+
+        everything = await page()
+        assert everything.total == 4
+        status = {r.ai_response_id: r.review_status for r in everything.items}
+        # a half-approved record must NOT read as approved
+        assert status == {by_i[0]: None, by_i[1]: None, by_i[2]: "approved", by_i[3]: "flagged"}
+
+        # tab filters + the search narrowing together
+        assert {r.ai_response_id for r in (await page(tab="approved")).items} == {by_i[2]}
+        assert {r.ai_response_id for r in (await page(tab="flagged")).items} == {by_i[3]}
+        assert {r.ai_response_id for r in (await page(tab="unreviewed")).items} == {
+            by_i[0],
+            by_i[1],
+        }
+        # search also matches the status label, like the old in-browser search
+        flagged_hits = {
+            r.ai_response_id for r in (await page(search="flagged", page_size=100)).items
+        }
+        approved_hits = {
+            r.ai_response_id for r in (await page(search="Approved", page_size=100)).items
+        }
+        assert by_i[3] in flagged_hits and by_i[2] not in flagged_hits
+        assert by_i[2] in approved_hits and by_i[1] not in approved_hits  # half-approved isn't
+        assert (await page(search="no-such-student-" + token)).total == 0
+        # LIKE wildcards in the user's text are literal
+        assert (await page(search="%")).total == 0
+        assert (await page(search="_")).total == 0
+
+        # 2 per page, newest first, no repeats; a page past the end is clamped
+        p1, p2 = await page(page_size=2), await page(page=2, page_size=2)
+        assert [len(p1.items), len(p2.items)] == [2, 2] and p1.total_pages == 2
+        assert [r.ai_response_id for r in p1.items + p2.items] == list(reversed(by_i))
+        assert (await page(page=99, page_size=2)).page == 2
+
+        # tab counts: "all" counts records, the rest count candidates, whole table
+        after = (await page(search=None)).tab_counts
+        assert after.all - before.all == 4
+        assert after.unreviewed - before.unreviewed == 4  # r0: 2, r1: 1 (B), r3: 1 (B)
+        assert after.approved - before.approved == 3  # r1: 1, r2: 2
+        assert after.flagged - before.flagged == 1  # r3: A
+    finally:
+        async with engine.begin() as conn:
+            for sub_id in sub_ids:
+                await conn.execute(
+                    text("DELETE FROM student_submissions WHERE submission_id = :id"),
+                    {"id": sub_id},
+                )
+            for uid in (uni_a, uni_b):
+                await conn.execute(
+                    text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                    {"id": uid},
+                )
+        await engine.dispose()
+
+
+def test_list_records_page_real_postgres_round_trip() -> None:
+    asyncio.run(_list_records_page_scenario())
 
 
 # ── admin leads CSV export -- real Postgres, real filter predicates,

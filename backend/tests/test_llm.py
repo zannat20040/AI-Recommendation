@@ -23,6 +23,7 @@ from app.services.llm import (
     LLMRateLimitError,
     RetryingStructuredLLM,
     RotatingStructuredLLM,
+    get_shared_structured_llm,
     get_structured_llm,
 )
 
@@ -561,3 +562,38 @@ def test_gemini_adapter_defaults_to_the_shared_module_level_limiter() -> None:
     llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
 
     assert llm._rate_limiter is llm_module._gemini_rate_limiter
+
+
+def test_shared_factory_reuses_one_client_per_config() -> None:
+    settings = _settings(gemini_api_key="shared-key-1")
+    assert get_shared_structured_llm(settings) is get_shared_structured_llm(settings)
+    # same config, separate Settings object -> still the one cached client
+    assert get_shared_structured_llm(_settings(gemini_api_key="shared-key-1")) is (
+        get_shared_structured_llm(settings)
+    )
+    # a changed key or model builds a fresh client, never the stale one
+    assert get_shared_structured_llm(_settings(gemini_api_key="shared-key-2")) is not (
+        get_shared_structured_llm(settings)
+    )
+    assert get_shared_structured_llm(
+        _settings(gemini_api_key="shared-key-1", gemini_model="other-model")
+    ) is not get_shared_structured_llm(settings)
+
+
+def test_shared_factory_does_not_cache_failures() -> None:
+    with pytest.raises(LLMNotConfiguredError):
+        get_shared_structured_llm(_settings())
+    with pytest.raises(LLMNotConfiguredError):
+        get_shared_structured_llm(_settings())
+
+
+def test_rotating_llm_spreads_calls_over_all_keys() -> None:
+    """A full per-key window makes that key wait, never fail -- so the calls have to
+    be shared out, or only the first key's budget is ever used."""
+    adapters = [_NamedFlakyLLM(f"key-{i}", rate_limited=False) for i in range(4)]
+    llm = RotatingStructuredLLM(adapters)
+
+    for _ in range(8):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    assert [a.calls for a in adapters] == [2, 2, 2, 2]

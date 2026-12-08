@@ -33,6 +33,40 @@ export const UniversitySummarySchema = z.object({
 });
 export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
 
+// One server-side page of the universities list (GET /universities/page):
+// search, country, the sync-retry pill and the sort/filter dropdown are applied
+// by the backend, which returns only the requested page's rows.
+export const UniversityListPageSchema = z.object({
+  items: z.array(UniversitySummarySchema),
+  page: z.number(),
+  page_size: z.number(),
+  total: z.number(),
+  total_pages: z.number(),
+  total_universities: z.number(),
+  needs_sync_retry_count: z.number(),
+  countries: z.array(z.string()),
+});
+export type UniversityListPage = z.infer<typeof UniversityListPageSchema>;
+
+export type UniversitySort =
+  | "name"
+  | "country"
+  | "live"
+  | "flagged"
+  | "no_content"
+  | "staged"
+  | "needs_paste"
+  | "missing_vectors";
+
+export type UniversityListQuery = {
+  page: number;
+  pageSize: number;
+  search: string;
+  country: string;
+  onlyNeedsSyncRetry: boolean;
+  sort: UniversitySort;
+};
+
 export const WhitelistUrlRowSchema = z.object({
   id: z.number(),
   url: z.string(),
@@ -315,6 +349,18 @@ const AnyReport = z.object({}).passthrough();
 export const universitiesApi = {
   listUniversities: () =>
     request(z.array(UniversitySummarySchema), "/universities"),
+  // Server-side paged/filtered list -- what the Universities page uses.
+  listUniversitiesPage: (q: UniversityListQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      sort: q.sort,
+    });
+    if (q.search) params.set("search", q.search);
+    if (q.country) params.set("country", q.country);
+    if (q.onlyNeedsSyncRetry) params.set("only_needs_sync_retry", "true");
+    return request(UniversityListPageSchema, `/universities/page?${params.toString()}`);
+  },
   createUniversity: (universityName: string, masterUniversityId?: string, country?: string) =>
     request(UniversityCreatedSchema, "/universities", {
       method: "POST",

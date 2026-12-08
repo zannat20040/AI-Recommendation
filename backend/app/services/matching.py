@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
 from app.services import search_cache
-from app.services.llm import get_structured_llm
+from app.services.llm import get_shared_structured_llm
 from app.services.matching_advisor import generate_improvement_advice
 from app.services.matching_closeness import (
     _alumni_meets_threshold,
@@ -69,6 +69,8 @@ from app.services.matching_retrieval import (
     _query_approved_recommendations_sync,
     _query_text,
     _query_universities_raw_sync,
+    in_query_thread,
+    warm_topic_embeddings,
 )
 from app.services.widget import StudentProfilePayload
 
@@ -235,6 +237,110 @@ def select_depth(result: "MatchResult", depth: Literal["shallow", "deep"]) -> "M
 # ── orchestration ──
 
 
+class _TierPrefetch:
+    """Pinecone tier queries started together up front. A result is only handed
+    back to a caller that asks with the exact same inputs it was started with,
+    so results are identical to running the queries one after another; an
+    unused one is simply dropped."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[tuple[str, tuple[str, ...]], asyncio.Future] = {}
+
+    def start(self, kind: str, query_fn, settings: Settings, vector: list[float], ids: list[str]):
+        task = asyncio.ensure_future(in_query_thread(query_fn, settings, vector, ids))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        self._tasks[(kind, tuple(ids))] = task
+
+    async def run(
+        self,
+        kind: str,
+        query_fn,
+        settings: Settings,
+        vector: list[float],
+        ids: list[str],
+    ):
+        task = self._tasks.pop((kind, tuple(ids)), None)
+        if task is not None:
+            return await task
+        return await in_query_thread(query_fn, settings, vector, ids)
+
+
+async def _start_tier_prefetch(
+    engine: AsyncEngine,
+    settings: Settings,
+    student: StudentProfilePayload,
+    query_embedding: list[float],
+) -> _TierPrefetch:
+    """Called only once zero alumni candidates are confirmed, when the approved
+    tier is always tried next. Starts the approved-recommendation and university
+    queries together, each with the inputs the no-exclusions path would use, so
+    the university query no longer waits for the approved one. Any step that
+    fails here is just skipped; the real call site then runs it as before."""
+    prefetch = _TierPrefetch()
+    try:
+        approved_map, universities = await asyncio.gather(
+            _hard_filter_approved_recommendations(engine, student),
+            _hard_filter_universities(engine, student),
+            return_exceptions=True,
+        )
+        if isinstance(approved_map, dict) and approved_map:
+            prefetch.start(
+                "approved",
+                _query_approved_recommendations_sync,
+                settings,
+                query_embedding,
+                list(approved_map.keys()),
+            )
+        if isinstance(universities, dict) and universities:
+            prefetch.start(
+                "universities",
+                _query_universities_raw_sync,
+                settings,
+                query_embedding,
+                list(universities.keys()),
+            )
+    except Exception as exc:
+        logger.warning("tier prefetch skipped (%s: %s)", type(exc).__name__, exc)
+    return prefetch
+
+
+async def _run_tier_query(
+    prefetch: _TierPrefetch | None,
+    kind: str,
+    query_fn,
+    settings: Settings,
+    vector: list[float],
+    ids: list[str],
+):
+    if prefetch is None:
+        return await in_query_thread(query_fn, settings, vector, ids)
+    return await prefetch.run(kind, query_fn, settings, vector, ids)
+
+
+async def _fetch_chunks_concurrently(
+    engine: AsyncEngine,
+    settings: Settings,
+    query_embedding: list[float],
+    university_ids: list[str],
+    student: StudentProfilePayload,
+) -> list[list[str]]:
+    """Grounding chunks for several universities at once, in input order.
+    Warms the shared topic-embedding cache first so the concurrent fetches
+    don't each re-embed the same topic queries on a process's first search.
+    Does nothing for an empty list."""
+    if not university_ids:
+        return []
+    await warm_topic_embeddings(settings)
+    return list(
+        await asyncio.gather(
+            *(
+                _fetch_grounding_chunks(engine, settings, query_embedding, uid, student)
+                for uid in university_ids
+            )
+        )
+    )
+
+
 async def _search_universities(
     engine: AsyncEngine,
     settings: Settings,
@@ -243,6 +349,7 @@ async def _search_universities(
     *,
     exclude_university_ids: set[str],
     cap: int,
+    prefetch: _TierPrefetch | None = None,
 ) -> tuple[list[tuple[str, float, bool]], dict[str, tuple[str, str | None, bool | None]]]:
     """Hard-filter -> vector search -> dedupe-by-best-score-per-university ->
     ALWAYS fill to `cap` (2026-07-31 Part A). Shared by the pure
@@ -291,8 +398,13 @@ async def _search_universities(
     top_universities: list[tuple[str, float, bool]] = []
     best_by_university: dict[str, float] = {}
     if candidate_pool:
-        raw_matches = await asyncio.to_thread(
-            _query_universities_raw_sync, settings, query_embedding, list(candidate_pool.keys())
+        raw_matches = await _run_tier_query(
+            prefetch,
+            "universities",
+            _query_universities_raw_sync,
+            settings,
+            query_embedding,
+            list(candidate_pool.keys()),
         )
         for match in raw_matches:
             uid = match.metadata.get("master_university_id") if match.metadata else None
@@ -344,6 +456,7 @@ async def _search_approved_recommendations(
     exclude_university_ids: set[str],
     cap: int,
     start_index: int = 0,
+    prefetch: _TierPrefetch | None = None,
 ) -> tuple[list[CandidateInput], set[str]]:
     """3rd matching tier (docs/roadmap.md §9.15) -- hard-filter -> vector
     search -> dedupe-by-best-score-per-university -> cap, same real shape as
@@ -399,8 +512,13 @@ async def _search_approved_recommendations(
         )
         return [], qualifying_university_ids
 
-    matches = await asyncio.to_thread(
-        _query_approved_recommendations_sync, settings, query_embedding, list(candidate_pool.keys())
+    matches = await _run_tier_query(
+        prefetch,
+        "approved",
+        _query_approved_recommendations_sync,
+        settings,
+        query_embedding,
+        list(candidate_pool.keys()),
     )
     qualifying = [m for m in matches if m.score >= settings.alumni_match_threshold]
     logger.info(
@@ -413,15 +531,27 @@ async def _search_approved_recommendations(
         settings.alumni_match_threshold,
     )
 
-    candidates: list[CandidateInput] = []
-    used_university_ids: set[str] = set()
+    # Pick first (pure dedup + cap, no I/O), then fetch every picked
+    # university's chunks concurrently -- same picks as the old fetch-in-loop.
     # qualifying is already Pinecone-score-descending (a plain top_k query,
     # never re-sorted) -- same "first match for a university is its real
     # best-scoring one" dedup discipline as _build_alumni_candidates.
+    picked_ids: list[str] = []
+    used_university_ids: set[str] = set()
     for match in qualifying:
-        if len(candidates) >= cap:
+        if len(picked_ids) >= cap:
             break
-        corpus_id = match.id
+        master_university_id = candidate_pool[match.id][0]
+        if master_university_id in used_university_ids:
+            continue
+        picked_ids.append(match.id)
+        used_university_ids.add(master_university_id)
+    all_chunks = await _fetch_chunks_concurrently(
+        engine, settings, query_embedding, [candidate_pool[c][0] for c in picked_ids], student
+    )
+
+    candidates: list[CandidateInput] = []
+    for corpus_id, chunks in zip(picked_ids, all_chunks, strict=True):
         (
             master_university_id,
             university_name,
@@ -432,11 +562,6 @@ async def _search_approved_recommendations(
             english_test_type,
             english_test_score,
         ) = candidate_pool[corpus_id]
-        if master_university_id in used_university_ids:
-            continue
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=start_index + len(candidates),
@@ -454,7 +579,6 @@ async def _search_approved_recommendations(
                 source="approved_corpus",
             )
         )
-        used_university_ids.add(master_university_id)
     return candidates, qualifying_university_ids
 
 
@@ -509,7 +633,7 @@ async def _compute_path_and_candidates(
     qualifying_university_ids = {uid for uid, *_rest in candidate_map.values()}
     alumni_matches = []
     if candidate_map:
-        alumni_matches = await asyncio.to_thread(
+        alumni_matches = await in_query_thread(
             _query_alumni_candidates_sync, settings, query_embedding, list(candidate_map.keys())
         )
     qualifying_alumni = [m for m in alumni_matches if m.score >= settings.alumni_match_threshold]
@@ -602,6 +726,7 @@ async def _compute_path_and_candidates(
     # error, embedding failure) must fall through to the exact same
     # pre-existing pure-fallback behavior below, never raise or degrade it.
     approved_candidates: list[CandidateInput] = []
+    prefetch = await _start_tier_prefetch(engine, settings, student, query_embedding)
     try:
         approved_candidates, approved_university_ids = await _search_approved_recommendations(
             engine,
@@ -610,6 +735,7 @@ async def _compute_path_and_candidates(
             query_embedding,
             exclude_university_ids=set(),
             cap=APPROVED_RECOMMENDATION_TOP_K,
+            prefetch=prefetch,
         )
         qualifying_university_ids |= approved_university_ids
     except Exception as exc:
@@ -662,6 +788,7 @@ async def _compute_path_and_candidates(
         query_embedding,
         exclude_university_ids=set(),
         cap=UNIVERSITY_MAX_CANDIDATES,
+        prefetch=prefetch,
     )
     qualifying_university_ids |= set(candidate_pool.keys())
     if not top_universities:
@@ -697,7 +824,7 @@ async def search(
     only (search_cache.py) -- the reasoning call below always runs fresh,
     on every request, regardless of cache status. Never caches LLM
     reasoning text."""
-    student_json = student.model_dump_json(exclude={"name", "email", "phone"})
+    student_json = student.model_dump_json(exclude=search_cache.FIELDS_NOT_IN_KEY)
     key = search_cache.cache_key(student_json)
     cached = await search_cache.get(redis, key)
     if cached is not None:
@@ -729,7 +856,7 @@ async def _finalize_no_match(
     )
     if not near_misses:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_structured_llm(settings)
+    llm = await asyncio.to_thread(get_shared_structured_llm, settings)
     advisor_result = await generate_improvement_advice(llm, student, near_misses)
     if advisor_result is None:
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
@@ -781,10 +908,31 @@ async def _build_alumni_candidates(
     mechanism unchanged (_compute_path_and_candidates's
     remaining_slots = ALUMNI_TOP_K - len(alumni_candidates)), since
     top-up already excludes any university already used here."""
-    candidates: list[CandidateInput] = []
+    # Three passes so the slow fetches can run concurrently without changing
+    # which candidates are picked: (1) fetch every story at once, (2) pick
+    # sequentially with the exact same dedup/skip rules as before, (3) fetch
+    # the picked universities' chunks at once.
+    stories = await asyncio.gather(*(get_alumni_story(engine, m.id) for m in qualifying_alumni))
+    picked: list[tuple[str, str]] = []  # (alumni_id, story), in pick order
     used_university_ids: set[str] = set()
-    for match in qualifying_alumni:
-        alumni_id = match.id
+    for match, story in zip(qualifying_alumni, stories, strict=True):
+        master_university_id = candidate_map[match.id][0]
+        if master_university_id in used_university_ids:
+            continue
+        if story is None:
+            # this alumni_id no longer exists (e.g. deleted between the hard
+            # filter and this fetch) -- drop just this one candidate, never
+            # fail the whole request over it (same per-record isolation as
+            # the defensive CGPA/English-score exclusion above).
+            continue
+        picked.append((match.id, story))
+        used_university_ids.add(master_university_id)
+    all_chunks = await _fetch_chunks_concurrently(
+        engine, settings, query_embedding, [candidate_map[a][0] for a, _story in picked], student
+    )
+
+    candidates: list[CandidateInput] = []
+    for (alumni_id, story), chunks in zip(picked, all_chunks, strict=True):
         (
             master_university_id,
             university_name,
@@ -795,18 +943,6 @@ async def _build_alumni_candidates(
             alumni_english_test_type,
             alumni_english_test_score,
         ) = candidate_map[alumni_id]
-        if master_university_id in used_university_ids:
-            continue
-        story = await get_alumni_story(engine, alumni_id)
-        if story is None:
-            # this alumni_id no longer exists (e.g. deleted between the hard
-            # filter and this fetch) -- drop just this one candidate, never
-            # fail the whole request over it (same per-record isolation as
-            # the defensive CGPA/English-score exclusion above).
-            continue
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=len(candidates),
@@ -828,7 +964,6 @@ async def _build_alumni_candidates(
                 source="alumni",
             )
         )
-        used_university_ids.add(master_university_id)
     return candidates
 
 
@@ -853,14 +988,22 @@ async def _build_fallback_candidates(
     _search_universities' Part A fill) threads straight onto each
     CandidateInput -- the reasoning call needs it to calibrate its tone
     per candidate (see REASONING_SYSTEM_PROMPT)."""
+    # Every university's chunk fetch is independent of the others, so they run
+    # concurrently (gather keeps input order) instead of one after another.
+    all_chunks = await _fetch_chunks_concurrently(
+        engine,
+        settings,
+        query_embedding,
+        [uid for uid, _score, _meets in top_universities],
+        student,
+    )
     candidates: list[CandidateInput] = []
-    for master_university_id, _score, meets_threshold in top_universities:
+    for (master_university_id, _score, meets_threshold), chunks in zip(
+        top_universities, all_chunks, strict=True
+    ):
         university_name, apply_url, scholarship_available = qualifying_universities[
             master_university_id
         ]
-        chunks = await _fetch_grounding_chunks(
-            engine, settings, query_embedding, master_university_id, student
-        )
         candidates.append(
             CandidateInput(
                 index=start_index + len(candidates),
@@ -927,7 +1070,7 @@ async def _finalize(
         # per-candidate fetch that can fail before this point) -- the
         # honest zero-match case, not a partial/degraded result.
         return MatchResult(path="no_match", message=NO_MATCH_MESSAGE)
-    llm = get_structured_llm(settings)
+    llm = await asyncio.to_thread(get_shared_structured_llm, settings)
     try:
         ranking_result = await rank_candidates(llm, student, candidates)
     except MatchReasoningError as exc:

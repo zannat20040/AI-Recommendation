@@ -154,7 +154,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
             "_hard_filter_alumni_candidates",
             lambda engine_, student_: _async_return({}),
         )
-        monkeypatch.setattr(matching, "get_structured_llm", lambda settings_: object())
+        monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings_: object())
 
         async def _fake_rank(llm, student, candidates):
             return RankingResult(

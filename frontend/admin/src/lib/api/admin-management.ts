@@ -13,6 +13,20 @@ export const AdminUserSchema = z.object({
 });
 export type AdminUser = z.infer<typeof AdminUserSchema>;
 
+// One server-side page of staff accounts. `total` = rows matching role tab +
+// search; `counts_by_role` = tab badges (search-independent); active/suspended
+// are whole-table figures for the footer.
+export const AdminUserPageSchema = z.object({
+  items: z.array(AdminUserSchema),
+  total: z.number(),
+  page: z.number(),
+  page_size: z.number(),
+  counts_by_role: z.record(z.string(), z.number()),
+  active: z.number(),
+  suspended: z.number(),
+});
+export type AdminUserPage = z.infer<typeof AdminUserPageSchema>;
+
 export const AdminRoleSchema = z.object({
   role_id: z.string(),
   display_name: z.string(),
@@ -35,6 +49,12 @@ export const adminManagementApi = {
   // from /settings/users 2026-08-06), gated backend-side on the
   // 'admin:manage_users' permission.
   listAdminUsers: () => request(z.array(AdminUserSchema), "/admin-management/users"),
+  listAdminUsersPage: (q: { page: number; pageSize: number; role?: string; search: string }) => {
+    const params = new URLSearchParams({ page: String(q.page), page_size: String(q.pageSize) });
+    if (q.role) params.set("role", q.role);
+    if (q.search.trim()) params.set("search", q.search.trim());
+    return request(AdminUserPageSchema, `/admin-management/users/page?${params.toString()}`);
+  },
   createAdminUser: (email: string, password: string, roleId: string) =>
     request(AdminUserSchema, "/admin-management/users", {
       method: "POST",

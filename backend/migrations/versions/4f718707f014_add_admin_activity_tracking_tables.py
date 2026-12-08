@@ -23,12 +23,13 @@ persisted anywhere -- that's a short-TTL Redis key only (see
 app/services/activity.py), by design: it's ephemeral, auto-expiring
 presence info, not history worth a durable row.
 """
+
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = '4f718707f014'
-down_revision: str | None = 'e92e51fc5133'
+revision: str = "4f718707f014"
+down_revision: str | None = "e92e51fc5133"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

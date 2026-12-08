@@ -1,3 +1,5 @@
+import { PAGE_CONTAINER } from "@/lib/ui";
+
 // Shared loading-skeleton building blocks + composed per-page skeletons.
 // Reuses this app's own tokens only (bg-line for the pulsing fill, the same
 // card/border/radius classes each real page already uses) -- no new visual
@@ -95,6 +97,17 @@ const SKELETON_LIST_MIN_W: Record<number, string> = {
   3: "min-w-200",
 };
 
+// Placeholder rows for a list that is still loading.
+export function SkeletonList({ rows = 4 }: { rows?: number }) {
+  return (
+    <ul className="overflow-hidden">
+      {Array.from({ length: rows }).map((_, i) => (
+        <SkeletonListRow key={i} showAvatar={false} actionCount={1} />
+      ))}
+    </ul>
+  );
+}
+
 // Distinct card-row shape used only by the Universities list.
 export function SkeletonUniversityRow() {
   return (
@@ -147,7 +160,7 @@ export function SkeletonFormField() {
 
 export function UniversitiesListSkeleton() {
   return (
-    <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader withAction />
       <SkeletonToolbar variant="search-filters" />
       <ul className="flex flex-col gap-3.5">
@@ -182,7 +195,7 @@ export function CoursesPageSkeleton() {
 
 export function AlumniPageSkeleton() {
   return (
-    <div className="w-full max-w-[1120px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-22.5 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader />
       <SkeletonBlock className="h-22 w-full rounded-xl" />
       <SkeletonToolbar />
@@ -210,7 +223,7 @@ export function AlumniPageSkeleton() {
 
 export function RecordsPageSkeleton() {
   return (
-    <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader />
       <SkeletonToolbar />
       <SkeletonCard title={false}>
@@ -228,7 +241,7 @@ export function RecordsPageSkeleton() {
 
 export function LeadsPageSkeleton() {
   return (
-    <div className="w-full max-w-280 mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader withAction />
       <SkeletonStatCards count={4} />
       <SkeletonToolbar />
@@ -247,7 +260,7 @@ export function LeadsPageSkeleton() {
 
 export function UserManagementSkeleton() {
   return (
-    <div className="w-full max-w-[1180px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader withAction />
       <SkeletonToolbar />
       <SkeletonCard title={false}>
@@ -265,7 +278,7 @@ export function UserManagementSkeleton() {
 
 export function AccessControlSkeleton() {
   return (
-    <div className="w-full max-w-[1180px] mx-auto pt-[clamp(22px,3vw,36px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonPageHeader withAction />
       <div className="flex flex-wrap items-start gap-5">
         <div className="min-w-60 w-full sm:w-70 flex flex-col gap-2">
@@ -286,7 +299,7 @@ export function AccessControlSkeleton() {
 
 export function UniversityDetailSkeleton() {
   return (
-    <div className="w-full max-w-[1080px] mx-auto pt-[clamp(18px,2.5vw,30px)] px-[clamp(16px,3vw,32px)] pb-18 flex flex-col gap-4.5">
+    <div className={PAGE_CONTAINER}>
       <SkeletonBlock className="h-3.5 w-32" />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3.5">

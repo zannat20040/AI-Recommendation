@@ -9,6 +9,9 @@ def _prod_settings(**overrides: object) -> Settings:
         crm_shared_secret="real-secret",
         pinecone_api_key="real-pinecone-key",
         resend_api_key="real-resend-key",
+        # given here so the test does not depend on a local .env
+        crm_api_email="test@example.com",
+        crm_api_password="fake-password",
         # Explicitly blank, not left to Settings()'s own default -- backend/
         # .env has REAL EmailJS values in this dev environment (2026-08-06
         # setup), which pydantic-settings' env_file loading would otherwise

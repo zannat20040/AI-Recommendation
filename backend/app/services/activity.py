@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -85,7 +85,7 @@ async def record_heartbeat(engine: AsyncEngine, redis: Redis, user_id: str, path
     as best-effort (see activity.py's heartbeat route) -- a hiccup here
     should never surface as an error to the user just browsing the app."""
     existing = await redis.get(_presence_key(user_id))
-    since = datetime.now(timezone.utc).isoformat()
+    since = datetime.now(UTC).isoformat()
     if existing:
         try:
             since = json.loads(existing)["since"]
@@ -114,7 +114,7 @@ async def get_live_users(engine: AsyncEngine, redis: Redis) -> list[LiveUser]:
         return []
     values = await redis.mget([_presence_key(u.user_id) for u in users])
     live: list[LiveUser] = []
-    for user, raw in zip(users, values):
+    for user, raw in zip(users, values, strict=False):
         if raw is None:
             continue
         try:

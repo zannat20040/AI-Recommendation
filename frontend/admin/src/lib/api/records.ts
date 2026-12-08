@@ -97,6 +97,30 @@ export const RecordListItemSchema = z.object({
 });
 export type RecordListItem = z.infer<typeof RecordListItemSchema>;
 
+// One server-side page of the Records list (GET /admin/records/page). "all"
+// counts records; the other tab counts count recommendations (candidates).
+export const RecordListPageSchema = z.object({
+  items: z.array(RecordListItemSchema),
+  page: z.number(),
+  page_size: z.number(),
+  total: z.number(),
+  total_pages: z.number(),
+  tab_counts: z.object({
+    all: z.number(),
+    unreviewed: z.number(),
+    approved: z.number(),
+    flagged: z.number(),
+  }),
+});
+export type RecordListPage = z.infer<typeof RecordListPageSchema>;
+
+export type RecordListQuery = {
+  page: number;
+  pageSize: number;
+  tab: "all" | "unreviewed" | "approved" | "flagged";
+  search: string;
+};
+
 // Feature 2 (2026-08-01): one row PER STUDENT (submission_id), unlike
 // RecordListItem's one-row-per-AI-response shape -- see the backend's
 // LeadListItem docstring. suggested_universities is names only (no
@@ -117,6 +141,41 @@ export const LeadListItemSchema = z.object({
   document_count: z.number(),
 });
 export type LeadListItem = z.infer<typeof LeadListItemSchema>;
+
+// One server-side page of the Leads list (GET /admin/leads/page): the rows plus
+// the counts the page used to derive in the browser from the full list.
+export const LeadListPageSchema = z.object({
+  items: z.array(LeadListItemSchema),
+  page: z.number(),
+  page_size: z.number(),
+  total: z.number(),
+  total_pages: z.number(),
+  tab_counts: z.object({
+    all: z.number(),
+    unreviewed: z.number(),
+    approved: z.number(),
+    flagged: z.number(),
+  }),
+  stats: z.object({
+    total: z.number(),
+    unreviewed: z.number(),
+    high_priority: z.number(),
+    flagged: z.number(),
+    approved: z.number(),
+  }),
+});
+export type LeadListPage = z.infer<typeof LeadListPageSchema>;
+
+export type LeadListQuery = {
+  page: number;
+  pageSize: number;
+  tab: "all" | "unreviewed" | "approved" | "flagged";
+  priority: "all" | "high" | "low";
+  sort: "created_at" | "priority";
+  dateFrom: string;
+  dateTo: string;
+  search: string;
+};
 
 // Delete Lead — immediate hard delete of the student_submissions row +
 // everything that cascades from it (recommendations, AI responses,
@@ -153,7 +212,16 @@ export const recordsApi = {
 
   // Admin record-visibility Phase 2 (renamed from "leads" 2026-08-01) --
   // same proxy-route reasoning as above.
-  listRecords: () => requestLocal(z.array(RecordListItemSchema), "/api/records"),
+  // Server-side paged/filtered/counted Records list -- what the Records page uses.
+  listRecordsPage: (q: RecordListQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      tab: q.tab,
+    });
+    if (q.search) params.set("search", q.search);
+    return requestLocal(RecordListPageSchema, `/api/records/page?${params.toString()}`);
+  },
   // Per-university approve/flag (2026-08-16) -- replaces the old whole-
   // response reviewAiResponse.
   reviewCandidate: (
@@ -172,9 +240,22 @@ export const recordsApi = {
 
   // Feature 2 (2026-08-01): lead-management list -- distinct page/data
   // shape from /records, same proxy-route reasoning.
-  listLeads: () => requestLocal(z.array(LeadListItemSchema), "/api/leads"),
+  // Server-side paged/filtered/counted Leads list -- what the Leads page uses.
+  listLeadsPage: (q: LeadListQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      tab: q.tab,
+      priority: q.priority,
+      sort: q.sort,
+    });
+    if (q.dateFrom) params.set("date_from", q.dateFrom);
+    if (q.dateTo) params.set("date_to", q.dateTo);
+    if (q.search) params.set("search", q.search);
+    return requestLocal(LeadListPageSchema, `/api/leads/page?${params.toString()}`);
+  },
   // Delete Lead -- immediate hard delete, Pinecone-first for any
-  // approved-corpus rows; same proxy-route reasoning as listLeads above.
+  // approved-corpus rows; same proxy-route reasoning as listLeadsPage above.
   deleteLead: (submissionId: string) =>
     requestLocal(DeleteStudentSubmissionReportSchema, `/api/leads/${submissionId}`, {
       method: "DELETE",

@@ -93,6 +93,33 @@ export const StagedBatchSchema = z.object({
 });
 export type StagedBatch = z.infer<typeof StagedBatchSchema>;
 
+export const StoredTabSchema = z.enum(["stored", "deleted", "needs_retry"]);
+export type StoredTab = z.infer<typeof StoredTabSchema>;
+
+// One server-side page of stored batches. `total` = rows matching tab +
+// search + uploader filter (the pager's total); `counts` = the tab badges
+// (true totals, search-independent, "my uploads"-aware).
+export const StoredBatchPageSchema = z.object({
+  items: z.array(StagedBatchSchema),
+  total: z.number(),
+  page: z.number(),
+  page_size: z.number(),
+  counts: z.object({
+    stored: z.number(),
+    deleted: z.number(),
+    needs_retry: z.number(),
+  }),
+});
+export type StoredBatchPage = z.infer<typeof StoredBatchPageSchema>;
+
+export type StoredBatchQuery = {
+  page: number;
+  pageSize: number;
+  tab: StoredTab;
+  search: string;
+  uploadedByEmail?: string;
+};
+
 // bulk-upload-zip moved off the request/response cycle (2026-10, real
 // incident: a zip with several documents needing OCR/LLM extraction could
 // take longer than a reverse proxy in front of this backend was willing to
@@ -224,6 +251,17 @@ export const alumniApi = {
   // "recently stored" browsing window, this is the actual count (e.g. for
   // the sidebar nav badge).
   alumniCount: () => request(z.object({ total: z.number() }), "/alumni/count"),
+  // Server-side paged/filtered stored batches -- what the Alumni page uses.
+  alumniStoredPage: (q: StoredBatchQuery) => {
+    const params = new URLSearchParams({
+      page: String(q.page),
+      page_size: String(q.pageSize),
+      tab: q.tab,
+    });
+    if (q.search.trim()) params.set("search", q.search.trim());
+    if (q.uploadedByEmail) params.set("uploaded_by_email", q.uploadedByEmail);
+    return request(StoredBatchPageSchema, `/alumni/stored/page?${params.toString()}`);
+  },
   alumniStored: (limit?: number) =>
     request(
       z.array(StagedBatchSchema),

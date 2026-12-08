@@ -8,6 +8,9 @@ import { ApiError, api, type ScrapeRun, type StageEvent } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/formatRelativeTime";
 import { useBreadcrumb } from "@/components/TopBar";
 import { IconActivity, IconArrowLeft, IconRefresh } from "@/components/icons";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { EmptyBlock } from "@/components/EmptyBlock";
+import { SkeletonList, SkeletonCard } from "@/components/skeletons/Skeleton";
 
 // Live + historical view over scrape_run_log (app/services/scrape_progress.py)
 // -- built 2026-10 after a real production report that scraping had gone
@@ -96,7 +99,8 @@ export default function ScrapeActivityPage() {
   }, [runs.map((r) => r.status).join(",")]);
 
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4">
+    <div className={PAGE_CONTAINER}>
+      <div>
       <Link
         href={`/universities/${universityId}`}
         className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-muted hover:text-ink no-underline mb-4"
@@ -107,7 +111,7 @@ export default function ScrapeActivityPage() {
 
       <div className="flex items-center gap-2.5 mb-1">
         <IconActivity className="h-5 w-5 text-primary" />
-        <h1 className="font-display text-[20px] font-semibold tracking-[-0.02em] text-ink-strong">
+        <h1 className={PAGE_TITLE}>
           Scrape activity
         </h1>
       </div>
@@ -131,9 +135,13 @@ export default function ScrapeActivityPage() {
       </div>
 
       {loading ? (
-        <p className="text-[13px] text-ink-muted">Loading…</p>
+        <SkeletonCard title={false}>
+          <SkeletonList />
+        </SkeletonCard>
       ) : runs.length === 0 ? (
-        <p className="text-[13px] text-ink-muted">No scrape runs recorded for this university yet.</p>
+        <div className="bg-white border border-line rounded-xl">
+          <EmptyBlock title="No scrape runs recorded for this university yet" />
+        </div>
       ) : (
         <div className="flex flex-col gap-3">
           {runs.map((run) => {
@@ -219,6 +227,7 @@ export default function ScrapeActivityPage() {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }

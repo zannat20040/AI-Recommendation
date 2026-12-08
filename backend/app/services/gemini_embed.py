@@ -21,6 +21,7 @@ student's search text, EMBED_TASK_DOCUMENT for anything being indexed
 
 import asyncio
 import re
+import threading
 from typing import Protocol
 
 import httpx
@@ -30,7 +31,12 @@ from google.genai import types as genai_types
 
 from app.core.config import Settings
 from app.services.llm import LLMNotConfiguredError, LLMOutputError, LLMRateLimitError
-from app.services.llm_rate_limiter import GEMINI_CALLS_PER_MINUTE, AsyncSlidingWindowRateLimiter
+from app.services.llm_rate_limiter import (
+    GEMINI_CALLS_PER_MINUTE,
+    AsyncSlidingWindowRateLimiter,
+    KeyTurns,
+    shared_gemini_limiter,
+)
 
 EMBED_DIMENSION = 1024
 EMBED_TASK_QUERY = "RETRIEVAL_QUERY"
@@ -123,7 +129,7 @@ class RetryingEmbedder:
 
 
 class RotatingEmbedder:
-    """Same sticky-rotation-on-rate-limit shape as RotatingStructuredLLM
+    """Same take-turns-and-skip-refused-keys shape as RotatingStructuredLLM
     (app/services/llm.py) -- N real keys, each with its OWN independent
     AsyncSlidingWindowRateLimiter, so N keys give ~N x combined throughput,
     not just failover."""
@@ -132,17 +138,16 @@ class RotatingEmbedder:
         if not adapters:
             raise ValueError("RotatingEmbedder needs at least one adapter")
         self._adapters = adapters
-        self._current = 0
+        self._turns = KeyTurns(len(adapters))
 
     async def embed_batch(self, texts: list[str], *, task_type: str) -> list[list[float]]:
         last_exc: LLMRateLimitError | None = None
-        for _ in range(len(self._adapters)):
-            adapter = self._adapters[self._current]
+        for index in self._turns.order():
             try:
-                return await adapter.embed_batch(texts, task_type=task_type)
+                return await self._adapters[index].embed_batch(texts, task_type=task_type)
             except LLMRateLimitError as exc:
                 last_exc = exc
-                self._current = (self._current + 1) % len(self._adapters)
+                self._turns.rest(index)
         assert last_exc is not None
         raise last_exc
 
@@ -157,8 +162,31 @@ def get_embedder(settings: Settings) -> Embedder:
         GeminiEmbedder(
             key,
             settings.gemini_embed_model,
-            rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
+            rate_limiter=shared_gemini_limiter(settings, "embed", key)
+            or AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
         )
         for key in keys
     ]
     return RetryingEmbedder(RotatingEmbedder(adapters))
+
+
+_shared_embedder_cache: dict[tuple[str, tuple[str, ...]], Embedder] = {}
+_shared_embedder_lock = threading.Lock()
+
+
+def get_shared_embedder(settings: Settings) -> Embedder:
+    """Same as get_embedder, but built once per process. With many API keys,
+    building it takes 14-17 s (one genai.Client per key), which every search paid
+    before. Only for code that always runs on the API's single event loop: the
+    client is tied to the loop it first ran on, so Celery tasks (a new loop per
+    task) must keep using get_embedder. The first call blocks for seconds, so async
+    code calls this through asyncio.to_thread, never directly on the event loop."""
+    key = (settings.gemini_embed_model, tuple(settings.gemini_api_key_list))
+    embedder = _shared_embedder_cache.get(key)
+    if embedder is None:
+        with _shared_embedder_lock:  # two callers at once wait for one build, not two
+            embedder = _shared_embedder_cache.get(key)
+            if embedder is None:
+                embedder = get_embedder(settings)
+                _shared_embedder_cache[key] = embedder
+    return embedder

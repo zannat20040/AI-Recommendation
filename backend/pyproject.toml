@@ -90,7 +90,14 @@ select = ["E", "F", "I", "UP", "B"]
 # FastAPI's File(...)/Form(...)/Depends(...)/Query(...) are MEANT to be used
 # as parameter defaults -- that's the framework's own required idiom, not the
 # mutable-default-argument bug B008 exists to catch.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Query",
+    # builds the dependency that goes inside Depends(...)
+    "app.core.admin_auth.require_permission",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # migration files embed verbatim SQL from docs/schema.sql — don't rewrap it

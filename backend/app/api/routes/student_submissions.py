@@ -30,7 +30,16 @@ call them directly from browser-side JS.
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
@@ -55,7 +64,9 @@ from app.services.student_submission_admin import (
     CandidateReviewResponse,
     DocumentNotFoundError,
     LeadListItem,
+    LeadListPage,
     RecordListItem,
+    RecordListPage,
     ReviewCandidateRequest,
     SubmissionDetail,
     SubmissionSummary,
@@ -234,6 +245,29 @@ async def admin_list_records(request: Request) -> list[RecordListItem]:
 
 
 @admin_submissions_router.get(
+    "/records/page", response_model=RecordListPage, dependencies=[_records_read]
+)
+async def admin_list_records_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    tab: Literal["all", "unreviewed", "approved", "flagged"] = "all",
+    search: str | None = Query(None, max_length=100),
+) -> RecordListPage:
+    """One server-side page of the Records list (newest first): the tab filter,
+    name/status search and the per-tab counts are computed in SQL, so the
+    browser never holds every record. GET /admin/records (the full unpaged
+    list) is unchanged."""
+    return await service.list_records_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        tab=tab,
+        search=search.strip() if search and search.strip() else None,
+    )
+
+
+@admin_submissions_router.get(
     "/leads", response_model=list[LeadListItem], dependencies=[_leads_read]
 )
 async def admin_list_leads(request: Request) -> list[LeadListItem]:
@@ -241,6 +275,37 @@ async def admin_list_leads(request: Request) -> list[LeadListItem]:
     distinct from /records's one-row-per-AI-response shape. See
     LeadListItem's own docstring."""
     return await service.list_leads(request.app.state.clients.engine)
+
+
+@admin_submissions_router.get(
+    "/leads/page", response_model=LeadListPage, dependencies=[_leads_read]
+)
+async def admin_list_leads_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    tab: Literal["all", "unreviewed", "approved", "flagged"] = "all",
+    priority: Literal["all", "high", "low"] = "all",
+    sort: Literal["created_at", "priority"] = "created_at",
+    date_from: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    date_to: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    search: str | None = Query(None, max_length=100),
+) -> LeadListPage:
+    """One server-side page of the Leads list (newest first unless sort says
+    otherwise): filtering, search, the per-tab counts and the headline stats
+    are all computed in SQL, so the browser never holds the whole table.
+    GET /admin/leads (the full unpaged list) is unchanged."""
+    return await service.list_leads_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        tab=tab,
+        priority=priority,
+        sort=sort,
+        date_from=date_from,
+        date_to=date_to,
+        search=search.strip() if search and search.strip() else None,
+    )
 
 
 @admin_submissions_router.get("/leads/export", dependencies=[_leads_read, _records_read])

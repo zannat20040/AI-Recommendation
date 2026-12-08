@@ -27,7 +27,7 @@ Flow (roadmap Sprint 5, redesigned so one real student = one review):
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -560,6 +560,141 @@ async def list_stored(engine: AsyncEngine, limit: int = 20) -> list[StagedBatch]
         await _build_staged_batch(engine, row, docs_by_batch.get(row.batch_id, []))
         for row in batch_rows
     ]
+
+
+class StoredTabCounts(BaseModel):
+    stored: int
+    deleted: int
+    needs_retry: int
+
+
+class StoredBatchPage(BaseModel):
+    items: list[StagedBatch]
+    total: int  # rows matching tab + search + uploader filter (the pager's total)
+    page: int
+    page_size: int
+    counts: StoredTabCounts  # tab badges: search-independent, uploader-filter-aware
+
+
+StoredTab = Literal["stored", "deleted", "needs_retry"]
+
+# Stored batches paged on the server (replaces the old fixed 20-row window
+# for the admin page). Tab, search and the uploader filter are all applied in
+# SQL. Search covers the same four things the page used to match in the
+# browser: batch_id, university name, enrolled course, document filename.
+# `%`/`_` in the user's text are escaped by the caller (_like_pattern).
+_STORED_PAGE_FROM = """
+    FROM alumni_batches b
+    LEFT JOIN admin_users u ON u.user_id = b.uploaded_by
+    LEFT JOIN alumni_profiles ap ON ap.alumni_id = b.alumni_id
+    LEFT JOIN university_metadata um ON um.master_university_id = ap.master_university_id
+    WHERE b.review_status = 'stored'
+      AND (CAST(:uploader AS TEXT) IS NULL OR u.email = CAST(:uploader AS TEXT))
+"""
+
+_STORED_SEARCH_SQL = """
+      AND (
+        CAST(:pattern AS TEXT) IS NULL
+        OR b.batch_id ILIKE CAST(:pattern AS TEXT) ESCAPE '\\'
+        OR um.university_name ILIKE CAST(:pattern AS TEXT) ESCAPE '\\'
+        OR ap.enrolled_course ILIKE CAST(:pattern AS TEXT) ESCAPE '\\'
+        OR EXISTS (
+            SELECT 1 FROM alumni_staging s
+            WHERE s.batch_id = b.batch_id
+              AND s.original_filename ILIKE CAST(:pattern AS TEXT) ESCAPE '\\'
+        )
+      )
+"""
+
+_STORED_TAB_SQL: dict[str, str] = {
+    "stored": "",
+    "deleted": " AND b.alumni_id IS NULL",
+    # same rule as retry_sync.py's eligibility: orphaned, and not mid-deletion
+    "needs_retry": " AND ap.pinecone_status = 'orphaned' AND ap.delete_initiated_at IS NULL",
+}
+
+_STORED_TAB_COUNTS = text("""
+    SELECT COUNT(*) AS stored,
+           COUNT(*) FILTER (WHERE b.alumni_id IS NULL) AS deleted,
+           COUNT(*) FILTER (
+               WHERE ap.pinecone_status = 'orphaned' AND ap.delete_initiated_at IS NULL
+           ) AS needs_retry
+    """ + _STORED_PAGE_FROM)
+
+_SELECT_DOCS_FOR_BATCHES = text("""
+    SELECT upload_id, batch_id, original_filename, pii_redactions, extracted_profile,
+           extraction_error, filename_key_mismatch, doc_index, created_at
+    FROM alumni_staging WHERE batch_id = ANY(:batch_ids)
+    ORDER BY batch_id, doc_index
+    """)
+
+
+def _like_pattern(search: str) -> str | None:
+    term = search.strip()
+    if not term:
+        return None
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+async def list_stored_page(
+    engine: AsyncEngine,
+    *,
+    page: int,
+    page_size: int,
+    tab: StoredTab = "stored",
+    search: str = "",
+    uploaded_by_email: str | None = None,
+) -> StoredBatchPage:
+    params: dict[str, Any] = {
+        "pattern": _like_pattern(search),
+        "uploader": uploaded_by_email,
+    }
+    where = _STORED_PAGE_FROM + _STORED_SEARCH_SQL + _STORED_TAB_SQL[tab]
+    page_sql = text("""
+        SELECT b.batch_id, b.review_status, b.confirmed_profile, b.has_late_append, b.alumni_id,
+               b.ai_merged_profile, b.ai_merge_error, b.created_at, b.stored_at,
+               b.uploaded_by, u.email AS uploaded_by_email
+        """ + where + " ORDER BY b.stored_at DESC, b.batch_id LIMIT :limit OFFSET :offset")
+    total_sql = text("SELECT COUNT(*) " + where)
+    # tab badges ignore the search box (like every other page) but follow the
+    # "my uploads" filter, same as the old client-side counts did.
+    count_params = {"uploader": uploaded_by_email}
+    async with engine.connect() as conn:
+        total = (await conn.execute(total_sql, params)).scalar_one()
+        batch_rows = (
+            await conn.execute(
+                page_sql, {**params, "limit": page_size, "offset": (page - 1) * page_size}
+            )
+        ).all()
+        counts_row = (await conn.execute(_STORED_TAB_COUNTS, count_params)).one()
+        doc_rows = (
+            (
+                await conn.execute(
+                    _SELECT_DOCS_FOR_BATCHES, {"batch_ids": [r.batch_id for r in batch_rows]}
+                )
+            ).all()
+            if batch_rows
+            else []
+        )
+    docs_by_batch: dict[str, list[Any]] = {}
+    for row in doc_rows:
+        docs_by_batch.setdefault(row.batch_id, []).append(row)
+    items = [
+        await _build_staged_batch(engine, row, docs_by_batch.get(row.batch_id, []))
+        for row in batch_rows
+    ]
+    return StoredBatchPage(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        counts=StoredTabCounts(
+            stored=counts_row.stored,
+            deleted=counts_row.deleted,
+            needs_retry=counts_row.needs_retry,
+        ),
+    )
 
 
 async def count_profiles(engine: AsyncEngine) -> int:

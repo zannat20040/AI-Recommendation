@@ -4,6 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type ActionLogEntry, type DailySummary, type LiveUser } from "@/lib/api";
 import { toLocalDateParam } from "@/lib/api/activity";
 import { IconChevronDown } from "@/components/icons";
+import { PAGE_CONTAINER, PAGE_TITLE } from "@/lib/ui";
+import { ErrorBox } from "@/components/ErrorBox";
+import { EmptyBlock } from "@/components/EmptyBlock";
+import { SkeletonList } from "@/components/skeletons/Skeleton";
 
 const LIVE_POLL_MS = 15_000;
 
@@ -99,9 +103,9 @@ export default function TeamActivityPage() {
   }
 
   return (
-    <div className="w-full max-w-7xl mx-auto pt-[clamp(20px,3vw,34px)] px-[clamp(16px,3vw,32px)] pb-24 flex flex-col gap-5">
+    <div className={PAGE_CONTAINER}>
       <div>
-        <h1 className="font-display text-[clamp(22px,2.6vw,27px)] font-bold tracking-[-0.035em] text-ink-strong leading-[1.12] text-pretty">
+        <h1 className={PAGE_TITLE}>
           Team Activity
         </h1>
         <p className="mt-1.5 max-w-[60ch] text-[13.5px] text-ink-muted">
@@ -110,9 +114,7 @@ export default function TeamActivityPage() {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-status-red-line bg-status-red-bg px-4 py-3.5 text-[13px] font-semibold text-status-red-tint">
-          {error}
-        </div>
+        <ErrorBox>{error}</ErrorBox>
       )}
 
       {/* Live section */}
@@ -126,9 +128,9 @@ export default function TeamActivityPage() {
           </div>
         </div>
         {live === null ? (
-          <p className="p-5 text-[13px] text-ink-muted">Loading…</p>
+          <SkeletonList />
         ) : live.length === 0 ? (
-          <p className="p-5 text-[13px] text-ink-muted">No one else is active right now.</p>
+          <EmptyBlock title="No one else is active right now" />
         ) : (
           <div className="flex flex-col">
             {live.map((u, i) => (
@@ -188,9 +190,9 @@ export default function TeamActivityPage() {
         </div>
 
         {daily === null ? (
-          <p className="p-5 text-[13px] text-ink-muted">Loading…</p>
+          <SkeletonList />
         ) : daily.length === 0 ? (
-          <p className="p-5 text-[13px] text-ink-muted">No staff accounts found.</p>
+          <EmptyBlock title="No staff accounts found" />
         ) : (
           <div className="flex flex-col">
             {daily.map((u, i) => {
@@ -242,7 +244,7 @@ export default function TeamActivityPage() {
                   {isExpanded && (
                     <div className="bg-surface px-5 py-3 border-t border-[#F2F4F8]">
                       {logLoading ? (
-                        <p className="text-[12.5px] text-ink-muted">Loading…</p>
+                        <SkeletonList />
                       ) : !actionLog || actionLog.length === 0 ? (
                         <p className="text-[12.5px] text-ink-muted">
                           No actions logged on this date.

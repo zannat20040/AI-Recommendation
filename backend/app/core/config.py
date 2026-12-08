@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     # password being given at all.
     alumni_default_document_password: str = ""
     pinecone_api_key: str = ""
+    # Build the search's Pinecone handles and topic embeddings at server start so no
+    # student pays for them. Tests turn this off (tests/conftest.py).
+    # One Gemini per-minute budget for the API and Celery processes together, in Redis.
+    gemini_shared_rate_limit: bool = True
+    matching_warmup_enabled: bool = True
+    # POST /matching/search is cut off after this many seconds and returns a 504, so a
+    # stuck Gemini/Pinecone call fails fast instead of hanging. Measured searches take
+    # 10-22 s.
+    matching_search_timeout_seconds: float = 60.0
     pinecone_university_index: str = "university"
     pinecone_alumni_index: str = "alumni"
     # 3rd matching tier (docs/roadmap.md §9.15, picked up once real approved

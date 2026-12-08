@@ -12,20 +12,25 @@ inference to Gemini directly (app/services/gemini_embed.py) -- see that
 module's docstring for why; _embed_query is now natively async (the
 Gemini client's own async method), no asyncio.to_thread needed for it.
 
-Pinecone query calls still use a fresh client per call, dispatched via
-asyncio.to_thread, matching every existing Pinecone call site's convention
-exactly (none of them reuse app.state.clients.pinecone or cache an Index
-handle)."""
+Pinecone query calls run in their own thread pool (in_query_thread) and share one
+cached Index handle per index (_get_index): building a client and resolving
+an Index per call cost 2-45 s each, a reused handle answers in about 0.4 s."""
 
 import asyncio
 import logging
+from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from typing import Any
 
 from pinecone import Pinecone
 from rapidfuzz import fuzz
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.services.gemini_embed import EMBED_TASK_QUERY, get_embedder
+from app.services.gemini_embed import EMBED_TASK_QUERY, get_shared_embedder
+from app.services.llm import get_shared_structured_llm
 from app.services.matching_constants import (
     ALUMNI_TOP_K,
     APPROVED_RECOMMENDATION_TOP_K,
@@ -61,17 +66,56 @@ def _query_text(student: StudentProfilePayload) -> str:
     return " ".join(parts)
 
 
+# A search makes about 18 Pinecone queries that only wait on the network. In the
+# default pool (CPU count + 4 threads, shared with OCR and the rest) searches
+# queued behind each other and timed out under load (docs/MEASURE.md).
+PINECONE_QUERY_THREADS = 64
+_query_threads = ThreadPoolExecutor(
+    max_workers=PINECONE_QUERY_THREADS, thread_name_prefix="pinecone"
+)
+
+
+async def in_query_thread(query_fn: Callable[..., Any], *args: Any) -> Any:
+    return await asyncio.get_running_loop().run_in_executor(_query_threads, query_fn, *args)
+
+
+@lru_cache(maxsize=8)
+def _get_index(api_key: str, index_name: str):
+    """One Pinecone client + Index handle per (key, index), built on first use.
+    Index() looks up the index host over the network, so doing it per query was
+    the main cost of a search. Holds no student data."""
+    return Pinecone(api_key=api_key).Index(index_name)
+
+
+# Small in-process memo of query embeddings (~10s each when it misses). The same
+# student text is embedded again later in one search on the thin/no_match paths
+# (near-miss advice), and again on a repeat search; the cache hands the first
+# result back instead of calling Gemini a second time. Process-local only, never
+# written anywhere; bounded so it can't grow without limit. The query text is
+# built by _query_text above and carries no name, email or phone.
+_EMBED_QUERY_CACHE_MAX = 256
+_embed_query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+
+
 async def _embed_query(settings: Settings, text_: str) -> list[float]:
-    embedder = get_embedder(settings)
+    cache_key = (settings.gemini_embed_model, text_)
+    cached = _embed_query_cache.get(cache_key)
+    if cached is not None:
+        _embed_query_cache.move_to_end(cache_key)
+        return list(cached)
+    embedder = await asyncio.to_thread(get_shared_embedder, settings)
     embeddings = await embedder.embed_batch([text_], task_type=EMBED_TASK_QUERY)
-    return embeddings[0]
+    embedding = embeddings[0]
+    _embed_query_cache[cache_key] = list(embedding)  # only a successful embed is stored
+    if len(_embed_query_cache) > _EMBED_QUERY_CACHE_MAX:
+        _embed_query_cache.popitem(last=False)
+    return embedding
 
 
 def _query_alumni_candidates_sync(
     settings: Settings, query_embedding: list[float], candidate_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_alumni_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_alumni_index)
     result = index.query(
         vector=query_embedding,
         filter={"alumni_id": {"$in": candidate_ids}},
@@ -84,8 +128,7 @@ def _query_alumni_candidates_sync(
 def _query_approved_recommendations_sync(
     settings: Settings, query_embedding: list[float], candidate_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_approved_corpus_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_approved_corpus_index)
     result = index.query(
         vector=query_embedding,
         filter={"corpus_id": {"$in": candidate_ids}},
@@ -98,8 +141,7 @@ def _query_approved_recommendations_sync(
 def _query_universities_raw_sync(
     settings: Settings, query_embedding: list[float], university_ids: list[str]
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$in": university_ids}},
@@ -112,8 +154,7 @@ def _query_universities_raw_sync(
 def _query_one_universitys_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$eq": master_university_id}},
@@ -212,11 +253,48 @@ async def _topic_embedding(settings: Settings, topic: str) -> list[float]:
     return cached
 
 
+async def warm_topic_embeddings(settings: Settings) -> None:
+    """Fill _topic_embedding_cache before many per-university fetches start at
+    once. The cache is empty on a process's first search, so N concurrent
+    _topic_matches calls would each embed the same topic queries at the same
+    time (measured: 113s vs ~40s when run one after another). Never raises --
+    _topic_matches already degrades to main-chunks-only on its own."""
+    try:
+        await asyncio.gather(*(_topic_embedding(settings, t) for t in TOPIC_QUERIES))
+    except Exception as exc:
+        logger.warning("topic embedding warm-up failed (%s: %s)", type(exc).__name__, exc)
+
+
+async def warm_matching(settings: Settings) -> None:
+    """Server-start warm-up: build the three Pinecone index handles, the ranking LLM
+    client (about 12 s), the Gemini embedder and the topic embeddings the first
+    search would otherwise build while a student waits.
+    Never raises; a failed step is simply built on first use as before."""
+    if not settings.pinecone_api_key:
+        return
+    names = (
+        settings.pinecone_alumni_index,
+        settings.pinecone_approved_corpus_index,
+        settings.pinecone_university_index,
+    )
+    # The Gemini embedder (one client per key, 14-17 s) and the LLM client are built in
+    # worker threads: built on the event loop they would freeze every request.
+    results = await asyncio.gather(
+        *(asyncio.to_thread(_get_index, settings.pinecone_api_key, n) for n in names),
+        asyncio.to_thread(get_shared_structured_llm, settings),
+        asyncio.to_thread(get_shared_embedder, settings),
+        return_exceptions=True,
+    )
+    topic_results = await asyncio.gather(warm_topic_embeddings(settings), return_exceptions=True)
+    for result in [*results, *topic_results]:
+        if isinstance(result, Exception):
+            logger.warning("matching warm-up step failed (%s: %s)", type(result).__name__, result)
+
+
 def _query_topic_chunks_sync(
     settings: Settings, query_embedding: list[float], master_university_id: str
 ):
-    pinecone = Pinecone(api_key=settings.pinecone_api_key)
-    index = pinecone.Index(settings.pinecone_university_index)
+    index = _get_index(settings.pinecone_api_key, settings.pinecone_university_index)
     result = index.query(
         vector=query_embedding,
         filter={"master_university_id": {"$eq": master_university_id}},
@@ -235,7 +313,7 @@ async def _topic_matches(settings: Settings, master_university_id: str) -> list[
         return list(
             await asyncio.gather(
                 *(
-                    asyncio.to_thread(
+                    in_query_thread(
                         _query_topic_chunks_sync, settings, embedding, master_university_id
                     )
                     for embedding in embeddings
@@ -317,7 +395,7 @@ async def _fetch_grounding_chunks(
     ones, so a university's intake dates and career/post-study-work content
     reach the reasoning call too (at most TOPIC_CHUNKS_PER_TOPIC per topic)."""
     main_matches, topic_matches = await asyncio.gather(
-        asyncio.to_thread(
+        in_query_thread(
             _query_one_universitys_chunks_sync, settings, query_embedding, master_university_id
         ),
         _topic_matches(settings, master_university_id),

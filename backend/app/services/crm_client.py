@@ -388,4 +388,3 @@ async def fetch_crm_courses(
         if on_progress is not None:
             await on_progress(len(merged), len(merged))
     return list(merged.values())
-    return rows

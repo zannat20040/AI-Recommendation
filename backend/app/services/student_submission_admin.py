@@ -271,6 +271,61 @@ class LeadListItem(BaseModel):
     document_count: int
 
 
+class LeadTabCounts(BaseModel):
+    """Per-tab counts under the page's NON-tab filters (priority/date/search),
+    so a tab's number answers "how many rows would this tab show right now"."""
+
+    all: int
+    unreviewed: int
+    approved: int
+    flagged: int
+
+
+class LeadStats(BaseModel):
+    """Whole-table headline numbers -- never affected by any filter."""
+
+    total: int
+    unreviewed: int
+    high_priority: int
+    flagged: int
+    approved: int
+
+
+class LeadListPage(BaseModel):
+    """One server-side page of the Leads list (newest first by default), plus
+    the counts the page used to compute in the browser from the full list."""
+
+    items: list[LeadListItem]
+    page: int
+    page_size: int
+    total: int  # rows matching the active tab + filters (what is being paged)
+    total_pages: int
+    tab_counts: LeadTabCounts
+    stats: LeadStats
+
+
+class RecordTabCounts(BaseModel):
+    """ "all" counts RECORDS (rows); the other three count individual
+    RECOMMENDATIONS (candidates) across every record -- the same mixed unit
+    the Records page's tabs have always shown. Never narrowed by search."""
+
+    all: int
+    unreviewed: int
+    approved: int
+    flagged: int
+
+
+class RecordListPage(BaseModel):
+    """One server-side page of the Records list, newest first."""
+
+    items: list[RecordListItem]
+    page: int
+    page_size: int
+    total: int  # records matching the active tab + search (what is being paged)
+    total_pages: int
+    tab_counts: RecordTabCounts
+
+
 class ReviewCandidateRequest(BaseModel):
     review_status: Literal["approved", "flagged"]
 
@@ -802,6 +857,161 @@ async def list_records(engine: AsyncEngine) -> list[RecordListItem]:
     return [_record_from_row(r, reviews_by_response.get(r.ai_response_id, {})) for r in rows]
 
 
+# ── Records list, server-side paged/filtered/counted (the Records page) ──
+# One row per stored AI response. A record's status is derived from its own
+# candidates' reviews with the same rule _derive_priority_status applies in
+# Python: any flagged -> "flagged"; else only when EVERY candidate is
+# approved -> "approved"; else unreviewed (NULL). Written with an explicit
+# count of approved candidates rather than bool_and(), which silently skips
+# unreviewed (NULL) candidates and would call a half-approved record approved.
+
+_RECORD_CANDIDATES_JOIN = """
+    LEFT JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ai.response_json->'ranked_candidates') = 'array'
+             THEN ai.response_json->'ranked_candidates' ELSE '[]'::jsonb END
+    ) AS elem ON true
+    LEFT JOIN ai_response_candidate_reviews rc
+      ON rc.ai_response_id = ai.id
+      AND rc.master_university_id = elem->>'master_university_id'
+"""
+
+_RECORDS_CTE = f"""
+    WITH rec AS (
+        SELECT ai.id AS ai_response_id, ai.submission_id, ai.response_json, ai.created_at,
+               c.name, c.email, s.previous_major, s.desired_degree_level, s.desired_course,
+               CASE
+                 WHEN bool_or(rc.review_status = 'flagged') THEN 'flagged'
+                 WHEN COUNT(elem) > 0
+                      AND COUNT(*) FILTER (WHERE rc.review_status = 'approved') = COUNT(elem)
+                   THEN 'approved'
+                 ELSE NULL
+               END AS derived_status
+        FROM student_submission_ai_responses ai
+        JOIN student_submissions s ON s.submission_id = ai.submission_id
+        JOIN student_submission_contacts c ON c.submission_id = ai.submission_id
+        {_RECORD_CANDIDATES_JOIN}
+        GROUP BY ai.id, ai.submission_id, ai.response_json, ai.created_at,
+                 c.name, c.email, s.previous_major, s.desired_degree_level, s.desired_course
+    )
+"""
+
+_RECORDS_STATUS_LABEL_SQL = (
+    "(CASE derived_status WHEN 'approved' THEN 'Approved' "
+    "WHEN 'flagged' THEN 'Flagged' ELSE 'Unreviewed' END)"
+)
+
+
+def _select_records_page(where_clause: str) -> Any:
+    return text(_RECORDS_CTE + f"""
+        SELECT ai_response_id, submission_id, response_json, created_at, name, email,
+               previous_major, desired_degree_level, desired_course
+        FROM rec
+        WHERE {where_clause}
+        ORDER BY created_at DESC, ai_response_id DESC
+        LIMIT :limit OFFSET :offset
+        """)
+
+
+# Per-candidate tab counts -- over every record, ignoring tab and search.
+_SELECT_RECORD_CANDIDATE_COUNTS = text("""
+    SELECT (SELECT count(*)
+            FROM student_submission_ai_responses ai
+            JOIN student_submissions s ON s.submission_id = ai.submission_id
+            JOIN student_submission_contacts c ON c.submission_id = ai.submission_id)
+               AS records,
+           count(*) FILTER (WHERE rc.review_status IS NULL) AS unreviewed,
+           count(*) FILTER (WHERE rc.review_status = 'approved') AS approved,
+           count(*) FILTER (WHERE rc.review_status = 'flagged') AS flagged
+    FROM student_submission_ai_responses ai
+    JOIN student_submissions s ON s.submission_id = ai.submission_id
+    JOIN student_submission_contacts c ON c.submission_id = ai.submission_id
+    JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ai.response_json->'ranked_candidates') = 'array'
+             THEN ai.response_json->'ranked_candidates' ELSE '[]'::jsonb END
+    ) AS elem ON true
+    LEFT JOIN ai_response_candidate_reviews rc
+      ON rc.ai_response_id = ai.id
+      AND rc.master_university_id = elem->>'master_university_id'
+    """)
+
+
+def _records_filter(tab: str, search: str | None) -> tuple[str, dict[str, object]]:
+    """Fixed, code-defined fragments only; every user VALUE is a bound
+    parameter. tab is a Literal-validated allowlist value. The search matches
+    the student's name OR the row's status label (so typing "flagged" finds
+    flagged records), like the page's old in-browser search; LIKE wildcards in
+    the user's text are escaped so "%" or "_" match literally."""
+    predicates: list[str] = []
+    params: dict[str, object] = {}
+    if tab == "unreviewed":
+        predicates.append("derived_status IS NULL")
+    elif tab != "all":
+        predicates.append("derived_status = :tab")
+        params["tab"] = tab
+    if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        predicates.append(
+            f"(name ILIKE :search ESCAPE '\\' OR {_RECORDS_STATUS_LABEL_SQL} ILIKE :search "
+            "ESCAPE '\\')"
+        )
+        params["search"] = f"%{escaped}%"
+    return (" AND ".join(predicates) if predicates else "true"), params
+
+
+async def list_records_page(
+    engine: AsyncEngine, *, page: int, page_size: int, tab: str, search: str | None
+) -> RecordListPage:
+    """tab is validated against a fixed allowlist by the route layer. A page
+    past the end is clamped to the last real page."""
+    where_clause, params = _records_filter(tab, search)
+    async with engine.connect() as conn:
+        counts = (await conn.execute(_SELECT_RECORD_CANDIDATE_COUNTS)).one()
+        tab_counts = RecordTabCounts(
+            all=counts.records,
+            unreviewed=counts.unreviewed,
+            approved=counts.approved,
+            flagged=counts.flagged,
+        )
+        matching = (
+            await conn.execute(
+                text(_RECORDS_CTE + f"SELECT count(*) AS n FROM rec WHERE {where_clause}"),
+                params,
+            )
+        ).scalar_one()
+        total_pages = max(1, -(-matching // page_size))
+        page = min(page, total_pages)
+        rows = (
+            await conn.execute(
+                _select_records_page(where_clause),
+                {**params, "limit": page_size, "offset": (page - 1) * page_size},
+            )
+        ).all()
+        ai_response_ids = [r.ai_response_id for r in rows]
+        review_rows = (
+            (
+                await conn.execute(
+                    _SELECT_CANDIDATE_REVIEWS_FOR_RESPONSES,
+                    {"ai_response_ids": ai_response_ids},
+                )
+            ).all()
+            if ai_response_ids
+            else []
+        )
+    reviews_by_response: dict[int, dict[str, str]] = {}
+    for r in review_rows:
+        reviews_by_response.setdefault(r.ai_response_id, {})[
+            r.master_university_id
+        ] = r.review_status
+    return RecordListPage(
+        items=[_record_from_row(r, reviews_by_response.get(r.ai_response_id, {})) for r in rows],
+        page=page,
+        page_size=page_size,
+        total=matching,
+        total_pages=total_pages,
+        tab_counts=tab_counts,
+    )
+
+
 def _lead_from_row(row: Any) -> LeadListItem:
     # response_json is None when this submission has no stored AI response
     # at all yet -- "No suggestion" on the frontend, same as a real
@@ -831,6 +1041,138 @@ async def list_leads(engine: AsyncEngine) -> list[LeadListItem]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_LEADS_LIST)).all()
     return [_lead_from_row(r) for r in rows]
+
+
+# ── Leads list, server-side paged/filtered/counted (the Leads page) ──
+# Same joins as _SELECT_LEADS_LIST above (left untouched), with the WHERE,
+# ORDER BY and LIMIT/OFFSET assembled from fixed, code-defined fragments --
+# every user VALUE is a bound parameter, and sort comes from an allowlist.
+
+_LEADS_LATEST_JOIN = f"""
+    FROM student_submissions s
+    JOIN student_submission_contacts c ON c.submission_id = s.submission_id
+    LEFT JOIN LATERAL (
+        SELECT ai.response_json, {_DERIVED_CANDIDATE_STATUS_CASE} AS derived_status
+        FROM student_submission_ai_responses ai
+        LEFT JOIN LATERAL
+            jsonb_array_elements(ai.response_json->'ranked_candidates') AS elem
+            ON true
+        LEFT JOIN ai_response_candidate_reviews rc
+          ON rc.ai_response_id = ai.id
+          AND rc.master_university_id = elem->>'master_university_id'
+        WHERE ai.submission_id = s.submission_id
+        GROUP BY ai.id
+        ORDER BY ai.created_at DESC
+        LIMIT 1
+    ) latest ON true
+"""
+
+_LEADS_PAGE_ORDER = {
+    # submission_id is a unique tiebreaker so rows never repeat or skip
+    # across pages when created_at ties.
+    "created_at": "s.created_at DESC, s.submission_id DESC",
+    # "high" first, "low"/null together second -- same two tiers as the page's
+    # priorityInfo(), then newest first inside a tier.
+    "priority": (
+        "(CASE WHEN s.priority = 'high' THEN 0 ELSE 1 END), "
+        "s.created_at DESC, s.submission_id DESC"
+    ),
+}
+
+
+def _select_leads_page(where_clause: str, order_by: str) -> Any:
+    return text(f"""
+        SELECT s.submission_id, c.name, c.email, c.phone, s.priority, s.created_at,
+               latest.derived_status AS review_status, latest.response_json,
+               COALESCE(doc_count.document_count, 0) AS document_count
+        {_LEADS_LATEST_JOIN}
+        LEFT JOIN LATERAL (
+            SELECT count(*) AS document_count
+            FROM student_submission_documents
+            WHERE submission_id = s.submission_id
+        ) doc_count ON true
+        WHERE {where_clause}
+        ORDER BY {order_by}
+        LIMIT :limit OFFSET :offset
+        """)
+
+
+def _select_leads_counts(non_tab_where: str) -> Any:
+    # One pass over the table: the stat_* columns ignore every filter; the
+    # tab_* columns apply only the non-tab filters (priority/date/search).
+    return text(f"""
+        SELECT count(*) AS stat_total,
+               count(*) FILTER (WHERE latest.derived_status IS NULL) AS stat_unreviewed,
+               count(*) FILTER (WHERE s.priority = 'high') AS stat_high_priority,
+               count(*) FILTER (WHERE latest.derived_status = 'flagged') AS stat_flagged,
+               count(*) FILTER (WHERE latest.derived_status = 'approved') AS stat_approved,
+               count(*) FILTER (WHERE {non_tab_where}) AS tab_all,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status IS NULL
+               ) AS tab_unreviewed,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status = 'approved'
+               ) AS tab_approved,
+               count(*) FILTER (
+                   WHERE {non_tab_where} AND latest.derived_status = 'flagged'
+               ) AS tab_flagged
+        {_LEADS_LATEST_JOIN}
+        """)
+
+
+async def list_leads_page(
+    engine: AsyncEngine,
+    *,
+    page: int,
+    page_size: int,
+    tab: str,
+    priority: str,
+    sort: str,
+    date_from: str | None,
+    date_to: str | None,
+    search: str | None,
+) -> LeadListPage:
+    """tab/priority/sort are validated against fixed allowlists by the route
+    layer (Literal types) before this is called. A page past the end is
+    clamped to the last real page rather than returning an empty list."""
+    where_clause, params = _leads_export_filter(tab, priority, date_from, date_to, search)
+    non_tab_where, non_tab_params = _leads_export_filter(
+        "all", priority, date_from, date_to, search
+    )
+
+    async with engine.connect() as conn:
+        counts = (await conn.execute(_select_leads_counts(non_tab_where), non_tab_params)).one()
+        tab_counts = LeadTabCounts(
+            all=counts.tab_all,
+            unreviewed=counts.tab_unreviewed,
+            approved=counts.tab_approved,
+            flagged=counts.tab_flagged,
+        )
+        total = getattr(tab_counts, tab)
+        total_pages = max(1, -(-total // page_size))
+        page = min(page, total_pages)
+        rows = (
+            await conn.execute(
+                _select_leads_page(where_clause, _LEADS_PAGE_ORDER[sort]),
+                {**params, "limit": page_size, "offset": (page - 1) * page_size},
+            )
+        ).all()
+
+    return LeadListPage(
+        items=[_lead_from_row(r) for r in rows],
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        tab_counts=tab_counts,
+        stats=LeadStats(
+            total=counts.stat_total,
+            unreviewed=counts.stat_unreviewed,
+            high_priority=counts.stat_high_priority,
+            flagged=counts.stat_flagged,
+            approved=counts.stat_approved,
+        ),
+    )
 
 
 # ── admin leads CSV export -- full detail, server-side, filtered the same

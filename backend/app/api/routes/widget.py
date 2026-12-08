@@ -29,11 +29,14 @@ from app.services.report_pdf import render_match_report_pdf
 from app.services.student_submission_admin import get_latest_ai_response
 from app.services.student_submission_contact import update_contact_email
 from app.services.student_submissions import (
+    STUDENT_MAX_FILES,
+    STUDENT_MAX_TOTAL_UPLOAD_BYTES,
     NoDocumentsError,
     ReviewSubmissionRequest,
     SubmissionNotFoundError,
     SubmitDocumentsMetadata,
     SubmitDocumentsResponse,
+    TooManyFilesError,
     UploadTooLargeError,
     persist_chat_submission,
 )
@@ -115,6 +118,14 @@ async def submit_documents(
     except ValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
+    # refuse before loading anything into memory
+    if len(files) > STUDENT_MAX_FILES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(TooManyFilesError(len(files))))
+    total_bytes = sum(file.size or 0 for file in files)
+    if total_bytes > STUDENT_MAX_TOTAL_UPLOAD_BYTES:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE, str(UploadTooLargeError(total_bytes))
+        )
     payload = [(file.filename or "upload", await file.read()) for file in files]
     try:
         return await submit_documents_service(

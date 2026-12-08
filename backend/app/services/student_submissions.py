@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 # alumni_intake.MAX_DOCUMENT_BYTES (15 MB per file, the admin alumni upload's
 # cap).
 STUDENT_MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024
+STUDENT_MAX_FILES = 20  # each file costs its own OCR and AI calls
 
 # How many of ONE upload's documents are read (OCR / LLM extraction) at once.
 # It only bounds in-flight work per request; the Gemini calls themselves are
@@ -79,6 +80,13 @@ class UploadTooLargeError(Exception):
             f"your files add up to {total_bytes / (1024 * 1024):.1f} MB; the limit is "
             f"{STUDENT_MAX_TOTAL_UPLOAD_BYTES // (1024 * 1024)} MB in total -- please remove "
             "some files or upload smaller ones"
+        )
+
+
+class TooManyFilesError(Exception):
+    def __init__(self, count: int) -> None:
+        super().__init__(
+            f"you chose {count} files; please upload at most {STUDENT_MAX_FILES} at once"
         )
 
 

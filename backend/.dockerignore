@@ -13,3 +13,5 @@ storage/
 *.log
 .DS_Store
 tests/
+# load-test tools never ship: one of them turns the rate limit off
+scripts/load_test_*.py

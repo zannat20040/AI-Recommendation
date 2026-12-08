@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.main import app
 from app.services import matching, matching_near_miss, matching_retrieval
 from app.services.matching import MatchResult, search, select_depth
@@ -1014,7 +1015,7 @@ def test_search_takes_alumni_path_when_a_candidate_clears_threshold(
     monkeypatch.setattr(
         matching, "_hard_filter_universities", lambda engine, student: _async_return({})
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1082,7 +1083,7 @@ def test_search_falls_through_to_fallback_when_no_alumni_qualifies(
     monkeypatch.setattr(
         matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1272,7 +1273,7 @@ def test_search_threads_scholarship_available_from_hard_filter_into_candidates(
 def test_finalize_unranked_fallback_carries_apply_url(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reasoning-failure unranked path (_finalize) must not drop
     apply_url either -- same real-data-loss risk class as university_name."""
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1327,7 +1328,7 @@ def test_search_deduplicates_fallback_matches_by_university_keeping_best_score(
         ],
     )
     monkeypatch.setattr(matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return([]))
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     captured: dict[str, Any] = {}
 
     async def _fake_rank(
@@ -1504,7 +1505,7 @@ def _patch_topup_common(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         matching, "_fetch_grounding_chunks", lambda *a, **kw: _async_return(["chunk text"])
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
 
 
 def _capture_rank_candidates(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
@@ -1806,7 +1807,7 @@ def test_search_falls_through_to_university_fallback_when_every_alumni_story_fet
         "_query_universities_raw_sync",
         lambda settings, emb, ids: [_FakeMatch("101", 0.90, {"master_university_id": "uni-x"})],
     )
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     captured: dict[str, Any] = {}
     _capture_rank_candidates(monkeypatch, captured)
 
@@ -1856,7 +1857,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
         )
 
     monkeypatch.setattr(matching, "_compute_path_and_candidates", fake_compute)
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(
         matching,
         "rank_candidates",
@@ -1888,7 +1889,7 @@ def test_search_cache_hit_skips_recomputing_hard_filter_and_vector_search(
     async def _scenario() -> None:
         redis = Redis.from_url(RealSettings().redis_url)
         key = matching.search_cache.cache_key(
-            student.model_dump_json(exclude={"name", "email", "phone"})
+            student.model_dump_json(exclude=matching.search_cache.FIELDS_NOT_IN_KEY)
         )
         # Pre-clean, not just post-clean: this fixture's core fields
         # (Computer Science/BSc/masters/low) are common, realistic demo
@@ -1922,7 +1923,7 @@ def test_finalize_returns_no_match_for_empty_candidates() -> None:
 def test_finalize_returns_unranked_candidates_when_reasoning_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1962,7 +1963,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
     # roadmap.md §9.17: sourced from the SAME reasoning call as
     # ranked_candidates -- confirms MatchResult actually carries it, not
     # just RankingResult itself (already covered in test_matching_reasoning.py)
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -1999,7 +2000,7 @@ def test_finalize_threads_data_quality_note_from_ranking_result(
 
 
 def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching, "_find_near_miss_universities", lambda *a, **kw: _async_return([])
@@ -2037,7 +2038,7 @@ def test_finalize_data_quality_note_defaults_to_none(monkeypatch: pytest.MonkeyP
 def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
     monkeypatch.setattr(matching, "_embed_query", _fake_embed_query)
     monkeypatch.setattr(
         matching,
@@ -2101,7 +2102,7 @@ def test_finalize_populates_improvement_advice_for_a_single_candidate_result(
 def test_finalize_leaves_improvement_advice_none_for_a_multi_candidate_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(matching, "get_structured_llm", lambda settings: object())
+    monkeypatch.setattr(matching, "get_shared_structured_llm", lambda settings: object())
 
     def _fail_if_called(*args: object, **kwargs: object) -> Any:
         raise AssertionError("_find_near_miss_universities must not run for a non-thin result")
@@ -2233,6 +2234,52 @@ def test_search_route_returns_result(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["path"] == "no_match"
+
+
+def test_search_route_returns_504_when_the_search_exceeds_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        await asyncio.sleep(5)
+        return MatchResult(path="no_match", message="never reached")
+
+    persisted: list[object] = []
+
+    async def fake_persist(*args: object) -> None:
+        persisted.append(args)
+
+    monkeypatch.setattr("app.api.routes.matching.search", slow_search)
+    monkeypatch.setattr("app.api.routes.matching.persist_ai_response", fake_persist)
+    monkeypatch.setattr(get_settings(), "matching_search_timeout_seconds", 0.05)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/matching/search", json={**_CORE_FIELDS, "submission_id": "sub-timeouttest1"}
+        )
+
+    assert response.status_code == 504
+    assert "too long" in response.json()["detail"]
+    assert persisted == []  # nothing is saved for a search that never finished
+
+
+def test_search_route_does_not_time_out_a_search_inside_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def quick_search(
+        engine: object, settings: object, redis: object, payload: StudentProfilePayload
+    ) -> MatchResult:
+        await asyncio.sleep(0.01)
+        return MatchResult(path="no_match", message="none found")
+
+    monkeypatch.setattr("app.api.routes.matching.search", quick_search)
+    monkeypatch.setattr(get_settings(), "matching_search_timeout_seconds", 5.0)
+
+    with TestClient(app) as client:
+        response = client.post("/matching/search", json=_CORE_FIELDS)
+
+    assert response.status_code == 200
 
 
 def test_search_route_rejects_invalid_payload() -> None:
@@ -2380,3 +2427,69 @@ def test_search_route_without_submission_id_still_returns_shallow_depth(
     assert parsed["opening_message"] == _SHALLOW_OPENING
     assert parsed["closing_advice"] == _SHALLOW_CLOSING
     assert len(parsed["ranked_candidates"]) == 2
+
+
+def test_build_fallback_candidates_fetches_chunks_concurrently_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    async def slow_chunks(engine, settings, embedding, uid, student):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(0.3)
+        return [f"chunk-{uid}"]
+
+    monkeypatch.setattr(matching, "_fetch_grounding_chunks", slow_chunks)
+    top = [("u1", 0.9, True), ("u2", 0.8, False), ("u3", 0.7, False), ("u4", 0.6, False)]
+    pool = {uid: (f"Name {uid}", None, None) for uid, _s, _m in top}
+
+    started = time.perf_counter()
+    result = asyncio.run(
+        matching._build_fallback_candidates(
+            None, None, [0.0], top, pool, _student(), start_index=2  # type: ignore[arg-type]
+        )
+    )
+    elapsed = time.perf_counter() - started
+
+    # 4 fetches x 0.3s one-after-another would be 1.2s; concurrent is ~0.3s
+    assert elapsed < 0.9
+    assert [c.master_university_id for c in result] == ["u1", "u2", "u3", "u4"]
+    assert [c.index for c in result] == [2, 3, 4, 5]
+    assert [c.chunks for c in result] == [["chunk-u1"], ["chunk-u2"], ["chunk-u3"], ["chunk-u4"]]
+    assert [c.meets_threshold for c in result] == [True, False, False, False]
+
+
+def test_embed_query_is_memoized_per_text_and_never_caches_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    fail_next = [False]
+
+    class _FakeEmbedder:
+        async def embed_batch(self, texts: list[str], task_type: str) -> list[list[float]]:
+            calls.append(texts[0])
+            if fail_next[0]:
+                raise RuntimeError("embed down")
+            return [[float(len(texts[0])), 1.0]]
+
+    monkeypatch.setattr(matching_retrieval, "get_shared_embedder", lambda settings: _FakeEmbedder())
+    matching_retrieval._embed_query_cache.clear()
+    settings = SimpleNamespace(gemini_embed_model="m1")
+
+    async def run() -> None:
+        first = await matching_retrieval._embed_query(settings, "same text")  # type: ignore[arg-type]
+        second = await matching_retrieval._embed_query(settings, "same text")  # type: ignore[arg-type]
+        assert first == second
+        first.append(99.0)  # mutating a returned list must not corrupt the cache
+        assert await matching_retrieval._embed_query(settings, "same text") == second  # type: ignore[arg-type]
+        await matching_retrieval._embed_query(settings, "other text")  # type: ignore[arg-type]
+        await matching_retrieval._embed_query(  # type: ignore[arg-type]
+            SimpleNamespace(gemini_embed_model="m2"), "same text"
+        )
+        fail_next[0] = True
+        for _ in range(2):  # a failure is not cached: both attempts reach the embedder
+            with pytest.raises(RuntimeError):
+                await matching_retrieval._embed_query(settings, "broken")  # type: ignore[arg-type]
+
+    asyncio.run(run())
+    assert calls == ["same text", "other text", "same text", "broken", "broken"]
+    matching_retrieval._embed_query_cache.clear()

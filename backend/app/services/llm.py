@@ -19,6 +19,7 @@ also keep resolving here, not in llm_rate_limiter.py).
 
 import asyncio
 import re
+import threading
 from typing import Protocol, TypeVar
 
 import httpx
@@ -33,7 +34,9 @@ from app.services.llm_rate_limiter import (
 )
 from app.services.llm_rate_limiter import (
     AsyncSlidingWindowRateLimiter,
+    KeyTurns,
     _gemini_rate_limiter,
+    shared_gemini_limiter,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -228,7 +231,7 @@ class RetryingStructuredLLM:
 
 class RotatingStructuredLLM:
     """Wraps N GeminiStructuredLLM adapters, one per real API key, and
-    advances to the next key whenever the current one is rate-limited.
+    spreads calls over them and moves on when one is rate-limited.
     Real motivation (2026-09-27): switching keys is far faster than
     waiting out a free-tier quota window, AND multiple keys give a real
     combined-throughput increase -- each key gets its OWN independent
@@ -236,12 +239,8 @@ class RotatingStructuredLLM:
     _gemini_rate_limiter), so N keys really do mean ~N x the effective
     calls-per-minute budget, not just failover.
 
-    Sticky rotation: the "current" index persists ACROSS calls (an
-    instance lives for the process, same as get_structured_llm's old
-    single-adapter return value did), so a key that just got rate-limited
-    isn't immediately retried by the very next unrelated call either --
-    only single-adapter cases (get_structured_llm with exactly one
-    configured key) skip this wrapper entirely, so a one-key deployment's
+    Order of keys: see llm_rate_limiter.KeyTurns. Only single-adapter cases
+    (get_structured_llm with one key) skip this wrapper, so a one-key deployment's
     behavior is byte-for-byte unchanged from before this existed.
 
     Wrapped by RetryingStructuredLLM exactly like a single adapter was --
@@ -254,7 +253,7 @@ class RotatingStructuredLLM:
         if not adapters:
             raise ValueError("RotatingStructuredLLM needs at least one adapter")
         self._adapters = adapters
-        self._current = 0
+        self._turns = KeyTurns(len(adapters))
 
     @property
     def model(self) -> str:
@@ -262,13 +261,14 @@ class RotatingStructuredLLM:
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
         last_exc: LLMRateLimitError | None = None
-        for _ in range(len(self._adapters)):
-            adapter = self._adapters[self._current]
+        for index in self._turns.order():
             try:
-                return await adapter.generate_structured(system=system, user=user, schema=schema)
+                return await self._adapters[index].generate_structured(
+                    system=system, user=user, schema=schema
+                )
             except LLMRateLimitError as exc:
                 last_exc = exc
-                self._current = (self._current + 1) % len(self._adapters)
+                self._turns.rest(index)
         assert last_exc is not None
         raise last_exc
 
@@ -281,14 +281,40 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
         if len(keys) == 1:
             # Single-key deployment -- unchanged from before rotation
             # existed: one adapter, the shared module-level rate limiter.
-            return RetryingStructuredLLM(GeminiStructuredLLM(keys[0], settings.gemini_model))
+            limiter = shared_gemini_limiter(settings, "llm", keys[0])
+            return RetryingStructuredLLM(
+                GeminiStructuredLLM(keys[0], settings.gemini_model, rate_limiter=limiter)
+            )
         adapters = [
             GeminiStructuredLLM(
                 key,
                 settings.gemini_model,
-                rate_limiter=AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
+                rate_limiter=shared_gemini_limiter(settings, "llm", key)
+                or AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
             )
             for key in keys
         ]
         return RetryingStructuredLLM(RotatingStructuredLLM(adapters))
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")
+
+
+_shared_llm_cache: dict[tuple[str, str, tuple[str, ...]], StructuredLLM] = {}
+_shared_llm_lock = threading.Lock()
+
+
+def get_shared_structured_llm(settings: Settings) -> StructuredLLM:
+    """Same as get_structured_llm, but builds the client once per process and
+    reuses it. Constructing genai.Client measured ~9s on every call in a real
+    matching run (2026-12-06), paid on every request when built per call. The
+    cache key is the provider, model and key list, so a changed config builds
+    a fresh client. Nothing is cached when get_structured_llm raises. The first call
+    blocks for seconds, so async code calls this through asyncio.to_thread."""
+    key = (settings.llm_provider, settings.gemini_model, tuple(settings.gemini_api_key_list))
+    llm = _shared_llm_cache.get(key)
+    if llm is None:
+        with _shared_llm_lock:  # two callers at once wait for one build, not two
+            llm = _shared_llm_cache.get(key)
+            if llm is None:
+                llm = get_structured_llm(settings)
+                _shared_llm_cache[key] = llm
+    return llm

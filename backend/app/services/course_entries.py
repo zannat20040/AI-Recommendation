@@ -349,6 +349,8 @@ _SELECT_COURSE_ENTRIES = text(f"""
     ORDER BY course_name, id
     """)
 
+# Same search rule the admin page used in the browser: the text appears
+# anywhere in "name degree-level", ignoring case, with no wildcards.
 _SELECT_ONE_COURSE_ENTRY = text(f"""
     SELECT {_COURSE_ENTRY_COLUMNS}
     FROM university_pdf_course_entries

@@ -3,7 +3,6 @@ computation. The LLM (matching_advisor.generate_improvement_advice) never
 calculates or infers a gap; it only ever phrases the real numbers computed
 here."""
 
-import asyncio
 import logging
 
 from sqlalchemy import text
@@ -13,7 +12,7 @@ from app.core.config import Settings
 from app.services.matching_advisor import NearMissGap, NearMissUniversity
 from app.services.matching_constants import NEAR_MISS_MAX_CANDIDATES
 from app.services.matching_filters import _fixed_constraint_predicates
-from app.services.matching_retrieval import _query_universities_raw_sync
+from app.services.matching_retrieval import _query_universities_raw_sync, in_query_thread
 from app.services.widget import StudentProfilePayload
 
 logger = logging.getLogger(__name__)
@@ -173,7 +172,7 @@ async def _find_near_miss_universities(
         logger.info("near-miss search: 0 universities pass fixed constraints")
         return []
 
-    raw_matches = await asyncio.to_thread(
+    raw_matches = await in_query_thread(
         _query_universities_raw_sync, settings, query_embedding, list(pool.keys())
     )
     best_by_university: dict[str, float] = {}

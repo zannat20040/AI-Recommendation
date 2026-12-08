@@ -4,6 +4,7 @@ import io
 import os
 import shutil
 
+import pytesseract
 import pytest
 
 from app.core.config import Settings
@@ -13,6 +14,14 @@ _configured_cmd = Settings().tesseract_cmd
 TESSERACT_INSTALLED = shutil.which("tesseract") is not None or (
     bool(_configured_cmd) and os.path.isfile(_configured_cmd)
 )
+
+
+@pytest.fixture(autouse=True)
+def _restore_tesseract_cmd():
+    """Some tests point pytesseract at a missing binary; that setting is global."""
+    before = pytesseract.pytesseract.tesseract_cmd
+    yield
+    pytesseract.pytesseract.tesseract_cmd = before
 
 
 def test_is_near_empty_true_for_truly_empty() -> None:

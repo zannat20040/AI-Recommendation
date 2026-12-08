@@ -2,7 +2,7 @@ import asyncio
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.admin_auth import AdminUser, require_permission
@@ -39,7 +39,7 @@ from app.services.metadata_delta import (
     DeltaReviewValidationError,
     ResolvedField,
 )
-from app.services.overview import UniversitySummary
+from app.services.overview import UniversityListPage, UniversitySort, UniversitySummary
 from app.services.retry_sync import (
     ChunkNotFoundError,
     ChunkNotRetryableError,
@@ -167,6 +167,32 @@ class PurgeEnqueueResponse(BaseModel):
 async def list_universities(request: Request) -> list[UniversitySummary]:
     """Universities with source/chunk/delta status summaries for the admin UI."""
     return await overview_service.list_universities(request.app.state.clients.engine)
+
+
+@router.get("/page", response_model=UniversityListPage, dependencies=[_read])
+async def list_universities_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: str | None = Query(None, max_length=100),
+    country: str | None = Query(None, max_length=100),
+    only_needs_sync_retry: bool = False,
+    sort: UniversitySort = "name",
+) -> UniversityListPage:
+    """One server-side page of the universities list: search, country, the
+    "needs sync retry" pill and the sort/filter dropdown are applied here, and
+    only the requested page's rows are returned. Declared BEFORE
+    /{university_id} so "page" is never read as a university id. GET
+    /universities (the full list) is unchanged."""
+    return await overview_service.list_universities_page(
+        request.app.state.clients.engine,
+        page=page,
+        page_size=page_size,
+        search=search,
+        country=country,
+        only_needs_sync_retry=only_needs_sync_retry,
+        sort=sort,
+    )
 
 
 @router.get("/{university_id}", response_model=UniversityDetail, dependencies=[_read])
@@ -580,7 +606,7 @@ async def enqueue_scrape(
     dependencies=[_scrape_activity_read],
 )
 async def list_scrape_runs(
-    request: Request, university_id: str, limit: int = 20
+    request: Request, university_id: str, limit: int = Query(20, ge=1, le=100)
 ) -> list[scrape_progress.ScrapeRun]:
     """Recent scrape runs for this university, newest first -- a currently
     running one (if any) is always first, with its live current_stages

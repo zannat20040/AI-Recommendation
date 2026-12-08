@@ -93,6 +93,57 @@ def test_create_and_list_user(cleanup_user) -> None:
     assert any(u["email"] == email for u in listed.json())
 
 
+def test_users_page_pages_filters_and_counts(cleanup_user) -> None:
+    tok = uuid4().hex[:8]
+    with TestClient(app) as client:
+        before = client.get("/admin-management/users/page", params={"page_size": 1}).json()
+        for i in range(3):
+            created = client.post(
+                "/admin-management/users",
+                json={
+                    "email": f"page-{tok}-{i}@example.com",
+                    "password": "a-real-password-123",
+                    "role_id": "admin",
+                },
+            )
+            assert created.status_code == 201
+            cleanup_user(created.json()["user_id"])
+
+        page1 = client.get(
+            "/admin-management/users/page", params={"search": tok, "page_size": 2}
+        ).json()
+        page2 = client.get(
+            "/admin-management/users/page", params={"search": tok, "page_size": 2, "page": 2}
+        ).json()
+        assert page1["total"] == 3 and len(page1["items"]) == 2 and len(page2["items"]) == 1
+        emails = [u["email"] for u in page1["items"] + page2["items"]]
+        assert emails == [f"page-{tok}-{i}@example.com" for i in range(3)]  # creation order
+
+        # a lone '%' is literal, not "match everything"
+        assert (
+            client.get("/admin-management/users/page", params={"search": "%"}).json()["total"] == 0
+        )
+        # role tab filter + true per-role badge counts (search-independent)
+        by_role = client.get(
+            "/admin-management/users/page", params={"role": "admin", "search": tok}
+        ).json()
+        assert by_role["total"] == 3
+        assert by_role["counts_by_role"]["admin"] - before["counts_by_role"].get("admin", 0) == 3
+        assert (
+            client.get(
+                "/admin-management/users/page", params={"role": "no-such-role", "search": tok}
+            ).json()["total"]
+            == 0
+        )
+        assert by_role["active"] - before["active"] == 3
+
+
+@pytest.mark.parametrize("params", [{"page": 0}, {"page_size": 0}, {"page_size": 101}])
+def test_users_page_rejects_bad_params(params: dict[str, int]) -> None:
+    with TestClient(app) as client:
+        assert client.get("/admin-management/users/page", params=params).status_code == 422
+
+
 def test_create_user_rejects_a_weak_password(cleanup_user) -> None:
     with TestClient(app) as client:
         response = client.post(

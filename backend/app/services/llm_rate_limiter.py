@@ -4,8 +4,18 @@ per-minute ceiling.
 """
 
 import asyncio
+import hashlib
+import logging
 import time
 from collections import deque
+from functools import lru_cache
+from uuid import uuid4
+
+import redis
+
+from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class AsyncSlidingWindowRateLimiter:
@@ -62,15 +72,103 @@ class AsyncSlidingWindowRateLimiter:
 # services/llm.py), the opposite of what raising this is for.
 #
 # Shared at the adapter level (app/services/llm.py's GeminiStructuredLLM),
-# not just inside chunk_tagging.py's CHUNK_TAGGING_CONCURRENCY semaphore --
-# delta-check, alumni extraction, and matching's reasoning step all call
-# get_structured_llm(settings) too and would otherwise draw against the
-# same real Gemini quota unthrottled. Process-local only (not Redis-backed
-# like rate_limit.py) -- the Celery worker runs a single `--pool=solo`
-# process (sequential, not concurrent across tasks), so the cross-process
-# case this doesn't cover is a live FastAPI request calling Gemini at the
-# same moment a scrape task is mid-classification; a Redis-backed version
-# would close that gap at the cost of real complexity this specific
-# incident didn't need.
+# not just inside chunk_tagging.py's semaphore -- delta-check, alumni
+# extraction and matching all draw on the same real Gemini quota. With
+# gemini_shared_rate_limit on, the API and Celery processes also share it
+# through Redis (RedisSlidingWindowRateLimiter below).
 GEMINI_CALLS_PER_MINUTE = 14
 _gemini_rate_limiter = AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0)
+
+
+class KeyTurns:
+    """Which API key to try, in what order. Keys take turns, so every key's budget
+    is used (a full window makes a key wait, not fail, so trying one key until it
+    fails never reaches the others). A key Google just refused goes to the back of
+    the line for a while."""
+
+    def __init__(self, count: int, rest_seconds: float = 60.0) -> None:
+        self._count = count
+        self._rest_seconds = rest_seconds
+        self._next = 0
+        self._resting_until = [0.0] * count
+
+    def order(self) -> list[int]:
+        start = self._next
+        self._next = (start + 1) % self._count
+        now = time.monotonic()
+        turn = [(start + step) % self._count for step in range(self._count)]
+        return sorted(turn, key=lambda i: self._resting_until[i] > now)
+
+    def rest(self, index: int) -> None:
+        self._resting_until[index] = time.monotonic() + self._rest_seconds
+
+
+# Atomic in Redis: take a slot (returns 0) or say how many ms until one frees up.
+# Redis' own clock is used, so processes never disagree about the time.
+_TAKE_SLOT = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local period = tonumber(ARGV[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - period)
+if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[1]) then
+  redis.call('ZADD', KEYS[1], now, ARGV[3])
+  redis.call('PEXPIRE', KEYS[1], period)
+  return 0
+end
+local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+return math.max(1, tonumber(oldest[2]) + period - now)
+"""
+
+
+@lru_cache(maxsize=4)
+def _redis_client(url: str) -> redis.Redis:
+    # A sync client used from a worker thread: the async one is tied to one
+    # event loop, and each Celery task runs in a new loop.
+    return redis.Redis.from_url(url, socket_timeout=1.0, socket_connect_timeout=1.0)
+
+
+class RedisSlidingWindowRateLimiter(AsyncSlidingWindowRateLimiter):
+    """The same sliding window, counted in Redis so all processes share it.
+    If Redis is unavailable it paces inside this process only, as before."""
+
+    def __init__(self, url: str, name: str, max_calls: int, period_seconds: float) -> None:
+        super().__init__(max_calls, period_seconds)
+        self.name = name
+        self._url = url
+
+    def _take_slot_ms(self) -> int:
+        return int(
+            _redis_client(self._url).eval(
+                _TAKE_SLOT,
+                1,
+                self.name,
+                self._max_calls,
+                int(self._period * 1000),
+                uuid4().hex,
+            )
+        )
+
+    async def acquire(self) -> None:
+        while True:
+            try:
+                wait_ms = await asyncio.to_thread(self._take_slot_ms)
+            except redis.RedisError as exc:
+                logger.warning("shared rate limit unavailable (%s)", type(exc).__name__)
+                await super().acquire()
+                return
+            if wait_ms == 0:
+                return
+            await asyncio.sleep(wait_ms / 1000)
+
+
+def shared_gemini_limiter(
+    settings: Settings, kind: str, api_key: str
+) -> RedisSlidingWindowRateLimiter | None:
+    """The shared budget of one API key, or None when sharing is turned off.
+    `kind` separates text and embedding calls, which have separate quotas."""
+    if not settings.gemini_shared_rate_limit:
+        return None
+    key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
+    return RedisSlidingWindowRateLimiter(
+        settings.redis_url, f"gemini-rate:{kind}:{key_hash}", GEMINI_CALLS_PER_MINUTE, 60.0
+    )
