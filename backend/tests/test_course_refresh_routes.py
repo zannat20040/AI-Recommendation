@@ -86,6 +86,32 @@ def test_start_discovery_enqueues_then_blocks_a_second_run(
         cleanup.delete("course_discovery:uni-route-x")
 
 
+def test_a_discovery_status_stuck_on_running_can_be_restarted(
+    monkeypatch: pytest.MonkeyPatch, university_exists: None
+) -> None:
+    async def resolve(engine: object, uid: str, base: str | None) -> str:
+        return "https://x.ac.uk"
+
+    sent: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(course_discovery, "resolve_base_url", resolve)
+    monkeypatch.setattr(
+        "app.worker.discover_university_courses.delay",
+        lambda *a: sent.append(a) or SimpleNamespace(id="t-2"),
+    )
+    key = "course_discovery:uni-route-x"
+    cleanup = sync_redis.Redis.from_url(get_settings().redis_url)
+    try:
+        # said "running" for 20 minutes: its task died
+        cleanup.set(key, '{"status": "running"}', ex=3600 - 20 * 60)
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+            seen = client.get(f"{BASE}/discovery").json()
+            restarted = client.post(f"{BASE}/discovery", json={})
+        assert seen["status"] == "failed" and seen["error_class"] == "stalled"
+        assert restarted.status_code == 202 and len(sent) == 1
+    finally:
+        cleanup.delete(key)
+
+
 def test_start_discovery_without_any_website_is_422(
     monkeypatch: pytest.MonkeyPatch, university_exists: None
 ) -> None:

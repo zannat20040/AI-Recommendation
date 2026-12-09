@@ -1144,3 +1144,9 @@ Found by running the whole flow on a real university:
 - Open days, open evenings, campus tours and webinars are removed from key dates; a fund total ("3.3 million") is not a scholarship. Prompt rule plus a code guard.
 - Gemini free keys: many 429/503 answers, so a full run takes hours. Runs pause and resume by themselves.
 - Not fixed: a scholarship text that mentions another year (for example September 2026) is kept, because it may be that year's real award.
+
+### 11.an A discovery that stopped without finishing no longer blocks the next one (2026-12-09)
+
+- Found on the live site: "Find the course pages" stayed on "Working…" and a new press answered "discovery already running". The status is a Redis key set to `running` with a one-hour lifetime; when the worker is restarted or killed mid-search (a deploy does this) nothing ever replaces it, so the university was locked out for up to an hour.
+- A `running` status older than 15 minutes is now treated as stopped: the status endpoint reports `failed / stalled` and a new discovery may start. The age is read from the key's remaining lifetime, so a key written before this fix is covered too. A search that is only slow still finishes and overwrites the status.
+- Not known from here: whether the DePaul search itself was slow (up to 13 AI classification calls in a row, on rate-limited keys) or its worker died. The worker log on the server tells which.

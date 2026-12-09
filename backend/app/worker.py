@@ -364,6 +364,21 @@ def discovery_status_key(master_university_id: str) -> str:
     return f"course_discovery:{master_university_id}"
 
 
+_DISCOVERY_STALE_AFTER_SECONDS = 15 * 60
+
+
+async def discovery_run_is_stale(redis: Redis, key: str) -> bool:
+    """A "running" status whose task died (worker restarted or killed) would block
+    a new discovery until the key expires. Discovery takes minutes, so a status
+    that has said "running" for longer than that is treated as stopped. The age is
+    read from the key's own remaining lifetime, so it also covers a key written
+    before this check existed."""
+    ttl = await redis.ttl(key)
+    if ttl is None or ttl < 0:
+        return False
+    return _DISCOVERY_STATUS_TTL_SECONDS - ttl > _DISCOVERY_STALE_AFTER_SECONDS
+
+
 async def _run_discovery_with_fresh_engine(
     master_university_id: str, base_url: str | None
 ) -> dict[str, Any]:

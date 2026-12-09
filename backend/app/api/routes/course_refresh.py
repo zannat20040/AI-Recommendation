@@ -85,7 +85,11 @@ async def start_discovery(
     payload: DiscoveryRequest,
     user: AdminUser = _write_user,
 ) -> DiscoveryStarted:
-    from app.worker import discover_university_courses, discovery_status_key
+    from app.worker import (
+        discover_university_courses,
+        discovery_run_is_stale,
+        discovery_status_key,
+    )
 
     await _require_university(request, university_id)
     try:
@@ -97,7 +101,11 @@ async def start_discovery(
     redis = request.app.state.clients.redis
     key = discovery_status_key(university_id)
     existing = await redis.get(key)
-    if existing and json.loads(existing).get("status") == "running":
+    if (
+        existing
+        and json.loads(existing).get("status") == "running"
+        and not await discovery_run_is_stale(redis, key)
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "discovery already running")
     await redis.set(key, json.dumps({"status": "running"}), ex=3600)
     task = discover_university_courses.delay(university_id, payload.base_url)
@@ -106,10 +114,21 @@ async def start_discovery(
 
 @router.get("/discovery", dependencies=[_read])
 async def discovery_status(request: Request, university_id: str) -> dict[str, Any]:
-    from app.worker import discovery_status_key
+    from app.worker import discovery_run_is_stale, discovery_status_key
 
-    raw = await request.app.state.clients.redis.get(discovery_status_key(university_id))
-    return json.loads(raw) if raw else {"status": "idle"}
+    redis = request.app.state.clients.redis
+    key = discovery_status_key(university_id)
+    raw = await redis.get(key)
+    if not raw:
+        return {"status": "idle"}
+    state: dict[str, Any] = json.loads(raw)
+    if state.get("status") == "running" and await discovery_run_is_stale(redis, key):
+        return {
+            "status": "failed",
+            "error_class": "stalled",
+            "error": "The search stopped before it finished. Press the button again.",
+        }
+    return state
 
 
 @router.get("/discovered", response_model=course_discovery.DiscoveredUrlPage, dependencies=[_read])
