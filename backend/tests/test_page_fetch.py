@@ -43,7 +43,7 @@ def test_html_to_text_handles_empty_and_garbage() -> None:
 
 def test_assess_content_flags_thin_pages() -> None:
     assert assess_content("short") == "too_short"
-    assert assess_content("lorem ipsum " * 200) == "no_course_signals"
+    assert assess_content("lorem ipsum " * 200) is None
     assert assess_content(html_to_text(_page(_COURSE_BODY))) is None
 
 

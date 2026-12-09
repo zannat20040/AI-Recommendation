@@ -65,7 +65,7 @@ class FetchResult(BaseModel):
     status_code: int | None = None
     text: str = ""
     content_hash: str | None = None
-    # why this needs a human: too_short | no_course_signals | blocked_by_robots |
+    # why this needs a human: too_short | blocked_by_robots |
     # blocked_http_403 | non_html | timeout | http_500 ...
     reason: str | None = None
 
@@ -215,22 +215,14 @@ def html_to_text(raw_html: str) -> str:
 
 # ── thin-content detection (code, never AI) ───────────────────────────
 
-_COURSE_SIGNALS = re.compile(
-    r"\b(ielts|tuition|fees?|intakes?|start dates?|entry requirements?|duration|apply|"
-    r"scholarships?|deadlines?|modules?|credits?|campus|accommodation)\b",
-    re.IGNORECASE,
-)
 
-
-def assess_content(text: str, *, min_chars: int = 600, min_signals: int = 3) -> str | None:
-    """None = enough real course content; otherwise the reason it is thin. A
-    page with a few hundred characters or almost no course vocabulary is a
-    JS shell, a cookie wall or an error page, not course data."""
+def assess_content(text: str, *, min_chars: int = 600) -> str | None:
+    """None = enough text to read; otherwise the reason it is thin. Only the
+    length is checked: a keyword list wrongly rejected real US program pages
+    (they have no "tuition" or "intake" words), and the extraction step already
+    returns nothing for a page that holds no course."""
     if len(text) < min_chars:
         return "too_short"
-    signals = {match.group(1).lower() for match in _COURSE_SIGNALS.finditer(text)}
-    if len(signals) < min_signals:
-        return "no_course_signals"
     return None
 
 

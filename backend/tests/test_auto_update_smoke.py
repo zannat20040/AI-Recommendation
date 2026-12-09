@@ -34,11 +34,9 @@ class Fetcher:
         if self.failures:
             self.failures -= 1
             return FetchResult(url=url, kind="error", reason="timeout")
-        # few course words: still read, because it is a general page
         return FetchResult(
             url=url,
-            kind="thin",
-            reason="no_course_signals",
+            kind="ok",
             text=HOSTEL_TEXT,
             content_hash=content_hash(HOSTEL_TEXT),
         )
