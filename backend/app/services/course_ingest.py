@@ -80,6 +80,17 @@ class IngestReport(BaseModel):
     intake_ids: list[int] = Field(default_factory=list)
 
 
+_LOOSE_NAME_FILLER = frozenset("in of and the".split())
+
+
+def _loose_name(name: str) -> frozenset[str]:
+    """A course name without filler words, so "MSc in Occupational Psychology"
+    and "MSc Occupational Psychology" read as the same course on one page."""
+    return frozenset(
+        w for w in courses.canonical_course_name(name).split() if w not in _LOOSE_NAME_FILLER
+    )
+
+
 def _same_page_course(
     linked: list[courses.Course], vc: VerifiedCourse, courses_on_page: int
 ) -> courses.Course | None:
@@ -88,8 +99,14 @@ def _same_page_course(
     otherwise the (normalised) name must agree."""
     if courses_on_page == 1 and len(linked) == 1:
         return linked[0]
-    wanted = courses.normalize_text(vc.course_name)
-    named = [c for c in linked if courses.normalize_text(c.course_name) == wanted]
+    wanted = _loose_name(vc.course_name)
+    named = [
+        c
+        for c in linked
+        if _loose_name(c.course_name) == wanted
+        and courses.canonical_degree_class(c.degree_level)
+        == courses.canonical_degree_class(vc.degree_level)
+    ]
     return named[0] if len(named) == 1 else None
 
 

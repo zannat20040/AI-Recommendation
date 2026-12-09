@@ -1,7 +1,10 @@
 """merge_scraped_data: null never overwrites, manual edits are locked."""
 
-from app.services.course_ingest import merge_scraped_data
-from app.services.courses import IntakeData, IntakeScholarship
+from datetime import datetime
+
+from app.services.course_extraction import VerifiedCourse
+from app.services.course_ingest import _same_page_course, merge_scraped_data
+from app.services.courses import Course, IntakeData, IntakeScholarship
 
 
 def test_scraped_value_fills_an_empty_field() -> None:
@@ -61,3 +64,45 @@ def test_merge_does_not_mutate_its_inputs() -> None:
     current = IntakeData(fees="old")
     merge_scraped_data(current, {}, IntakeData(fees="new"))
     assert current.fees == "old"
+
+
+def _course(name: str, degree: str = "Postgraduate") -> Course:
+    now = datetime(2026, 12, 8)
+    return Course(
+        id=1,
+        master_university_id="u",
+        course_name=name,
+        degree_level=degree,
+        campus="",
+        study_mode="",
+        duration="",
+        ai_created=True,
+        needs_review=False,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _found(name: str, degree: str = "Postgraduate - taught") -> VerifiedCourse:
+    return VerifiedCourse(
+        course_name=name, degree_level=degree, campus="", study_mode="", duration="", intakes=[]
+    )
+
+
+def test_same_page_course_ignores_filler_words_in_the_name() -> None:
+    linked = [_course("MSc Occupational Psychology"), _course("MA Applied Linguistics")]
+    found = _same_page_course(linked, _found("MSc in Occupational Psychology"), 2)
+    assert found is linked[0]
+
+
+def test_same_page_course_still_keeps_different_courses_apart() -> None:
+    linked = [_course("MSc Occupational Psychology"), _course("MA Applied Linguistics")]
+    assert _same_page_course(linked, _found("MSc Organisational Psychology"), 2) is None
+
+
+def test_same_page_course_does_not_join_a_different_degree_level() -> None:
+    linked = [
+        _course("Occupational Psychology", "Undergraduate"),
+        _course("Other", "Undergraduate"),
+    ]
+    assert _same_page_course(linked, _found("Occupational Psychology"), 2) is None
