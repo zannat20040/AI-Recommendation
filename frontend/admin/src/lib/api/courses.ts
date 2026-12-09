@@ -153,7 +153,7 @@ export const DiscoveredUrlPageSchema = z.object({
 });
 
 export const DiscoveryStatusSchema = z.object({
-  status: z.enum(["idle", "running", "done", "failed"]),
+  status: z.enum(["idle", "queued", "running", "done", "failed"]),
   error: z.string().optional(),
   error_class: z.string().optional(),
   report: z

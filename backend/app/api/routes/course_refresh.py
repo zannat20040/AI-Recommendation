@@ -103,11 +103,12 @@ async def start_discovery(
     existing = await redis.get(key)
     if (
         existing
-        and json.loads(existing).get("status") == "running"
+        and json.loads(existing).get("status") in ("queued", "running")
         and not await discovery_run_is_stale(redis, key)
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "discovery already running")
-    await redis.set(key, json.dumps({"status": "running"}), ex=3600)
+    # "queued" until the worker really starts (the worker does one job at a time)
+    await redis.set(key, json.dumps({"status": "queued"}), ex=3600)
     task = discover_university_courses.delay(university_id, payload.base_url)
     return DiscoveryStarted(task_id=task.id)
 
@@ -122,7 +123,7 @@ async def discovery_status(request: Request, university_id: str) -> dict[str, An
     if not raw:
         return {"status": "idle"}
     state: dict[str, Any] = json.loads(raw)
-    if state.get("status") == "running" and await discovery_run_is_stale(redis, key):
+    if state.get("status") in ("queued", "running") and await discovery_run_is_stale(redis, key):
         return {
             "status": "failed",
             "error_class": "stalled",

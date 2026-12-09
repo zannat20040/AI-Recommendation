@@ -27,6 +27,7 @@ Nothing here cuts over; students see nothing new until the manual cutover.
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any, Literal
 
@@ -186,6 +187,12 @@ _RETRY_TRANSIENT = text("""
       AND error_class IN ('fetch_error', 'unexpected', 'extraction_failed')
     RETURNING id
 """)
+# The server runs ONE worker that does one job at a time. A big update would hold it
+# for hours and a short job (finding a site's course pages) would wait behind it, so
+# an update works in slices and goes to the back of the line between them.
+REFRESH_SLICE_SECONDS = 5 * 60.0
+SLICE_PAUSE_REASON = "time_slice"
+
 _RESUMABLE = text("""
     SELECT id, master_university_id, status FROM refresh_run
     WHERE status IN ('paused', 'running')
@@ -765,10 +772,14 @@ async def run_refresh(
     llm: StructuredLLM,
     run_id: int,
     task_id: str | None = None,
+    slice_seconds: float | None = None,
 ) -> Run:
     """Processes pending items until none are left, the run is cancelled, or
-    the AI quota runs out (-> paused). Safe to call again after any stop."""
+    the AI quota runs out (-> paused). Safe to call again after any stop.
+    With slice_seconds, it stops after that long with status queued and
+    pause_reason SLICE_PAUSE_REASON; the caller enqueues it again."""
     task_id = task_id or uuid.uuid4().hex
+    slice_started = time.monotonic()
     run = await get_run(engine, run_id)
     uid = run.master_university_id
     if run.status in ("cancelled", "completed", "completed_with_errors"):
@@ -806,6 +817,9 @@ async def run_refresh(
                     if again:
                         continue
                 break
+            if slice_seconds is not None and time.monotonic() - slice_started >= slice_seconds:
+                await _set_run(engine, run_id, "queued", pause_reason=SLICE_PAUSE_REASON)
+                return await get_run(engine, run_id)
             item = _row_to_item(row)
             await _set_item(engine, item.id, "running")
             try:

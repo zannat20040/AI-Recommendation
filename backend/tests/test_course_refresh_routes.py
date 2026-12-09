@@ -81,7 +81,7 @@ def test_start_discovery_enqueues_then_blocks_a_second_run(
             status = client.get(f"{BASE}/discovery")
         assert first.status_code == 202 and first.json() == {"task_id": "t-1"}
         assert second.status_code == 409 and len(sent) == 1
-        assert status.json() == {"status": "running"}
+        assert status.json() == {"status": "queued"}
     finally:
         cleanup.delete("course_discovery:uni-route-x")
 

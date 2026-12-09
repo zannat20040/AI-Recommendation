@@ -72,6 +72,11 @@ export function OfficialWebsiteCard({
         setNote(st.error ?? "Course search failed.");
         return false;
       }
+      setNote(
+        st.status === "queued"
+          ? "Waiting for the server: another update is using it. This search starts by itself."
+          : "Searching the website...",
+      );
       await sleep(2000);
     }
     patch({ courses: "failed" });

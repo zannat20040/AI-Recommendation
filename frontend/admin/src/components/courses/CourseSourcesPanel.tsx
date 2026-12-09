@@ -65,14 +65,15 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
 
   // light polling only while something is actually running
   useEffect(() => {
-    const running = discovery.status === "running" || (run !== null && ACTIVE.includes(run.status));
+    const searching = discovery.status === "queued" || discovery.status === "running";
+    const running = searching || (run !== null && ACTIVE.includes(run.status));
     if (!running) return;
     const timer = setInterval(() => {
       void (async () => {
-        if (discovery.status === "running") {
+        if (searching) {
           const status = await api.discoveryStatus(uid);
           setDiscovery(status);
-          if (status.status !== "running") void loadFound();
+          if (status.status !== "queued" && status.status !== "running") void loadFound();
         }
         if (run && ACTIVE.includes(run.status)) {
           const latest = await loadRun();

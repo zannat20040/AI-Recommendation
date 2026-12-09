@@ -1150,3 +1150,12 @@ Found by running the whole flow on a real university:
 - Found on the live site: "Find the course pages" stayed on "Working…" and a new press answered "discovery already running". The status is a Redis key set to `running` with a one-hour lifetime; when the worker is restarted or killed mid-search (a deploy does this) nothing ever replaces it, so the university was locked out for up to an hour.
 - A `running` status older than 15 minutes is now treated as stopped: the status endpoint reports `failed / stalled` and a new discovery may start. The age is read from the key's remaining lifetime, so a key written before this fix is covered too. A search that is only slow still finishes and overwrites the status.
 - Not known from here: whether the DePaul search itself was slow (up to 13 AI classification calls in a row, on rate-limited keys) or its worker died. The worker log on the server tells which.
+
+
+### 11.ao Root cause of "Find the course pages" hanging on the live site (2026-12-09)
+
+- Measured on DePaul's own site: reading the sitemap takes about 3 seconds (5742 URLs, 1500 candidates) and each of the 13 AI classification batches takes 7-16 seconds, so the search itself needs 2-3 minutes. It was not the slow part.
+- The production worker is ONE process that does one job at a time (`--pool=solo`, needed because the Gemini call limiter is process-local). A course update runs until every page is done, which can be hours on free keys, and the search waited behind it with its status already saying "running".
+- Fix, no server change: an update now works in 5-minute slices (`REFRESH_SLICE_SECONDS`), then goes back to the end of the queue with status `queued` / pause reason `time_slice` (the 5-minute timer leaves a `queued` run alone for 30 minutes, so it is not enqueued twice). A search or a paste queued meanwhile starts within one slice.
+- The search status now says `queued` until the worker really starts it (the admin shows "Waiting for the server: another update is using it") and `running` after, so a wait can be told from a crash.
+- Still true: other long jobs (alumni uploads, a scrape cutover) hold the worker the same way and are not sliced. A second worker would remove the wait entirely, but it also doubles the Gemini calls per minute and needs the server's memory, so it is a decision for the owner.

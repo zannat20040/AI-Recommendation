@@ -152,6 +152,16 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         # quota back: resume finishes; thin -> needs_paste, 404 -> skipped, rest done
         llm.fail_with_quota = False
         await refresh_engine.prepare_resume(engine, uid, run.id)
+
+        # a zero-length slice hands the worker back at once: queued, nothing processed
+        sliced = await refresh_engine.run_refresh(
+            engine, settings, redis, fetcher, llm, run.id, slice_seconds=0
+        )
+        assert (
+            sliced.status == "queued" and sliced.pause_reason == refresh_engine.SLICE_PAUSE_REASON
+        )
+        assert sliced.counts == {"pending": 3}
+
         done = await refresh_engine.run_refresh(engine, settings, redis, fetcher, llm, run.id)
         assert done.status == "completed_with_errors"
         assert done.counts == {"done": 1, "needs_paste": 1, "skipped": 1}

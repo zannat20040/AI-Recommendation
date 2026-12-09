@@ -432,9 +432,22 @@ async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> di
     try:
         async with HttpxPageFetcher() as fetcher:
             run = await refresh_engine.run_refresh(
-                engine, settings, redis, fetcher, get_structured_llm(settings), run_id, task_id
+                engine,
+                settings,
+                redis,
+                fetcher,
+                get_structured_llm(settings),
+                run_id,
+                task_id,
+                slice_seconds=refresh_engine.REFRESH_SLICE_SECONDS,
             )
-        return {"run_id": run.id, "status": run.status, "counts": run.counts}
+        return {
+            "run_id": run.id,
+            "status": run.status,
+            "counts": run.counts,
+            "requeue": run.status == "queued"
+            and run.pause_reason == refresh_engine.SLICE_PAUSE_REASON,
+        }
     finally:
         await redis.aclose()
         await engine.dispose()
@@ -444,7 +457,11 @@ async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> di
 def run_course_refresh(self: Any, run_id: int) -> dict[str, Any]:
     """Drives one durable refresh/ingest run; safe to enqueue again after any
     stop (the checkpoint is the item table)."""
-    return asyncio.run(_run_course_refresh_with_fresh_engine(run_id, self.request.id))
+    outcome = asyncio.run(_run_course_refresh_with_fresh_engine(run_id, self.request.id))
+    if outcome.get("requeue"):
+        # back of the line: anything queued meanwhile (a course-page search, a paste) runs first
+        run_course_refresh.delay(run_id)
+    return outcome
 
 
 async def _resume_runs_with_fresh_engine() -> list[int]:
