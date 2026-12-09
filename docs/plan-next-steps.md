@@ -37,9 +37,9 @@ Recommended order: 1, 2, 3, then 4.
 
 ### Before building
 
-The intake branch and `main` now conflict in 7 files. It deletes the old Course Entries pages
-and API, which were changed on `main` in this refactor. Bringing `main` into that branch comes
-first. Steps 1 and 2 are then built on that branch.
+Done (2026-12-09): `main` was merged into the intake branch, the branch was tested on a real
+university and merged into `main`. The old Course Entries pages and API are gone, so the
+"Split files" and "Course Entries first page" items below no longer concern them.
 
 ## 2. Rest of the refactor, most urgent first
 

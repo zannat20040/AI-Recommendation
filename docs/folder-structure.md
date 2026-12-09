@@ -74,3 +74,4 @@ Conventions:
 - `frontend/admin/src/components/courses/` and `src/app/universities/[id]/courses/` — intake-based course catalog UI (see docs/adr-intake-based-courses.md).
 
 - `backend/app/services/requirements_rollup.py` -- rolls per-intake course data up into university-level requirement proposals (see roadmap 11.z).
+- `backend/app/services/old_data.py` -- "Delete old data": removes a university's pre-intake data, keeps the university and its intake data (see roadmap 11.al).

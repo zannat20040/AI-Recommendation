@@ -1121,3 +1121,26 @@ dropped for the new feature only.
 - Per-university status shows run state, item counts, staged chunks (link to publish) and every stuck page with its error; a university that already has a run going is reported, not doubled.
 - University list: new "N intakes" badge; the old CRM "Needs scrape" filter became "Staged, waiting to publish" and "Pages to paste".
 - The old Course Entries pages and CRM import were removed (commit 2df0ad8).
+
+
+### 11.ak Intake branch merged into main (2026-12-09)
+
+- `feature/intake-one-click` merged into `main` (0a45855). `main` had been merged into the branch first. The old Course Entries pages, `routes/course_entries.py` and the CRM course import are gone.
+- Migrations are additive and run on backend boot (`alembic upgrade head`); the beat timer for resuming paused runs is already in the worker command (`--beat`).
+
+### 11.al Delete old data without deleting the university (2026-12-08)
+
+- `services/old_data.py`, `routes/old_data.py`, Celery task `delete_old_data`, admin dialog `OldDataDialog`. "Old" = chunks/PDFs not equal to any `course_intake.pushed_pdf_source_id`, all whitelist links, all `university_pdf_course_entries`; requirement columns are cleared only when asked. The first whitelist link is saved as `official_website` when none is set.
+- Pinecone first, then Postgres (CLAUDE.md rule). Name must be typed exactly. Verified on the dev Pinecone: 1 old vector removed, the 15 intake vectors, 5 course rows and the university kept.
+- Decision: this and Purge are the only hard deletes.
+
+### 11.am Real-site test fixes (Greenwich, 2026-12-08/09)
+
+Found by running the whole flow on a real university:
+- Most courses had no intake: a page states the entry year once ("entry year 2027/28") and the start month elsewhere. Now joined (August to December take the first year, January to July the second). A page with two entry years is not read.
+- Fee tables: the model rewords them, so the exact-quote check dropped tuition. A reworded fee is now kept when every amount is on the page, and flagged `fee_quote_not_exact` for review.
+- A pre-sessional English score (IELTS 5.0 / 4.5) was taken as the course requirement; such facts are dropped.
+- The same course was created twice when the AI wrote "MSc in X" and "MSc X" for one page. Matching against courses already linked to that page now ignores in/of/and/the; the degree level must still agree. Rows created before this fix are not merged automatically.
+- Open days, open evenings, campus tours and webinars are removed from key dates; a fund total ("3.3 million") is not a scholarship. Prompt rule plus a code guard.
+- Gemini free keys: many 429/503 answers, so a full run takes hours. Runs pause and resume by themselves.
+- Not fixed: a scholarship text that mentions another year (for example September 2026) is kept, because it may be that year's real award.

@@ -103,20 +103,20 @@ Counsellor-দের approved recommendations থেকে semantic profile ত�
 database-এ store হয়। এভাবে university data, previous student outcomes ও approved recommendations
 — তিনটাই matching pipeline-এর knowledge।
 
-### 2.9 Course entries and CRM sync
-Data team-এর manual work কমানোর জন্য। Website scraping পুরোপুরি automated না হওয়ায় course data
-manually file বানাতে অনেক সময় লাগত।
+### 2.9 Intake-based courses (automatic)
+Data team-এর manual work কমানোর জন্য। আগে CRM থেকে course entries আসত; সেই পথ আর নেই
+(Course Entries page আর CRM course import সরানো হয়েছে)।
 
-- CRM-এর সঙ্গে university mapping আছে। CRM sync করলে course entries চলে আসে। Add / update / delete
-  track করা যায়; CRM-এ আর না থাকলে "pending removal" হিসেবে flag হয়।
-- Course select করে **push to scrape** করলে system নিজে PDF generate করে university-র PDF section-এ
-  upload করে দেয় (আগে push করা থাকলে পুরোনোটা replace হয়, duplicate না)। তারপর existing workflow
-  follow করে live করা যায়।
-- বর্তমানে CRM থেকে পাওয়া data-এর মাত্র ~20–30% complete (data team-এর হিসাব, presentation-এর
-  আগে সংখ্যাটা আবার confirm করুন)। বাকি missing information data team-কে fill করতে হবে।
-  Data যত complete হবে, recommendation তত ভালো হবে।
-- Suggestion: website scraping-এ ভালো budget রাখা গেলে অনেক কাজ automate হবে; data team manual
-  collect-এর বদলে review-এ focus করতে পারবে।
+- University-তে official website আর intake period (যেমন September 2027) দিয়ে এক click-এ
+  system নিজে course page খুঁজে বের করে, course ও intake বানায়, আর fees, scholarship,
+  accommodation-এর মতো general page থেকে তথ্য প্রতিটা intake-এর সাথে জুড়ে দেয়।
+- সব data শুধু **staging**-এ যায়। Human review করে publish না করলে কিছু live হয় না।
+- Page thin বা blocked হলে "paste দরকার" দেখায়; admin text paste করে। AI-র quota শেষ হলে run
+  থেমে যায়, নিজে আবার চলে (প্রতি ৫ মিনিটে দেখে)।
+- **Delete old data** বোতাম: university না মুছে শুধু পুরনো data (পুরনো chunk, PDF, link,
+  পুরনো course entries) মোছে। Intake-এর নতুন data থাকে। নাম type করে confirm করতে হয়।
+- সীমা (বলে দেওয়া ভালো): Gemini free key ধীর; এক page-এ দুটো entry year থাকলে system অনুমান
+  করে না, পড়ে না; অনেক site bot block করে, সেগুলো paste করতে হয়।
 
 ---
 

@@ -8,7 +8,7 @@
 ## Non-negotiable rules
 - On any delete: Pinecone first, then Postgres. Never the reverse. See docs/roadmap.md §9.2 ("Design Gotchas Worth Remembering").
 - Status field values are only ever: staging | scraped | flagged. Don't invent new ones.
-- Whitelist/PDF-link "remove" = flag, never a hard delete. Only the Purge action hard-deletes.
+- Whitelist/PDF-link "remove" = flag, never a hard delete. Only the Purge action and the owner-requested "Delete old data" (a university's pre-intake data, type-the-name confirm) hard-delete.
 - Alumni Pinecone metadata holds only `alumni_id`. Never add GPA/IELTS/budget fields to it.
 - A student profile can match more than one category (A/B/C/D) at once — never route to just one and stop.
 - Restore (un-flag) is source-level only and never resurrects chunks: restored content goes live

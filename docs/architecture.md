@@ -239,17 +239,30 @@ unit of data and of refresh (`app/services/courses.py`,
   fee, no wrong-year fee) -> catalog merge that never lets a null or a scrape overwrite a
   hand-edited field. A thin/blocked page is left blank and surfaced for a human to paste.
 - **Refresh / ingest runs** (`course_discovery.py`, `refresh_engine.py`, Celery tasks
-  `discover_university_courses`, `run_course_refresh`, beat `resume_paused_course_runs`):
+  `discover_university_courses`, `run_course_refresh`, `delete_old_data`, beat `resume_course_runs`):
   discovery persists `discovered_url` rows (new/changed/gone; admin accepts or ignores);
   an *ingest* run creates courses from accepted course pages, a *refresh* run re-reads the
   source pages of chosen intakes (scope = intake ids or one month+year). The unit is the
   PAGE; the checkpoint is the `refresh_run_item` table so a crash/pause resumes exactly. AI
-  quota out -> run `paused` (auto-resume every 30 min, or manual); thin/blocked page ->
+  quota out -> run `paused` (auto-resume every 5 min by beat, or manual); thin/blocked page ->
   `needs_paste` (admin pastes text; same extract+guards path); gone/fetch/extract failure ->
   `skipped` (retry on demand). Intake PDFs are saved without enqueueing; the run enqueues ONE
   selective scrape of all pushed pdf ids at the end. Nothing cuts over automatically.
-- The legacy one-JSONB-blob course model (`university_pdf_course_entries`,
-  CRM import) still runs until the final phase retires it.
+- **Automatic run and general pages:** one click starts discovery, then an auto run (courses,
+  then the university's general pages: fees, scholarships, accommodation, admissions). Course
+  facts that a page states once for everything (entry year, start month) are joined to each
+  intake; a fee table keeps its amounts only when every amount is on the page; a pre-sessional
+  English score is never taken as the course requirement; open days and fund totals
+  ("3.3 million available") are not key dates or scholarships; a course whose name the AI words
+  slightly differently on the same page keeps its row. Everything lands in `staging`; a person
+  publishes.
+- **Delete old data** (`old_data.py`, route `/universities/{id}/old-data`): removes everything
+  that is not from the intake flow (old chunks and PDFs, whitelist links, legacy course entries,
+  optionally the requirement columns) while the university and its intake data stay. Pinecone is
+  cleared first, then Postgres. The admin must type the university name; this and Purge are the
+  only hard deletes.
+- The old Course Entries pages and CRM course import were removed. The table
+  `university_pdf_course_entries` is still in the schema but nothing writes to it.
 
 ---
 

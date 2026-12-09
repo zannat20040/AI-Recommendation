@@ -22,7 +22,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.services import courses
-from app.services.course_extraction import fee_year_conflict, numbers_in
+from app.services.course_extraction import (
+    fee_year_conflict,
+    is_fund_total,
+    numbers_in,
+    without_event_sentences,
+)
 from app.services.courses import (
     IntakeData,
     IntakeScholarship,
@@ -121,6 +126,9 @@ Rules:
 - audience: "home" for UK/home students only, "international" for overseas students.
 - field="scholarships": give scholarship_name exactly as written, plus amount and
   deadline (YYYY-MM-DD) if stated.
+- field="scholarships" is ONE named award a student can apply for or be given. Never the total
+  size of a fund ("3.3 million available"), statistics, or general "financial support".
+- field="key_dates": deadlines and course dates only; not open days, campus tours or webinars.
 - field="required_documents": one document per entry, named as on the page.
 - Skip marketing text, news, history and anything about staff or research.
 """
@@ -193,6 +201,10 @@ def verify_general(
         # a pre-sessional English course has lower scores than the degree itself
         if raw.field == "english_requirement" and _PRE_SESSIONAL.search(f"{value} {raw.quote}"):
             continue
+        if raw.field == "key_dates":
+            value = without_event_sentences(value)
+            if not value:
+                continue
         content: dict[str, Any] = {"text": value}
         if raw.field == "required_documents":
             if normalize_text(value) not in page_flat:
@@ -203,6 +215,8 @@ def verify_general(
                 continue
             amount = (raw.scholarship_amount or "").strip() or None
             if amount and not numbers_in(amount) <= page_numbers:
+                continue
+            if is_fund_total(amount, name):
                 continue
             content = {
                 "name": name,

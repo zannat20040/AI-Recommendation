@@ -381,3 +381,26 @@ def test_a_reworded_fee_table_is_kept_only_when_every_amount_is_on_the_page(
     )
     assert ("fees" in fields) is kept
     assert [i.code for i in issues] == ["fee_quote_not_exact" if kept else "no_supporting_quote"]
+
+
+def test_open_days_are_dropped_from_key_dates_but_deadlines_stay() -> None:
+    from app.services.course_extraction import without_event_sentences
+
+    text_ = (
+        "Applications close on 30 June 2027. Our next Open Day is 4 December.\n"
+        "A Postgraduate Open Evening will be held on 10 March 2027.\n"
+        "Teaching starts on 20 September 2027."
+    )
+    assert without_event_sentences(text_) == (
+        "Applications close on 30 June 2027.\nTeaching starts on 20 September 2027."
+    )
+    assert without_event_sentences("Join our open day on 4 December.") == ""
+
+
+def test_a_fund_total_is_not_a_scholarship() -> None:
+    from app.services.course_extraction import is_fund_total
+
+    assert is_fund_total("£3.3 million", "Financial support")
+    assert is_fund_total(None, "£2 billion fund")
+    assert not is_fund_total("£3,000", "International Scholarship Award")
+    assert not is_fund_total(None, None)
