@@ -404,3 +404,86 @@ def test_a_fund_total_is_not_a_scholarship() -> None:
     assert is_fund_total(None, "£2 billion fund")
     assert not is_fund_total("£3,000", "International Scholarship Award")
     assert not is_fund_total(None, None)
+
+
+TERM_PAGE = (
+    "# MS in Cybersecurity\nStart terms: Fall 2027 and Spring 2028. Duration: 2 years.\n"
+    "IELTS 6.5 is required for applicants whose first language is not English."
+)
+
+
+def test_a_term_intake_is_kept_as_a_term_and_never_turned_into_a_month() -> None:
+    result = _verify(
+        _course(
+            course_name="MS in Cybersecurity",
+            intakes=[
+                ExtractedIntake(intake_term="fall", intake_year=2027),
+                ExtractedIntake(intake_term="Spring", intake_year=2028),
+            ],
+        ),
+        page=TERM_PAGE,
+    )
+    kept = [(i.intake_month, i.intake_term, i.intake_year) for i in result.courses[0].intakes]
+    assert kept == [(None, "fall", 2027), (None, "spring", 2028)]
+
+
+def test_a_term_the_page_does_not_name_is_dropped() -> None:
+    result = _verify(
+        _course(
+            course_name="MS in Cybersecurity",
+            intakes=[ExtractedIntake(intake_term="winter", intake_year=2027)],
+        ),
+        page=TERM_PAGE,
+    )
+    assert result.courses[0].intakes == []
+    assert "intake_term_not_on_page" in {i.code for i in result.issues}
+
+
+def test_an_unknown_term_or_a_term_without_a_year_is_dropped() -> None:
+    result = _verify(
+        _course(
+            course_name="MS in Cybersecurity",
+            intakes=[
+                ExtractedIntake(intake_term="autumn", intake_year=2027),
+                ExtractedIntake(intake_term="fall", intake_year=None),
+            ],
+        ),
+        page=TERM_PAGE,
+    )
+    assert result.courses[0].intakes == []
+    assert {"intake_term_unknown", "intake_date_missing"} <= {i.code for i in result.issues}
+
+
+def test_a_term_takes_its_year_from_a_stated_entry_year() -> None:
+    page = "# MS in Cybersecurity\nEntry year 2027/28. Start terms: Fall and Spring."
+    result = _verify(
+        _course(
+            course_name="MS in Cybersecurity",
+            intakes=[ExtractedIntake(intake_term="fall"), ExtractedIntake(intake_term="spring")],
+        ),
+        page=page,
+    )
+    kept = [(i.intake_term, i.intake_year) for i in result.courses[0].intakes]
+    assert kept == [("fall", 2027), ("spring", 2028)]
+
+
+def test_fee_year_conflict_works_for_a_term() -> None:
+    page = "Tuition 2026/27 is high."
+    assert fee_year_conflict(page, 2027, None, "fall") is True
+    assert fee_year_conflict(page, 2027, None, "spring") is False
+
+
+def test_a_month_the_page_names_wins_over_a_term_for_the_same_course() -> None:
+    page = "# MS in Cybersecurity\nStarts October 2027 (Fall 2027 term). Duration: 2 years."
+    result = _verify(
+        _course(
+            course_name="MS in Cybersecurity",
+            intakes=[
+                ExtractedIntake(intake_month=10, intake_year=2027),
+                ExtractedIntake(intake_term="fall", intake_year=2027),
+            ],
+        ),
+        page=page,
+    )
+    kept = [(i.intake_month, i.intake_term) for i in result.courses[0].intakes]
+    assert kept == [(10, None)]

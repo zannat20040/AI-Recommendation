@@ -1,8 +1,10 @@
 """Admin API for the cross-university "Intakes" page: pick an intake period and
 update every university that has an active intake in it, with one click."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.core.admin_auth import AdminUser, require_permission
 from app.services import intake_overview, intake_review, refresh_engine, worker_status
@@ -14,9 +16,21 @@ _read = Depends(require_permission("course_entries:read"))
 _write_user = Depends(require_permission("course_entries:write"))
 
 
+Term = Literal["fall", "winter", "spring", "summer"]
+
+
 class PeriodRequest(BaseModel):
-    month: int = Field(ge=1, le=12)
+    """One intake period: a month and a year, or a term and a year."""
+
+    month: int | None = Field(default=None, ge=1, le=12)
+    term: Term | None = None
     year: int = Field(ge=2000, le=2100)
+
+    @model_validator(mode="after")
+    def _month_or_term(self) -> "PeriodRequest":
+        if (self.month is None) == (self.term is None):
+            raise ValueError("give either a month or a term, not both and not neither")
+        return self
 
 
 class UniversityStart(BaseModel):
@@ -49,17 +63,17 @@ async def worker(request: Request) -> worker_status.WorkerStatus:
     "/status", response_model=list[intake_overview.UniversityRunStatus], dependencies=[_read]
 )
 async def period_status(
-    request: Request, month: int, year: int
+    request: Request, year: int, month: int | None = None, term: Term | None = None
 ) -> list[intake_overview.UniversityRunStatus]:
-    return await intake_overview.period_status(request.app.state.clients.engine, month, year)
+    return await intake_overview.period_status(request.app.state.clients.engine, month, year, term)
 
 
 @router.get("/review", response_model=list[intake_review.UniversityReview], dependencies=[_read])
 async def period_review(
-    request: Request, month: int, year: int
+    request: Request, year: int, month: int | None = None, term: Term | None = None
 ) -> list[intake_review.UniversityReview]:
     """What to check by hand before publishing this period. Read only."""
-    return await intake_review.review(request.app.state.clients.engine, month, year)
+    return await intake_review.review(request.app.state.clients.engine, month, year, term)
 
 
 @router.post("/refresh", response_model=list[UniversityStart])
@@ -72,7 +86,7 @@ async def refresh_period(
     engine = request.app.state.clients.engine
     results: list[UniversityStart] = []
     for uid, name, _count in await intake_overview.universities_for_period(
-        engine, payload.month, payload.year
+        engine, payload.month, payload.year, payload.term
     ):
         entry = UniversityStart(master_university_id=uid, university_name=name, outcome="started")
         try:
@@ -82,6 +96,7 @@ async def refresh_period(
                 mode="ingest",
                 auto=True,
                 month=payload.month,
+                term=payload.term,
                 year=payload.year,
                 created_by=user.user_id,
             )
@@ -93,5 +108,5 @@ async def refresh_period(
             entry.outcome, entry.detail = "nothing_to_refresh", str(exc)
         results.append(entry)
     if not results:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "no active intake for that month and year")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no active intake for that period")
     return results

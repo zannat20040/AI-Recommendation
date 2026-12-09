@@ -6,6 +6,7 @@ import { ApiError, api, type DiscoveredUrl, type DiscoveryStatus, type Run, type
 import { Btn, Card, Pill, inputCls } from "./ui";
 
 const ACTIVE = ["queued", "running"];
+const PROBLEMS_PER_PAGE = 5;
 
 function message(err: unknown): string {
   return err instanceof ApiError || err instanceof Error ? err.message : "Request failed";
@@ -16,6 +17,7 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
   const [found, setFound] = useState<DiscoveredUrl[]>([]);
   const [run, setRun] = useState<Run | null>(null);
   const [problems, setProblems] = useState<RunItem[]>([]);
+  const [problemPage, setProblemPage] = useState(0);
   const [pasteText, setPasteText] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
@@ -45,17 +47,37 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
     } else {
       setSummary(null);
     }
-    if (latest && (latest.counts.needs_paste || latest.counts.skipped)) {
-      const [paste, skipped] = await Promise.all([
-        api.runItems(uid, latest.id, "needs_paste"),
-        api.runItems(uid, latest.id, "skipped"),
-      ]);
-      setProblems([...paste, ...skipped]);
-    } else {
-      setProblems([]);
-    }
     return latest;
   }, [uid]);
+
+  const pasteCount = run?.counts.needs_paste ?? 0;
+  const skippedCount = run?.counts.skipped ?? 0;
+  const problemTotal = pasteCount + skippedCount;
+  const problemPages = Math.max(1, Math.ceil(problemTotal / PROBLEMS_PER_PAGE));
+
+  useEffect(() => {
+    if (problemPage > problemPages - 1) setProblemPage(problemPages - 1);
+  }, [problemPage, problemPages]);
+
+  useEffect(() => {
+    if (!run || problemTotal === 0) {
+      setProblems([]);
+      return;
+    }
+    let cancelled = false;
+    const offset = problemPage * PROBLEMS_PER_PAGE;
+    void (async () => {
+      const paste = offset < pasteCount ? await api.runItems(uid, run.id, "needs_paste", PROBLEMS_PER_PAGE, offset) : [];
+      const room = PROBLEMS_PER_PAGE - paste.length;
+      const skipped = room > 0 && skippedCount > 0
+        ? await api.runItems(uid, run.id, "skipped", room, Math.max(0, offset - pasteCount))
+        : [];
+      if (!cancelled) setProblems([...paste, ...skipped]);
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, run, problemPage, problemTotal, pasteCount, skippedCount]);
 
   useEffect(() => {
     void loadFound().catch(() => undefined);
@@ -221,9 +243,19 @@ export function CourseSourcesPanel({ uid, onCatalogChanged }: { uid: string; onC
           </p>
         ) : null}
 
-        {problems.length > 0 && run && (
+        {problemTotal > 0 && run && (
           <div className="space-y-3 border-t border-line pt-4">
-            <p className="text-xs font-semibold text-ink-nav">Pages needing attention ({problems.length})</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-ink-nav">
+                Pages needing attention ({problemTotal} in total, showing {problemPage * PROBLEMS_PER_PAGE + 1}-
+                {Math.min(problemTotal, problemPage * PROBLEMS_PER_PAGE + PROBLEMS_PER_PAGE)})
+              </p>
+              <div className="flex items-center gap-2 text-xs text-ink-subtle">
+                <Btn disabled={problemPage === 0} onClick={() => setProblemPage((p) => Math.max(0, p - 1))}>Previous</Btn>
+                <span>Page {problemPage + 1} of {problemPages}</span>
+                <Btn disabled={problemPage >= problemPages - 1} onClick={() => setProblemPage((p) => p + 1)}>Next</Btn>
+              </div>
+            </div>
             {problems.map((item) => (
               <div key={item.id} className="rounded-badge border border-line p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">

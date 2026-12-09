@@ -22,7 +22,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.services.courses import IntakeData, IntakeScholarship, normalize_text
+from app.services.courses import (
+    INTAKE_TERMS,
+    IntakeData,
+    IntakeScholarship,
+    normalize_text,
+    term_reference_month,
+)
 from app.services.llm import StructuredLLM
 
 MAX_PAGE_CHARS = 60_000
@@ -60,6 +66,7 @@ class ExtractedScholarship(BaseModel):
 
 class ExtractedIntake(BaseModel):
     intake_month: int | None = None
+    intake_term: str | None = None
     intake_year: int | None = None
     academic_requirement: str | None = None
     english_requirement: str | None = None
@@ -105,7 +112,10 @@ EXTRACTION_SYSTEM_PROMPT = (
     "'February and October 2027' = two intakes. A page often gives the entry year once "
     "('entry year 2027/28') and the start month elsewhere ('Start month: September'): "
     "combine them, August to December taking the first year and January to July the "
-    "second. If no year is stated anywhere, leave intake_year null.\n"
+    "second. If no year is stated anywhere, leave intake_year null. When the page names a "
+    "TERM instead of a month ('Fall 2027', 'Spring', 'Winter', 'Summer'), set intake_term to "
+    "fall, winter, spring or summer and leave intake_month null. Never turn a term into a "
+    "month and never turn a month into a term; use the one the page uses.\n"
     "4. Put a fact in an intake only if it applies to that intake; put a fact that holds "
     "for every intake of the course (for example a single fee with no intake given, one "
     "English requirement) in `shared`.\n"
@@ -157,7 +167,8 @@ class Issue(BaseModel):
 
 
 class VerifiedIntake(BaseModel):
-    intake_month: int
+    intake_month: int | None = None
+    intake_term: str | None = None
     intake_year: int
     data: IntakeData
     # fields whose value came from `shared` (-> provenance source scrape_inherited)
@@ -220,14 +231,19 @@ def _numbers_supported(value: str, page_numbers: set[str]) -> bool:
 _YEAR_RANGE_RE = re.compile(r"\b(20\d{2})\s*[/\-–]\s*(\d{2}|20\d{2})\b")
 
 
-def fee_year_conflict(page_text: str, intake_year: int, intake_month: int) -> bool:
+def fee_year_conflict(
+    page_text: str, intake_year: int, intake_month: int | None, intake_term: str | None = None
+) -> bool:
     """True if the page labels its fees with academic years and NONE of them is
     the academic year this intake falls in (Aug-Dec starts that year's 'YYYY/YY',
     Jan-Jul starts the previous year's). No year label at all = no conflict."""
     starts = {int(m.group(1)) for m in _YEAR_RANGE_RE.finditer(page_text)}
     if not starts:
         return False
-    wanted = intake_year if intake_month >= 8 else intake_year - 1
+    month = (
+        intake_month if intake_month is not None else term_reference_month(intake_term or "fall")
+    )
+    wanted = intake_year if month >= 8 else intake_year - 1
     return wanted not in starts
 
 
@@ -302,6 +318,9 @@ def _dated_intakes(
     for intake in intakes:
         if intake.intake_year is None and intake.intake_month is not None:
             year = entry if intake.intake_month >= 8 else entry + 1
+            intake = intake.model_copy(update={"intake_year": year})
+        elif intake.intake_year is None and intake.intake_term in INTAKE_TERMS:
+            year = entry if intake.intake_term == "fall" else entry + 1
             intake = intake.model_copy(update={"intake_year": year})
         dated.append(intake)
     return dated
@@ -422,18 +441,32 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
         shared_audience = course.shared.fees_applies_to
 
         intakes: list[VerifiedIntake] = []
-        seen: set[tuple[int, int]] = set()
+        seen: set[tuple[int | None, str | None, int]] = set()
         for raw in _dated_intakes(page_text, course.intakes, len(extraction.courses) == 1):
             month, year = raw.intake_month, raw.intake_year
-            if month is None or year is None or not (1 <= month <= 12 and 2000 <= year <= 2100):
+            term = (raw.intake_term or "").strip().lower() or None
+            if month is not None and term is not None:
+                term = None  # a month wins; a start is never both
+            if term is not None and term not in INTAKE_TERMS:
+                issues.append(
+                    Issue(course=name, intake=None, field=None, code="intake_term_unknown")
+                )
+                continue
+            if term is not None and not re.search(rf"\b{term}\b", page_text, re.IGNORECASE):
+                issues.append(
+                    Issue(course=name, intake=None, field=None, code="intake_term_not_on_page")
+                )
+                continue
+            dated = month is not None and 1 <= month <= 12 or term is not None
+            if not dated or year is None or not 2000 <= year <= 2100:
                 issues.append(
                     Issue(course=name, intake=None, field=None, code="intake_date_missing")
                 )
                 continue
-            if (month, year) in seen:
+            if (month, term, year) in seen:
                 continue
-            seen.add((month, year))
-            label = f"{month:02d}/{year}"
+            seen.add((month, term, year))
+            label = f"{month:02d}/{year}" if month is not None else f"{term} {year}"
             own = _clean_fields(raw, page_flat, page_nums, page_money, label, name, issues)
             merged: dict[str, Any] = dict(own)
             inherited: list[str] = []
@@ -447,7 +480,7 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
                 drop = None
                 if audience == "home":
                     drop = "home_fee_only"
-                elif fee_year_conflict(page_text, year, month):
+                elif fee_year_conflict(page_text, year, month, term):
                     drop = "fee_year_mismatch"
                 if drop:
                     merged.pop("fees", None)
@@ -460,11 +493,15 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
             intakes.append(
                 VerifiedIntake(
                     intake_month=month,
+                    intake_term=term,
                     intake_year=year,
                     data=IntakeData(**merged),
                     inherited_fields=inherited,
                 )
             )
+        if any(i.intake_month is not None for i in intakes):
+            # a month the page names wins over a term it names for the same course
+            intakes = [i for i in intakes if i.intake_month is not None]
         issues.extend(shared_issues)
         if not intakes:
             issues.append(Issue(course=name, intake=None, field=None, code="no_usable_intake"))

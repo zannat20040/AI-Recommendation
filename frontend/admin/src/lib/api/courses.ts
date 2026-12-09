@@ -91,7 +91,8 @@ export const CoursePageSchema = z.object({
 export const IntakeSchema = z.object({
   id: z.number(),
   course_id: z.number(),
-  intake_month: z.number(),
+  intake_month: z.number().nullable(),
+  intake_term: z.string().nullable().optional(),
   intake_year: z.number(),
   status: z.enum(["active", "inactive"]),
   inactive_reason: NullableText,
@@ -263,13 +264,29 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const IntakePeriodSchema = z.object({
-  month: z.number(),
+  month: z.number().nullable(),
+  term: z.string().nullable().optional(),
   year: z.number(),
   universities: z.number(),
   courses: z.number(),
   intakes: z.number(),
 });
 export type IntakePeriod = z.infer<typeof IntakePeriodSchema>;
+
+export const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const INTAKE_TERMS = ["fall", "winter", "spring", "summer"] as const;
+
+/** One intake period: a month and year, or a term and year. */
+export type PeriodKey = { month?: number | null; term?: string | null; year: number };
+
+export const periodLabel = (p: PeriodKey): string =>
+  p.month ? `${MONTH_NAMES[p.month - 1]} ${p.year}` : `${(p.term ?? "").charAt(0).toUpperCase()}${(p.term ?? "").slice(1)} ${p.year}`;
+
+const periodQuery = (p: PeriodKey): string =>
+  p.month ? `month=${p.month}&year=${p.year}` : `term=${encodeURIComponent(p.term ?? "")}&year=${p.year}`;
+
+const periodBody = (p: PeriodKey): { month?: number; term?: string; year: number } =>
+  p.month ? { month: p.month, year: p.year } : { term: p.term ?? "", year: p.year };
 
 export const UniversityReviewSchema = z.object({
   master_university_id: z.string(),
@@ -320,12 +337,12 @@ export const UniversityStartSchema = z.object({
 export const coursesApi = {
   workerStatus: () => request(WorkerStatusSchema, "/course-intakes/worker"),
   listIntakePeriods: () => request(z.array(IntakePeriodSchema), "/course-intakes"),
-  intakePeriodStatus: (month: number, year: number) =>
-    request(z.array(UniversityRunStatusSchema), `/course-intakes/status?month=${month}&year=${year}`),
-  intakePeriodReview: (month: number, year: number) =>
-    request(z.array(UniversityReviewSchema), `/course-intakes/review?month=${month}&year=${year}`),
-  refreshIntakePeriod: (month: number, year: number) =>
-    request(z.array(UniversityStartSchema), "/course-intakes/refresh", json({ month, year })),
+  intakePeriodStatus: (p: PeriodKey) =>
+    request(z.array(UniversityRunStatusSchema), `/course-intakes/status?${periodQuery(p)}`),
+  intakePeriodReview: (p: PeriodKey) =>
+    request(z.array(UniversityReviewSchema), `/course-intakes/review?${periodQuery(p)}`),
+  refreshIntakePeriod: (p: PeriodKey) =>
+    request(z.array(UniversityStartSchema), "/course-intakes/refresh", json(periodBody(p))),
   listCourses: (uid: string, q: string, limit: number, offset: number) =>
     request(
       CoursePageSchema,
@@ -340,11 +357,14 @@ export const coursesApi = {
       method: "PUT",
       body: JSON.stringify(form),
     }),
-  createIntake: (uid: string, courseId: number, month: number, year: number) =>
+  createIntake: (uid: string, courseId: number, start: { month: number } | { term: string }, year: number) =>
     request(
       IntakeSchema,
       `${base(uid)}/courses/${courseId}/intakes`,
-      json({ intake_month: month, intake_year: year }),
+      json({
+        ...("month" in start ? { intake_month: start.month } : { intake_term: start.term }),
+        intake_year: year,
+      }),
     ),
   createFromText: (uid: string, body: CourseForm & { text: string; source_url: string | null }) =>
     request(TextImportResultSchema, `${base(uid)}/courses/from-text`, json(body)),
@@ -400,14 +420,14 @@ export const coursesApi = {
     ),
   createRun: (
     uid: string,
-    body: { mode: "refresh" | "ingest"; intake_ids?: number[]; month?: number; year?: number; page_url?: string; auto?: boolean },
+    body: { mode: "refresh" | "ingest"; intake_ids?: number[]; month?: number; term?: string; year?: number; page_url?: string; auto?: boolean },
   ) => request(RunSchema, `${base(uid)}/course-sources/runs`, json(body)),
   latestRun: (uid: string) =>
     request(RunSchema.nullable(), `${base(uid)}/course-sources/runs/latest`),
-  runItems: (uid: string, runId: number, state: string | null) =>
+  runItems: (uid: string, runId: number, state: string | null, limit = 200, offset = 0) =>
     request(
       z.array(RunItemSchema),
-      `${base(uid)}/course-sources/runs/${runId}/items?limit=200${state ? `&state=${state}` : ""}`,
+      `${base(uid)}/course-sources/runs/${runId}/items?limit=${limit}&offset=${offset}${state ? `&state=${state}` : ""}`,
     ),
   resumeRun: (uid: string, runId: number, retrySkipped: boolean) =>
     request(RunSchema, `${base(uid)}/course-sources/runs/${runId}/resume`, json({ retry_skipped: retrySkipped })),

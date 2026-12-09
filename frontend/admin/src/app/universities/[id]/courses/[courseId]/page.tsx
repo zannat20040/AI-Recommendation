@@ -3,12 +3,10 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api, CourseFormSchema, type Course, type Intake } from "@/lib/api";
+import { ApiError, api, CourseFormSchema, INTAKE_TERMS, MONTH_NAMES, type Course, type Intake } from "@/lib/api";
 import { IntakeEditor } from "@/components/courses/IntakeEditor";
 import { Btn, Card, Field, Page, PageHeader, Pill, inputCls } from "@/components/courses/ui";
 import { CoursesPageSkeleton } from "@/components/skeletons/Skeleton";
-
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export default function CourseDetailPage() {
   const params = useParams<{ id: string; courseId: string }>();
@@ -18,7 +16,7 @@ export default function CourseDetailPage() {
   const [intakes, setIntakes] = useState<Intake[]>([]);
   const [form, setForm] = useState({ course_name: "", degree_level: "", campus: "", study_mode: "", duration: "" });
   const [errors, setErrors] = useState<string[]>([]);
-  const [month, setMonth] = useState(10);
+  const [start, setStart] = useState("m:10");
   const [year, setYear] = useState(new Date().getFullYear() + 1);
 
   const load = useCallback(async () => {
@@ -55,7 +53,8 @@ export default function CourseDetailPage() {
 
   async function addIntake() {
     try {
-      await api.createIntake(uid, courseId, month, year);
+      const [kind, value] = start.split(":");
+      await api.createIntake(uid, courseId, kind === "m" ? { month: Number(value) } : { term: value }, year);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not add the intake");
@@ -90,9 +89,14 @@ export default function CourseDetailPage() {
 
       <Card title="Add an intake">
         <div className="flex flex-wrap items-end gap-3">
-          <Field label="Month">
-            <select className={inputCls} value={month} onChange={(e) => setMonth(Number(e.target.value))}>
-              {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+          <Field label="Month or term">
+            <select className={inputCls} value={start} onChange={(e) => setStart(e.target.value)}>
+              <optgroup label="Month">
+                {MONTH_NAMES.map((m, i) => <option key={m} value={`m:${i + 1}`}>{m}</option>)}
+              </optgroup>
+              <optgroup label="Term">
+                {INTAKE_TERMS.map((t) => <option key={t} value={`t:${t}`}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
+              </optgroup>
             </select>
           </Field>
           <Field label="Year">

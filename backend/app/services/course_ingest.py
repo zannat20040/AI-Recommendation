@@ -155,7 +155,9 @@ async def apply_page(
                 course = await courses.get_course(engine, master_university_id, exc.existing_id)
         touched = False
         for vi in vc.intakes:
-            intake = await courses.find_intake(engine, course.id, vi.intake_month, vi.intake_year)
+            intake = await courses.find_intake(
+                engine, course.id, vi.intake_month, vi.intake_year, vi.intake_term
+            )
             if only_intake_ids is not None and (intake is None or intake.id not in only_intake_ids):
                 continue
             if intake is None:
@@ -163,13 +165,17 @@ async def apply_page(
                     engine,
                     master_university_id,
                     course.id,
-                    courses.IntakeCreate(intake_month=vi.intake_month, intake_year=vi.intake_year),
+                    courses.IntakeCreate(
+                        intake_month=vi.intake_month,
+                        intake_term=vi.intake_term,
+                        intake_year=vi.intake_year,
+                    ),
                     source="scrape",
                     actor=actor,
                 )
                 report.intakes_created += 1
             merge = merge_scraped_data(intake.data, intake.field_provenance, vi.data)
-            label = courses.month_label(vi.intake_month, vi.intake_year)
+            label = courses.intake_label(vi.intake_month, vi.intake_term, vi.intake_year)
             report.locked_conflicts.extend(
                 LockedConflict(course=vc.course_name, intake=label, field=f)
                 for f in merge.locked_skipped

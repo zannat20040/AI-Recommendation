@@ -17,7 +17,9 @@ from tests.conftest import ADMIN_AUTH_HEADERS
 def test_refresh_period_starts_one_run_per_university_and_reports_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def unis(engine: object, month: int, year: int) -> list[tuple[str, str, int]]:
+    async def unis(
+        engine: object, month: int | None, year: int, term: str | None = None
+    ) -> list[tuple[str, str, int]]:
         return [("u-a", "Alpha", 3), ("u-b", "Beta", 1), ("u-c", "Gamma", 2)]
 
     outcomes: list[Any] = [
@@ -49,7 +51,9 @@ def test_refresh_period_starts_one_run_per_university_and_reports_each(
 
 
 def test_refresh_period_with_no_intakes_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def none(engine: object, month: int, year: int) -> list[tuple[str, str, int]]:
+    async def none(
+        engine: object, month: int | None, year: int, term: str | None = None
+    ) -> list[tuple[str, str, int]]:
         return []
 
     monkeypatch.setattr(intake_overview, "universities_for_period", none)
@@ -142,7 +146,9 @@ def test_hand_pasted_sources_are_never_picked_for_a_refresh() -> None:
 
 
 def test_review_endpoint_returns_what_to_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_review(engine: object, month: int, year: int) -> list[Any]:
+    async def fake_review(
+        engine: object, month: int | None, year: int, term: str | None = None
+    ) -> list[Any]:
         return [
             intake_review.UniversityReview(
                 master_university_id="u-a", university_name="Alpha", ready=2
@@ -200,3 +206,31 @@ def test_worker_status_shows_a_waiting_search_and_the_line_length() -> None:
         assert {"university_id": "uni-worker-status-x", "status": "queued"} in body["searches"]
     finally:
         cleanup.delete(key)
+
+
+def test_refresh_period_accepts_a_term_and_passes_it_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def unis(
+        engine: object, month: int | None, year: int, term: str | None = None
+    ) -> list[tuple[str, str, int]]:
+        seen.append({"month": month, "year": year, "term": term})
+        return [("u-a", "Alpha", 3)]
+
+    async def fake_create(engine: object, uid: str, **kw: Any) -> Any:
+        seen.append(kw)
+        return SimpleNs(id=7)
+
+    monkeypatch.setattr(intake_overview, "universities_for_period", unis)
+    monkeypatch.setattr(refresh_engine, "create_run", fake_create)
+    monkeypatch.setattr("app.worker.run_course_refresh.delay", lambda rid: None)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        ok = client.post("/course-intakes/refresh", json={"term": "fall", "year": 2027})
+        both = client.post(
+            "/course-intakes/refresh", json={"month": 9, "term": "fall", "year": 2027}
+        )
+        neither = client.post("/course-intakes/refresh", json={"year": 2027})
+    assert ok.status_code == 200
+    assert seen[0] == {"month": None, "year": 2027, "term": "fall"}
+    assert seen[1]["term"] == "fall" and seen[1]["month"] is None
+    assert both.status_code == 422 and neither.status_code == 422

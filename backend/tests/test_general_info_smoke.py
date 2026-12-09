@@ -73,3 +73,59 @@ async def _scenario() -> None:
 
 def test_facts_join_a_real_intake_and_leave_with_their_page() -> None:
     asyncio.run(_scenario())
+
+
+async def _terms_scenario() -> None:
+    engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    uid = f"uni-terms-smoke-{uuid4().hex[:8]}"
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO university_metadata (master_university_id, university_name) "
+                    "VALUES (:id, 'Terms Smoke')"
+                ),
+                {"id": uid},
+            )
+        bare = await courses.create_course(
+            engine, uid, courses.CourseCreate(course_name="MS Data", degree_level="MS")
+        )
+        own = await courses.create_course(
+            engine, uid, courses.CourseCreate(course_name="MS Cyber", degree_level="MS")
+        )
+        await courses.create_intake(
+            engine, uid, own.id, courses.IntakeCreate(intake_month=10, intake_year=2027)
+        )
+        facts = [
+            general_info.Fact(
+                url="https://x.edu/admissions",
+                field="start_terms",
+                content={"text": f"{term} 2027", "term": term, "year": 2027},
+                quote="q",
+            )
+            for term in ("fall", "spring")
+        ]
+        await general_info.replace_page_facts(engine, uid, facts[0].url, facts)
+
+        created = await general_info.add_university_terms(engine, uid)
+        assert len(created) == 2
+        assert [i.label for i in await courses.list_intakes(engine, uid, bare.id)] == [
+            "Fall 2027",
+            "Spring 2027",
+        ]
+        # the course with its own month intake is left alone
+        assert [i.label for i in await courses.list_intakes(engine, uid, own.id)] == [
+            "October 2027"
+        ]
+        assert await general_info.add_university_terms(engine, uid) == []
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM university_metadata WHERE master_university_id = :id"),
+                {"id": uid},
+            )
+        await engine.dispose()
+
+
+def test_university_terms_go_only_to_a_course_with_no_intake_of_its_own() -> None:
+    asyncio.run(_terms_scenario())

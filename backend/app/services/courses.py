@@ -24,7 +24,7 @@ import re
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -147,6 +147,23 @@ def month_label(month: int, year: int) -> str:
     return f"{_MONTH_NAMES[month - 1]} {year}"
 
 
+INTAKE_TERMS = ("fall", "winter", "spring", "summer")
+# The month a term stands for only where the fee's academic year is worked out
+# (Aug-Dec starts that year's "YYYY/YY", Jan-Jul the previous year's). Never shown.
+_TERM_REFERENCE_MONTH = {"fall": 9, "winter": 1, "spring": 1, "summer": 6}
+
+
+def term_reference_month(term: str) -> int:
+    return _TERM_REFERENCE_MONTH[term]
+
+
+def intake_label(month: int | None, term: str | None, year: int) -> str:
+    """ "October 2027" for a month intake, "Fall 2027" for a term intake."""
+    if month is not None:
+        return month_label(month, year)
+    return f"{(term or '').capitalize()} {year}"
+
+
 # ── models ────────────────────────────────────────────────────────────
 
 
@@ -251,15 +268,25 @@ class CoursePage(BaseModel):
 
 
 class IntakeCreate(BaseModel):
-    intake_month: int = Field(ge=1, le=12)
+    """A month intake or a term intake (fall/winter/spring/summer): exactly one."""
+
+    intake_month: int | None = Field(default=None, ge=1, le=12)
+    intake_term: Literal["fall", "winter", "spring", "summer"] | None = None
     intake_year: int = Field(ge=2000, le=2100)
     data: IntakeData = Field(default_factory=IntakeData)
+
+    @model_validator(mode="after")
+    def _month_or_term(self) -> "IntakeCreate":
+        if (self.intake_month is None) == (self.intake_term is None):
+            raise ValueError("give either a month or a term, not both and not neither")
+        return self
 
 
 class Intake(BaseModel):
     id: int
     course_id: int
-    intake_month: int
+    intake_month: int | None
+    intake_term: str | None = None
     intake_year: int
     status: IntakeStatus
     inactive_reason: str | None
@@ -277,7 +304,7 @@ class Intake(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def label(self) -> str:
-        return month_label(self.intake_month, self.intake_year)
+        return intake_label(self.intake_month, self.intake_term, self.intake_year)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -354,9 +381,9 @@ _COURSE_COLUMNS = """
     """
 
 _INTAKE_COLUMNS = """
-    id, course_id, intake_month, intake_year, status, inactive_reason, inactive_at, data,
-    field_provenance, pushed_pdf_source_id, pushed_at, last_refreshed_at, last_refresh_state,
-    last_refresh_error, created_at, updated_at
+    id, course_id, intake_month, intake_term, intake_year, status, inactive_reason,
+    inactive_at, data, field_provenance, pushed_pdf_source_id, pushed_at, last_refreshed_at,
+    last_refresh_state, last_refresh_error, created_at, updated_at
     """
 
 _INSERT_COURSE = text(f"""
@@ -410,20 +437,24 @@ _LIST_COURSES = text("""
     """)
 
 _INSERT_INTAKE = text(f"""
-    INSERT INTO course_intake (course_id, intake_month, intake_year, data)
-    VALUES (:course_id, :intake_month, :intake_year, CAST(:data AS JSONB))
-    ON CONFLICT (course_id, intake_month, intake_year) DO NOTHING
+    INSERT INTO course_intake (course_id, intake_month, intake_term, intake_year, data)
+    VALUES (:course_id, CAST(:intake_month AS SMALLINT), CAST(:intake_term AS VARCHAR),
+            :intake_year, CAST(:data AS JSONB))
+    ON CONFLICT DO NOTHING
     RETURNING {_INTAKE_COLUMNS}
     """)
 
 _SELECT_INTAKE_ID = text("""
     SELECT id FROM course_intake
-    WHERE course_id = :course_id AND intake_month = :intake_month AND intake_year = :intake_year
+    WHERE course_id = :course_id
+      AND intake_month IS NOT DISTINCT FROM CAST(:intake_month AS SMALLINT)
+      AND intake_term IS NOT DISTINCT FROM CAST(:intake_term AS VARCHAR)
+      AND intake_year = :intake_year
     """)
 
 _SELECT_INTAKES = text(f"""
     SELECT {_INTAKE_COLUMNS} FROM course_intake WHERE course_id = :course_id
-    ORDER BY intake_year, intake_month
+    ORDER BY intake_year, intake_month NULLS LAST, intake_term
     """)
 
 _SELECT_ONE_INTAKE = text(f"""
@@ -461,7 +492,10 @@ _SET_INTAKE_PUSHED = text(f"""
 
 _SELECT_INTAKE_BY_MONTH = text(f"""
     SELECT {_INTAKE_COLUMNS} FROM course_intake
-    WHERE course_id = :course_id AND intake_month = :intake_month AND intake_year = :intake_year
+    WHERE course_id = :course_id
+      AND intake_month IS NOT DISTINCT FROM CAST(:intake_month AS SMALLINT)
+      AND intake_term IS NOT DISTINCT FROM CAST(:intake_term AS VARCHAR)
+      AND intake_year = :intake_year
     """)
 
 _MARK_REFRESH_RESULT = text("""
@@ -658,6 +692,7 @@ async def create_intake(
     params = {
         "course_id": course_id,
         "intake_month": payload.intake_month,
+        "intake_term": payload.intake_term,
         "intake_year": payload.intake_year,
         "data": payload.data.model_dump_json(),
     }
@@ -898,13 +933,22 @@ async def find_courses_by_source_url(
 
 
 async def find_intake(
-    engine: AsyncEngine, course_id: int, intake_month: int, intake_year: int
+    engine: AsyncEngine,
+    course_id: int,
+    intake_month: int | None,
+    intake_year: int,
+    intake_term: str | None = None,
 ) -> Intake | None:
     async with engine.connect() as conn:
         row = (
             await conn.execute(
                 _SELECT_INTAKE_BY_MONTH,
-                {"course_id": course_id, "intake_month": intake_month, "intake_year": intake_year},
+                {
+                    "course_id": course_id,
+                    "intake_month": intake_month,
+                    "intake_term": intake_term,
+                    "intake_year": intake_year,
+                },
             )
         ).first()
     return _row_to_intake(row) if row else None

@@ -381,3 +381,24 @@ def test_status_rejects_chunk_vocabulary() -> None:
 def test_service_module_exposes_no_delete() -> None:
     """Hard delete is a separate Pinecone-first operation; this module must not have one."""
     assert not [n for n in dir(courses_service) if n.startswith(("delete", "purge", "remove"))]
+
+
+def test_create_intake_accepts_a_term_and_rejects_month_plus_term() -> None:
+    from app.services.courses import IntakeCreate
+
+    term = IntakeCreate(intake_term="fall", intake_year=2027)
+    assert term.intake_month is None
+    for bad in (
+        {"intake_month": 9, "intake_term": "fall", "intake_year": 2027},
+        {"intake_year": 2027},
+        {"intake_term": "autumn", "intake_year": 2027},
+    ):
+        with pytest.raises(ValueError):
+            IntakeCreate(**bad)  # type: ignore[arg-type]
+
+
+def test_a_term_intake_is_labelled_with_the_term_not_a_month() -> None:
+    from app.services.courses import intake_label
+
+    assert intake_label(None, "fall", 2027) == "Fall 2027"
+    assert intake_label(10, None, 2027) == "October 2027"

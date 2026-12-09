@@ -139,3 +139,58 @@ def test_a_pre_sessional_score_is_never_the_degree_english_requirement() -> None
         COURSES,
     )
     assert kept == []
+
+
+TERM_PAGE = "Graduate students may start in Fall 2027, Spring 2028 or Summer 2028. Rooms cost £150."
+
+
+def _terms(*facts: GeneralFact) -> list[Fact]:
+    return general_info.verify_general(
+        URL, TERM_PAGE, GeneralExtraction(facts=list(facts)), COURSES
+    )
+
+
+def _start(term: str | None, year: int | None, quote: str = "start in Fall 2027") -> GeneralFact:
+    return GeneralFact(
+        field="start_terms", text=f"{term} {year}", quote=quote, term=term, intake_year=year
+    )
+
+
+def test_a_start_term_is_kept_only_when_the_page_names_the_term_and_year() -> None:
+    kept = _terms(
+        _start("fall", 2027),
+        _start("winter", 2027),  # the page never says winter
+        _start("fall", 2031),  # nor this year
+        _start("autumn", 2027),
+        _start(None, 2027),
+        _start("fall", None),
+    )
+    assert [(f.content["term"], f.content["year"]) for f in kept] == [("fall", 2027)]
+
+
+def test_terms_go_to_a_course_that_has_none_and_respect_degree_and_named_courses() -> None:
+    def term_fact(term: str, year: int, **kw: object) -> Fact:
+        return Fact(
+            url=URL,
+            field="start_terms",
+            content={"text": f"{term} {year}", "term": term, "year": year},
+            quote="q",
+            **kw,  # type: ignore[arg-type]
+        )
+
+    facts = [
+        term_fact("spring", 2028),
+        term_fact("fall", 2027),
+        term_fact("summer", 2028, degree="undergraduate"),
+        term_fact("winter", 2028, course_ids=[12]),
+    ]
+    assert general_info.terms_for_course(facts, 12, "MSc") == [
+        ("fall", 2027),
+        ("winter", 2028),
+        ("spring", 2028),
+    ]
+    assert general_info.terms_for_course(facts, 11, "BSc") == [
+        ("fall", 2027),
+        ("spring", 2028),
+        ("summer", 2028),
+    ]

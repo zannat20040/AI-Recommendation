@@ -39,7 +39,8 @@ _COUNTS: dict[str, tuple[str, str]] = {
     "users": ("admin:manage_users", "SELECT count(*) FROM admin_users"),
     "intakes": (
         "course_entries:read",
-        "SELECT count(*) FROM (SELECT DISTINCT intake_month, intake_year FROM course_intake "
+        "SELECT count(*) FROM (SELECT DISTINCT intake_month, intake_term, intake_year "
+        "FROM course_intake "
         "WHERE status = 'active') p",
     ),
 }

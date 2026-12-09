@@ -213,7 +213,7 @@ every write site above).
 
 ### Intake-based course catalog (in progress, branch `feature/intake-based-courses`)
 Courses are a stable `course` row (university + name + degree + campus +
-study mode) with one `course_intake` row per (month, year); the intake is the
+study mode) with one `course_intake` row per (month, year) or (term, year), e.g. "October 2027" or "Fall 2027"; the intake is the
 unit of data and of refresh (`app/services/courses.py`,
 `app/api/routes/courses.py`). Full design, decisions and phase plan:
 `docs/adr-intake-based-courses.md`. Key facts:

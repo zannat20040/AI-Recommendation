@@ -29,6 +29,7 @@ from app.services.course_extraction import (
     without_event_sentences,
 )
 from app.services.courses import (
+    INTAKE_TERMS,
     IntakeData,
     IntakeScholarship,
     canonical_degree_class,
@@ -66,6 +67,7 @@ FactField = Literal[
     "private_accommodation",
     "required_documents",
     "scholarships",
+    "start_terms",
 ]
 
 
@@ -76,6 +78,7 @@ class GeneralFact(BaseModel):
     degree: Literal["any", "undergraduate", "postgraduate"] = "any"
     intake_month: int | None = None
     intake_year: int | None = None
+    term: str | None = None
     names_courses: bool = False
     course_numbers: list[int] = Field(default_factory=list)
     audience: Literal["international", "home", "both", "unknown"] = "unknown"
@@ -130,6 +133,9 @@ Rules:
   size of a fund ("3.3 million available"), statistics, or general "financial support".
 - field="key_dates": deadlines and course dates only; not open days, campus tours or webinars.
 - field="required_documents": one document per entry, named as on the page.
+- field="start_terms": one entry per term the page says students can start in (fall, winter,
+  spring or summer), with `term` and `intake_year`; only a term and year the page states, never
+  one worked out from a deadline or from another term.
 - Skip marketing text, news, history and anything about staff or research.
 """
 
@@ -206,6 +212,16 @@ def verify_general(
             if not value:
                 continue
         content: dict[str, Any] = {"text": value}
+        if raw.field == "start_terms":
+            term = (raw.term or "").strip().lower()
+            year = raw.intake_year
+            if term not in INTAKE_TERMS or not year or not 2000 <= year <= 2100:
+                continue
+            if not re.search(rf"\b{term}\b", page_text, re.IGNORECASE):
+                continue
+            if str(year) not in page_text:
+                continue
+            content = {"text": f"{term.capitalize()} {year}", "term": term, "year": year}
         if raw.field == "required_documents":
             if normalize_text(value) not in page_flat:
                 continue
@@ -289,7 +305,14 @@ async def list_facts(engine: AsyncEngine, university_id: str) -> list[Fact]:
 # ── composing ─────────────────────────────────────────────────────────
 
 
-def applies(fact: Fact, course_id: int, degree_level: str, month: int, year: int) -> bool:
+def applies(
+    fact: Fact,
+    course_id: int,
+    degree_level: str,
+    month: int | None,
+    year: int,
+    term: str | None = None,
+) -> bool:
     if not fact.attached:
         return False
     if fact.course_ids and course_id not in fact.course_ids:
@@ -300,7 +323,7 @@ def applies(fact: Fact, course_id: int, degree_level: str, month: int, year: int
         return False
     if fact.intake_year and fact.intake_year != year:
         return False
-    if fact.field == "fees" and fee_year_conflict(fact.quote, year, month):
+    if fact.field == "fees" and fee_year_conflict(fact.quote, year, month, term):
         return False
     return True
 
@@ -375,8 +398,60 @@ def compose(data: IntakeData, provenance: dict[str, Any], facts: list[Fact]) -> 
     return result
 
 
+_COURSES_WITHOUT_INTAKE = text("""
+    SELECT c.id, c.degree_level FROM course c
+    WHERE c.master_university_id = :uid
+      AND NOT EXISTS (SELECT 1 FROM course_intake ci WHERE ci.course_id = c.id)
+    ORDER BY c.id
+""")
+
+
+def terms_for_course(facts: list[Fact], course_id: int, degree_level: str) -> list[tuple[str, int]]:
+    """The (term, year) starts the university's pages state for this course."""
+    found: set[tuple[str, int]] = set()
+    for fact in facts:
+        if fact.field != "start_terms" or not fact.attached:
+            continue
+        if fact.course_ids and course_id not in fact.course_ids:
+            continue
+        if fact.degree != "any" and fact.degree != canonical_degree_class(degree_level):
+            continue
+        found.add((str(fact.content["term"]), int(fact.content["year"])))
+    return sorted(found, key=lambda t: (t[1], INTAKE_TERMS.index(t[0])))
+
+
+async def add_university_terms(
+    engine: AsyncEngine, university_id: str, *, actor: str | None = None
+) -> list[int]:
+    """A course whose own page named no month and no term gets the terms its
+    university states (Fall 2027...). A course that already has any intake is
+    left alone: its own intake always wins. Returns the intakes created."""
+    facts = await list_facts(engine, university_id)
+    if not any(f.field == "start_terms" for f in facts):
+        return []
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_COURSES_WITHOUT_INTAKE, {"uid": university_id})).all()
+    created: list[int] = []
+    for row in rows:
+        for term, year in terms_for_course(facts, row.id, row.degree_level):
+            try:
+                intake = await courses.create_intake(
+                    engine,
+                    university_id,
+                    row.id,
+                    courses.IntakeCreate(intake_term=term, intake_year=year),  # type: ignore[arg-type]
+                    source="scrape",
+                    actor=actor,
+                )
+            except courses.IntakeAlreadyExistsError:
+                continue
+            created.append(intake.id)
+    return created
+
+
 _ACTIVE_INTAKES = text("""
-    SELECT ci.id, c.id AS course_id, c.degree_level, ci.intake_month, ci.intake_year
+    SELECT ci.id, c.id AS course_id, c.degree_level, ci.intake_month, ci.intake_term,
+           ci.intake_year
     FROM course_intake ci JOIN course c ON c.id = ci.course_id
     WHERE c.master_university_id = :uid AND ci.status = 'active' ORDER BY ci.id
 """)
@@ -395,7 +470,14 @@ async def combine_for_university(
         mine = [
             f
             for f in facts
-            if applies(f, row.course_id, row.degree_level, row.intake_month, row.intake_year)
+            if applies(
+                f,
+                row.course_id,
+                row.degree_level,
+                row.intake_month,
+                row.intake_year,
+                row.intake_term,
+            )
         ]
         composed = compose(intake.data, intake.field_provenance, mine)
         if composed.data == intake.data:

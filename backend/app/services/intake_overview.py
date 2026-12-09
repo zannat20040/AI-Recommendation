@@ -1,6 +1,7 @@
 """Cross-university view of intakes (the "Intakes" admin page).
 
-An intake period is a (month, year) pair. Updating a period starts one auto run
+An intake period is a month and year (October 2027) or a term and year (Fall 2027).
+Updating a period starts one auto run
 for every university with an active intake in it (services/auto_update.py).
 Nothing here writes course data itself.
 """
@@ -13,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 
 class IntakePeriod(BaseModel):
-    month: int
+    month: int | None = None
+    term: str | None = None
     year: int
     universities: int
     courses: int
@@ -33,13 +35,13 @@ class UniversityRunStatus(BaseModel):
 
 
 _PERIODS = text("""
-    SELECT ci.intake_month AS month, ci.intake_year AS year,
+    SELECT ci.intake_month AS month, ci.intake_term AS term, ci.intake_year AS year,
            COUNT(DISTINCT c.master_university_id) AS universities,
            COUNT(DISTINCT c.id) AS courses, COUNT(*) AS intakes
     FROM course_intake ci JOIN course c ON c.id = ci.course_id
     WHERE ci.status = 'active'
-    GROUP BY ci.intake_month, ci.intake_year
-    ORDER BY ci.intake_year, ci.intake_month
+    GROUP BY ci.intake_month, ci.intake_term, ci.intake_year
+    ORDER BY ci.intake_year, ci.intake_month NULLS LAST, ci.intake_term
 """)
 
 _UNIVERSITIES_FOR_PERIOD = text("""
@@ -47,7 +49,10 @@ _UNIVERSITIES_FOR_PERIOD = text("""
     FROM course_intake ci
     JOIN course c ON c.id = ci.course_id
     JOIN university_metadata um ON um.master_university_id = c.master_university_id
-    WHERE ci.status = 'active' AND ci.intake_month = :month AND ci.intake_year = :year
+    WHERE ci.status = 'active'
+      AND ci.intake_month IS NOT DISTINCT FROM CAST(:month AS SMALLINT)
+      AND ci.intake_term IS NOT DISTINCT FROM CAST(:term AS VARCHAR)
+      AND ci.intake_year = :year
     GROUP BY c.master_university_id, um.university_name
     ORDER BY um.university_name
 """)
@@ -55,7 +60,9 @@ _UNIVERSITIES_FOR_PERIOD = text("""
 _LATEST_RUN = text("""
     SELECT id, status FROM refresh_run
     WHERE master_university_id = :uid
-      AND (scope->>'month')::int = :month AND (scope->>'year')::int = :year
+      AND (scope->>'month')::int IS NOT DISTINCT FROM CAST(:month AS INT)
+      AND scope->>'term' IS NOT DISTINCT FROM CAST(:term AS TEXT)
+      AND (scope->>'year')::int = :year
     ORDER BY id DESC LIMIT 1
 """)
 
@@ -111,6 +118,7 @@ async def list_periods(engine: AsyncEngine) -> list[IntakePeriod]:
     return [
         IntakePeriod(
             month=r.month,
+            term=r.term,
             year=r.year,
             universities=r.universities,
             courses=r.courses,
@@ -121,20 +129,28 @@ async def list_periods(engine: AsyncEngine) -> list[IntakePeriod]:
 
 
 async def universities_for_period(
-    engine: AsyncEngine, month: int, year: int
+    engine: AsyncEngine, month: int | None, year: int, term: str | None = None
 ) -> list[tuple[str, str, int]]:
     async with engine.connect() as conn:
-        rows = (await conn.execute(_UNIVERSITIES_FOR_PERIOD, {"month": month, "year": year})).all()
+        rows = (
+            await conn.execute(
+                _UNIVERSITIES_FOR_PERIOD, {"month": month, "term": term, "year": year}
+            )
+        ).all()
     return [(r.uid, r.name, r.intakes) for r in rows]
 
 
-async def period_status(engine: AsyncEngine, month: int, year: int) -> list[UniversityRunStatus]:
+async def period_status(
+    engine: AsyncEngine, month: int | None, year: int, term: str | None = None
+) -> list[UniversityRunStatus]:
     out: list[UniversityRunStatus] = []
-    for uid, name, intakes in await universities_for_period(engine, month, year):
+    for uid, name, intakes in await universities_for_period(engine, month, year, term):
         item = UniversityRunStatus(master_university_id=uid, university_name=name, intakes=intakes)
         async with engine.connect() as conn:
             run = (
-                await conn.execute(_LATEST_RUN, {"uid": uid, "month": month, "year": year})
+                await conn.execute(
+                    _LATEST_RUN, {"uid": uid, "month": month, "term": term, "year": year}
+                )
             ).one_or_none()
             item.staged_chunks = int((await conn.execute(_STAGED, {"uid": uid})).scalar() or 0)
             if run:

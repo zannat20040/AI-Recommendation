@@ -173,6 +173,7 @@ class RunCreate(BaseModel):
     mode: Literal["refresh", "ingest"] = "refresh"
     intake_ids: list[int] | None = Field(default=None, max_length=2000)
     month: int | None = Field(default=None, ge=1, le=12)
+    term: Literal["fall", "winter", "spring", "summer"] | None = None
     year: int | None = Field(default=None, ge=2000, le=2100)
     page_url: str | None = Field(default=None, max_length=2000, pattern=r"^https?://\S+$")
     auto: bool = False  # the one-click update: finds its own pages, general pages included
@@ -192,8 +193,14 @@ async def create_run(
     user: AdminUser = _write_user,
 ) -> refresh_engine.Run:
     await _require_university(request, university_id)
-    if (payload.month is None) != (payload.year is None):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "give month and year together")
+    if payload.month is not None and payload.term is not None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "give a month or a term, not both"
+        )
+    if (payload.month is None and payload.term is None) != (payload.year is None):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "give the month (or term) and the year together"
+        )
     try:
         run = await refresh_engine.create_run(
             request.app.state.clients.engine,
@@ -201,6 +208,7 @@ async def create_run(
             mode=payload.mode,
             intake_ids=payload.intake_ids,
             month=payload.month,
+            term=payload.term,
             year=payload.year,
             page_url=payload.page_url,
             auto=payload.auto,

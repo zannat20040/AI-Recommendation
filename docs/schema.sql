@@ -833,7 +833,8 @@ CREATE TABLE course (
 CREATE TABLE course_intake (
     id                     SERIAL PRIMARY KEY,
     course_id              INTEGER NOT NULL REFERENCES course(id) ON DELETE CASCADE,
-    intake_month           SMALLINT NOT NULL CHECK (intake_month BETWEEN 1 AND 12),
+    intake_month           SMALLINT CHECK (intake_month BETWEEN 1 AND 12),   -- a month intake ...
+    intake_term            VARCHAR(10) CHECK (intake_term IN ('fall', 'winter', 'spring', 'summer')),  -- ... or a term intake (migration f1a6d3c8e2b4): exactly one of the two
     intake_year            SMALLINT NOT NULL CHECK (intake_year BETWEEN 2000 AND 2100),
     status                 VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
     inactive_reason        TEXT,
@@ -855,8 +856,10 @@ CREATE TABLE course_intake (
     last_refresh_error     TEXT,
     created_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_course_intake UNIQUE (course_id, intake_month, intake_year)
+    CONSTRAINT ck_course_intake_month_or_term CHECK (num_nonnulls(intake_month, intake_term) = 1)
 );
+CREATE UNIQUE INDEX uq_course_intake ON course_intake
+    (course_id, COALESCE(intake_month, 0), COALESCE(intake_term, ''), intake_year);
 
 -- Every URL a course's data came from (many courses <-> many pages).
 CREATE TABLE course_source (

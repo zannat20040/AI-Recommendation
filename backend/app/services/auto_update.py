@@ -227,9 +227,10 @@ async def join_and_push(
     push_all_pending: bool,
 ) -> JoinResult:
     """push_all_pending also picks up intakes left unpushed by an interrupted run."""
+    from_terms = await general_info.add_university_terms(engine, university_id)
     changed = await general_info.combine_for_university(engine, university_id)
     result = JoinResult(intakes_joined=len(changed))
-    ids = changed
+    ids = list(dict.fromkeys([*changed, *from_terms]))
     if push_all_pending:
         async with engine.connect() as conn:
             ids = [

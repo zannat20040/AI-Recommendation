@@ -70,7 +70,9 @@ _INTAKES = text("""
            AS page_gone
     FROM course_intake ci JOIN course c ON c.id = ci.course_id
     WHERE c.master_university_id = :uid AND ci.status = 'active'
-      AND ci.intake_month = :month AND ci.intake_year = :year
+      AND ci.intake_month IS NOT DISTINCT FROM CAST(:month AS SMALLINT)
+      AND ci.intake_term IS NOT DISTINCT FROM CAST(:term AS VARCHAR)
+      AND ci.intake_year = :year
     ORDER BY c.course_name, c.id
 """)
 _LATEST_RUN = text(
@@ -124,10 +126,15 @@ def intake_notes(
 
 
 def _issues_for(
-    items: list[dict[str, Any]], course_name: str, month: int, year: int
+    items: list[dict[str, Any]],
+    course_name: str,
+    month: int | None,
+    year: int,
+    term: str | None = None,
 ) -> list[dict[str, Any]]:
     wanted = normalize_text(course_name)
-    labels = {f"{month:02d}/{year}", "shared"}
+    own = f"{month:02d}/{year}" if month is not None else f"{term} {year}"
+    labels = {own, "shared"}
     found = [
         issue
         for result in items
@@ -137,12 +144,20 @@ def _issues_for(
     return found
 
 
-async def review(engine: AsyncEngine, month: int, year: int) -> list[UniversityReview]:
+async def review(
+    engine: AsyncEngine, month: int | None, year: int, term: str | None = None
+) -> list[UniversityReview]:
     out: list[UniversityReview] = []
-    for uid, name, _count in await intake_overview.universities_for_period(engine, month, year):
+    for uid, name, _count in await intake_overview.universities_for_period(
+        engine, month, year, term
+    ):
         entry = UniversityReview(master_university_id=uid, university_name=name)
         async with engine.connect() as conn:
-            rows = (await conn.execute(_INTAKES, {"uid": uid, "month": month, "year": year})).all()
+            rows = (
+                await conn.execute(
+                    _INTAKES, {"uid": uid, "month": month, "term": term, "year": year}
+                )
+            ).all()
             run = (await conn.execute(_LATEST_RUN, {"uid": uid})).first()
             items = (await conn.execute(_ITEMS, {"id": run.id})).all() if run else []
             facts = (await conn.execute(_UNATTACHED, {"uid": uid})).all()
@@ -156,7 +171,7 @@ async def review(engine: AsyncEngine, month: int, year: int) -> list[UniversityR
                 row.field_provenance or {},
                 new_course=row.needs_review,
                 page_gone=row.page_gone,
-                issues=_issues_for(results, row.course_name, month, year),
+                issues=_issues_for(results, row.course_name, month, year, term),
             )
             if not notes:
                 entry.ready += 1

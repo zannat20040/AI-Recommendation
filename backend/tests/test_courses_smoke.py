@@ -80,6 +80,33 @@ async def _scenario() -> None:
         ordered = await courses.list_intakes(engine, uid, course.id)
         assert [i.id for i in ordered] == [feb.id, intake.id]  # chronological
 
+        # a term intake sits beside month intakes: never a duplicate of one, unique on its own
+        fall = await courses.create_intake(
+            engine, uid, course.id, courses.IntakeCreate(intake_term="fall", intake_year=2027)
+        )
+        assert fall.label == "Fall 2027" and fall.intake_month is None
+        with pytest.raises(courses.IntakeAlreadyExistsError):
+            await courses.create_intake(
+                engine, uid, course.id, courses.IntakeCreate(intake_term="fall", intake_year=2027)
+            )
+        spring = await courses.create_intake(
+            engine, uid, course.id, courses.IntakeCreate(intake_term="spring", intake_year=2027)
+        )
+        found = await courses.find_intake(engine, course.id, None, 2027, "fall")
+        assert found is not None and found.id == fall.id
+        assert await courses.find_intake(engine, course.id, 10, 2027) is not None
+        assert [i.id for i in await courses.list_intakes(engine, uid, course.id)] == [
+            feb.id,
+            intake.id,
+            fall.id,
+            spring.id,
+        ]
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM course_intake WHERE id IN (:a, :b)"),
+                {"a": fall.id, "b": spring.id},
+            )
+
         # editing one intake never touches its sibling
         edited = await courses.update_intake_data(
             engine,

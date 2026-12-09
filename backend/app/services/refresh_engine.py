@@ -234,7 +234,9 @@ _MARK_INGESTED = text(
 )
 _RESOLVE_MONTH_YEAR = text("""
     SELECT ci.id FROM course_intake ci JOIN course c ON c.id = ci.course_id
-    WHERE c.master_university_id = :uid AND ci.intake_month = :month
+    WHERE c.master_university_id = :uid
+      AND ci.intake_month IS NOT DISTINCT FROM CAST(:month AS SMALLINT)
+      AND ci.intake_term IS NOT DISTINCT FROM CAST(:term AS VARCHAR)
       AND ci.intake_year = :year AND ci.status = 'active'
 """)
 
@@ -342,6 +344,7 @@ async def create_run(
     intake_ids: list[int] | None = None,
     month: int | None = None,
     year: int | None = None,
+    term: str | None = None,
     page_url: str | None = None,
     auto: bool = False,
     created_by: str | None = None,
@@ -351,18 +354,20 @@ async def create_run(
     course_detail page from discovery. auto: the one-click update; its pages are
     found by the worker. One active run per university."""
     if auto:
-        return await _create_auto_run(engine, university_id, month, year, created_by)
+        return await _create_auto_run(engine, university_id, month, year, created_by, term)
     async with engine.connect() as conn:
         active = (await conn.execute(_SELECT_ACTIVE, {"uid": university_id})).scalar()
         if active:
             raise RunAlreadyActiveError(int(active))
         scoped: list[int] = list(intake_ids or [])
-        if month is not None and year is not None:
+        has_period = (month is not None or term is not None) and year is not None
+        if has_period:
             scoped += [
                 int(r[0])
                 for r in (
                     await conn.execute(
-                        _RESOLVE_MONTH_YEAR, {"uid": university_id, "month": month, "year": year}
+                        _RESOLVE_MONTH_YEAR,
+                        {"uid": university_id, "month": month, "term": term, "year": year},
                     )
                 ).all()
             ]
@@ -375,7 +380,7 @@ async def create_run(
             rows = (await conn.execute(_ACCEPTED_URLS, {"uid": university_id})).all()
             scope = {}
         else:
-            filtered = bool(intake_ids) or (month is not None and year is not None)
+            filtered = bool(intake_ids) or has_period
             rows = (
                 await conn.execute(
                     _SOURCES_FOR_SCOPE,
@@ -383,8 +388,8 @@ async def create_run(
                 )
             ).all()
             scope = {"intake_ids": scoped} if filtered else {}
-            if month is not None and year is not None:
-                scope.update({"month": month, "year": year})
+            if has_period:
+                scope.update({"month": month, "term": term, "year": year})
     if not rows:
         raise NothingToRefreshError(
             "no pages to process: run discovery and accept course pages first"
@@ -415,6 +420,7 @@ async def _create_auto_run(
     month: int | None,
     year: int | None,
     created_by: str | None,
+    term: str | None = None,
 ) -> Run:
     async with engine.connect() as conn:
         active = (await conn.execute(_SELECT_ACTIVE, {"uid": university_id})).scalar()
@@ -423,8 +429,8 @@ async def _create_auto_run(
     if not await auto_update.can_update(engine, university_id):
         raise NothingToRefreshError("save the official website of this university first")
     scope: dict[str, Any] = {"auto": True}
-    if month is not None and year is not None:
-        scope.update({"month": month, "year": year})
+    if (month is not None or term is not None) and year is not None:
+        scope.update({"month": month, "term": term, "year": year})
     async with engine.begin() as conn:
         run_row = (
             await conn.execute(
@@ -645,9 +651,7 @@ async def process_item(
     norm = normalize_candidate(item.url)
     general = await auto_update.is_general_page(engine, uid, norm)
     fetched = await fetcher.fetch(item.url)
-    # a hostel or key-dates page uses few course words; that alone does not make it empty
-    few_course_words = fetched.kind == "thin" and fetched.reason == "no_course_signals"
-    if fetched.kind in ("thin", "blocked") and not (general and few_course_words):
+    if fetched.kind in ("thin", "blocked"):
         if run.mode == "ingest" and await _has_source(engine, uid, norm):
             # already turned into a course earlier (e.g. from pasted text) and the live page
             # is too thin to compare: nothing to re-read, and no new paste is asked for

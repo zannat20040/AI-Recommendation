@@ -1164,3 +1164,25 @@ Found by running the whole flow on a real university:
 
 - `GET /course-intakes/worker` (`services/worker_status.py`): jobs waiting in the Celery queue (Redis list `celery`), every `running`/`queued` update with whether its lock is held (a worker is really driving it), and every course-page search that is queued or running.
 - "Find the course pages" shows it while waiting: which university is being updated, how many jobs are in line, and a warning that the worker may be down when nothing is working and the search still waits. The point is to tell a wait from a crash without server logs.
+
+### 11.aq A page is no longer called "thin" because of its words (2026-12-10)
+
+- Real DePaul program pages came back `needs_paste` (908 of 1,146 in one run) although they fetched fine (HTTP 200, 3,000 characters of real coursework and career text). The check wanted 3 of 14 UK-style words (`tuition`, `intake`, `ielts`, `start date`...); US program pages have none of them.
+- `assess_content` now checks only the length (600 characters). A page with no course in it costs one AI call and returns nothing (`verify_extraction` guards against inventing one), which is cheaper than asking an admin to paste 900 pages. The "general page with few course words" exception in `refresh_engine` is gone with it.
+
+### 11.ar Intakes can be a term, not only a month (2026-12-10)
+
+- Many US pages say "Fall 2027" and never a month. `course_intake` gained `intake_term` (`fall|winter|spring|summer`); `intake_month` is now nullable; a check makes exactly one of the two set (migration `f1a6d3c8e2b4`, `docs/schema.sql`). Uniqueness is one index over (course, month or 0, term or '', year), so "October 2027" and "Fall 2027" are different intakes of the same course.
+- A term is never turned into a month, and a month never into a term. Extraction keeps what the page uses; a term must be a word on the page and needs a year (the page's stated entry year fills it: fall takes the first year, the rest the second). Fee-year checks use a fixed reference month per term.
+- Same flow for both: a page with a month makes a month intake, a page with a term makes a term intake. The Intakes page, "Update all", the review and the auto run take a period that is a month+year or a term+year (`month` or `term` in the request, never both). The course page's "Add an intake" has one Month-or-Term choice.
+- Not done: nothing turns a term into dates, and matching never reads intakes, so this changes only the catalog and the PDFs ("Fall 2027 intake").
+
+### 11.as Intakes page made for many periods and universities (2026-12-10)
+
+- Periods are grouped by year (collapsible) with a search box and Months/Terms filter. A period's universities have status filters (Refreshing / Needs attention / Finished / Not started, with counts), a search box and 8 per page; each university's page list opens on demand and shows 5 pages first. The review list has a search, an "only what needs a check" tick and 5 per page. The course-pages panel pages its "needs paste" list 5 at a time and shows the real total (it used to show only the first 200).
+
+### 11.at A course gets a term or an intake, and its own intake always wins (2026-12-10)
+
+- A new general-page fact `start_terms` (`services/general_info.py`): a term (fall/winter/spring/summer) and year the university's pages say students can start in. It is kept only if the term word and the year are on the page.
+- At the end of every update (`auto_update.join_and_push`), `add_university_terms` gives those terms to every course that has **no intake at all** (applies per degree level or named course like other general facts). A course that already has any intake, month or term, is never touched. A month the course's own page names also wins over a term on that same page. A university that states no term and no year gives nothing: the course stays without an intake (and without a PDF), never a guessed one.
+- Re-running an update costs AI calls only for pages not read successfully before: a course page whose raw content is unchanged since a successful read skips the AI call (`_unchanged`). Pages that came back "no course" have no stored hash and are read again each run (open).
