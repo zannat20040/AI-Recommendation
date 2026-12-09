@@ -11,10 +11,10 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconDatabase,
-  IconFileText,
   IconGraduationCap,
   IconLock,
   IconLogout,
+  IconRefresh,
   IconSettings,
   IconTrendUp,
   IconUsers,
@@ -48,7 +48,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: "/", label: "Universities", icon: IconGraduationCap },
       { href: "/alumni", label: "Alumni", icon: IconUsers },
-      { href: "/course-entries", label: "Course Entries", icon: IconFileText },
+      { href: "/intakes", label: "Intakes", icon: IconRefresh },
     ],
   },
   {
@@ -90,7 +90,7 @@ const MOBILE_BREAKPOINT_PX = 640;
 // Menu item -> which number from GET /admin/sidebar-counts it shows. One small
 // request instead of downloading each page's full list just to count it. The
 // backend leaves a number null when the role may not see that page.
-// course_entries is the total number of course entries, not of universities.
+// intakes is the number of intake periods, not of course intakes.
 const BADGE_FIELDS: Record<string, keyof SidebarCounts> = {
   "/": "universities",
   "/alumni": "alumni",
@@ -98,7 +98,7 @@ const BADGE_FIELDS: Record<string, keyof SidebarCounts> = {
   "/leads": "leads",
   "/settings/access-control": "roles",
   "/settings/user-management": "users",
-  "/course-entries": "course_entries",
+  "/intakes": "intakes",
 };
 
 // Replaces the old horizontal SiteHeader with a persistent left sidebar,

@@ -27,6 +27,25 @@ export function PdfsCard({
 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [openPdf, setOpenPdf] = useState<string | null>(null);
+  const [content, setContent] = useState<Record<string, string>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  async function toggleContent(pdfId: string) {
+    if (openPdf === pdfId) {
+      setOpenPdf(null);
+      return;
+    }
+    setOpenPdf(pdfId);
+    setLoadError(null);
+    if (content[pdfId] !== undefined) return;
+    try {
+      const c = await api.pdfContent(id, pdfId);
+      setContent((prev) => ({ ...prev, [pdfId]: c.extracted_text }));
+    } catch (exc) {
+      setLoadError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
 
   const filtered = pdfs.filter((pdf) => {
     if (!search.trim()) return true;
@@ -118,6 +137,11 @@ export function PdfsCard({
                     </div>
                   </div>
                   <StatusPill status={pdf.status} />
+                  <SmallButton
+                    label={openPdf === pdf.pdf_id ? "Hide text" : "View text"}
+                    onClick={() => void toggleContent(pdf.pdf_id)}
+                    className="bg-white text-ink-strong border border-line"
+                  />
                   {pdf.status === "active" ? (
                     <SmallButton
                       label="Remove"
@@ -139,6 +163,19 @@ export function PdfsCard({
                       disabled={busy}
                       className="bg-transparent text-ink-muted border border-line"
                     />
+                  )}
+                  {openPdf === pdf.pdf_id && (
+                    <div className="basis-full">
+                      {loadError ? (
+                        <p className="m-0 text-[12px] text-status-red">{loadError}</p>
+                      ) : content[pdf.pdf_id] === undefined ? (
+                        <p className="m-0 text-[12px] text-ink-faint">Loading…</p>
+                      ) : (
+                        <pre className="m-0 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface-subtle p-3 font-mono text-[12px] text-ink">
+                          {content[pdf.pdf_id] || "(no text could be read from this PDF)"}
+                        </pre>
+                      )}
+                    </div>
                   )}
                 </div>
               ))}

@@ -15,6 +15,7 @@ import {
 } from "@/lib/pollTask";
 import {
   formatCutoverResult,
+  formatOldDataResult,
   formatPurgeResult,
   formatScrapeResult,
   type ResultTier,
@@ -31,6 +32,8 @@ import {
   IconX,
 } from "@/components/icons";
 import { useBreadcrumb } from "@/components/TopBar";
+import { OldDataDialog } from "@/components/universities/OldDataDialog";
+import { OfficialWebsiteCard } from "@/components/universities/OfficialWebsiteCard";
 import { RequirementsCard } from "@/components/universities/RequirementsCard";
 import { ChunksCard } from "@/components/universities/ChunksCard";
 import { DeltaCard } from "@/components/universities/DeltaCard";
@@ -189,6 +192,8 @@ export default function UniversityDetailPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const [oldDataOpen, setOldDataOpen] = useState(false);
 
   function openRename() {
     setNameDraft(detail?.metadata.university_name ?? "");
@@ -643,6 +648,15 @@ export default function UniversityDetailPage() {
             <button
               type="button"
               disabled={busy || queueActive}
+              onClick={() => setOldDataOpen(true)}
+              className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[7px] border border-status-red-line bg-white text-status-red font-sans text-[12.5px] font-semibold cursor-pointer hover:bg-[rgba(225,29,72,.06)] ${busy || queueActive ? "opacity-50" : "opacity-100"}`}
+            >
+              <IconTrash className="h-3.5 w-3.5" />
+              Delete old data
+            </button>
+            <button
+              type="button"
+              disabled={busy || queueActive}
               onClick={() =>
                 confirmAction({
                   description: `Permanently delete ${detail.metadata.university_name} and everything stored for it? This can't be undone.`,
@@ -657,6 +671,24 @@ export default function UniversityDetailPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {oldDataOpen && detail && (
+        <OldDataDialog
+          universityId={id}
+          universityName={detail.metadata.university_name}
+          onClose={() => setOldDataOpen(false)}
+          onConfirm={(confirmName, includeRequirements) => {
+            setOldDataOpen(false);
+            void runTask(
+              "Delete old data",
+              "purge",
+              () => api.deleteOldData(id, confirmName, includeRequirements),
+              PURGE_MAX_POLL_ATTEMPTS,
+              formatOldDataResult,
+            );
+          }}
+        />
       )}
 
       {scrapeQueue && (
@@ -718,6 +750,14 @@ export default function UniversityDetailPage() {
         <LoadingState />
       ) : detail === null ? null : (
         <>
+          <Link
+            href={`/universities/${encodeURIComponent(id)}/courses`}
+            className="flex items-center justify-between rounded-xl border border-line bg-white px-5 py-4 text-sm font-semibold text-ink-strong hover:bg-hover-subtle"
+          >
+            <span>Courses and intakes</span>
+            <span className="text-xs font-normal text-ink-muted">Find pages, edit intakes, refresh</span>
+          </Link>
+          <OfficialWebsiteCard id={id} busy={busy} run={run} />
           <RequirementsCard id={id} metadata={detail.metadata} busy={busy} run={run} />
           <ChunksCard id={id} detail={detail} busy={busy} run={run} />
           <DeltaCard
@@ -743,24 +783,6 @@ export default function UniversityDetailPage() {
             selected={selectedPdfIds}
             onToggle={(pdfId) => setSelectedPdfIds((prev) => toggleIn(prev, pdfId))}
           />
-          <section className="bg-white border border-line rounded-xl overflow-hidden">
-            <div className="py-4 px-5 flex flex-wrap items-center gap-3">
-              <div className="min-w-50">
-                <div className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink-strong">
-                  Course PDFs
-                </div>
-                <div className="mt-1 text-[12.5px] text-ink-faint">
-                  Structured per-course data sheets, managed on their own dedicated page.
-                </div>
-              </div>
-              <Link
-                href={`/course-entries/${id}`}
-                className="ml-auto inline-flex items-center gap-1 h-8 px-3 rounded-md text-[12.5px] font-semibold font-sans bg-navy-deep text-white no-underline hover:bg-primary"
-              >
-                Manage course entries →
-              </Link>
-            </div>
-          </section>
         </>
       )}
     </div>

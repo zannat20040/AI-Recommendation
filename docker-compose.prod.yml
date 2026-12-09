@@ -119,7 +119,8 @@ services:
     # on top of the already-slow per-PDF chunk-tagging rate (real incident,
     # 2026-10: "site gets slow after scraping, cleanup/refresh take
     # 10-20+ minutes").
-    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--pool=solo"]
+    # --beat: the 5-minute timer that resumes stopped course updates (run one worker only)
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--beat", "--schedule=/tmp/celerybeat-schedule", "--loglevel=info", "--pool=solo"]
     volumes:
       - pdf_storage_prod_v2:/app/storage/pdfs
     restart: unless-stopped

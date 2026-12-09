@@ -796,3 +796,180 @@ CREATE TABLE scrape_run_log (
 );
 CREATE INDEX ix_scrape_run_log_university_started
 ON scrape_run_log (master_university_id, started_at DESC);
+
+
+-- ─────────────────────────────────────────────
+-- Intake-based course catalog (migration a0b2426d0b29, 2026-12-05; ADR:
+-- docs/adr-intake-based-courses.md). ADDITIVE -- the legacy
+-- university_pdf_course_entries model above is untouched until the last
+-- phase retires it. Matching never reads these tables (verified: matching*.py
+-- has no reference); a course only reaches students through chunks, and only
+-- after a manual cutover.
+-- ─────────────────────────────────────────────
+CREATE TABLE course (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    course_name           TEXT NOT NULL,
+    degree_level          VARCHAR(100) NOT NULL,
+    campus                VARCHAR(255) NOT NULL DEFAULT '',
+    study_mode            VARCHAR(100) NOT NULL DEFAULT '',
+    duration              VARCHAR(255) NOT NULL DEFAULT '',
+    identity_key          TEXT NOT NULL,   -- normalized name|degree|campus|study_mode
+                                           -- (courses.build_identity_key): lowercase, '&'->'and',
+                                           -- punctuation/whitespace-insensitive. Campus + study mode
+                                           -- are IN the key (real data: Strathclyde had 9 same-name
+                                           -- courses with different fees under one university).
+    ai_created            BOOLEAN NOT NULL DEFAULT FALSE,
+    needs_review          BOOLEAN NOT NULL DEFAULT FALSE,  -- AI-created, not yet looked at; cleared on edit.
+                                                           -- NOT an approval gate (ADR decision 4).
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_course_identity UNIQUE (master_university_id, identity_key)
+);
+
+-- The unit of data AND of refresh. status is active | inactive -- deliberately
+-- NOT the chunk vocabulary (staging | scraped | flagged). Reactivation requires
+-- a history row newer than inactive_at (data refreshed/edited since).
+CREATE TABLE course_intake (
+    id                     SERIAL PRIMARY KEY,
+    course_id              INTEGER NOT NULL REFERENCES course(id) ON DELETE CASCADE,
+    intake_month           SMALLINT NOT NULL CHECK (intake_month BETWEEN 1 AND 12),
+    intake_year            SMALLINT NOT NULL CHECK (intake_year BETWEEN 2000 AND 2100),
+    status                 VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+    inactive_reason        TEXT,
+    inactive_at            TIMESTAMP,
+    data                   JSONB NOT NULL DEFAULT '{}'::jsonb,   -- courses.IntakeData: narrative-first
+                                                                 -- (one english_requirement paragraph, one
+                                                                 -- fees paragraph, ...); NULL = not stated
+    field_provenance       JSONB NOT NULL DEFAULT '{}'::jsonb,   -- {field: {source: manual|scrape|paste, at, locked}}
+                                                                 -- a manual edit locks the field against scrape
+    pushed_pdf_source_id   VARCHAR(50) REFERENCES university_pdf_sources(pdf_id) ON DELETE SET NULL,
+                                                                 -- ONE pdf_source per intake: this is what makes
+                                                                 -- scrape/cutover replace exactly this intake's
+                                                                 -- chunks (cutover is already per-source). Re-push
+                                                                 -- replaces content under the SAME pdf_id so live
+                                                                 -- chunks stay live until the manual cutover.
+    pushed_at              TIMESTAMP,
+    last_refreshed_at      TIMESTAMP,
+    last_refresh_state     VARCHAR(30),
+    last_refresh_error     TEXT,
+    created_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_course_intake UNIQUE (course_id, intake_month, intake_year)
+);
+
+-- Every URL a course's data came from (many courses <-> many pages).
+CREATE TABLE course_source (
+    id               SERIAL PRIMARY KEY,
+    course_id        INTEGER NOT NULL REFERENCES course(id) ON DELETE CASCADE,
+    intake_id        INTEGER REFERENCES course_intake(id) ON DELETE CASCADE,  -- NULL = course-level page
+    url              TEXT NOT NULL,
+    normalized_url   TEXT NOT NULL,
+    role             VARCHAR(30) NOT NULL DEFAULT 'course_page',
+    state            VARCHAR(20) NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'thin', 'pasted', 'gone')),
+    content_hash     VARCHAR(64),
+    pasted_text      TEXT,          -- admin-pasted page text when the fetch came back thin
+    pasted_at        TIMESTAMP,     -- a paste is stale by definition; never silently reused by a later run
+    last_fetch_error TEXT,
+    first_seen_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_course_source UNIQUE (course_id, normalized_url)
+);
+
+CREATE TABLE course_intake_history (
+    id          SERIAL PRIMARY KEY,
+    intake_id   INTEGER NOT NULL REFERENCES course_intake(id) ON DELETE CASCADE,
+    changed_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source      VARCHAR(20) NOT NULL,      -- manual | scrape | paste
+    actor       VARCHAR(100),
+    diff        JSONB NOT NULL             -- {"fields": {name: {old, new}}} | {"status": {old, new}} | {"created": true, ...}
+);
+CREATE INDEX ix_course_intake_history_intake ON course_intake_history (intake_id, changed_at DESC);
+
+
+-- ─────────────────────────────────────────────
+-- Intake-based courses, phases 4b/5 (migration b7d41c9e5a02; ADR docs/adr-intake-based-courses.md)
+-- ─────────────────────────────────────────────
+
+-- One row per URL sitemap discovery ever saw. `gone` = no longer in the sitemap (flagged, never deleted).
+CREATE TABLE discovered_url (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    url                   TEXT NOT NULL,
+    normalized_url        TEXT NOT NULL,
+    category              VARCHAR(30) NOT NULL DEFAULT 'other',  -- AI, from the URL text only
+    course_name_hint      TEXT,
+    lastmod               VARCHAR(40),
+    content_hash          VARCHAR(64),
+    state                 VARCHAR(20) NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'accepted', 'ignored', 'gone')),
+    last_ingested_at      TIMESTAMP,
+    first_seen_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_discovered_url UNIQUE (master_university_id, normalized_url)
+);
+CREATE INDEX ix_discovered_url_university_state ON discovered_url (master_university_id, state, category);
+
+-- One durable refresh/ingest job per university. The checkpoint is refresh_run_item, not Celery memory.
+CREATE TABLE refresh_run (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    status                VARCHAR(30) NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'running', 'paused', 'completed', 'completed_with_errors', 'cancelled')),
+    pause_reason          TEXT,                     -- e.g. AI quota exhausted
+    mode                  VARCHAR(20) NOT NULL DEFAULT 'refresh' CHECK (mode IN ('refresh', 'ingest')),
+    scope                 JSONB NOT NULL DEFAULT '{}'::jsonb,   -- {"intake_ids": [...]} or {} = whole university
+    result                JSONB NOT NULL DEFAULT '{}'::jsonb,   -- pdf_ids pushed, scrape state/task id
+    task_id               VARCHAR(100),
+    created_by            VARCHAR(100),
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at            TIMESTAMP,
+    finished_at           TIMESTAMP,
+    updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_refresh_run_university ON refresh_run (master_university_id, created_at DESC);
+
+-- One PAGE in a run (a page can describe several courses/intakes; the paste box is per URL).
+CREATE TABLE refresh_run_item (
+    id             SERIAL PRIMARY KEY,
+    run_id         INTEGER NOT NULL REFERENCES refresh_run(id) ON DELETE CASCADE,
+    url            TEXT NOT NULL,
+    normalized_url TEXT NOT NULL,
+    position       INTEGER NOT NULL,
+    state          VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending', 'running', 'done', 'skipped', 'needs_paste')),
+    error_class    VARCHAR(30),      -- thin | blocked | gone | fetch_error | extraction_failed | unexpected
+    error_detail   TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    result         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    started_at     TIMESTAMP,
+    finished_at    TIMESTAMP,
+    CONSTRAINT uq_refresh_run_item UNIQUE (run_id, normalized_url)
+);
+CREATE INDEX ix_refresh_run_item_run ON refresh_run_item (run_id, state, position);
+
+-- Official website (root domain) used ONLY as the starting point of course-page discovery.
+-- Not a whitelist row on purpose: whitelist links are scraped, a root domain must never be.
+-- (migration d4b7f2a91c58)
+ALTER TABLE university_metadata ADD COLUMN official_website TEXT;
+
+
+-- Facts read from a university's general pages (fees, scholarships, accommodation, admissions),
+-- joined into course intakes by services/general_info.py. Derived data: a page's rows are
+-- replaced each time the page is read again. attached = FALSE means the page named a course
+-- we could not match, so it is shown for review and never used. (migration e5c8a1f3b9d2)
+CREATE TABLE general_fact (
+    id                    SERIAL PRIMARY KEY,
+    master_university_id  VARCHAR(50) NOT NULL REFERENCES university_metadata(master_university_id) ON DELETE CASCADE,
+    url                   TEXT NOT NULL,
+    normalized_url        TEXT NOT NULL,
+    field                 VARCHAR(40) NOT NULL,          -- an IntakeData field name
+    content               JSONB NOT NULL,                -- {text} or {name, amount, eligibility, deadline}
+    quote                 TEXT NOT NULL,                 -- words on the page that support it
+    degree                VARCHAR(20) NOT NULL DEFAULT 'any',  -- any | undergraduate | postgraduate
+    intake_month          SMALLINT,                      -- NULL = every intake
+    intake_year           SMALLINT,
+    course_ids            JSONB NOT NULL DEFAULT '[]'::jsonb,  -- empty = not limited to named courses
+    attached              BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_general_fact_page ON general_fact (master_university_id, normalized_url);

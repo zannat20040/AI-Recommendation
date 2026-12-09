@@ -880,3 +880,244 @@ Deliberately NOT removed: `resolve_r2_url` and the `r2_public_base_url` setting.
 | DevOps/QA | Infra, CI/CD, edge-case testing, load testing | 0, 3, 4, 9, 10 |
 
 A team of 2–3 engineers can run this sequentially in roughly the sprint order above. A team of 4–5 can parallelize tracks and compress to ~12–14 weeks.
+
+
+---
+
+## 11. Intake-based course model (2026-12, branch `feature/intake-based-courses`)
+
+Not merged to `main`. Decisions and the code-verified Phase 0 findings live in
+`docs/adr-intake-based-courses.md`; this is the build log.
+
+**Rollout rules set by the product owner:** migrations are written and verified
+(up/down/up) only against a blank local database (`ai_recom_blank`, same local
+Postgres container as `ai_recom`, created with `CREATE DATABASE`); never against
+the real database. One university at a time, its old data cleared first and
+re-entered from scratch. No auto-cutover; cutover stays manual. Firecrawl is
+dropped for the new feature only.
+
+- **Phase 0 (done):** ADR + branch. Finding that reshaped the plan: scrape
+  supersede and cutover are already per-source, so a chunk-level `intake_id` is
+  unnecessary -- one pdf_source per intake is enough.
+- **Phase 1 (done):** migration `a0b2426d0b29` (`course`, `course_intake`,
+  `course_source`, `course_intake_history`), `app/services/courses.py`,
+  `/universities/{id}/courses` routes (list is paginated and summary-only;
+  identity key includes campus + study mode; edits lock fields against scrape and
+  write history; reactivation refused until data changed since deactivation).
+  Reuses the existing `course_entries:*` permission keys (no RBAC migration).
+  Verified up/down/up on the blank DB; unit/route tests plus a real-Postgres
+  smoke test. The smoke test caught a real bug the mocked tests could not: an
+  untyped `:status` parameter used in both an assignment and a `CASE` comparison
+  fails under asyncpg ("could not determine data type") -- cast it explicitly.
+- **Blank-DB gotcha:** running every migration from scratch needs
+  `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` set (migration
+  `a1c7e5f92d34` refuses to leave `admin_users` empty). Use throwaway values for
+  a local blank DB.
+- **Finding for Phase 2:** the legacy re-push flags the OLD pdf_source first, and
+  flagging cascades to its LIVE chunks immediately -- so students lose that
+  data before the new chunks are cut over. The intake push must instead
+  replace content under the SAME `pdf_id` (`pdf_sources.replace_pdf_content`) and
+  scrape just that id, so live chunks stay live until the manual cutover.
+- **Phase 2 (done):** `run_scrape(skip_delta_check=...)` (+ worker task kwarg) so an
+  intake PDF's course-level numbers are never proposed as university-level
+  metadata; `app/services/intake_pdf.py` (deterministic per-intake PDF: intake
+  label in the title and every section heading, absence stated not invented, `£`
+  written as `GBP` for xhtml2pdf); `app/services/intake_push.py` (push replaces
+  content under the SAME `pdf_id` and scrapes only that id; a removed source gets a
+  NEW one rather than being resurrected; deactivate flags the source first and a
+  failed flag leaves the intake active; delete flags first = Pinecone before
+  Postgres; a busy scrape lock reports `busy` instead of failing). Routes:
+  `POST .../intakes/{id}/push`, `DELETE` for intake/course
+  (`course_entries:delete`), status change now goes through the orchestrator.
+  Real-Postgres smoke tests prove one source per intake, no cross-intake bleed,
+  re-push keeps the pdf_id, and the flag-before-delete order.
+- **Order note:** the admin UI (ADR phase 3) is built AFTER the discovery/extractor
+  and run-engine backends (phases 4-5), because its screens (needs-paste tab,
+  run progress) are views over those endpoints.
+- **Phase 4a (done): fetch, discover, extract, ingest (backend, no HTTP routes yet).**
+  - `page_fetch.py`: httpx + a small lxml HTML->text converter (no browser, no new
+    heavy dependency: `lxml` was already in the image via python-docx and is now a
+    declared direct dependency). Thin/blocked/gone are *results*, not exceptions; robots.txt
+    honoured, per-host interval, body cap, bounded retries, SSRF guard (public http(s) hosts
+    only). Thin-content detection is code (length + course vocabulary), never AI.
+  - `sitemap_discovery.py`: robots `Sitemap:` -> nested sitemap indexes (XXE-safe parser,
+    gzip, loop/size caps) -> code pre-filter -> the AI classifies the URL list only, by
+    NUMBERED INDEX, so a URL not in the sitemap can never come back.
+  - `course_extraction.py`: the LLM proposes 0..N courses per page; code verifies. Every
+    text field needs a quote that really occurs in the page (matching ignores case,
+    punctuation, smart quotes), every number in a value must occur in the page, course
+    name/intake/dates/scholarships must be on the page, a HOME-only fee is dropped, a fee
+    labelled for a different academic year than the intake is dropped, a single un-labelled
+    fee is inherited by the page's intakes (provenance `scrape_inherited`), >8 courses = a
+    listing page.
+  - `course_ingest.py`: match by identity key else create an AI-created course; null never
+    overwrites; a hand-edited (locked) field is never overwritten by a scrape and the
+    disagreement is reported; unchanged refreshes write no history. A successful refresh
+    (even with identical data) counts as fresh for reactivation; a failed one does not.
+  - Real-DB bug the smoke test caught again: `CASE WHEN :state = 'ok'` with an untyped
+    parameter (same class as Phase 1) -- cast explicitly.
+
+
+### 11.x Phases 4b/5: discovery persistence + durable refresh runs (2026-12-05)
+
+- Migration `b7d41c9e5a02` (`discovered_url`, `refresh_run`, `refresh_run_item`), verified up/down/up on the blank DB.
+- `course_discovery.py`: persists the sitemap discovery and diffs it (new/changed/gone). "Gone" is only
+  declared when the sitemap was read completely (a truncated read would mark every unread URL gone).
+  Quota failure during classification persists nothing.
+- `refresh_engine.py`: item = page URL; pause on `LLMRateLimitError` (item returns to pending);
+  thin/blocked -> `needs_paste`; gone/fetch/extract failure -> `skipped`; unexpected exception on one page
+  never stops the batch; unchanged content hash -> no AI call; ONE scrape enqueued at the end for all pushed
+  pdf ids (`intake_push.enqueue_scrape_many`; `push_intake(enqueue=False)` for runs).
+- `apply_page(only_intake_ids=...)`: scoped refresh never creates courses/intakes and never touches other
+  intakes the page also lists; the page's `course_source` hash is only updated when an in-scope intake was
+  processed (otherwise a later full run would wrongly see the page as unchanged).
+- Pasted text is used once and never stored -> a later run cannot silently reuse stale text; a refresh of a
+  page whose live fetch is thin asks for a fresh paste again.
+- Routes: `/universities/{id}/course-sources/{discovery,discovered,discovered/state,runs,runs/latest,
+  runs/{id},runs/{id}/items,runs/{id}/resume,runs/{id}/cancel,runs/{id}/items/{item}/paste}`.
+- Beat: `resume_paused_course_runs` every 30 min (needs a celery beat process; manual resume works without).
+- Gotcha repeated: asyncpg untyped parameter in assignment + CASE -> `CAST(:x AS VARCHAR)`.
+- Process note: running `black` on `tests/` reformatted unrelated files; format only the files you touched.
+
+### 11.y Phase 3: admin UI (2026-12-05)
+
+- `frontend/admin/src/lib/api/courses.ts` (Zod schemas mirroring the backend + `coursesApi`); pages
+  `/universities/[id]/courses` (paginated summary list, search, manual add, discovery + run panel) and
+  `/universities/[id]/courses/[courseId]` (course fields, one editor card per intake: narrative paragraphs,
+  dates, scholarships, source labels, Save / Send to staging / Refresh from website / Deactivate-Reactivate).
+  Components in `src/components/courses/`. Entry link added on the university detail page.
+- The run panel polls a small status endpoint every 4 s ONLY while a run/discovery is active; needs-paste and
+  skipped pages show a per-URL paste box (min 200 chars, matching the backend).
+- Verified: `npx tsc --noEmit` clean. NOT verified in a browser (needs an admin login + running stack).
+- Dev Pinecone is the same project as prod (cannot be split: free tier is at its 5-index cap and the dev data
+  would be lost). Decision 2026-12-05: never touch existing data; real tests use a brand-new test university only.
+
+### 11.z University requirements rollup (2026-12-05)
+
+- Intake data is narrative text per course, so the university-level minimums (IELTS, PTE, fee, scholarship...)
+  were not filled by anything after the intake flow skips the scrape delta-check. `services/requirements_rollup.py`
+  now asks the SAME extraction as the delta-check (`metadata_delta.extract_metadata`) about each active intake
+  (identical texts are asked once) and combines the answers in code, by the admin's rule: **numbers = lowest
+  stated value, 0/unstated ignored; booleans = True if any intake says True (False is never proposed)**.
+- The result goes to `university_metadata_staging` (Fact-check review), never the live row; the admin confirms.
+- Runs automatically at the end of a completed ingest/refresh run (best effort, never fails the run) and on
+  demand: `POST /universities/{id}/course-sources/requirements-rollup` (Celery `rollup_university_requirements`),
+  "Fill from courses" button on the Admission requirements card.
+- Quota failure mid-way stages nothing (all-or-nothing), so the queue is never left half-updated.
+
+### 11.aa Intake dates and money folded into two paragraphs (2026-12-05)
+
+- Decision: an intake no longer has 7 separate date fields or numeric `tuition_annual_gbp` / `deposit_amount_gbp`.
+  Dates are ONE `key_dates` paragraph (application, scholarship, deposit and CAS deadlines, induction, start,
+  latest arrival) written by the AI; ALL money (tuition, deposit, other charges) lives in the single `fees`
+  paragraph. The per-scholarship `deadline` stays (it belongs to that scholarship).
+- Extraction guards: `key_dates` is a text field, so it needs an exact supporting quote and every number in it must
+  appear on the page (same guards as `fees`); the old invented-date check and numeric-headline check are gone.
+  `fee_year_mismatch` / `home_fee_only` now act on `fees` only.
+- Intake PDF: the "Enrolment" section is gone; "Important Dates" prints `key_dates`.
+- Requirements rollup reads the `fees` paragraph (no numeric headline any more).
+- Old JSON rows that still carry the removed keys are read fine (unknown keys are ignored); a re-save drops them.
+  The legacy course-entries flow (CRM era, removed in phase 7) keeps its own date fields untouched.
+
+### 11.ab Duplicate courses when the same page is run twice (2026-12-05)
+
+- Symptom: two runs of the same course page produced the course twice (26 courses for ~16 pages).
+- Cause: the identity key includes free-text `campus` and `study_mode`, and the AI words them differently on each run
+  ("7 Bedford Square, London" vs "... in central London"; "Full-time" vs "Full-time, from 2 days a week").
+- Fix (`course_ingest._same_page_course`, `courses.find_courses_by_source_url`): when the identity key finds nothing,
+  reuse the course this exact page was already linked to (single course on both sides, or matching normalised name).
+  New pages and genuinely different courses on a listing page still create new courses.
+- Not fixed by this: duplicates that already exist stay until removed (deactivate/delete in the UI, or the planned
+  Reset-university action). Two different pages describing the same course also still count as two courses.
+
+### 11.ac Duplicate-proof course identity (2026-12-05, supersedes the limit noted in 11.ab)
+
+- Requirement (admin): a course must not be duplicated however the page is reached -- re-run, paste, a different
+  page, different AI wording.
+- Identity key is now built from CANONICAL parts only (`courses.build_identity_key`): name (lower-case, "(Hons)"
+  dropped, "1-Year Top-Up" == "Top-Up", an accelerated course stays separate), degree collapsed to a class
+  (undergraduate / postgraduate / professional), study mode collapsed to full time / part time / blended / online.
+- Campus is free text so it is NOT in the base key; `courses.resolve_identity` treats two campus strings as the same
+  place when more than half of the smaller word set is shared ("London" ~ "7 Bedford Square, central London";
+  "Birmingham" != "London"; "Greenwich, London" != "7 Bedford Square, London"). Only a clearly different campus
+  creates a separate course (key gets a campus suffix). Used by create, update and ingest alike; the unique
+  constraint still guards races (`CourseAlreadyExistsError` -> ingest re-reads the existing course).
+- Migration `c3a5e70d19b4` recomputes existing keys; pre-existing duplicates are NOT merged/deleted, they get a
+  `|dup<id>` suffix so they stay visible (blank dev DB: 26 courses -> 12 real + 14 `dup`).
+- Paste bug fixed: a pasted page was never marked ingested, so the next "Create courses" run asked for the same
+  paste again. Ingest runs now select only accepted pages with no `last_ingested_at` AND no linked `course_source`;
+  `paste_item` marks the page ingested. Changed pages are the refresh run's job, not ingest's.
+- Known remaining limit: the same course worded with genuinely different names (not just casing / hons / duration
+  prefix) is still two courses; the admin sees both and can deactivate one.
+
+### 11.ad Manual course form = same fields as the AI, plus AI rewrite (2026-12-05)
+
+- The "New course" form now asks for the first intake (month, year) and every narrative field the AI fills
+  (academic / English / country-specific / additional requirements, fees, key dates, accommodation, required
+  documents). On create: course + intake are created, the typed text goes through `intake_rewrite.rewrite_intake`
+  (one AI call), the result is saved, and the admin lands on the course page to review, then "Send to staging".
+- Guard (`intake_rewrite.apply_rewrite`): a rewritten field is accepted only if its set of numbers equals the typed
+  one (no number/date added, dropped or changed); otherwise the typed text is kept for that field and reported.
+  AI unavailable -> the typed text is saved unchanged.
+- Same rewrite is a "Rewrite with AI" button in the intake editor: `POST .../intakes/{id}/rewrite` takes the
+  editor's current (unsaved) text and returns the result for review; nothing is saved until the admin presses Save.
+- The PDF itself is still made by "Send to staging" (it writes staging chunks to Pinecone), not at create time.
+
+### 11.ae Official website is never scraped (2026-12-05)
+
+- The "Official website" card used to add the root URL to the whitelist and scrape it (3 staging chunks + a
+  fee proposal from a homepage). A root domain has nothing worth scraping, so that is gone.
+- The website is now `university_metadata.official_website` (migration `d4b7f2a91c58`, additive), saved via
+  `PUT /universities/{id}/course-sources/website`. It is NOT a whitelist row, so no scrape (single or full) can
+  ever read it. `resolve_base_url` uses it first and falls back to the first active whitelist link for
+  universities set up before this field existed.
+- Setup now = save website + start course-page discovery. Admission requirements come from the courses
+  (`requirements_rollup`, roadmap 11.z), not from the site root.
+- Old data on the blank dev DB from the earlier behaviour (the root link in the whitelist and its 3 staging chunks)
+  is left as is; remove the link in "Approved web pages" (Remove = flag, restorable) if unwanted.
+
+### 11.af One-click setup runs the whole chain (2026-12-05)
+
+- The Official website card now does: save website -> find course pages (discovery) -> accept every new
+  `course_detail` page -> start an ingest run and follow it to the end (progress counts, needs-paste hint).
+  The requirements rollup (11.z) runs on the worker when that run finishes, so the proposals appear in
+  Fact-check review. Each step is shown with its state in the card.
+- The chain is driven from the browser only for display: the discovery task and the ingest run are durable on the
+  server, so closing the tab does not stop them (progress is visible in Courses and intakes).
+- Gotcha: the worker keeps the OLD code until restarted. After a backend change the Celery worker must be restarted
+  too, otherwise a task (e.g. discovery) runs old logic ("no website known" right after the field was added).
+
+### 11.ag Simplification pass after admin feedback (2026-12-05)
+
+- **Add course manually** = paste everything about the course (all intakes together) -> `POST .../courses/from-text`
+  -> the SAME extraction + guards + apply as a website page (`refresh_engine.add_from_text`). The AI separates the
+  intakes; an existing course is updated, not duplicated; PDFs are pushed and one scrape enqueued. The old
+  field-by-field form (and its rewrite-on-create) is gone; "Rewrite with AI" stays in the intake editor.
+- **Re-checking pages by content hash**: an ingest run now covers every accepted course page again. Page text is
+  fetched and hashed; same hash as the stored source -> no AI call, no update; changed or new -> extract and apply
+  (hand-edited fields stay locked). A page that is too thin to read live but already became a course (pasted
+  earlier) is "unverifiable" and is NOT asked for again (a refresh run still asks, that is an explicit re-read).
+  Supersedes the 11.ac "only never-ingested pages" selection.
+- **Facts fill in page by page, automatically**: after each page is applied, the facts in that page's intakes are
+  read (`requirements_rollup.apply_for_intakes`) and written straight to the university's requirement fields:
+  a number only if the field is empty or the new value is LOWER, a boolean only when it becomes True. No
+  fact-check step; every write is kept in `university_metadata_staging` history. This replaces the end-of-run
+  rollup and the proposals (11.z); the "Fill from courses" button now writes directly too.
+- UI: "Run #N: status" pill removed; "Pages needing attention" URLs are clickable.
+
+### 11.ah Add course manually is its own page (2026-12-06)
+
+- "Add course manually" opens `/universities/[id]/courses/new`: the original course info form (name, degree level, campus, study mode, duration) plus one large text area holding all intakes together. `POST /courses/from-text` prepends the form values as a header to the pasted text, then runs the same page pipeline (AI splits it intake by intake; existing course is updated, never duplicated).
+- Re-check visibility: the courses page shows "What the last check found" (pages unchanged and kept, intakes updated with number of fields replaced, new intakes/courses), computed from the run items. Rule unchanged: a newer differing value replaces the old one unless hand-edited (locked); empty never overwrites; identical page hash = no AI call.
+
+### 11.ai One-link manual scrape + UTF-8-first page decoding (2026-12-06)
+
+- Courses page: "Scrape one link manually" field. `POST /course-sources/runs` accepts `page_url` (ingest mode); the run then holds only that URL (scope `{"page_url": ...}`), so the same fetch -> hash check -> AI extract -> apply -> fact fill flow runs for that one page and nothing else.
+- `page_fetch.decode_body` decodes UTF-8 strictly first and only then falls back to the header charset: servers that declare ISO-8859-1 for a UTF-8 page were turning an em dash into mojibake.
+
+### 11.aj Intakes page: refresh one intake period across every university (2026-12-06)
+
+- New sidebar page `/intakes` (backend `routes/course_intakes.py`, `services/intake_overview.py`). Lists every active (month, year) with its university / course / intake counts. "Refresh all" creates one ordinary refresh run per university limited to that month+year (scope now also stores `month`/`year`), so the same flow applies: hash check -> AI only for changed pages -> merge -> per-intake PDF -> staging. Nothing goes live until each university is published, same as before.
+- Per-university status shows run state, item counts, staged chunks (link to publish) and every stuck page with its error; a university that already has a run going is reported, not doubled.
+- University list: new "N intakes" badge; the old CRM "Needs scrape" filter became "Staged, waiting to publish" and "Pages to paste".
+- The old Course Entries pages and CRM import were removed (commit 2df0ad8).

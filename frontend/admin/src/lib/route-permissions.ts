@@ -12,13 +12,13 @@ const ROUTE_PERMISSIONS: { prefix: string; permission: string }[] = [
   { prefix: "/settings", permission: "admin:manage_users" },
   { prefix: "/activity", permission: "activity:read" },
   { prefix: "/alumni", permission: "alumni:read" },
+  { prefix: "/intakes", permission: "course_entries:read" },
   { prefix: "/records", permission: "records:read" },
   { prefix: "/leads", permission: "leads:read" },
   // Its own permission key, deliberately separate from universities:read --
   // a standalone route (not nested under /universities) specifically so a
   // future narrow data-entry role can be granted course_entries:* WITHOUT
   // also getting university management/scrape/PDF-upload/delete access.
-  { prefix: "/course-entries", permission: "course_entries:read" },
   // Its own permission key (2026-10, real request), separate from
   // universities:read -- who can see per-run stage timing/progress is its
   // own Access Control toggle.

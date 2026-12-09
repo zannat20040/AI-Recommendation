@@ -211,6 +211,46 @@ every write site above).
    returns `select_depth(result, "deep")` immediately: no lock, no email
    gate, no PDF.
 
+### Intake-based course catalog (in progress, branch `feature/intake-based-courses`)
+Courses are a stable `course` row (university + name + degree + campus +
+study mode) with one `course_intake` row per (month, year); the intake is the
+unit of data and of refresh (`app/services/courses.py`,
+`app/api/routes/courses.py`). Full design, decisions and phase plan:
+`docs/adr-intake-based-courses.md`. Key facts:
+- **It does not touch matching.** Matching reads only chunks +
+  `university_metadata`; a course/intake reaches students solely through
+  chunks, and only after a manual cutover. The course record being visible in
+  admin therefore exposes nothing.
+- **Per-intake replacement reuses the existing per-source machinery.** One
+  `university_pdf_sources` row per intake (`course_intake.pushed_pdf_source_id`);
+  a selective scrape (`run_scrape(pdf_ids=...)`) stages new chunks and cutover
+  already retires live chunks only for sources that have fresh staging chunks.
+  No chunk-level `intake_id` is needed.
+- **Push** (`app/services/intake_push.py`): render the intake's PDF
+  (`intake_pdf.py`) -> replace content under the SAME `pdf_id` (first time: new
+  source) -> selective scrape of just that id with the metadata delta check
+  skipped -> `staging` chunks. Live chunks keep serving until the manual cutover.
+  Deactivating/deleting flags the source first (Pinecone-confirmed) and only then
+  changes Postgres.
+- **Discovery + extraction** (`sitemap_discovery.py`, `page_fetch.py`,
+  `course_extraction.py`, `course_ingest.py`): sitemap -> filtered URL list -> AI
+  classifies URLs by index -> light httpx fetch (no browser) -> AI extracts courses with
+  per-field quotes -> deterministic guards (quote on page, numbers on page, no home-only
+  fee, no wrong-year fee) -> catalog merge that never lets a null or a scrape overwrite a
+  hand-edited field. A thin/blocked page is left blank and surfaced for a human to paste.
+- **Refresh / ingest runs** (`course_discovery.py`, `refresh_engine.py`, Celery tasks
+  `discover_university_courses`, `run_course_refresh`, beat `resume_paused_course_runs`):
+  discovery persists `discovered_url` rows (new/changed/gone; admin accepts or ignores);
+  an *ingest* run creates courses from accepted course pages, a *refresh* run re-reads the
+  source pages of chosen intakes (scope = intake ids or one month+year). The unit is the
+  PAGE; the checkpoint is the `refresh_run_item` table so a crash/pause resumes exactly. AI
+  quota out -> run `paused` (auto-resume every 30 min, or manual); thin/blocked page ->
+  `needs_paste` (admin pastes text; same extract+guards path); gone/fetch/extract failure ->
+  `skipped` (retry on demand). Intake PDFs are saved without enqueueing; the run enqueues ONE
+  selective scrape of all pushed pdf ids at the end. Nothing cuts over automatically.
+- The legacy one-JSONB-blob course model (`university_pdf_course_entries`,
+  CRM import) still runs until the final phase retires it.
+
 ---
 
 ## See also

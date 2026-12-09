@@ -10,7 +10,7 @@ export const SidebarCountsSchema = z.object({
   leads: z.number().nullable(),
   roles: z.number().nullable(),
   users: z.number().nullable(),
-  course_entries: z.number().nullable(),
+  intakes: z.number().nullable(),
 });
 export type SidebarCounts = z.infer<typeof SidebarCountsSchema>;
 

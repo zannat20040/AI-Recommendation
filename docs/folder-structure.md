@@ -33,6 +33,10 @@ Referenced from CLAUDE.md. Don't restructure without discussion.
 │   │   │                     #   alumni/alumni_extraction/alumni_merge/pii (alumni intake),
 │   │   │                     #   whitelist/excel_removal/admin_actions (content lifecycle),
 │   │   │                     #   report_pdf/report_access/report_delivery/email (full-report-by-email flow),
+│   │   │                     #   courses (intake-based course catalog, see docs/adr-intake-based-courses.md),
+│   │   │                     #   intake_pdf/intake_push (per-intake PDF + push to the scrape pipeline),
+│   │   │                     #   page_fetch/sitemap_discovery/course_extraction/course_ingest (new course discovery + extraction),
+│   │   │                     #   course_discovery/refresh_engine (discovered-URL diff, durable refresh/ingest runs; routes/course_refresh.py),
 │   │   │                     #   gemini_embed (text embedding via Gemini, replaced Pinecone's hosted
 │   │   │                     #   inference 2026-10 -- see roadmap §9.51), and more
 │   │   └── api/routes/       # routers, one module per resource (universities, alumni, widget,
@@ -66,3 +70,7 @@ Conventions:
 - Connection lifecycles are owned by `app/core/clients.py` (created/closed in the FastAPI lifespan, exposed on `app.state.clients`).
 - Business logic goes in `app/services/`; routes stay thin.
 - One-off/manual migration or backfill tools live in `backend/scripts/`, not `app/services/` — they're invoked directly (`python scripts/<name>.py`), not from a route or Celery task.
+
+- `frontend/admin/src/components/courses/` and `src/app/universities/[id]/courses/` — intake-based course catalog UI (see docs/adr-intake-based-courses.md).
+
+- `backend/app/services/requirements_rollup.py` -- rolls per-intake course data up into university-level requirement proposals (see roadmap 11.z).

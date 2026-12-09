@@ -172,6 +172,27 @@ export function UniversitiesListSkeleton() {
   );
 }
 
+export function CoursesPageSkeleton() {
+  return (
+    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-5.5 px-[clamp(16px,3vw,32px)] pb-22.5 pt-[clamp(22px,3vw,36px)]">
+      <SkeletonPageHeader withAction />
+      <SkeletonCard>
+        <div className="flex flex-col gap-3 p-5">
+          <SkeletonBlock className="h-9 w-full rounded-md" />
+          <SkeletonBlock className="h-24 w-full rounded-md" />
+        </div>
+      </SkeletonCard>
+      <SkeletonCard>
+        <ul>
+          {Array.from({ length: 5 }).map((_, i) => (
+            <SkeletonListRow key={i} showAvatar={false} actionCount={1} />
+          ))}
+        </ul>
+      </SkeletonCard>
+    </div>
+  );
+}
+
 export function AlumniPageSkeleton() {
   return (
     <div className={PAGE_CONTAINER}>

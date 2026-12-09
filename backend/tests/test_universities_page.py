@@ -25,7 +25,7 @@ def _uni(
     flagged: int = 0,
     orphaned: int = 0,
     retryable: int = 0,
-    pending_scrape: int = 0,
+    needs_paste: int = 0,
 ) -> UniversitySummary:
     return UniversitySummary(
         master_university_id=uid,
@@ -39,7 +39,7 @@ def _uni(
             orphaned=orphaned,
             retryable_orphaned=retryable,
         ),
-        courses_pending_scrape=pending_scrape,
+        pages_needing_paste=needs_paste,
     )
 
 
@@ -61,9 +61,9 @@ def _ids(page: UniversityListPage) -> list[str]:
 
 
 DATA = [
-    _uni("uni-c", "Coventry University", "united kingdom", scraped=5, flagged=2, pending_scrape=3),
+    _uni("uni-c", "Coventry University", "united kingdom", scraped=5, flagged=2, needs_paste=3),
     _uni("uni-a", "aarhus University", "Denmark", scraped=0, staging=0, retryable=1, orphaned=1),
-    _uni("uni-b", "Brunel University", None, scraped=9, staging=2, orphaned=4, pending_scrape=1),
+    _uni("uni-b", "Brunel University", None, scraped=9, staging=2, orphaned=4, needs_paste=1),
     _uni("uni-d", "Dundee College", "Denmark", scraped=0, staging=3, flagged=7),
 ]
 
@@ -107,7 +107,8 @@ def test_sync_retry_pill_filters_but_its_count_ignores_every_filter() -> None:
     ("sort", "expected"),
     [
         ("no_content", ["uni-a"]),  # nothing live AND nothing staged
-        ("needs_scrape", ["uni-c", "uni-b"]),  # filter, then most pending first
+        ("needs_paste", ["uni-c", "uni-b"]),  # filter, then most pages first
+        ("staged", ["uni-d", "uni-b"]),  # filter, then most staged first
         ("missing_vectors", ["uni-b", "uni-a"]),  # filter, then most orphaned first
     ],
 )

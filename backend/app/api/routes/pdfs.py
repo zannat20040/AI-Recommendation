@@ -9,6 +9,7 @@ from app.services import pdf_sources as pdf_sources_service
 from app.services.pdf_section_splitting import PdfExtractionError
 from app.services.pdf_sources import (
     InvalidPdfError,
+    PdfContentRead,
     PdfNotFoundError,
     PdfRemovedEntry,
     PdfRestoredEntry,
@@ -71,6 +72,21 @@ async def upload_pdf(
         detail=filename,
     )
     return result
+
+
+@router.get(
+    "/{pdf_id}/content",
+    response_model=PdfContentRead,
+    dependencies=[Depends(require_permission("universities:read"))],
+)
+async def pdf_content(request: Request, university_id: str, pdf_id: str) -> PdfContentRead:
+    """What the system actually read from this PDF (its extracted text)."""
+    try:
+        return await pdf_sources_service.read_pdf_content(
+            request.app.state.clients.engine, university_id, pdf_id
+        )
+    except PdfNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
 
 @router.post("/{pdf_id}/remove", response_model=PdfRemovedEntry, dependencies=[_write])

@@ -7,11 +7,13 @@ available in the worker process.
 
 import asyncio
 import contextlib
+import logging
 from pathlib import Path
 from typing import Any
 
 from celery import Celery
 from celery.result import AsyncResult
+from celery.signals import worker_ready
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -20,12 +22,15 @@ from app.services import (
     admin_actions,
     alumni_intake,
     cutover,
+    old_data,
     report_delivery,
     scrape_lock,
     scrape_progress,
     scraping,
     upload_status,
 )
+
+logger = logging.getLogger(__name__)
 
 celery_app = Celery(
     "ai_recom",
@@ -75,6 +80,7 @@ async def _run_scrape_with_fresh_engine(
     task_id: str,
     url_ids: list[int] | None,
     pdf_ids: list[str] | None,
+    skip_delta_check: bool = False,
 ) -> dict[str, Any]:
     settings = get_settings()
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
@@ -92,6 +98,7 @@ async def _run_scrape_with_fresh_engine(
             url_ids=url_ids,
             pdf_ids=pdf_ids,
             task_id=task_id,
+            skip_delta_check=skip_delta_check,
         )
         await scrape_progress.finish_run(engine, task_id, "success", result=report.model_dump())
         return report.model_dump()
@@ -116,14 +123,18 @@ def scrape_university(
     master_university_id: str,
     url_ids: list[int] | None = None,
     pdf_ids: list[str] | None = None,
+    skip_delta_check: bool = False,
 ) -> dict[str, Any]:
     """Scrape sources, stage chunks + embeddings, stage the metadata delta.
 
     url_ids/pdf_ids narrow the run to specific sources (per-item
     re-scrape); both None = full scrape of every active source.
+    skip_delta_check: see scraping.run_scrape (used by the intake flow).
     """
     return asyncio.run(
-        _run_scrape_with_fresh_engine(master_university_id, self.request.id, url_ids, pdf_ids)
+        _run_scrape_with_fresh_engine(
+            master_university_id, self.request.id, url_ids, pdf_ids, skip_delta_check
+        )
     )
 
 
@@ -197,6 +208,45 @@ async def _run_purge_with_fresh_engine(master_university_id: str, task_id: str) 
         finally:
             await redis.aclose()
             await engine.dispose()
+
+
+async def _run_delete_old_data_with_fresh_engine(
+    master_university_id: str, include_requirements: bool, task_id: str
+) -> dict[str, Any]:
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    renew_task = asyncio.create_task(
+        scrape_lock.renew_locks_periodically(
+            redis, master_university_id, task_id, ("cutover", "scrape")
+        )
+    )
+    try:
+        report = await old_data.delete_old_data(
+            engine, settings, redis, master_university_id, include_requirements
+        )
+        return report.model_dump()
+    finally:
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
+        try:
+            await scrape_lock.release(redis, master_university_id, task_id, kind="cutover")
+            await scrape_lock.release(redis, master_university_id, task_id, kind="scrape")
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+
+
+@celery_app.task(name="delete_old_data", bind=True)
+def delete_old_data(
+    self: Any, master_university_id: str, include_requirements: bool
+) -> dict[str, Any]:
+    return asyncio.run(
+        _run_delete_old_data_with_fresh_engine(
+            master_university_id, include_requirements, self.request.id
+        )
+    )
 
 
 @celery_app.task(name="purge_university", bind=True)
@@ -303,3 +353,115 @@ def process_alumni_zip_upload(
             attempt_id, temp_zip_path, zip_filename, password, uploaded_by
         )
     )
+
+
+# ── intake-based course catalog (docs/adr-intake-based-courses.md) ────────
+
+_DISCOVERY_STATUS_TTL_SECONDS = 60 * 60
+
+
+def discovery_status_key(master_university_id: str) -> str:
+    return f"course_discovery:{master_university_id}"
+
+
+async def _run_discovery_with_fresh_engine(
+    master_university_id: str, base_url: str | None
+) -> dict[str, Any]:
+    import json
+
+    from app.services import course_discovery
+    from app.services.llm import LLMRateLimitError, get_structured_llm
+    from app.services.page_fetch import HttpxPageFetcher
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    key = discovery_status_key(master_university_id)
+    await redis.set(key, json.dumps({"status": "running"}), ex=_DISCOVERY_STATUS_TTL_SECONDS)
+    try:
+        resolved = await course_discovery.resolve_base_url(engine, master_university_id, base_url)
+        async with HttpxPageFetcher() as fetcher:
+            report = await course_discovery.discover(
+                engine, fetcher, get_structured_llm(settings), master_university_id, resolved
+            )
+        payload = {"status": "done", "report": report.model_dump()}
+    except LLMRateLimitError as exc:
+        payload = {"status": "failed", "error_class": "ai_quota", "error": str(exc)[:300]}
+    except Exception as exc:
+        payload = {"status": "failed", "error_class": "error", "error": str(exc)[:300]}
+    try:
+        await redis.set(key, json.dumps(payload), ex=_DISCOVERY_STATUS_TTL_SECONDS)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+    return payload
+
+
+@celery_app.task(name="discover_university_courses")
+def discover_university_courses(
+    master_university_id: str, base_url: str | None = None
+) -> dict[str, Any]:
+    """Sitemap discovery as a task (not inline in the request: a big sitemap +
+    AI classification would 504). Status lives in Redis, see discovery_status_key."""
+    return asyncio.run(_run_discovery_with_fresh_engine(master_university_id, base_url))
+
+
+async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> dict[str, Any]:
+    from app.services import refresh_engine
+    from app.services.llm import get_structured_llm
+    from app.services.page_fetch import HttpxPageFetcher
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        async with HttpxPageFetcher() as fetcher:
+            run = await refresh_engine.run_refresh(
+                engine, settings, redis, fetcher, get_structured_llm(settings), run_id, task_id
+            )
+        return {"run_id": run.id, "status": run.status, "counts": run.counts}
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="run_course_refresh", bind=True)
+def run_course_refresh(self: Any, run_id: int) -> dict[str, Any]:
+    """Drives one durable refresh/ingest run; safe to enqueue again after any
+    stop (the checkpoint is the item table)."""
+    return asyncio.run(_run_course_refresh_with_fresh_engine(run_id, self.request.id))
+
+
+async def _resume_runs_with_fresh_engine() -> list[int]:
+    from app.services import auto_update, refresh_engine
+
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    redis: Redis = Redis.from_url(settings.redis_url)
+    try:
+        resumed = await refresh_engine.resume_interrupted(engine, redis)
+        for run_id in resumed:
+            run_course_refresh.delay(run_id)
+        await auto_update.rescrape_lost(engine, redis)
+        return resumed
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@celery_app.task(name="resume_course_runs")
+def resume_course_runs() -> list[int]:
+    """Picks up runs stopped by a crash, a restart or an empty AI quota (a run
+    still out of quota simply pauses again), and scrapes that got lost."""
+    return asyncio.run(_resume_runs_with_fresh_engine())
+
+
+celery_app.conf.beat_schedule = {
+    "resume-course-runs": {"task": "resume_course_runs", "schedule": 5 * 60.0}
+}
+
+
+@worker_ready.connect
+def _resume_after_restart(**_: Any) -> None:
+    # after the 120s locks of a killed worker have expired
+    resume_course_runs.apply_async(countdown=150)

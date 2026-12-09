@@ -14,7 +14,7 @@ def test_sidebar_counts_match_the_lists_the_badges_used_to_count() -> None:
         users = client.get("/admin-management/users").json()
         roles = client.get("/admin-management/roles").json()
         alumni = client.get("/alumni/count").json()
-        picker = client.get("/course-entries").json()
+        periods = client.get("/course-intakes").json()
 
     assert counts == {
         "universities": len(universities),
@@ -23,7 +23,7 @@ def test_sidebar_counts_match_the_lists_the_badges_used_to_count() -> None:
         "leads": len(leads),
         "roles": len(roles),
         "users": len(users),
-        "course_entries": sum(u["course_entry_count"] for u in picker),
+        "intakes": len(periods),
     }
 
 

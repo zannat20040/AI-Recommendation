@@ -26,6 +26,9 @@ export const UniversitySummarySchema = z.object({
   chunks: ChunkCountsSchema,
   pending_field_count: z.number(),
   delta_check_failed: z.boolean(),
+  intake_count: z.number(),
+  course_count: z.number(),
+  pages_needing_paste: z.number(),
   courses_pending_scrape: z.number(),
 });
 export type UniversitySummary = z.infer<typeof UniversitySummarySchema>;
@@ -51,7 +54,8 @@ export type UniversitySort =
   | "live"
   | "flagged"
   | "no_content"
-  | "needs_scrape"
+  | "staged"
+  | "needs_paste"
   | "missing_vectors";
 
 export type UniversityListQuery = {
@@ -71,6 +75,14 @@ export const WhitelistUrlRowSchema = z.object({
   added_at: z.string(),
 });
 export type WhitelistUrlRow = z.infer<typeof WhitelistUrlRowSchema>;
+
+export const PdfContentSchema = z.object({
+  pdf_id: z.string(),
+  original_filename: z.string(),
+  status: z.string(),
+  char_count: z.number(),
+  extracted_text: z.string(),
+});
 
 export const PdfRowSchema = z.object({
   pdf_id: z.string(),
@@ -456,6 +468,8 @@ export const universitiesApi = {
     request(AnyReport, `/universities/${id}/whitelist/${urlId}/restore`, {
       method: "POST",
     }),
+  pdfContent: (id: string, pdfId: string) =>
+    request(PdfContentSchema, `/universities/${id}/pdfs/${pdfId}/content`),
   removePdf: (id: string, pdfId: string) =>
     request(AnyReport, `/universities/${id}/pdfs/${pdfId}/remove`, {
       method: "POST",

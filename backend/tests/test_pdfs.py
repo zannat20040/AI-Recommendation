@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.pdf_sources import (
     InvalidPdfError,
+    PdfContentRead,
     PdfNotFoundError,
     PdfRemovedEntry,
     PdfSourceRead,
@@ -204,3 +205,31 @@ def test_remove_pdf_returns_401_without_login() -> None:
     with TestClient(app) as client:
         response = client.post("/universities/uni-x/pdfs/pdf-abc123/remove")
     assert response.status_code == 401
+
+
+def test_pdf_content_returns_extracted_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_read(engine: object, university_id: str, pdf_id: str) -> PdfContentRead:
+        assert (university_id, pdf_id) == ("uni-x", "pdf-abc")
+        return PdfContentRead(
+            pdf_id=pdf_id,
+            original_filename="a.pdf",
+            status="active",
+            char_count=5,
+            extracted_text="hello",
+        )
+
+    monkeypatch.setattr("app.services.pdf_sources.read_pdf_content", fake_read)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities/uni-x/pdfs/pdf-abc/content")
+    assert response.status_code == 200
+    assert response.json()["extracted_text"] == "hello"
+
+
+def test_pdf_content_unknown_pdf_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_read(engine: object, university_id: str, pdf_id: str) -> PdfContentRead:
+        raise PdfNotFoundError(pdf_id)
+
+    monkeypatch.setattr("app.services.pdf_sources.read_pdf_content", fake_read)
+    with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+        response = client.get("/universities/uni-x/pdfs/pdf-nope/content")
+    assert response.status_code == 404

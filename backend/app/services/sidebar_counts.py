@@ -17,7 +17,7 @@ class SidebarCounts(BaseModel):
     leads: int | None = None
     roles: int | None = None
     users: int | None = None
-    course_entries: int | None = None
+    intakes: int | None = None
 
 
 # field -> (permission needed, scalar count query); both are fixed, code-defined text.
@@ -37,10 +37,10 @@ _COUNTS: dict[str, tuple[str, str]] = {
     ),
     "roles": ("admin:manage_users", "SELECT count(*) FROM admin_roles"),
     "users": ("admin:manage_users", "SELECT count(*) FROM admin_users"),
-    "course_entries": (
+    "intakes": (
         "course_entries:read",
-        "SELECT count(*) FROM university_pdf_course_entries ce "
-        "JOIN university_metadata um ON um.master_university_id = ce.master_university_id",
+        "SELECT count(*) FROM (SELECT DISTINCT intake_month, intake_year FROM course_intake "
+        "WHERE status = 'active') p",
     ),
 }
 

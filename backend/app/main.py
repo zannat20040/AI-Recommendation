@@ -11,11 +11,13 @@ from app.api.routes import (
     admin_management,
     admin_roles,
     alumni,
-    course_entries,
-    course_entry_import,
+    course_intakes,
+    course_refresh,
+    courses,
     files,
     health,
     matching,
+    old_data,
     pdfs,
     sidebar,
     student_submissions,
@@ -61,10 +63,11 @@ app.include_router(admin_management.router)
 app.include_router(admin_roles.router)
 app.include_router(tasks.router)
 app.include_router(universities.router)
+app.include_router(old_data.router)
 app.include_router(pdfs.router)
-app.include_router(course_entries.router)
-app.include_router(course_entries.picker_router)
-app.include_router(course_entry_import.router)
+app.include_router(courses.router)
+app.include_router(course_refresh.router)
+app.include_router(course_intakes.router)
 app.include_router(alumni.router)
 app.include_router(widget.router)
 app.include_router(matching.router)

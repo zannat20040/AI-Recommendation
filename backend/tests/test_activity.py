@@ -160,7 +160,7 @@ def test_heartbeat_requires_only_login_not_activity_read() -> None:
     logged-in admin may heartbeat, even one with zero other grants."""
     from uuid import uuid4
 
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
+    from tests.admin_role_helpers import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-grants-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, [])
@@ -180,7 +180,7 @@ def test_heartbeat_requires_only_login_not_activity_read() -> None:
 def test_live_users_requires_activity_read() -> None:
     from uuid import uuid4
 
-    from tests.test_course_entries import _cleanup_restricted_role, _create_restricted_role_session
+    from tests.admin_role_helpers import _cleanup_restricted_role, _create_restricted_role_session
 
     role_id = f"no-activity-{uuid4().hex[:8]}"
     token, email = _create_restricted_role_session(role_id, ["universities:read"])

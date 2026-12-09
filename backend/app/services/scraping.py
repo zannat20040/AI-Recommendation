@@ -527,8 +527,15 @@ async def run_scrape(
     url_ids: list[int] | None = None,
     pdf_ids: list[str] | None = None,
     task_id: str | None = None,
+    skip_delta_check: bool = False,
 ) -> ScrapeReport:
     """Scrape the university's sources and stage the results.
+
+    skip_delta_check=True skips the university-metadata delta check entirely
+    (no LLM call, nothing staged into university_metadata_staging). Used by
+    the intake-based course flow (docs/adr-intake-based-courses.md): a single
+    intake's PDF carries COURSE-level numbers (that intake's fee, its English
+    requirement) which must never be proposed as UNIVERSITY-level minimums.
 
     url_ids/pdf_ids select specific sources (per-item re-scrape): only
     those are fetched, and only their previous staging chunks are superseded.
@@ -652,7 +659,8 @@ async def run_scrape(
     # concurrent callers safely (see its own docstring), so this is a pure
     # wall-clock win with no quota-safety change.
     await _begin_stage("chunk_and_tag")
-    await _begin_stage("delta_check")
+    if not skip_delta_check:
+        await _begin_stage("delta_check")
 
     async def _chunk_tag_and_upsert() -> tuple[list[StagedChunk], int, bool, str | None]:
         chunks, chunks_superseded = await insert_staging_chunks(
@@ -688,6 +696,8 @@ async def run_scrape(
         return chunks, chunks_superseded, pinecone_upserted, pinecone_error
 
     async def _run_delta_check() -> tuple[dict[str, dict[str, Any]], list[int], str | None]:
+        if skip_delta_check:
+            return {}, [], None
         # same URL-noise strip as chunking: more real content fits under the
         # LLM char cap; selected PDF sections feed the delta check alongside
         # the scraped pages

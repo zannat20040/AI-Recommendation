@@ -51,6 +51,11 @@ dependencies = [
     # own dependency (no new binary/size), listed here because the code
     # imports it directly.
     "reportlab>=4.0",
+    # HTML -> text for the intake-course page fetcher and sitemap XML parsing
+    # (app/services/page_fetch.py, sitemap_discovery.py). Already installed as
+    # python-docx's own dependency (no new binary/size); listed because the code
+    # imports it directly.
+    "lxml>=5.0",
 ]
 
 [project.optional-dependencies]

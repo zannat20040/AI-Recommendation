@@ -51,6 +51,9 @@ class UniversitySummary(BaseModel):
     chunks: ChunkCounts = ChunkCounts()
     pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
+    intake_count: int = 0  # active intakes across the university's courses
+    course_count: int = 0  # courses (intake-based system) for this university
+    pages_needing_paste: int = 0  # pages of the latest course run waiting for pasted text
     courses_pending_scrape: int = 0  # course entries edited since their last push
     # to scrape (course_entries.list_entries_needing_scrape_push's own WHERE
     # clause) -- new/updated-via-CRM-sync courses land here automatically
@@ -79,6 +82,28 @@ _PDF_COUNTS_BY_UNIVERSITY = text("""
            COUNT(*) FILTER (WHERE status = 'active') AS active_pdfs
     FROM university_pdf_sources
     GROUP BY master_university_id
+    """)
+
+_COURSE_COUNTS_BY_UNIVERSITY = text("""
+    SELECT master_university_id, COUNT(*) AS n FROM course GROUP BY master_university_id
+    """)
+
+_INTAKE_COUNTS_BY_UNIVERSITY = text("""
+    SELECT c.master_university_id, COUNT(*) AS n
+    FROM course_intake ci JOIN course c ON c.id = ci.course_id
+    WHERE ci.status = 'active'
+    GROUP BY c.master_university_id
+    """)
+
+# only the newest run of each university: older runs' leftovers are history
+_NEEDS_PASTE_BY_UNIVERSITY = text("""
+    SELECT r.master_university_id, COUNT(*) AS n
+    FROM refresh_run_item i
+    JOIN refresh_run r ON r.id = i.run_id
+    WHERE i.state = 'needs_paste'
+      AND r.id = (SELECT MAX(id) FROM refresh_run x
+                  WHERE x.master_university_id = r.master_university_id)
+    GROUP BY r.master_university_id
     """)
 
 _CHUNK_COUNTS_SELECT = """
@@ -162,6 +187,18 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
             row.master_university_id: row.pending_count
             for row in (await conn.execute(_PENDING_SCRAPE_COUNTS_BY_UNIVERSITY)).all()
         }
+        course_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_COURSE_COUNTS_BY_UNIVERSITY)).all()
+        }
+        intake_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_INTAKE_COUNTS_BY_UNIVERSITY)).all()
+        }
+        paste_counts = {
+            row.master_university_id: row.n
+            for row in (await conn.execute(_NEEDS_PASTE_BY_UNIVERSITY)).all()
+        }
         latest_rows = {
             row.master_university_id: row
             for row in (await conn.execute(_LATEST_STAGING_ROW_BY_UNIVERSITY)).all()
@@ -187,6 +224,9 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
                 chunks=_chunk_counts(chunks) if chunks else ChunkCounts(),
                 pending_field_count=pending_counts.get(university_id, 0),
                 delta_check_failed=latest is not None and latest.error is not None,
+                intake_count=intake_counts.get(university_id, 0),
+                course_count=course_counts.get(university_id, 0),
+                pages_needing_paste=paste_counts.get(university_id, 0),
                 courses_pending_scrape=pending_scrape_counts.get(university_id, 0),
             )
         )
@@ -194,7 +234,14 @@ async def list_universities(engine: AsyncEngine) -> list[UniversitySummary]:
 
 
 UniversitySort = Literal[
-    "name", "country", "live", "flagged", "no_content", "needs_scrape", "missing_vectors"
+    "name",
+    "country",
+    "live",
+    "flagged",
+    "no_content",
+    "staged",
+    "needs_paste",
+    "missing_vectors",
 ]
 
 
@@ -223,8 +270,8 @@ def page_universities(
     sort: UniversitySort,
 ) -> UniversityListPage:
     """Filter, sort and slice an already-built list -- the exact rules the
-    admin page used to apply in the browser. "no_content", "needs_scrape" and
-    "missing_vectors" are real filters (they hide everything that doesn't
+    admin page used to apply in the browser. "no_content", "staged",
+    "needs_paste" and "missing_vectors" are real filters (they hide everything that doesn't
     match); the other sort values only reorder. Pure and DB-free so every rule
     is unit-testable. A page past the end is clamped to the last real page."""
     query = (search or "").strip().lower()
@@ -243,7 +290,9 @@ def page_universities(
             return False
         if sort == "no_content" and not (u.chunks.scraped == 0 and u.chunks.staging == 0):
             return False
-        if sort == "needs_scrape" and u.courses_pending_scrape <= 0:
+        if sort == "staged" and u.chunks.staging <= 0:
+            return False
+        if sort == "needs_paste" and u.pages_needing_paste <= 0:
             return False
         if sort == "missing_vectors" and u.chunks.orphaned <= 0:
             return False
@@ -261,8 +310,10 @@ def page_universities(
         matching.sort(key=lambda u: -u.chunks.scraped)
     elif sort == "flagged":
         matching.sort(key=lambda u: -u.chunks.flagged)
-    elif sort == "needs_scrape":
-        matching.sort(key=lambda u: -u.courses_pending_scrape)
+    elif sort == "staged":
+        matching.sort(key=lambda u: -u.chunks.staging)
+    elif sort == "needs_paste":
+        matching.sort(key=lambda u: -u.pages_needing_paste)
     elif sort == "missing_vectors":
         matching.sort(key=lambda u: -u.chunks.orphaned)
 
