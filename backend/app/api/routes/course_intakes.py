@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.core.admin_auth import AdminUser, require_permission
-from app.services import intake_overview, intake_review, refresh_engine
+from app.services import intake_overview, intake_review, refresh_engine, worker_status
 from app.services.refresh_engine import NothingToRefreshError, RunAlreadyActiveError
 
 router = APIRouter(prefix="/course-intakes", tags=["course-intakes"])
@@ -36,6 +36,13 @@ def _enqueue(run_id: int) -> None:
 @router.get("", response_model=list[intake_overview.IntakePeriod], dependencies=[_read])
 async def list_periods(request: Request) -> list[intake_overview.IntakePeriod]:
     return await intake_overview.list_periods(request.app.state.clients.engine)
+
+
+@router.get("/worker", response_model=worker_status.WorkerStatus, dependencies=[_read])
+async def worker(request: Request) -> worker_status.WorkerStatus:
+    """What the server's one worker is doing and what waits behind it."""
+    clients = request.app.state.clients
+    return await worker_status.worker_status(clients.engine, clients.redis)
 
 
 @router.get(

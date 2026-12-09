@@ -54,6 +54,27 @@ export function OfficialWebsiteCard({
   const patch = (p: Partial<Steps>) => setSteps((prev) => (prev ? { ...prev, ...p } : prev));
 
   // Returns true when course pages were found and the next steps may run.
+  // Says what the server's one worker is busy with, so a wait can be told from a crash.
+  async function queueNote(): Promise<string> {
+    try {
+      const w = await api.workerStatus();
+      const busy = w.runs.filter((r) => r.working_now && r.university_id !== id);
+      const own = w.runs.find((r) => r.working_now && r.university_id === id);
+      const parts: string[] = [];
+      if (busy.length > 0) {
+        parts.push(`updating ${busy.map((r) => r.university_name).join(", ")}`);
+      }
+      if (own) parts.push("updating this university's courses");
+      const line = w.jobs_in_line > 0 ? ` ${w.jobs_in_line} job(s) are in line.` : "";
+      if (parts.length === 0) {
+        return `Waiting for the server worker.${line} If this does not start in a few minutes, the worker may be down.`;
+      }
+      return `Waiting for the server: it is ${parts.join(" and ")}.${line} This search starts by itself, within about 5 minutes.`;
+    } catch {
+      return "Waiting for the server: another update is using it. This search starts by itself.";
+    }
+  }
+
   async function waitForDiscovery(): Promise<boolean> {
     for (let i = 0; i < 150; i++) {
       const st = await api.discoveryStatus(id);
@@ -72,11 +93,7 @@ export function OfficialWebsiteCard({
         setNote(st.error ?? "Course search failed.");
         return false;
       }
-      setNote(
-        st.status === "queued"
-          ? "Waiting for the server: another update is using it. This search starts by itself."
-          : "Searching the website...",
-      );
+      setNote(st.status === "queued" ? await queueNote() : "Searching the website...");
       await sleep(2000);
     }
     patch({ courses: "failed" });

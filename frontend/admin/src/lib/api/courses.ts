@@ -170,6 +170,23 @@ export const DiscoveryStatusSchema = z.object({
 });
 export type DiscoveryStatus = z.infer<typeof DiscoveryStatusSchema>;
 
+export const WorkerStatusSchema = z.object({
+  jobs_in_line: z.number(),
+  runs: z.array(
+    z.object({
+      run_id: z.number(),
+      university_id: z.string(),
+      university_name: z.string(),
+      status: z.string(),
+      mode: z.string(),
+      minutes_since_activity: z.number(),
+      working_now: z.boolean(),
+    }),
+  ),
+  searches: z.array(z.object({ university_id: z.string(), status: z.string() })),
+});
+export type WorkerStatus = z.infer<typeof WorkerStatusSchema>;
+
 export const RunSchema = z.object({
   id: z.number(),
   master_university_id: z.string(),
@@ -301,6 +318,7 @@ export const UniversityStartSchema = z.object({
 });
 
 export const coursesApi = {
+  workerStatus: () => request(WorkerStatusSchema, "/course-intakes/worker"),
   listIntakePeriods: () => request(z.array(IntakePeriodSchema), "/course-intakes"),
   intakePeriodStatus: (month: number, year: number) =>
     request(z.array(UniversityRunStatusSchema), `/course-intakes/status?month=${month}&year=${year}`),

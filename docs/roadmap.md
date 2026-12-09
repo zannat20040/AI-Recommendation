@@ -1159,3 +1159,8 @@ Found by running the whole flow on a real university:
 - Fix, no server change: an update now works in 5-minute slices (`REFRESH_SLICE_SECONDS`), then goes back to the end of the queue with status `queued` / pause reason `time_slice` (the 5-minute timer leaves a `queued` run alone for 30 minutes, so it is not enqueued twice). A search or a paste queued meanwhile starts within one slice.
 - The search status now says `queued` until the worker really starts it (the admin shows "Waiting for the server: another update is using it") and `running` after, so a wait can be told from a crash.
 - Still true: other long jobs (alumni uploads, a scrape cutover) hold the worker the same way and are not sliced. A second worker would remove the wait entirely, but it also doubles the Gemini calls per minute and needs the server's memory, so it is a decision for the owner.
+
+### 11.ap Admin can see what the server's worker is doing (2026-12-09)
+
+- `GET /course-intakes/worker` (`services/worker_status.py`): jobs waiting in the Celery queue (Redis list `celery`), every `running`/`queued` update with whether its lock is held (a worker is really driving it), and every course-page search that is queued or running.
+- "Find the course pages" shows it while waiting: which university is being updated, how many jobs are in line, and a warning that the worker may be down when nothing is working and the search still waits. The point is to tell a wait from a crash without server logs.

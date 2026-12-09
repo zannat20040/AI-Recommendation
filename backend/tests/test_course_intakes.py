@@ -183,3 +183,20 @@ def test_review_queries_run_on_real_postgres() -> None:
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_worker_status_shows_a_waiting_search_and_the_line_length() -> None:
+    import redis as sync_redis
+
+    key = "course_discovery:uni-worker-status-x"
+    cleanup = sync_redis.Redis.from_url(get_settings().redis_url)
+    cleanup.set(key, '{"status": "queued"}', ex=60)
+    try:
+        with TestClient(app, headers=ADMIN_AUTH_HEADERS) as client:
+            response = client.get("/course-intakes/worker")
+        body = response.json()
+        assert response.status_code == 200
+        assert isinstance(body["jobs_in_line"], int) and isinstance(body["runs"], list)
+        assert {"university_id": "uni-worker-status-x", "status": "queued"} in body["searches"]
+    finally:
+        cleanup.delete(key)
