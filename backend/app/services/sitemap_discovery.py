@@ -257,7 +257,7 @@ class ClassifiedUrl(BaseModel):
 CLASSIFY_SYSTEM_PROMPT = (
     "You classify web page URLs from one university's website, using ONLY the URL text (you cannot see the pages).\n"  # noqa: E501
     "You receive a numbered list. Return an item for each URL you can classify, using the same index. Categories:\n"  # noqa: E501
-    "- course_detail: the page for ONE specific course/programme (e.g. /courses/business/msc-management)\n"  # noqa: E501
+    "- course_detail: the MAIN page of ONE degree programme (the page a prospective student lands on for that programme, e.g. /courses/business/msc-management or /academics/programs/accountancy)\n"  # noqa: E501
     "- course_listing: a page listing many courses (subject area, A-Z, all postgraduate courses)\n"
     "- fees: tuition fees / funding / cost pages\n"
     "- scholarship: scholarships, bursaries, discounts\n"
@@ -266,6 +266,13 @@ CLASSIFY_SYSTEM_PROMPT = (
     "- general: other student-facing information about studying here (campus, visas, support)\n"
     "- other: anything else, or you cannot tell\n"
     "For course_detail ONLY, also give course_name_hint: the course name as best you can read it from the URL slug (e.g. MSc Management), else null.\n"  # noqa: E501
+    "Be STRICT with course_detail. It must be the programme's own overview page, "
+    "not a part of it. A URL that continues below a programme's page with an extra "
+    "section (requirements, core or liberal-studies requirements, curriculum, modules, "
+    "course list, sample schedule, concentration, track, faculty, outcomes) is NOT "
+    "course_detail: label it other. A minor, certificate add-on or concentration that "
+    "only exists inside another programme is also other. When unsure whether a URL is a "
+    "programme's main page or one of its sub-sections, choose other.\n"
     "Never invent an index. Skip URLs you cannot judge rather than guessing."
 )
 
