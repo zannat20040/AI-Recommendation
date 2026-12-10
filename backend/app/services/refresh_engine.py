@@ -223,6 +223,10 @@ _MARK_SOURCE_GONE = text("""
     WHERE normalized_url = :norm
       AND course_id IN (SELECT id FROM course WHERE master_university_id = :uid)
 """)
+_IGNORE_DISCOVERED = text("""
+    UPDATE discovered_url SET state = 'ignored'
+    WHERE master_university_id = :uid AND normalized_url = :norm AND state = 'accepted'
+""")
 _SOURCE_HASHES = text("""
     SELECT cs.content_hash, cs.state FROM course_source cs
     JOIN course c ON c.id = cs.course_id
@@ -651,23 +655,20 @@ async def process_item(
     norm = normalize_candidate(item.url)
     general = await auto_update.is_general_page(engine, uid, norm)
     fetched = await fetcher.fetch(item.url)
-    if (
-        not general
-        and fetched.kind in ("ok", "thin")
-        and fetched.text
-        and fetched.reason != "non_html"
-    ):
-        # (a fees/admissions page was already chosen by its URL keywords; an EMPTY page
-        # has no text to judge and still goes to the paste list)
+    if fetched.kind in ("ok", "thin") and fetched.text and fetched.reason != "non_html":
+        # EVERY page (course, fees, admissions) must show enough important keywords. If not,
+        # whatever its URL says, the page is dropped: no AI call, not in "needs paste", and its
+        # URL is set to "ignored" so the next run does not fetch it again. (An EMPTY page has
+        # no text to judge and still goes to the paste list.)
         if keyword_hits(fetched.text) < MIN_KEYWORD_HITS and not await _has_source(
             engine, uid, norm
         ):
-            # no important keyword: not a page about courses, fees or admissions. Dropped
-            # quietly: no AI call, and never added to the "needs paste" list.
+            async with engine.begin() as conn:
+                await conn.execute(_IGNORE_DISCOVERED, {"uid": uid, "norm": norm})
             return ItemOutcome(
                 state="skipped",
                 error_class="not_relevant",
-                error_detail="no important course/fee/admission keywords on the page",
+                error_detail="too few important course/fee/admission keywords on the page",
             )
     if fetched.kind in ("thin", "blocked"):
         if run.mode == "ingest" and await _has_source(engine, uid, norm):

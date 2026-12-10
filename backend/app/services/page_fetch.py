@@ -251,7 +251,7 @@ COURSE_KEYWORDS: tuple[str, ...] = (
     "transcript", "transcripts", "waiver", "faculty of", "school of", "college of",
     "department of", "learning outcomes", "how to apply", "required documents",
 )  # fmt: skip
-MIN_KEYWORD_HITS = 3
+MIN_KEYWORD_HITS = 5
 _KEYWORD_PATTERN = re.compile(
     r"(?<![a-z])(?:"
     + "|".join(re.escape(k) for k in sorted(COURSE_KEYWORDS, key=len, reverse=True))

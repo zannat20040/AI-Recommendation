@@ -21,7 +21,10 @@ pytestmark = pytest.mark.smoke
 
 COURSE = "https://bil.ac.uk/courses/msc-accounting-and-finance"
 HOSTEL = "https://bil.ac.uk/accommodation"
-HOSTEL_TEXT = "Halls are five minutes from campus. A room costs GBP 180 per week."
+HOSTEL_TEXT = (
+    "University accommodation: halls of housing are five minutes from campus. "
+    "A room costs GBP 180 per week. International students can book per term or per year."
+)
 
 
 class Fetcher:
