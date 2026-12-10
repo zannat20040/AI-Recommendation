@@ -80,7 +80,7 @@ async def _scenario(monkeypatch: pytest.MonkeyPatch) -> None:
         enqueued.append(pdf_ids)
         return "enqueued", "task-1"
 
-    async def fake_discover(e: Any, fetcher: Any, llm: Any, university_id: str, base: str) -> Any:
+    async def fake_discover(e: Any, fetcher: Any, university_id: str, base: str) -> Any:
         async with engine.begin() as conn:
             for url, category in ((COURSE, "course_detail"), (HOSTEL, "accommodation")):
                 await conn.execute(

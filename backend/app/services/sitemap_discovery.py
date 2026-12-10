@@ -3,12 +3,9 @@
 Pipeline (docs/adr-intake-based-courses.md, "Flow" step 1):
   robots.txt -> Sitemap: lines (fallback /sitemap.xml) -> follow sitemap indexes
   -> code pre-filter (same site, course-ish paths, no news/blog/staff/files,
-  dedupe, cap) -> AI classifies the URL LIST ONLY (never page content, so it is
-  cheap) -> persisted as discovery candidates.
-
-Hallucination-proof by construction: the model is shown NUMBERED urls and
-answers with indexes, so it can never introduce a URL that is not in the
-sitemap; an out-of-range or duplicate index is simply dropped.
+  dedupe, cap) -> keyword rules classify the URL text (no AI at all, so it is
+  free) -> persisted as discovery candidates. A URL with no important keyword
+  is dropped, never offered for paste.
 
 Pure/parsing helpers live here; persistence and the admin flow are in
 course_discovery.py.
@@ -24,12 +21,9 @@ from urllib.parse import urlsplit, urlunsplit
 from lxml import etree
 from pydantic import BaseModel, Field
 
-from app.services.llm import StructuredLLM
-
 MAX_SITEMAPS = 40
 MAX_URLS = 100_000
 MAX_CANDIDATES = 1500
-CLASSIFY_BATCH_SIZE = 120
 MAX_SITEMAP_BYTES = 20 * 1024 * 1024
 
 UrlCategory = Literal[
@@ -168,16 +162,24 @@ async def collect_sitemap_urls(
 # ── code pre-filter ───────────────────────────────────────────────────
 
 _INCLUDE = re.compile(
-    r"course|programme|program|study|postgraduate|undergraduate|master|degree|bachelor|"
-    r"fees?|tuition|scholarship|bursar|accommodation|housing|admission|apply|application|"
-    r"international|entry|requirement|campus|msc|mba|\bba\b|\bbsc\b|llb|finance",
+    r"course|programme|program|study|studies|academic|degree|postgrad|undergrad|graduate|"
+    r"master|bachelor|doctor|phd|diploma|certificate|major|honou?rs|"
+    r"fees?|tuition|cost|funding|financial|scholarship|bursar|grant|"
+    r"accommodation|housing|residence|admission|apply|application|enrol|intake|deadline|"
+    r"key-?dates|term-?dates|how-to-apply|international|entry|requirement|english|ielts|"
+    r"toefl|visa|campus|\bmsc\b|\bma\b|\bms\b|\bmba\b|\bba\b|\bbsc\b|\bbs\b|\bbeng\b|"
+    r"\bmeng\b|\bllb\b|\bllm\b|\bmres\b|\bmphil\b|\bmed\b|\bmfa\b|\bmpa\b|\bmph\b|"
+    r"finance|business|engineering|computing|nursing|law|education|science|arts",
     re.IGNORECASE,
 )
 _EXCLUDE = re.compile(
-    r"/(news|blog|blogs|events?|staff|people|profiles?|stories|story|press|media|careers?|"
-    r"jobs|login|search|privacy|cookies?|terms|sitemap|tag|tags|category|categories|"
-    r"alumni-news|podcast|video|videos|gallery|research-outputs?|publications?)(/|$)|"
-    r"\.(pdf|jpe?g|png|gif|svg|zip|docx?|xlsx?|pptx?|mp4|css|js)$|/page/\d+",
+    r"/(news|newsroom|blog|blogs|events?|calendar|staff|people|directory|profiles?|stories|story|"
+    r"press|media|careers?|jobs|login|signin|search|privacy|cookies?|terms-of-use|terms-and-conditions|"
+    r"sitemap|tag|tags|category|categories|alumni|alumni-news|podcasts?|videos?|gallery|galleries|"
+    r"research|research-outputs?|publications?|policy|policies|faqs?|faculty|donate|giving|give|"
+    r"athletics|sports|library|libraries|contact|contact-us|map|maps|archive|newsletters?|"
+    r"testimonials?|webinars?|tours?|visit|open-days?|shop|store|wp-content|wp-json|feed)(/|$)|"
+    r"\.(pdf|jpe?g|png|gif|svg|webp|zip|docx?|xlsx?|pptx?|mp4|mp3|css|js|xml|json)$|/page/\d+",
     re.IGNORECASE,
 )
 
@@ -234,19 +236,6 @@ def prefilter_urls(
     return [e for e in ordered if e.loc in chosen]
 
 
-# ── AI classification (URL list only, index-based) ────────────────────
-
-
-class UrlLabel(BaseModel):
-    index: int
-    category: UrlCategory
-    course_name_hint: str | None = None
-
-
-class UrlLabelBatch(BaseModel):
-    items: list[UrlLabel]
-
-
 class ClassifiedUrl(BaseModel):
     url: str
     lastmod: str | None
@@ -254,58 +243,104 @@ class ClassifiedUrl(BaseModel):
     course_name_hint: str | None
 
 
-CLASSIFY_SYSTEM_PROMPT = (
-    "You classify web page URLs from one university's website, using ONLY the URL text (you cannot see the pages).\n"  # noqa: E501
-    "You receive a numbered list. Return an item for each URL you can classify, using the same index. Categories:\n"  # noqa: E501
-    "- course_detail: the MAIN page of ONE degree programme (the page a prospective student lands on for that programme, e.g. /courses/business/msc-management or /academics/programs/accountancy)\n"  # noqa: E501
-    "- course_listing: a page listing many courses (subject area, A-Z, all postgraduate courses)\n"
-    "- fees: tuition fees / funding / cost pages\n"
-    "- scholarship: scholarships, bursaries, discounts\n"
-    "- accommodation: housing / accommodation / living costs\n"
-    "- admissions: how to apply, entry requirements, English requirements, deadlines, international admissions\n"  # noqa: E501
-    "- general: other student-facing information about studying here (campus, visas, support)\n"
-    "- other: anything else, or you cannot tell\n"
-    "For course_detail ONLY, also give course_name_hint: the course name as best you can read it from the URL slug (e.g. MSc Management), else null.\n"  # noqa: E501
-    "Be STRICT with course_detail. It must be the programme's own overview page, "
-    "not a part of it. A URL that continues below a programme's page with an extra "
-    "section (requirements, core or liberal-studies requirements, curriculum, modules, "
-    "course list, sample schedule, concentration, track, faculty, outcomes) is NOT "
-    "course_detail: label it other. A minor, certificate add-on or concentration that "
-    "only exists inside another programme is also other. When unsure whether a URL is a "
-    "programme's main page or one of its sub-sections, choose other.\n"
-    "Never invent an index. Skip URLs you cannot judge rather than guessing."
+# ── rule-based classification (no AI: URL text only, free) ─────────────
+
+_DEGREE_TOKEN = re.compile(
+    r"(?:^|[-_/])(msc|ma|ms|mba|ba|bsc|bs|beng|meng|llb|llm|mres|mphil|med|mfa|mpa|mph|phd|dba|"
+    r"bachelors?|masters?|diploma|certificate|degree|honou?rs|doctorate|postgraduate|undergraduate)"
+    r"(?:$|[-_/])",
+    re.IGNORECASE,
+)
+# a part of a programme (not its own page): the programme's main page already holds what we need
+_SUBSECTION = re.compile(
+    r"(?:^|[-_])(?:major|core|college|concentration|liberal-studies|degree|graduation|program|"
+    r"programme|general-education|track|elective|minor)s?-requirements$|"
+    r"(?:^|[-_])(?:minor|concentration|sample-schedule|sample-plan|sample-curriculum|"
+    r"course-list|course-descriptions?|curriculum|modules?|faculty-list|outcomes)$",
+    re.IGNORECASE,
+)
+_SCHOLARSHIP = re.compile(
+    r"scholarship|bursar|funding|grants?|financial-?aid|awards?", re.IGNORECASE
+)
+_ACCOMMODATION = re.compile(r"accommodation|housing|residence|residential|dorm", re.IGNORECASE)
+_FEES = re.compile(r"fees?|tuition|cost|price|pricing|payment", re.IGNORECASE)
+_ADMISSIONS = re.compile(
+    r"admission|apply|application|enrol|entry|deadline|key-?dates|term-?dates|english|ielts|"
+    r"toefl|pte|requirement|how-to-apply|intake|start-?dates?",
+    re.IGNORECASE,
+)
+_GENERAL = re.compile(
+    r"international|visa|campus|student-?life|support|study-?abroad", re.IGNORECASE
+)
+_LISTING_LAST = re.compile(
+    r"^(courses?|programs?|programmes?|a-?z|all-?(courses|programs|programmes|degrees)|"
+    r"find-?a-?(course|program|programme)|degrees|majors|subjects|undergraduate|postgraduate|"
+    r"graduate|academics|study|studies|(undergraduate|postgraduate|graduate)-"
+    r"(courses|programs|programmes|degrees|study))$",
+    re.IGNORECASE,
 )
 
 
-async def classify_urls(llm: StructuredLLM, entries: list[SitemapUrl]) -> list[ClassifiedUrl]:
-    """Index-based: the model answers with positions in the numbered list, so a
-    URL that is not in `entries` can never come back. Out-of-range and repeated
-    indexes are dropped. LLMRateLimitError propagates to the caller."""
+def _slug_title(segment: str) -> str | None:
+    text = re.sub(r"[-_]+", " ", segment).strip()
+    return text.title() if text else None
+
+
+def classify_path(path: str) -> tuple[UrlCategory, str | None] | None:
+    """Category (and course-name hint) from the URL path alone. None = drop the URL.
+    Order matters: a programme token in the LAST segment wins over words like
+    'international' that may appear inside a course name."""
+    segments = [seg for seg in path.split("/") if seg]
+    if not segments:
+        return None
+    last = segments[-1]
+    if _SUBSECTION.search(last):
+        return None
+    if _DEGREE_TOKEN.search(last) and len(segments) >= 2:
+        return "course_detail", _slug_title(last)
+    if _SCHOLARSHIP.search(last):
+        return "scholarship", None
+    if _ACCOMMODATION.search(last):
+        return "accommodation", None
+    if _FEES.search(last):
+        return "fees", None
+    if _ADMISSIONS.search(last):
+        return "admissions", None
+    if _LISTING_LAST.match(last):
+        return "course_listing", None
+    if _GENERAL.search(last):
+        return "general", None
+    if len(segments) >= 2 and re.search(
+        r"course|programme|program|degree|academics|study|studies|major|undergrad|postgrad|graduate",
+        "/".join(segments[:-1]),
+        re.IGNORECASE,
+    ):
+        return "course_detail", _slug_title(last)
+    if _SCHOLARSHIP.search(path):
+        return "scholarship", None
+    if _ACCOMMODATION.search(path):
+        return "accommodation", None
+    if _FEES.search(path):
+        return "fees", None
+    if _ADMISSIONS.search(path):
+        return "admissions", None
+    if _GENERAL.search(path):
+        return "general", None
+    return None
+
+
+def classify_urls(entries: list[SitemapUrl]) -> list[ClassifiedUrl]:
+    """Keyword rules only. A URL with no important keyword is dropped here, so it
+    never reaches a run and never appears in the "needs paste" list."""
     out: list[ClassifiedUrl] = []
-    for start in range(0, len(entries), CLASSIFY_BATCH_SIZE):
-        batch = entries[start : start + CLASSIFY_BATCH_SIZE]
-        listing = "\n".join(f"{i}: {entry.loc}" for i, entry in enumerate(batch))
-        result = await llm.generate_structured(
-            system=CLASSIFY_SYSTEM_PROMPT,
-            user=f"URLs:\n{listing}",
-            schema=UrlLabelBatch,
-        )
-        taken: set[int] = set()
-        for label in result.items:
-            if not 0 <= label.index < len(batch) or label.index in taken:
-                continue
-            taken.add(label.index)
-            entry = batch[label.index]
-            out.append(
-                ClassifiedUrl(
-                    url=entry.loc,
-                    lastmod=entry.lastmod,
-                    category=label.category,
-                    course_name_hint=(
-                        (label.course_name_hint or "").strip() or None
-                        if label.category == "course_detail"
-                        else None
-                    ),
-                )
+    for entry in entries:
+        verdict = classify_path(urlsplit(entry.loc).path)
+        if verdict is None:
+            continue
+        category, hint = verdict
+        out.append(
+            ClassifiedUrl(
+                url=entry.loc, lastmod=entry.lastmod, category=category, course_name_hint=hint
             )
+        )
     return out

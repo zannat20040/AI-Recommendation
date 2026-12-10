@@ -117,7 +117,7 @@ async def prepare(
     try:
         if not recent:
             base = await course_discovery.resolve_base_url(engine, university_id, None)
-            report = await course_discovery.discover(engine, fetcher, llm, university_id, base)
+            report = await course_discovery.discover(engine, fetcher, university_id, base)
             notes["new_links"] = report.new
             notes["removed_links"] = report.gone
             if not report.sitemap_found:

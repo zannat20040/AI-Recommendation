@@ -226,6 +226,45 @@ def assess_content(text: str, *, min_chars: int = 600) -> str | None:
     return None
 
 
+# A page must mention at least MIN_KEYWORD_HITS DIFFERENT words from this list to be
+# worth reading. The list is deliberately huge (UK, US, Australian and Canadian
+# wording) so a real course/fees/admissions page can never miss it, while a page of
+# menus, an events page or a news item hits almost none. Generic menu words
+# ("apply", "programs", "academics") are left out on purpose.
+COURSE_KEYWORDS: tuple[str, ...] = (
+    "tuition", "fee", "fees", "intake", "intakes", "duration", "credit", "credits",
+    "credit hours", "ects", "degree", "degrees", "bachelor", "bachelors", "master",
+    "masters", "undergraduate", "postgraduate", "graduate", "doctoral", "doctorate",
+    "phd", "diploma", "certificate", "honours", "honors", "major", "minor", "curriculum",
+    "syllabus", "module", "modules", "semester", "semesters", "quarter", "trimester",
+    "academic year", "term", "start date", "start dates", "starts in", "commence",
+    "ielts", "toefl", "pte", "duolingo", "gpa", "cgpa", "gre", "gmat", "sat", "act",
+    "entry requirements", "admission requirements", "admissions requirements",
+    "english language", "english proficiency", "minimum score", "application deadline",
+    "deadline", "deadlines", "scholarship", "scholarships", "bursary", "bursaries",
+    "financial aid", "funding", "accommodation", "housing", "campus", "full-time",
+    "full time", "part-time", "part time", "online", "on-campus", "study mode", "course",
+    "courses", "programme", "program", "career", "careers", "graduates", "prerequisite",
+    "prerequisites", "coursework", "thesis", "dissertation", "capstone", "internship",
+    "placement", "co-op", "tuition fee", "per credit", "per year", "per term", "visa",
+    "international students", "home students", "overseas", "ucas", "grade", "grades",
+    "transcript", "transcripts", "waiver", "faculty of", "school of", "college of",
+    "department of", "learning outcomes", "how to apply", "required documents",
+)  # fmt: skip
+MIN_KEYWORD_HITS = 3
+_KEYWORD_PATTERN = re.compile(
+    r"(?<![a-z])(?:"
+    + "|".join(re.escape(k) for k in sorted(COURSE_KEYWORDS, key=len, reverse=True))
+    + r")(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def keyword_hits(text: str) -> int:
+    """How many different important keywords the page text contains."""
+    return len({m.group(0).lower() for m in _KEYWORD_PATTERN.finditer(text)})
+
+
 def content_hash(text: str) -> str:
     normalized = " ".join(text.split()).lower()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()

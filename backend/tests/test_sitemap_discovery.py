@@ -7,8 +7,7 @@ import pytest
 
 from app.services.sitemap_discovery import (
     SitemapUrl,
-    UrlLabel,
-    UrlLabelBatch,
+    classify_path,
     classify_urls,
     collect_sitemap_urls,
     normalize_candidate,
@@ -175,65 +174,40 @@ def test_prefilter_cap_prefers_stronger_matches() -> None:
     assert [e.loc for e in kept] == ["https://bil.ac.uk/courses/postgraduate/msc-finance-course"]
 
 
-class _FakeLLM:
-    model = "fake"
-
-    def __init__(self, batches: list[UrlLabelBatch]) -> None:
-        self.batches = batches
-        self.prompts: list[str] = []
-
-    async def generate_structured(self, *, system: str, user: str, schema: type) -> UrlLabelBatch:
-        self.prompts.append(user)
-        return self.batches.pop(0)
-
-
-def test_classify_maps_indexes_back_to_real_urls_and_drops_invalid_ones() -> None:
-    entries = _entries("https://a/courses/msc-management", "https://a/fees", "https://a/x")
-    llm = _FakeLLM(
-        [
-            UrlLabelBatch(
-                items=[
-                    UrlLabel(
-                        index=0, category="course_detail", course_name_hint=" MSc Management "
-                    ),
-                    UrlLabel(index=1, category="fees", course_name_hint="Should Be Ignored"),
-                    UrlLabel(index=1, category="general"),  # repeated index: dropped
-                    UrlLabel(index=99, category="course_detail"),  # out of range: dropped
-                    UrlLabel(index=-1, category="fees"),  # negative: dropped
-                ]
-            )
-        ]
+def test_classify_by_keyword_rules_no_ai() -> None:
+    entries = _entries(
+        "https://a/courses/msc-management",
+        "https://a/fees",
+        "https://a/news/new-library",
+        "https://a/about/history",
     )
-    out = asyncio.run(classify_urls(llm, entries))  # type: ignore[arg-type]
+    out = classify_urls(entries)
     assert [(c.url, c.category, c.course_name_hint) for c in out] == [
-        ("https://a/courses/msc-management", "course_detail", "MSc Management"),
-        ("https://a/fees", "fees", None),  # hint only kept for course_detail
-    ]
-    assert "0: https://a/courses/msc-management" in llm.prompts[0]
-
-
-def test_classify_batches_large_lists() -> None:
-    entries = _entries(*[f"https://a/courses/c{i}" for i in range(250)])
-    llm = _FakeLLM(
-        [UrlLabelBatch(items=[UrlLabel(index=0, category="course_detail")]) for _ in range(3)]
-    )
-    out = asyncio.run(classify_urls(llm, entries))  # type: ignore[arg-type]
-    assert len(llm.prompts) == 3
-    assert [c.url for c in out] == [
-        "https://a/courses/c0",
-        "https://a/courses/c120",
-        "https://a/courses/c240",
+        ("https://a/courses/msc-management", "course_detail", "Msc Management"),
+        ("https://a/fees", "fees", None),
     ]
 
 
-def test_classify_propagates_rate_limit() -> None:
-    from app.services.llm import LLMRateLimitError
-
-    class _Limited:
-        model = "fake"
-
-        async def generate_structured(self, **kw: object) -> UrlLabelBatch:
-            raise LLMRateLimitError("quota")
-
-    with pytest.raises(LLMRateLimitError):
-        asyncio.run(classify_urls(_Limited(), _entries("https://a/courses/x")))  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/academics/programs/accountancy", "course_detail"),
+        ("/courses/international-business-msc", "course_detail"),
+        ("/academics/programs/accountancy/major-requirements", None),
+        ("/academics/programs/accountancy/college-core-requirements", None),
+        ("/academics/programs/accountancy-minor", None),
+        ("/courses/computer-science/modules", None),
+        ("/academics/programs/accountancy/sample-schedule", None),
+        ("/academics/programs", "course_listing"),
+        ("/study/international/fees", "fees"),
+        ("/scholarships", "scholarship"),
+        ("/housing", "accommodation"),
+        ("/entry-requirements", "admissions"),
+        ("/admission/how-to-apply", "admissions"),
+        ("/about/history", None),
+        ("/", None),
+    ],
+)
+def test_classify_path_cases(path: str, expected: str | None) -> None:
+    verdict = classify_path(path)
+    assert (verdict[0] if verdict else None) == expected

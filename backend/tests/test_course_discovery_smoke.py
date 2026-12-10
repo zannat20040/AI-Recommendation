@@ -1,7 +1,6 @@
 """Smoke test: discovery persistence + scoped apply_page on the BLANK local DB."""
 
 import asyncio
-from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import get_settings
 from app.services import course_discovery, course_ingest, courses
 from app.services.course_extraction import VerifiedCourse, VerifiedIntake, VerifiedPage
-from app.services.sitemap_discovery import UrlLabel, UrlLabelBatch
 
 pytestmark = pytest.mark.smoke
 
@@ -29,21 +27,6 @@ class SitemapFetcher:
 
     async def fetch_bytes(self, url: str) -> tuple[int | None, bytes]:
         return (200, self.sitemap) if url.endswith("/sitemap.xml") else (404, b"")
-
-
-class LabelLLM:
-    async def generate_structured(self, *, system: str, user: str, schema: Any) -> Any:
-        urls = [line.split(": ", 1)[1] for line in user.splitlines()[1:]]
-        return UrlLabelBatch(
-            items=[
-                UrlLabel(
-                    index=i,
-                    category="fees" if u.endswith("/fees") else "course_detail",
-                    course_name_hint=None if u.endswith("/fees") else "MSc",
-                )
-                for i, u in enumerate(urls)
-            ]
-        )
 
 
 def _page(months: tuple[int, ...]) -> VerifiedPage:
@@ -95,7 +78,7 @@ async def _scenario() -> None:
         await course_discovery.set_official_website(engine, uid, "https://x.ac.uk")
         assert await course_discovery.resolve_base_url(engine, uid, None) == "https://x.ac.uk"
 
-        first = await course_discovery.discover(engine, fetcher, LabelLLM(), uid, base)
+        first = await course_discovery.discover(engine, fetcher, uid, base)
         assert (first.new, first.gone, first.changed) == (3, 0, 0)
         assert first.by_category == {"course_detail": 2, "fees": 1}
 
@@ -107,7 +90,7 @@ async def _scenario() -> None:
         fetcher.sitemap = SITEMAP.replace(b"2026-01-01", b"2026-06-01").replace(
             b"<url><loc>https://x.ac.uk/courses/msc-b</loc></url>", b""
         )
-        second = await course_discovery.discover(engine, fetcher, LabelLLM(), uid, base)
+        second = await course_discovery.discover(engine, fetcher, uid, base)
         assert (second.new, second.gone, second.changed) == (0, 1, 1)
         gone = await course_discovery.list_discovered(engine, uid, state="gone")
         assert [i.url for i in gone.items] == ["https://x.ac.uk/courses/msc-b"]

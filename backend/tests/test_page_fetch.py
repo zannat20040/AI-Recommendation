@@ -6,7 +6,13 @@ import httpx
 import pytest
 
 from app.services import page_fetch
-from app.services.page_fetch import HttpxPageFetcher, assess_content, html_to_text
+from app.services.page_fetch import (
+    MIN_KEYWORD_HITS,
+    HttpxPageFetcher,
+    assess_content,
+    html_to_text,
+    keyword_hits,
+)
 
 _COURSE_BODY = (
     "<h1>MSc Accounting and Finance</h1>"
@@ -232,3 +238,15 @@ def test_decode_body_prefers_valid_utf8_over_wrong_declared_charset() -> None:
     assert decode_body(raw, "iso-8859-1") == "BA — 1-Year £"
     assert decode_body("café".encode("latin-1"), "iso-8859-1") == "café"
     assert decode_body(b"abc", "no-such-charset") == "abc"
+
+
+def test_keyword_hits_separates_course_pages_from_menu_pages() -> None:
+    menu = "Skip to main content Request Info Apply Search Menu Academics Programs Visit Give"
+    course = (
+        "Bachelor of Science in Accountancy. Duration four years full-time. "
+        "Tuition fees per credit. Entry requirements: IELTS 6.5. Intake: Fall semester."
+    )
+    assert keyword_hits(menu) < MIN_KEYWORD_HITS
+    assert keyword_hits(course) >= MIN_KEYWORD_HITS
+    # whole words only: "terminal" must not count as "term"
+    assert keyword_hits("terminal majority certification") == 0

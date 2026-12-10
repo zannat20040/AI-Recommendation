@@ -385,7 +385,7 @@ async def _run_discovery_with_fresh_engine(
     import json
 
     from app.services import course_discovery
-    from app.services.llm import LLMRateLimitError, get_structured_llm
+    from app.services.llm import LLMRateLimitError
     from app.services.page_fetch import HttpxPageFetcher
 
     settings = get_settings()
@@ -397,7 +397,7 @@ async def _run_discovery_with_fresh_engine(
         resolved = await course_discovery.resolve_base_url(engine, master_university_id, base_url)
         async with HttpxPageFetcher() as fetcher:
             report = await course_discovery.discover(
-                engine, fetcher, get_structured_llm(settings), master_university_id, resolved
+                engine, fetcher, master_university_id, resolved
             )
         payload = {"status": "done", "report": report.model_dump()}
     except LLMRateLimitError as exc:

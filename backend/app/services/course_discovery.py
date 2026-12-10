@@ -18,7 +18,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.services import sitemap_discovery as sd
-from app.services.llm import StructuredLLM
 from app.services.sitemap_discovery import BytesFetcher
 
 DISCOVERY_STATES = ("new", "accepted", "ignored", "gone")
@@ -122,12 +121,10 @@ async def set_official_website(engine: AsyncEngine, university_id: str, url: str
 async def discover(
     engine: AsyncEngine,
     fetcher: BytesFetcher,
-    llm: StructuredLLM,
     university_id: str,
     base_url: str,
 ) -> DiscoveryReport:
-    """LLMRateLimitError propagates (nothing is persisted until classification
-    succeeded, so a quota failure leaves the previous discovery intact)."""
+    """No AI is used: URLs are classified by keyword rules."""
     collection = await sd.collect_sitemap_urls(fetcher, base_url)
     candidates = sd.prefilter_urls(collection.urls, base_url)
     report = DiscoveryReport(
@@ -139,7 +136,7 @@ async def discover(
     )
     if not collection.found_sitemap:
         return report
-    classified = await sd.classify_urls(llm, candidates)
+    classified = sd.classify_urls(candidates)
 
     async with engine.connect() as conn:
         rows = (await conn.execute(_SELECT_EXISTING, {"uid": university_id})).all()
