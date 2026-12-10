@@ -1209,3 +1209,9 @@ Found by running the whole flow on a real university:
 - 11.av set `course_refresh_model` to `gemini-2.5-flash-lite`. Google answered every call 404: "no longer available to new users". On DePaul run 4, 125 real course pages were marked `skipped` (`unexpected`) and none produced a course.
 - Default is now `gemini-3.1-flash-lite` (the model the rest of the app already uses). A 404 is now `LLMModelUnavailableError`: the run pauses with "AI model unavailable: ..." and the page stays pending, instead of every page being skipped one by one.
 - Lesson: check a model id against a real call before making it a default; a model that exists in docs can be closed to new keys.
+
+### 11.ax Course-run model: 3.5-flash-lite (2026-12-10)
+
+- After 11.aw the DePaul run sat on its first page for over an hour (item attempts 16, ~one per 5-minute resume cycle). A direct one-line call on 4 keys: `gemini-3.1-flash-lite` answered 503 "high demand" / 504 on every key; `gemini-2.5-flash` and `-flash-lite` are 404 (closed to new users); `gemini-3.5-flash-lite` answered OK on every key tried. This also explains the 429/503/504 bursts seen since the start: they were the model, not the keys.
+- `course_refresh_model` default is now `gemini-3.5-flash-lite`. One real extraction on the DePaul accountancy page returned the course ("Accountancy", Undergraduate); no intake because that page states none.
+- Not changed: matching/alumni/PII still use `gemini_model` (3.1-flash-lite) and may hit the same 503s. A pause overwrites its reason when the resume timer requeues the run, so the admin shows "running" during such a loop.

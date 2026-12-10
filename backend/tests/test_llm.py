@@ -650,7 +650,7 @@ def test_course_refresh_waits_30_45_60_after_a_429(monkeypatch: pytest.MonkeyPat
     retrying = llm.inner  # type: ignore[attr-defined]
     assert isinstance(retrying, RetryingStructuredLLM)
     assert retrying._backoff == (30.0, 45.0, 60.0)
-    assert llm.model == "gemini-3.1-flash-lite"
+    assert llm.model == "gemini-3.5-flash-lite"
 
 
 def test_paced_llm_keeps_a_gap_between_calls(monkeypatch: pytest.MonkeyPatch) -> None:
