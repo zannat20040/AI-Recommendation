@@ -597,3 +597,109 @@ def test_rotating_llm_spreads_calls_over_all_keys() -> None:
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
 
     assert [a.calls for a in adapters] == [2, 2, 2, 2]
+
+
+# ── daily quota, pacing, course-refresh LLM (2026-12-10) ───────────────
+
+
+class _DailyLLM:
+    def __init__(self, name: str) -> None:
+        self.model = name
+        self.calls = 0
+
+    async def generate_structured(self, *, system: str, user: str, schema: type) -> Any:
+        from app.services.llm import LLMDailyQuotaError
+
+        self.calls += 1
+        raise LLMDailyQuotaError(f"{self.model} used its daily quota")
+
+
+def test_every_key_out_for_the_day_raises_daily_quota_without_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm import LLMDailyQuotaError
+
+    waits = _patch_sleep(monkeypatch)
+    a, b = _DailyLLM("a"), _DailyLLM("b")
+    llm = RetryingStructuredLLM(RotatingStructuredLLM([a, b]))
+
+    with pytest.raises(LLMDailyQuotaError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    assert waits == []  # not retried: waiting seconds cannot bring a daily quota back
+    assert (a.calls, b.calls) == (1, 1)
+
+    # the next call does not even touch the keys that are done for the day
+    with pytest.raises(LLMDailyQuotaError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    assert (a.calls, b.calls) == (1, 1)
+
+
+def test_one_key_out_for_the_day_does_not_stop_the_others() -> None:
+    a, b = _DailyLLM("a"), _NamedFlakyLLM("b", rate_limited=False)
+    llm = RotatingStructuredLLM([a, b])
+    for _ in range(3):
+        result = asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+        assert result.min_ielts_required == 7.0
+    assert a.calls == 1  # tried once, then left alone
+
+
+def test_course_refresh_waits_30_45_60_after_a_429(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.llm import get_course_refresh_llm
+
+    llm = get_course_refresh_llm(Settings(gemini_api_key="k"))  # type: ignore[call-arg]
+    retrying = llm.inner  # type: ignore[attr-defined]
+    assert isinstance(retrying, RetryingStructuredLLM)
+    assert retrying._backoff == (30.0, 45.0, 60.0)
+    assert llm.model == "gemini-2.5-flash-lite"
+
+
+def test_paced_llm_keeps_a_gap_between_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.llm import PacedStructuredLLM
+
+    waits = _patch_sleep(monkeypatch)
+    llm = PacedStructuredLLM(_NamedFlakyLLM("x", rate_limited=False), 6.0, 10.0)
+    for _ in range(3):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    # the first call goes straight away; each later one waits for the 6-10 s gap
+    assert len(waits) <= 2
+    assert all(0 < w <= 10.0 for w in waits)
+
+
+def test_quota_reset_is_midnight_pacific() -> None:
+    from datetime import UTC, datetime
+
+    from app.services.llm import seconds_until_quota_reset
+
+    winter = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    assert seconds_until_quota_reset(winter) == 2 * 3600  # 08:00 UTC
+    assert seconds_until_quota_reset(datetime(2026, 12, 10, 9, 0, tzinfo=UTC)) == 23 * 3600
+
+
+def test_gemini_adapter_tells_a_daily_quota_429_from_a_per_minute_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm import LLMDailyQuotaError
+
+    daily = genai_errors.APIError(
+        429,
+        {
+            "error": {
+                "message": "Quota exceeded: GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        },
+    )
+    _patch_gemini(monkeypatch, daily)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash-lite")
+    with pytest.raises(LLMDailyQuotaError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+
+    minute = genai_errors.APIError(
+        429,
+        {"error": {"message": "GenerateRequestsPerMinutePerProject", "status": "EXHAUSTED"}},
+    )
+    _patch_gemini(monkeypatch, minute)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash-lite")
+    with pytest.raises(LLMRateLimitError) as excinfo:
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
+    assert not isinstance(excinfo.value, LLMDailyQuotaError)

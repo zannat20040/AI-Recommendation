@@ -27,8 +27,10 @@ Nothing here cuts over; students see nothing new until the manual cutover.
 
 import asyncio
 import logging
+import re
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -52,7 +54,13 @@ from app.services.course_extraction import (
     verify_extraction,
 )
 from app.services.course_ingest import IngestReport, apply_page
-from app.services.llm import LLMOutputError, LLMRateLimitError, StructuredLLM
+from app.services.llm import (
+    LLMDailyQuotaError,
+    LLMOutputError,
+    LLMRateLimitError,
+    StructuredLLM,
+    seconds_until_quota_reset,
+)
 from app.services.page_fetch import MIN_KEYWORD_HITS, PageFetcher, content_hash, keyword_hits
 from app.services.sitemap_discovery import normalize_candidate
 
@@ -194,7 +202,7 @@ REFRESH_SLICE_SECONDS = 5 * 60.0
 SLICE_PAUSE_REASON = "time_slice"
 
 _RESUMABLE = text("""
-    SELECT id, master_university_id, status FROM refresh_run
+    SELECT id, master_university_id, status, pause_reason FROM refresh_run
     WHERE status IN ('paused', 'running')
        OR (status = 'queued' AND updated_at < CURRENT_TIMESTAMP - INTERVAL '30 minutes')
     ORDER BY id
@@ -824,7 +832,7 @@ async def run_refresh(
             try:
                 await _prepare_items(engine, fetcher, llm, run)
             except LLMRateLimitError as exc:
-                await _set_run(engine, run_id, "paused", pause_reason=f"AI quota: {exc}"[:300])
+                await _set_run(engine, run_id, "paused", pause_reason=_quota_pause_reason(exc))
                 return await get_run(engine, run_id)
         while True:
             await scrape_lock.renew(redis, uid, task_id, kind=REFRESH_LOCK_KIND)
@@ -851,7 +859,7 @@ async def run_refresh(
                 )
             except LLMRateLimitError as exc:
                 await _set_item(engine, item.id, "pending")
-                await _set_run(engine, run_id, "paused", pause_reason=f"AI quota: {exc}"[:300])
+                await _set_run(engine, run_id, "paused", pause_reason=_quota_pause_reason(exc))
                 return await get_run(engine, run_id)
             except Exception as exc:  # one broken page must never stop the batch
                 logger.exception("refresh item %s failed", item.id)
@@ -1076,6 +1084,32 @@ async def _settle_if_finished(engine: AsyncEngine, run_id: int) -> None:
     await _set_run(engine, run_id, "completed_with_errors" if troubled else "completed")
 
 
+QUOTA_EXCEEDED_PREFIX = "PAUSED_QUOTA_EXCEEDED"
+_RESET_AT = re.compile(r"until (\S+Z)")
+
+
+def _quota_pause_reason(exc: LLMRateLimitError) -> str:
+    """A daily-quota stop is a different thing from a busy minute: every key is used up
+    and nothing is retried until the quota resets."""
+    if isinstance(exc, LLMDailyQuotaError):
+        reset = datetime.now(UTC) + timedelta(seconds=seconds_until_quota_reset())
+        return (
+            f"{QUOTA_EXCEEDED_PREFIX}: every API key used its daily limit; "
+            f"resumes automatically after the reset, until {reset:%Y-%m-%dT%H:%M}Z"
+        )
+    return f"AI quota: {exc}"[:300]
+
+
+def _still_waiting_for_quota_reset(status: str, pause_reason: str | None) -> bool:
+    if status != "paused" or not pause_reason or not pause_reason.startswith(QUOTA_EXCEEDED_PREFIX):
+        return False
+    match = _RESET_AT.search(pause_reason)
+    if match is None:
+        return False
+    reset = datetime.strptime(match.group(1), "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
+    return datetime.now(UTC) < reset
+
+
 async def resume_interrupted(engine: AsyncEngine, redis: Redis) -> list[int]:
     """Runs that stopped part-way: paused on AI quota, or left "running"/"queued"
     by a crash or restart. Marks them queued and returns their ids; the caller
@@ -1083,7 +1117,9 @@ async def resume_interrupted(engine: AsyncEngine, redis: Redis) -> list[int]:
     async with engine.connect() as conn:
         rows = (await conn.execute(_RESUMABLE)).all()
     resumed: list[int] = []
-    for run_id, university_id, status in rows:
+    for run_id, university_id, status, pause_reason in rows:
+        if _still_waiting_for_quota_reset(status, pause_reason):
+            continue
         if status != "paused" and await scrape_lock.holder(
             redis, university_id, kind=REFRESH_LOCK_KIND
         ):

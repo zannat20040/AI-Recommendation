@@ -275,3 +275,21 @@ def test_create_run_passes_a_single_page_url_and_rejects_junk(
         bad = client.post(f"{BASE}/runs", json={"mode": "ingest", "page_url": "not a link"})
     assert ok.status_code == 202 and seen["page_url"] == "https://x.ac.uk/c/a"
     assert bad.status_code == 422
+
+
+def test_daily_quota_pause_reason_and_resume_wait() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.services import refresh_engine as re_
+    from app.services.llm import LLMDailyQuotaError, LLMRateLimitError
+
+    reason = re_._quota_pause_reason(LLMDailyQuotaError("x"))
+    assert reason.startswith("PAUSED_QUOTA_EXCEEDED")
+    assert re_._still_waiting_for_quota_reset("paused", reason)  # before the reset: leave it
+    assert not re_._still_waiting_for_quota_reset("running", reason)
+    past = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%MZ")
+    assert not re_._still_waiting_for_quota_reset("paused", f"PAUSED_QUOTA_EXCEEDED: until {past}")
+    # an ordinary busy-minute 429 keeps the 5-minute auto-resume
+    ordinary = re_._quota_pause_reason(LLMRateLimitError("429"))
+    assert ordinary.startswith("AI quota:")
+    assert not re_._still_waiting_for_quota_reset("paused", ordinary)

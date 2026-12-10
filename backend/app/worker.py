@@ -423,7 +423,7 @@ def discover_university_courses(
 
 async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> dict[str, Any]:
     from app.services import refresh_engine
-    from app.services.llm import get_structured_llm
+    from app.services.llm import get_course_refresh_llm
     from app.services.page_fetch import HttpxPageFetcher
 
     settings = get_settings()
@@ -436,7 +436,7 @@ async def _run_course_refresh_with_fresh_engine(run_id: int, task_id: str) -> di
                 settings,
                 redis,
                 fetcher,
-                get_structured_llm(settings),
+                get_course_refresh_llm(settings),
                 run_id,
                 task_id,
                 slice_seconds=refresh_engine.REFRESH_SLICE_SECONDS,

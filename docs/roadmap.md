@@ -1195,3 +1195,11 @@ Found by running the whole flow on a real university:
 - Real DePaul check: programme page 14 and 25 hits; a requirements sub-page 1; a minor 3 (dropped by URL).
 - Trade-off the owner chose: a page of real course content that uses none of the list's words is dropped silently. Add words to `COURSE_KEYWORDS` if one is found.
 - Reverses the 2026-12-10 "length-only thin check" for non-empty pages only in the sense that relevance is now judged by keywords before the paste list; the length check itself is unchanged.
+
+### 11.av Course runs: own model, one call at a time, patient 429 handling, daily-quota stop (2026-12-10)
+
+- Run 3 on DePaul sat at "1 running, 680 pending" and then paused on a Gemini 429. The owner's rules for reading pages: gemini-2.5-flash-lite (or 2.5-flash), no parallel calls, a mandatory 6-10 s gap, 30-60 s wait after a 429 instead of crashing, and a stop when every key's DAILY quota is gone.
+- `Settings.course_refresh_model` (default `gemini-2.5-flash-lite`), `course_refresh_gap_min/max_seconds` (6/10). `services/llm.py::get_course_refresh_llm` = `PacedStructuredLLM` (a lock, so one call at a time, random 6-10 s gap) around the normal rotating LLM with backoff 30/45/60 s and a 420 s call deadline. Only the Celery refresh worker uses it; matching, alumni and PII still use `gemini_model` (3.1-flash-lite). Pages are still one per call, never batched, so content cannot mix between pages.
+- Daily quota: a 429 whose text says "PerDay"/"daily" becomes `LLMDailyQuotaError`. The key is set aside until the quota resets (midnight Pacific = 08:00 UTC winter, 07:00 summer); when every key is set aside the call fails at once with no waiting. The run is paused with `pause_reason` starting `PAUSED_QUOTA_EXCEEDED: ... until <UTC time>Z`, and the 5-minute resume timer leaves it alone until then. The run `status` stays `paused` (no new status value was invented); the reason text is what says "quota exceeded".
+- Not verified against a real daily-limit 429 from Google: the "PerDay" detection assumes Google names the quota in the error text. If a daily stop shows up as an ordinary "AI quota:" pause, look at the real error and adjust `_DAILY_QUOTA_PATTERN`.
+- Memory note: gemini-3.1-flash-lite was earlier found the only reliable free-tier model for other work; 2.5-flash-lite for page extraction is untested on real DePaul pages.

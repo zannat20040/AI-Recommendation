@@ -18,8 +18,11 @@ also keep resolving here, not in llm_rate_limiter.py).
 """
 
 import asyncio
+import random
 import re
 import threading
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Protocol, TypeVar
 
 import httpx
@@ -108,6 +111,27 @@ class LLMRateLimitError(Exception):
         self.retry_after = retry_after
 
 
+class LLMDailyQuotaError(LLMRateLimitError):
+    """Every API key has used up its DAILY quota. Waiting seconds will not help: the
+    caller stops and tries again after the quota resets."""
+
+
+_DAILY_QUOTA_PATTERN = re.compile(r"per.?day|daily", re.IGNORECASE)
+
+
+def seconds_until_quota_reset(now: datetime | None = None) -> float:
+    """Google's free-tier daily quota resets at midnight Pacific time. Worked out in UTC
+    (no tz database needed): 08:00 UTC in winter, 07:00 UTC in summer (US DST,
+    roughly 2nd Sunday of March to 1st Sunday of November)."""
+    now = now or datetime.now(UTC)
+    summer = 3 <= now.month <= 10  # close enough: an hour of slack only delays the retry
+    hour = 7 if summer else 8
+    reset = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if reset <= now:
+        reset += timedelta(days=1)
+    return (reset - now).total_seconds()
+
+
 def _parse_retry_after(message: str) -> float | None:
     match = _RETRY_AFTER_PATTERN.search(message)
     return float(match.group(1)) if match else None
@@ -152,6 +176,10 @@ class GeminiStructuredLLM:
                 ),
             )
         except genai_errors.APIError as exc:
+            if exc.code == 429 and _DAILY_QUOTA_PATTERN.search(f"{exc.message} {exc.details}"):
+                raise LLMDailyQuotaError(
+                    f"gemini daily quota used up ({exc.code} {exc.status}): {exc.message}"
+                ) from exc
             if exc.code in RATE_LIMIT_STATUS_CODES:
                 raise LLMRateLimitError(
                     f"gemini rate limited ({exc.code} {exc.status}): {exc.message}",
@@ -188,8 +216,27 @@ class RetryingStructuredLLM:
     attempts.
     """
 
-    def __init__(self, inner: StructuredLLM) -> None:
+    def __init__(
+        self,
+        inner: StructuredLLM,
+        *,
+        backoff: tuple[float, ...] = RATE_LIMIT_BACKOFF_SECONDS,
+        max_wait: float = RATE_LIMIT_MAX_WAIT_SECONDS,
+        deadline: float | None = None,
+    ) -> None:
         self.inner = inner
+        self._backoff = backoff
+        self._max_wait = max_wait
+        # None = the module default, read when the call runs (tests patch it)
+        self._deadline_override = deadline
+
+    @property
+    def _deadline(self) -> float:
+        return (
+            self._deadline_override
+            if self._deadline_override is not None
+            else TOTAL_CALL_DEADLINE_SECONDS
+        )
 
     @property
     def model(self) -> str:
@@ -199,11 +246,11 @@ class RetryingStructuredLLM:
         try:
             return await asyncio.wait_for(
                 self._generate_with_retries(system=system, user=user, schema=schema),
-                timeout=TOTAL_CALL_DEADLINE_SECONDS,
+                timeout=self._deadline,
             )
         except TimeoutError as exc:
             raise LLMRateLimitError(
-                f"gemini call did not complete within the {TOTAL_CALL_DEADLINE_SECONDS}s "
+                f"gemini call did not complete within the {self._deadline}s "
                 "overall deadline (across every retry/key)"
             ) from exc
 
@@ -213,12 +260,14 @@ class RetryingStructuredLLM:
         while True:
             try:
                 return await self.inner.generate_structured(system=system, user=user, schema=schema)
+            except LLMDailyQuotaError:
+                raise  # no point waiting seconds for a quota that resets tomorrow
             except LLMRateLimitError as exc:
-                if rate_limit_attempt >= len(RATE_LIMIT_BACKOFF_SECONDS):
+                if rate_limit_attempt >= len(self._backoff):
                     raise
                 wait = min(
-                    max(RATE_LIMIT_BACKOFF_SECONDS[rate_limit_attempt], exc.retry_after or 0.0),
-                    RATE_LIMIT_MAX_WAIT_SECONDS,
+                    max(self._backoff[rate_limit_attempt], exc.retry_after or 0.0),
+                    self._max_wait,
                 )
                 await asyncio.sleep(wait)
                 rate_limit_attempt += 1
@@ -261,19 +310,36 @@ class RotatingStructuredLLM:
 
     async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
         last_exc: LLMRateLimitError | None = None
-        for index in self._turns.order():
+        tried = self._turns.usable()
+        if not tried:
+            raise LLMDailyQuotaError("every API key has used up its daily quota")
+        daily = 0
+        for index in tried:
             try:
                 return await self._adapters[index].generate_structured(
                     system=system, user=user, schema=schema
                 )
+            except LLMDailyQuotaError as exc:
+                last_exc = exc
+                daily += 1
+                self._turns.day_done(index, seconds_until_quota_reset())
             except LLMRateLimitError as exc:
                 last_exc = exc
                 self._turns.rest(index)
         assert last_exc is not None
+        if daily == len(tried):  # every key we could try is out for the day
+            raise LLMDailyQuotaError(str(last_exc))
         raise last_exc
 
 
-def get_structured_llm(settings: Settings) -> StructuredLLM:
+def get_structured_llm(
+    settings: Settings,
+    *,
+    model: str | None = None,
+    backoff: tuple[float, ...] = RATE_LIMIT_BACKOFF_SECONDS,
+    deadline: float | None = None,
+) -> StructuredLLM:
+    model = model or settings.gemini_model
     if settings.llm_provider == "gemini":
         keys = settings.gemini_api_key_list
         if not keys:
@@ -283,18 +349,22 @@ def get_structured_llm(settings: Settings) -> StructuredLLM:
             # existed: one adapter, the shared module-level rate limiter.
             limiter = shared_gemini_limiter(settings, "llm", keys[0])
             return RetryingStructuredLLM(
-                GeminiStructuredLLM(keys[0], settings.gemini_model, rate_limiter=limiter)
+                GeminiStructuredLLM(keys[0], model, rate_limiter=limiter),
+                backoff=backoff,
+                deadline=deadline,
             )
         adapters = [
             GeminiStructuredLLM(
                 key,
-                settings.gemini_model,
+                model,
                 rate_limiter=shared_gemini_limiter(settings, "llm", key)
                 or AsyncSlidingWindowRateLimiter(GEMINI_CALLS_PER_MINUTE, 60.0),
             )
             for key in keys
         ]
-        return RetryingStructuredLLM(RotatingStructuredLLM(adapters))
+        return RetryingStructuredLLM(
+            RotatingStructuredLLM(adapters), backoff=backoff, deadline=deadline
+        )
     raise ValueError(f"unknown llm_provider: {settings.llm_provider!r}")
 
 
@@ -318,3 +388,44 @@ def get_shared_structured_llm(settings: Settings) -> StructuredLLM:
                 llm = get_structured_llm(settings)
                 _shared_llm_cache[key] = llm
     return llm
+
+
+class PacedStructuredLLM:
+    """One call at a time with a random 6-10 s gap between calls (set in Settings), so a
+    run of hundreds of pages never bursts. Calls are never made in parallel."""
+
+    def __init__(self, inner: StructuredLLM, min_gap: float, max_gap: float) -> None:
+        self.inner = inner
+        self._min_gap = min_gap
+        self._max_gap = max(max_gap, min_gap)
+        self._lock = asyncio.Lock()
+        self._next_at = 0.0
+
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    async def generate_structured(self, *, system: str, user: str, schema: type[T]) -> T:
+        async with self._lock:
+            wait = self._next_at - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            try:
+                return await self.inner.generate_structured(system=system, user=user, schema=schema)
+            finally:
+                self._next_at = time.monotonic() + random.uniform(self._min_gap, self._max_gap)
+
+
+def get_course_refresh_llm(settings: Settings) -> StructuredLLM:
+    """The model for course/page reading: its own model, paced, and a patient 30-60 s wait
+    after a 429 (instead of giving up fast)."""
+    return PacedStructuredLLM(
+        get_structured_llm(
+            settings,
+            model=settings.course_refresh_model,
+            backoff=(30.0, 45.0, 60.0),
+            deadline=420.0,
+        ),
+        settings.course_refresh_gap_min_seconds,
+        settings.course_refresh_gap_max_seconds,
+    )

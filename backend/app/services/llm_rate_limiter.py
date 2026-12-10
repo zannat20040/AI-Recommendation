@@ -91,6 +91,7 @@ class KeyTurns:
         self._rest_seconds = rest_seconds
         self._next = 0
         self._resting_until = [0.0] * count
+        self._day_done_until = [0.0] * count
 
     def order(self) -> list[int]:
         start = self._next
@@ -101,6 +102,15 @@ class KeyTurns:
 
     def rest(self, index: int) -> None:
         self._resting_until[index] = time.monotonic() + self._rest_seconds
+
+    def day_done(self, index: int, seconds: float) -> None:
+        """This key used up its DAILY quota: leave it alone until the quota resets."""
+        self._day_done_until[index] = time.monotonic() + seconds
+
+    def usable(self) -> list[int]:
+        """order() without the keys that have no daily quota left."""
+        now = time.monotonic()
+        return [i for i in self.order() if self._day_done_until[i] <= now]
 
 
 # Atomic in Redis: take a slot (returns 0) or say how many ms until one frees up.
