@@ -1203,3 +1203,9 @@ Found by running the whole flow on a real university:
 - Daily quota: a 429 whose text says "PerDay"/"daily" becomes `LLMDailyQuotaError`. The key is set aside until the quota resets (midnight Pacific = 08:00 UTC winter, 07:00 summer); when every key is set aside the call fails at once with no waiting. The run is paused with `pause_reason` starting `PAUSED_QUOTA_EXCEEDED: ... until <UTC time>Z`, and the 5-minute resume timer leaves it alone until then. The run `status` stays `paused` (no new status value was invented); the reason text is what says "quota exceeded".
 - Not verified against a real daily-limit 429 from Google: the "PerDay" detection assumes Google names the quota in the error text. If a daily stop shows up as an ordinary "AI quota:" pause, look at the real error and adjust `_DAILY_QUOTA_PATTERN`.
 - Memory note: gemini-3.1-flash-lite was earlier found the only reliable free-tier model for other work; 2.5-flash-lite for page extraction is untested on real DePaul pages.
+
+### 11.aw Course-run model 404 (2026-12-10)
+
+- 11.av set `course_refresh_model` to `gemini-2.5-flash-lite`. Google answered every call 404: "no longer available to new users". On DePaul run 4, 125 real course pages were marked `skipped` (`unexpected`) and none produced a course.
+- Default is now `gemini-3.1-flash-lite` (the model the rest of the app already uses). A 404 is now `LLMModelUnavailableError`: the run pauses with "AI model unavailable: ..." and the page stays pending, instead of every page being skipped one by one.
+- Lesson: check a model id against a real call before making it a default; a model that exists in docs can be closed to new keys.

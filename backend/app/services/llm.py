@@ -111,6 +111,11 @@ class LLMRateLimitError(Exception):
         self.retry_after = retry_after
 
 
+class LLMModelUnavailableError(Exception):
+    """The provider says the configured model does not exist (any more) for this key.
+    Not a page problem: every page would fail the same way, so a run must pause, not skip."""
+
+
 class LLMDailyQuotaError(LLMRateLimitError):
     """Every API key has used up its DAILY quota. Waiting seconds will not help: the
     caller stops and tries again after the quota resets."""
@@ -179,6 +184,10 @@ class GeminiStructuredLLM:
             if exc.code == 429 and _DAILY_QUOTA_PATTERN.search(f"{exc.message} {exc.details}"):
                 raise LLMDailyQuotaError(
                     f"gemini daily quota used up ({exc.code} {exc.status}): {exc.message}"
+                ) from exc
+            if exc.code == 404:
+                raise LLMModelUnavailableError(
+                    f"model {self.model} is not available: {exc.message}"
                 ) from exc
             if exc.code in RATE_LIMIT_STATUS_CODES:
                 raise LLMRateLimitError(

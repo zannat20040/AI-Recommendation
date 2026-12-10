@@ -56,6 +56,7 @@ from app.services.course_extraction import (
 from app.services.course_ingest import IngestReport, apply_page
 from app.services.llm import (
     LLMDailyQuotaError,
+    LLMModelUnavailableError,
     LLMOutputError,
     LLMRateLimitError,
     StructuredLLM,
@@ -860,6 +861,13 @@ async def run_refresh(
             except LLMRateLimitError as exc:
                 await _set_item(engine, item.id, "pending")
                 await _set_run(engine, run_id, "paused", pause_reason=_quota_pause_reason(exc))
+                return await get_run(engine, run_id)
+            except LLMModelUnavailableError as exc:
+                # every page would fail the same way: stop, do not mark pages skipped
+                await _set_item(engine, item.id, "pending")
+                await _set_run(
+                    engine, run_id, "paused", pause_reason=f"AI model unavailable: {exc}"[:300]
+                )
                 return await get_run(engine, run_id)
             except Exception as exc:  # one broken page must never stop the batch
                 logger.exception("refresh item %s failed", item.id)

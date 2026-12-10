@@ -158,7 +158,7 @@ def test_gemini_adapter_normalizes_rate_limit_errors(
 
 
 def test_gemini_adapter_does_not_mask_other_api_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    error = genai_errors.APIError(404, {"error": {"message": "no such model", "status": "N"}})
+    error = genai_errors.APIError(400, {"error": {"message": "bad request", "status": "N"}})
     _patch_gemini(monkeypatch, error)
     llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash")
 
@@ -650,7 +650,7 @@ def test_course_refresh_waits_30_45_60_after_a_429(monkeypatch: pytest.MonkeyPat
     retrying = llm.inner  # type: ignore[attr-defined]
     assert isinstance(retrying, RetryingStructuredLLM)
     assert retrying._backoff == (30.0, 45.0, 60.0)
-    assert llm.model == "gemini-2.5-flash-lite"
+    assert llm.model == "gemini-3.1-flash-lite"
 
 
 def test_paced_llm_keeps_a_gap_between_calls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -703,3 +703,17 @@ def test_gemini_adapter_tells_a_daily_quota_429_from_a_per_minute_one(
     with pytest.raises(LLMRateLimitError) as excinfo:
         asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))
     assert not isinstance(excinfo.value, LLMDailyQuotaError)
+
+
+def test_gemini_adapter_reports_a_missing_model_not_a_page_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm import LLMModelUnavailableError
+
+    error = genai_errors.APIError(
+        404, {"error": {"message": "This model is no longer available", "status": "NOT_FOUND"}}
+    )
+    _patch_gemini(monkeypatch, error)
+    llm = GeminiStructuredLLM(api_key="g-key", model="gemini-2.5-flash-lite")
+    with pytest.raises(LLMModelUnavailableError):
+        asyncio.run(llm.generate_structured(system="s", user="u", schema=_Extraction))

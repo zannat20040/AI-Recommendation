@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite"
     # Course refresh runs read hundreds of pages one after another, so they use their own
     # model, one call at a time with a 6-10 s gap, and a long wait (30-60 s) after a 429.
-    course_refresh_model: str = "gemini-2.5-flash-lite"
+    course_refresh_model: str = "gemini-3.1-flash-lite"
     course_refresh_gap_min_seconds: float = 6.0
     course_refresh_gap_max_seconds: float = 10.0
     pinecone_embed_model: str = "multilingual-e5-large"
