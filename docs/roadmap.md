@@ -1215,3 +1215,10 @@ Found by running the whole flow on a real university:
 - After 11.aw the DePaul run sat on its first page for over an hour (item attempts 16, ~one per 5-minute resume cycle). A direct one-line call on 4 keys: `gemini-3.1-flash-lite` answered 503 "high demand" / 504 on every key; `gemini-2.5-flash` and `-flash-lite` are 404 (closed to new users); `gemini-3.5-flash-lite` answered OK on every key tried. This also explains the 429/503/504 bursts seen since the start: they were the model, not the keys.
 - `course_refresh_model` default is now `gemini-3.5-flash-lite`. One real extraction on the DePaul accountancy page returned the course ("Accountancy", Undergraduate); no intake because that page states none.
 - Not changed: matching/alumni/PII still use `gemini_model` (3.1-flash-lite) and may hit the same 503s. A pause overwrites its reason when the resume timer requeues the run, so the admin shows "running" during such a loop.
+
+### 11.ay Only current and upcoming data; clearer review notes (2026-12-11)
+
+- DePaul run 5 finished: 487 done, 77 dropped by the keyword gate (`not_relevant`), 13 needs paste; 269 courses; 273 had no own intake so every one got the university's 4 terms (269 x 4 = 1076 intakes/PDFs, which is where "1076" comes from).
+- `courses.period_is_past` / `only_past_academic_years`: an intake whose period has already started (a term uses its start month: fall 9, winter 1, spring 3, summer 6; a month still running is current) is dropped at extraction (`intake_in_past`), `start_terms` facts and `terms_for_course`. A fee/date text that names only earlier academic years ("2025-2026") is dropped (`fee_year_past`; general facts skip it). Nothing already stored is deleted: the existing Fall 2026 intakes stay until the owner approves a clean-up.
+- Review notes: "N pages were over the limit" now says those were fees/admissions/scholarship pages left unread (the general-page cap was 80 of 271, so most facts were never read); the cap is now 300. "N pages could not be read" no longer counts pages dropped on purpose by the keyword gate.
+- The Intakes page no longer shows intake counts.

@@ -157,6 +157,29 @@ def term_reference_month(term: str) -> int:
     return _TERM_REFERENCE_MONTH[term]
 
 
+_TERM_START_MONTH = {"fall": 9, "winter": 1, "spring": 3, "summer": 6}
+_ACADEMIC_YEAR = re.compile(r"\b(20\d\d)\s*[-\u2013/]\s*(?:20)?(\d\d)\b")
+
+
+def period_is_past(
+    month: int | None, term: str | None, year: int, today: date | None = None
+) -> bool:
+    """True once the intake has already started (a month still running counts as current).
+    Only current and upcoming intakes are wanted."""
+    today = today or date.today()
+    start = month if month is not None else _TERM_START_MONTH.get(term or "", 1)
+    return (year, start) < (today.year, today.month)
+
+
+def only_past_academic_years(text: str, today: date | None = None) -> bool:
+    """True if the text names academic years (2025-2026, 2025/26) and EVERY one of them
+    started before the current academic year (which begins in August)."""
+    today = today or date.today()
+    current_start = today.year if today.month >= 8 else today.year - 1
+    starts = [int(m.group(1)) for m in _ACADEMIC_YEAR.finditer(text)]
+    return bool(starts) and all(start < current_start for start in starts)
+
+
 def intake_label(month: int | None, term: str | None, year: int) -> str:
     """ "October 2027" for a month intake, "Fall 2027" for a term intake."""
     if month is not None:

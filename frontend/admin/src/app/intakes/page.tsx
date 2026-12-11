@@ -225,7 +225,7 @@ export default function IntakesPage() {
                               {periodLabel(p)} <span className="text-[11px] font-normal text-ink-muted">{p.term ? "term" : "month"}</span>
                             </span>
                             <span className="text-xs text-ink-muted">
-                              {p.universities} universit{p.universities === 1 ? "y" : "ies"} · {p.courses} courses · {p.intakes} intakes
+                              {p.universities} universit{p.universities === 1 ? "y" : "ies"} · {p.courses} courses
                             </span>
                           </button>
                           <div className="flex items-center gap-2">
@@ -268,8 +268,7 @@ export default function IntakesPage() {
                         {r.university_name}
                       </Link>
                       <p className="text-xs text-ink-muted">
-                        {r.intakes} intake(s)
-                        {Object.keys(r.counts).length > 0 && " · " + Object.entries(r.counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ")}
+                        {Object.keys(r.counts).length > 0 && Object.entries(r.counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ")}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">

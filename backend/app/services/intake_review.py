@@ -198,11 +198,20 @@ async def review(
             if result.get("discovery_error"):
                 entry.notes.append(f"New pages were not searched: {result['discovery_error']}")
             if result.get("pages_left_out"):
-                entry.notes.append(f"{result['pages_left_out']} pages were over the limit.")
+                entry.notes.append(
+                    f"{result['pages_left_out']} fees/admissions/scholarship pages were not read "
+                    "this time (a run reads at most a set number of them); run the update again."
+                )
             if result.get("push_errors"):
                 entry.notes.append(f"{len(result['push_errors'])} intake(s) could not be staged.")
-            stuck = sum(1 for i in items if i.state in ("needs_paste", "skipped"))
+            # a page dropped for having no important keyword is by design, not a failure
+            stuck = sum(
+                1
+                for i in items
+                if i.state == "needs_paste"
+                or (i.state == "skipped" and i.error_class != "not_relevant")
+            )
             if stuck:
-                entry.notes.append(f"{stuck} page(s) could not be read.")
+                entry.notes.append(f"{stuck} page(s) could not be read: paste their text.")
         out.append(entry)
     return out

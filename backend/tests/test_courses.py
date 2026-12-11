@@ -402,3 +402,19 @@ def test_a_term_intake_is_labelled_with_the_term_not_a_month() -> None:
 
     assert intake_label(None, "fall", 2027) == "Fall 2027"
     assert intake_label(10, None, 2027) == "October 2027"
+
+
+def test_only_current_and_upcoming_periods_are_kept() -> None:
+    from datetime import date
+
+    from app.services.courses import only_past_academic_years, period_is_past
+
+    today = date(2026, 12, 11)
+    assert period_is_past(None, "fall", 2026, today)  # fall 2026 already started
+    assert not period_is_past(None, "winter", 2027, today)
+    assert not period_is_past(12, None, 2026, today)  # this month is still current
+    assert period_is_past(11, None, 2026, today)
+    assert only_past_academic_years("tuition for 2025-2026 is $46,776", today)
+    assert not only_past_academic_years("tuition for 2026-27 is $48,000", today)
+    assert not only_past_academic_years("tuition for 2025-2026 and 2026-2027", today)
+    assert not only_past_academic_years("no years here", today)

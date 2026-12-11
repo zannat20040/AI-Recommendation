@@ -27,6 +27,8 @@ from app.services.courses import (
     IntakeData,
     IntakeScholarship,
     normalize_text,
+    only_past_academic_years,
+    period_is_past,
     term_reference_month,
 )
 from app.services.llm import StructuredLLM
@@ -466,6 +468,10 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
             if (month, term, year) in seen:
                 continue
             seen.add((month, term, year))
+            if period_is_past(month, term, year):
+                # only current and upcoming intakes are wanted
+                issues.append(Issue(course=name, intake=None, field=None, code="intake_in_past"))
+                continue
             label = f"{month:02d}/{year}" if month is not None else f"{term} {year}"
             own = _clean_fields(raw, page_flat, page_nums, page_money, label, name, issues)
             merged: dict[str, Any] = dict(own)
@@ -482,6 +488,8 @@ def verify_extraction(page_text: str, extraction: PageExtraction) -> VerifiedPag
                     drop = "home_fee_only"
                 elif fee_year_conflict(page_text, year, month, term):
                     drop = "fee_year_mismatch"
+                elif only_past_academic_years(str(merged["fees"])):
+                    drop = "fee_year_past"
                 if drop:
                     merged.pop("fees", None)
                     inherited = [f for f in inherited if f != "fees"]

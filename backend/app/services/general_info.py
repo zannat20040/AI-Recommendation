@@ -34,6 +34,8 @@ from app.services.courses import (
     IntakeScholarship,
     canonical_degree_class,
     normalize_text,
+    only_past_academic_years,
+    period_is_past,
 )
 from app.services.llm import StructuredLLM
 
@@ -211,6 +213,8 @@ def verify_general(
             value = without_event_sentences(value)
             if not value:
                 continue
+        if only_past_academic_years(f"{value} {raw.quote}"):
+            continue  # last year's fees/dates: only current and upcoming are wanted
         content: dict[str, Any] = {"text": value}
         if raw.field == "start_terms":
             term = (raw.term or "").strip().lower()
@@ -220,6 +224,8 @@ def verify_general(
             if not re.search(rf"\b{term}\b", page_text, re.IGNORECASE):
                 continue
             if str(year) not in page_text:
+                continue
+            if period_is_past(None, term, year):
                 continue
             content = {"text": f"{term.capitalize()} {year}", "term": term, "year": year}
         if raw.field == "required_documents":
@@ -416,7 +422,9 @@ def terms_for_course(facts: list[Fact], course_id: int, degree_level: str) -> li
             continue
         if fact.degree != "any" and fact.degree != canonical_degree_class(degree_level):
             continue
-        found.add((str(fact.content["term"]), int(fact.content["year"])))
+        term, year = str(fact.content["term"]), int(fact.content["year"])
+        if not period_is_past(None, term, year):
+            found.add((term, year))
     return sorted(found, key=lambda t: (t[1], INTAKE_TERMS.index(t[0])))
 
 

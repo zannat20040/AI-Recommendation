@@ -29,7 +29,7 @@ from app.services.page_fetch import PageFetcher
 
 logger = logging.getLogger(__name__)
 
-MAX_GENERAL_PAGES = 80
+MAX_GENERAL_PAGES = 300
 MAX_COURSE_PAGES = 1900
 
 # the setup screen looks at the sitemap just before starting; do not pay for it twice
