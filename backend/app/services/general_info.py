@@ -387,6 +387,8 @@ def compose(data: IntakeData, provenance: dict[str, Any], facts: list[Fact]) -> 
             known = normalize_text(base or "")
             for fact in mine:
                 line = fact.content["text"]
+                if only_past_academic_years(line):
+                    continue  # last year's figures are never shown
                 key = normalize_text(line)
                 if key in known or len("\n".join([*parts, line])) > _MAX_FIELD_CHARS:
                     continue
@@ -426,6 +428,39 @@ def terms_for_course(facts: list[Fact], course_id: int, degree_level: str) -> li
         if not period_is_past(None, term, year):
             found.add((term, year))
     return sorted(found, key=lambda t: (t[1], INTAKE_TERMS.index(t[0])))
+
+
+_FACT_ROWS = text(
+    "SELECT id, field, content, quote FROM general_fact WHERE master_university_id = :uid"
+)
+
+
+async def drop_past_facts(engine: AsyncEngine, university_id: str) -> int:
+    """Deletes stored facts about periods that are over: a text naming only earlier academic
+    years, or a start term that has already begun. Returns how many were removed."""
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_FACT_ROWS, {"uid": university_id})).all()
+    stale: list[int] = []
+    for fact_id, field, raw_content, quote in rows:
+        content = json.loads(raw_content) if isinstance(raw_content, str) else dict(raw_content)
+        shown = f"{content.get('text') or ''} {content.get('eligibility') or ''} {quote or ''}"
+        past_term = (
+            field == "start_terms"
+            and content.get("term")
+            and content.get("year")
+            and period_is_past(None, str(content["term"]), int(content["year"]))
+        )
+        if past_term or only_past_academic_years(shown):
+            stale.append(int(fact_id))
+    if stale:
+        async with engine.begin() as conn:
+            await conn.execute(_DELETE_FACTS_BY_ID, {"ids": stale, "uid": university_id})
+    return len(stale)
+
+
+_DELETE_FACTS_BY_ID = text(
+    "DELETE FROM general_fact WHERE master_university_id = :uid AND id = ANY(:ids)"
+)
 
 
 async def add_university_terms(

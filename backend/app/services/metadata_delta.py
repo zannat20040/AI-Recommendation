@@ -366,3 +366,42 @@ async def resolve_pending_field(
     if field in approved_corpus.REQUIREMENT_FIELDS:
         await approved_corpus.orphan_stale_approved_recommendations(engine, master_university_id)
     return result
+
+
+# ── automatic decisions (no human needed for the clear cases) ─────────────
+
+
+def auto_decision(current: Any, proposed: Any) -> Literal["accept", "keep"] | None:
+    """The owner's rules for a new scraped value against the saved one:
+    - yes/no: a TRUE always wins; a false never decides on its own (None = a human looks);
+    - numbers: 0 is ignored, any other value is accepted, and when both are set the LOWER
+      one wins (a minimum requirement is the smallest the university states).
+    Returns None when a person has to decide."""
+    if isinstance(proposed, bool):
+        return "accept" if proposed else None
+    if isinstance(proposed, int | float):
+        if proposed == 0:
+            return "keep"
+        if isinstance(current, bool) or not isinstance(current, int | float) or current == 0:
+            return "accept"
+        return "accept" if proposed < current else "keep"
+    return None
+
+
+async def auto_resolve(
+    engine: AsyncEngine,
+    master_university_id: str,
+    delta: dict[str, dict[str, Any]],
+    ids: list[int],
+) -> list[int]:
+    """Applies auto_decision to freshly staged fields (`ids` follow sorted(delta)).
+    Returns the ids still waiting for a person."""
+    waiting: list[int] = []
+    for field, row_id in zip(sorted(delta), ids, strict=False):
+        change = delta[field]
+        decision = auto_decision(change.get("current"), change.get("proposed"))
+        if decision is None:
+            waiting.append(row_id)
+            continue
+        await resolve_pending_field(engine, master_university_id, row_id, decision)
+    return waiting

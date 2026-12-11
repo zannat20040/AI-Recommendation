@@ -44,9 +44,9 @@ from app.services.llm_rate_limiter import (
 
 T = TypeVar("T", bound=BaseModel)
 
-# 429 = rate limit / quota, 503/529 = provider overloaded. Both are transient
+# 429 = rate limit / quota, 503/504/529 = provider overloaded or timed out. Both are transient
 # capacity errors worth the same backoff treatment (free Gemini keys hit both).
-RATE_LIMIT_STATUS_CODES = {429, 503, 529}
+RATE_LIMIT_STATUS_CODES = {429, 503, 504, 529}
 RATE_LIMIT_BACKOFF_SECONDS = (8.0, 25.0, 60.0)  # waits between the 4 total attempts
 RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
 

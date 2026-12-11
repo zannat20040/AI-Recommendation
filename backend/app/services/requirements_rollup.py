@@ -103,7 +103,8 @@ def merge_with_current(current: dict[str, Any], found: dict[str, Any]) -> dict[s
 async def stage_for_intakes(
     engine: AsyncEngine, llm: StructuredLLM, university_id: str, intakes: list[dict[str, Any]]
 ) -> RollupReport:
-    """Reads the facts out of these intakes and saves them as pending proposals.
+    """Reads the facts out of these intakes and saves them as proposals; the clear ones
+    (true, a non-zero number, a lower minimum) are applied by metadata_delta.auto_resolve.
     A value already waiting for review counts as known, so a later page with a
     higher number never replaces a lower one that is still waiting."""
     async with engine.connect() as conn:
@@ -124,7 +125,8 @@ async def stage_for_intakes(
     for field, change in delta.items():
         change["current"] = current.get(field)
     if delta:
-        await metadata_delta.store_staged_delta(engine, university_id, delta, llm.model)
+        ids = await metadata_delta.store_staged_delta(engine, university_id, delta, llm.model)
+        await metadata_delta.auto_resolve(engine, university_id, delta, ids)
     return RollupReport(
         intakes_considered=len(intakes), intakes_extracted=len(unique), fields_staged=sorted(delta)
     )

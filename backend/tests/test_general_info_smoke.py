@@ -58,6 +58,23 @@ async def _scenario() -> None:
         assert intake.data.fees == "Tuition £15,000.\nDeposit £3,000."
         assert intake.field_provenance["fees"]["base"] == "Tuition £15,000."
 
+        old_fee = general_info.Fact(
+            url="https://x.ac.uk/old",
+            field="fees",
+            content={"text": "Tuition for 2019-2020 was $10,000."},
+            quote="q",
+        )
+        old_term = general_info.Fact(
+            url="https://x.ac.uk/old",
+            field="start_terms",
+            content={"text": "Fall 2019", "term": "fall", "year": 2019},
+            quote="q",
+        )
+        await general_info.replace_page_facts(engine, uid, old_fee.url, [old_fee, old_term])
+        assert await general_info.drop_past_facts(engine, uid) == 2  # both are over
+        assert await general_info.drop_past_facts(engine, uid) == 0
+        assert len(await general_info.list_facts(engine, uid)) == 1  # the 2027 fee stays
+
         await general_info.replace_page_facts(engine, uid, fact.url, [])
         await general_info.combine_for_university(engine, uid)
         intake = await courses.get_intake(engine, report.intake_ids[0])

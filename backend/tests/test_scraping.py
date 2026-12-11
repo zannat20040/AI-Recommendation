@@ -146,6 +146,11 @@ def _patch_pipeline(
     monkeypatch.setattr("app.services.scraping.get_structured_llm", fake_get_llm)
     monkeypatch.setattr("app.services.metadata_delta.extract_metadata", fake_extract)
     monkeypatch.setattr("app.services.metadata_delta.store_staged_delta", fake_store)
+
+    async def fake_auto_resolve(engine: Any, uid: str, delta: Any, ids: list[int]) -> list[int]:
+        return ids  # nothing is auto-applied here: that rule has its own tests
+
+    monkeypatch.setattr("app.services.metadata_delta.auto_resolve", fake_auto_resolve)
     return calls
 
 

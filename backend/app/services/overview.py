@@ -51,7 +51,7 @@ class UniversitySummary(BaseModel):
     chunks: ChunkCounts = ChunkCounts()
     pending_field_count: int = 0  # fields awaiting explicit review (not just "any unapplied row")
     delta_check_failed: bool = False
-    intake_count: int = 0  # active intakes across the university's courses
+    intake_count: int = 0  # DIFFERENT active intake periods (Fall 2027, Winter 2027...), not rows
     course_count: int = 0  # courses (intake-based system) for this university
     pages_needing_paste: int = 0  # pages of the latest course run waiting for pasted text
     courses_pending_scrape: int = 0  # course entries edited since their last push
@@ -89,7 +89,8 @@ _COURSE_COUNTS_BY_UNIVERSITY = text("""
     """)
 
 _INTAKE_COUNTS_BY_UNIVERSITY = text("""
-    SELECT c.master_university_id, COUNT(*) AS n
+    SELECT c.master_university_id,
+           COUNT(DISTINCT (ci.intake_year, ci.intake_month, ci.intake_term)) AS n
     FROM course_intake ci JOIN course c ON c.id = ci.course_id
     WHERE ci.status = 'active'
     GROUP BY c.master_university_id

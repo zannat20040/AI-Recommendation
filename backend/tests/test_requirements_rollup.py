@@ -98,6 +98,13 @@ def test_rollup_only_stages_and_never_writes_live(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(metadata_delta, "extract_metadata", fake_extract)
     monkeypatch.setattr(metadata_delta, "store_staged_delta", fake_store)
+    resolved: list[list[int]] = []
+
+    async def fake_auto_resolve(engine: Any, uid: str, delta: Any, ids: list[int]) -> list[int]:
+        resolved.append(ids)  # the rule itself is tested in test_metadata_delta
+        return ids
+
+    monkeypatch.setattr(metadata_delta, "auto_resolve", fake_auto_resolve)
 
     class _Llm:
         model = "fake"
@@ -110,4 +117,5 @@ def test_rollup_only_stages_and_never_writes_live(monkeypatch: pytest.MonkeyPatc
 
     # 6.0 is higher than the 5.5 still waiting for review, so only PTE is new
     assert report.fields_staged == ["min_pte_required"]
+    assert resolved == [[1]]  # clear cases are decided by auto_resolve, not by this function
     assert staged == [{"min_pte_required": {"current": None, "proposed": 59}}]

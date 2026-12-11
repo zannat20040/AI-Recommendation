@@ -48,7 +48,7 @@ EMBED_TASK_DOCUMENT = "RETRIEVAL_DOCUMENT"
 # same number already proven safe for generate_content on these keys
 # rather than guessing a higher one.
 EMBED_CALL_TIMEOUT_SECONDS = 30.0
-RATE_LIMIT_STATUS_CODES = {429, 503, 529}
+RATE_LIMIT_STATUS_CODES = {429, 503, 504, 529}
 RATE_LIMIT_BACKOFF_SECONDS = (8.0, 25.0, 60.0)
 RATE_LIMIT_MAX_WAIT_SECONDS = 90.0
 

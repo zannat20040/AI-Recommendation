@@ -217,6 +217,35 @@ class JoinResult(BaseModel):
     push_errors: list[str] = Field(default_factory=list)
 
 
+_ALL_INTAKES = text("""
+    SELECT ci.id, ci.course_id, ci.intake_month, ci.intake_term, ci.intake_year
+    FROM course_intake ci JOIN course c ON c.id = ci.course_id
+    WHERE c.master_university_id = :uid ORDER BY ci.id
+""")
+
+
+async def retire_past(
+    engine: AsyncEngine, settings: Settings, redis: Redis, university_id: str
+) -> int:
+    """Only current and upcoming intakes are wanted: an intake whose period has already
+    started is deleted (its PDF source is flagged in Pinecone first, then the row goes,
+    see intake_push.delete_intake). Returns how many were removed."""
+    async with engine.connect() as conn:
+        rows = (await conn.execute(_ALL_INTAKES, {"uid": university_id})).all()
+    removed = 0
+    for intake_id, course_id, month, term, year in rows:
+        if not courses.period_is_past(month, term, year):
+            continue
+        try:
+            await intake_push.delete_intake(
+                engine, settings, redis, university_id, course_id, intake_id
+            )
+            removed += 1
+        except Exception:  # noqa: BLE001 - one stuck intake must not stop the rest
+            logger.exception("could not remove past intake %s", intake_id)
+    return removed
+
+
 async def join_and_push(
     engine: AsyncEngine,
     settings: Settings,
@@ -227,6 +256,8 @@ async def join_and_push(
     push_all_pending: bool,
 ) -> JoinResult:
     """push_all_pending also picks up intakes left unpushed by an interrupted run."""
+    await general_info.drop_past_facts(engine, university_id)
+    await retire_past(engine, settings, redis, university_id)
     from_terms = await general_info.add_university_terms(engine, university_id)
     changed = await general_info.combine_for_university(engine, university_id)
     result = JoinResult(intakes_joined=len(changed))

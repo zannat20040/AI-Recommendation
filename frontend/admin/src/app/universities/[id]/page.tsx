@@ -767,14 +767,16 @@ export default function UniversityDetailPage() {
             busy={busy}
             run={run}
           />
-          <LinksCard
-            id={id}
-            whitelist={detail.whitelist}
-            busy={busy}
-            run={run}
-            selected={selectedUrlIds}
-            onToggle={(urlId) => setSelectedUrlIds((prev) => toggleIn(prev, urlId))}
-          />
+          {detail.whitelist.length > 0 && (
+            <LinksCard
+              id={id}
+              whitelist={detail.whitelist}
+              busy={busy}
+              run={run}
+              selected={selectedUrlIds}
+              onToggle={(urlId) => setSelectedUrlIds((prev) => toggleIn(prev, urlId))}
+            />
+          )}
           <PdfsCard
             id={id}
             pdfs={detail.pdfs}

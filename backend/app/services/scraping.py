@@ -722,6 +722,10 @@ async def run_scrape(
                 if delta
                 else []
             )
+            # clear cases (true / non-zero numbers) are applied now; the rest wait for a person
+            staged_delta_ids = await metadata_delta.auto_resolve(
+                engine, master_university_id, delta, staged_delta_ids
+            )
         await _end_stage(
             "delta_check",
             {"delta_fields": sorted(delta), "delta_check_error": delta_check_error},

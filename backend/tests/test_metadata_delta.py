@@ -374,3 +374,17 @@ def test_resolve_refuses_an_already_superseded_row() -> None:
         asyncio.run(
             metadata_delta.resolve_pending_field(engine, "uni-x", 45, "keep")  # type: ignore[arg-type]
         )
+
+
+def test_auto_decision_rules() -> None:
+    from app.services.metadata_delta import auto_decision
+
+    assert auto_decision(None, True) == "accept"
+    assert auto_decision(True, True) == "accept"
+    assert auto_decision(True, False) is None  # a false never decides alone
+    assert auto_decision(None, False) is None
+    assert auto_decision(None, 6.5) == "accept"  # nothing saved yet
+    assert auto_decision(0, 6.5) == "accept"  # 0 counts as empty
+    assert auto_decision(7.0, 6.5) == "accept"  # the lower minimum wins
+    assert auto_decision(6.0, 6.5) == "keep"
+    assert auto_decision(6.0, 0) == "keep"  # a 0 is ignored
